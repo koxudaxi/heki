@@ -249,62 +249,6 @@ fn a_call_matches_a_target_with_arguments_only_when_it_passes_them() {
     assert_eq!(reports(&project("call_target_arguments")), expected);
 }
 
-const DECIDE: &str = r#"from pkg.types import DataType
-
-
-def render() -> DataType:
-    return make(True)
-
-
-def plain() -> DataType:
-    return make(False)
-
-
-def make(flag: bool) -> DataType:
-    if flag:
-        return DataType(is_dict=True)
-    return DataType(is_list=True)
-"#;
-
-#[test]
-fn an_effect_boundary_reaches_a_call_with_the_arguments_of_a_target() {
-    let p = Project::new("call_target_arguments_boundary");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.view.render\", \"pkg.view.plain\", \"pkg.view.home\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.types.DataType(is_dict=True)\", 'os.getenv(key=\"HOME\")']\n",
-    )
-    .write("pkg/__init__.py", "")
-    .write("pkg/types.py", TYPES)
-    .write(
-        "pkg/view.py",
-        &DECIDE.replace(
-            "def make(",
-            "import os\n\n\ndef home() -> object:\n    return os.getenv(\"HOME\")\n\n\ndef make(",
-        ),
-    );
-    let reached = |func: &str| {
-        report(
-            "pkg/view.py",
-            if func == "render" { 5 } else { 9 },
-            12,
-            "EFF201",
-            &format!(
-                "`{func}` constructs `pkg.types.DataType(is_dict=True)` (via `pkg.view.make`), which effect boundary `pure` forbids"
-            ),
-        )
-    };
-    // A boundary reaches every call of its scope functions' callees, whichever branch runs; a
-    // library function's position binds the parameter its stubs declare there (`key`).
-    let home = report(
-        "pkg/view.py",
-        16,
-        12,
-        "EFF201",
-        "`home` calls `os.getenv(key=\"HOME\")`, which effect boundary `pure` forbids",
-    );
-    assert_eq!(reports(&p), vec![reached("render"), reached("plain"), home]);
-}
-
 #[test]
 fn an_unresolved_call_is_named_by_the_target_without_its_arguments() {
     let p = Project::new("call_target_arguments_unresolved");
@@ -479,7 +423,7 @@ fn a_keyword_binds_a_parameter_only_where_python_binds_it() {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\", \"EFF201\"]\n\n[[tool.heki.call-owners]]\nname = \"on\"\ntargets = [{}]\n\n[[tool.heki.call-owners]]\nname = \"off\"\ntargets = [{}]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.use.keyword_of_positional_only\"]\nforbid = [\"calls\"]\ncall-targets = [\"po_kw(kind=True)\", \"po_kw(kind=False)\"]\n",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"on\"\ntargets = [{}]\n\n[[tool.heki.call-owners]]\nname = \"off\"\ntargets = [{}]\n",
             targets("True"),
             targets("False")
         ),
@@ -507,13 +451,6 @@ fn a_keyword_binds_a_parameter_only_where_python_binds_it() {
     let mut expected = vec![
         // The keyword lands in `**kwargs`: `kind` keeps its default.
         call(5, "keyword_of_positional_only", "po_kw", "False"),
-        report(
-            "pkg/use.py",
-            5,
-            5,
-            "EFF201",
-            "`keyword_of_positional_only` calls `po_kw(kind=False)`, which effect boundary `pure` forbids",
-        ),
         // The position binds `kind`, the keyword lands in `**kwargs`.
         call(9, "position_of_positional_only", "po_kw", "True"),
         call(14, "positional_only_without_kwargs", "po", "True"),

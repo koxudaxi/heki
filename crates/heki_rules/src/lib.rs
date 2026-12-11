@@ -1309,7 +1309,7 @@ impl<'a> std::ops::Deref for UnitRun<'_, 'a> {
 
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum RuleConfigError {
-    /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
+    /// A `targets` / `forbid-writes` entry of `section` that is not `Class.attr`.
     #[error("invalid {section} target `{target}` (expected `Class.attr`)")]
     InvalidTarget {
         section: &'static str,
@@ -1344,21 +1344,15 @@ pub enum RuleConfigError {
         expected: &'static str,
         values: &'static [&'static str],
     },
-    /// A `forbid` token of an effect boundary without the targets it needs.
-    #[error("effect-boundaries `{boundary}` forbids `{token}` but sets no `{key}`")]
-    MissingTargets {
-        boundary: String,
-        token: &'static str,
-        key: &'static str,
-    },
-    #[error("effect-boundaries `{0}` sets `allow-writes` but no `write-universe`")]
-    AllowWritesWithoutUniverse(String),
-    #[error("effect-boundaries `{0}` sets `allow-reads` but no `read-universe`")]
-    AllowReadsWithoutUniverse(String),
+    #[error("effect-boundaries `{0}` sets `allow-writes` but no `forbid-writes`")]
+    AllowWritesWithoutForbid(String),
+    #[error("effect-boundaries `{0}` sets `allow-reads` but no `forbid-reads`")]
+    AllowReadsWithoutForbid(String),
+    /// A `forbid-calls` entry with an argument list (`m.f(x=1)`).
     #[error(
-        "effect-boundaries `{0}` sets `import-probes = \"report\"` but does not forbid `reads-environment`"
+        "the `forbid-calls` entry `{entry}` of effect-boundaries `{boundary}` has an argument list: an entry names a callee, and heki matches no argument values"
     )]
-    ImportProbesWithoutEnvironment(String),
+    CalleeArguments { boundary: String, entry: String },
     #[error(
         "effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module or has a malformed row filter"
     )]
@@ -1566,7 +1560,10 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
-                problem.did_you_mean(near(token, values)),
+                match eff_rules::forbidding_list(token) {
+                    Some(list) => problem.help(format!("`{token}` is removed: `{list}` forbids what it lists by itself")),
+                    None => problem.did_you_mean(near(token, values)),
+                },
                 boundary(name, "forbid", Some(token)),
             ),
             Self::PathBoundaryEntry { contract, key, value, .. } => (
@@ -1576,22 +1573,19 @@ impl Explain for RuleConfigError {
                 },
                 in_table("path-boundaries", contract, Some(key), Some(value)),
             ),
-            Self::MissingTargets { boundary: name, token, key } => (
-                problem.help(format!("add `{key}` to the boundary, or take `{token}` out of `forbid`")),
-                boundary(name, "forbid", Some(token)),
-            ),
-            Self::AllowWritesWithoutUniverse(name) => (
-                problem.help("add `write-universe`, the attributes whose writes the boundary judges; `allow-writes` lists the ones of them it allows"),
+            Self::AllowWritesWithoutForbid(name) => (
+                problem.help("add `forbid-writes`, the attributes whose writes the boundary forbids, of which `allow-writes` lists the ones it allows"),
                 boundary(name, "allow-writes", None),
             ),
-            Self::AllowReadsWithoutUniverse(name) => (
-                problem.help("add `read-universe`, the attributes whose reads the boundary judges; `allow-reads` lists the ones of them it allows"),
+            Self::AllowReadsWithoutForbid(name) => (
+                problem.help("add `forbid-reads`, the attributes whose reads the boundary forbids, of which `allow-reads` lists the ones it allows"),
                 boundary(name, "allow-reads", None),
             ),
-            Self::ImportProbesWithoutEnvironment(name) => (
-                problem.help("add `reads-environment` to `forbid`, or remove `import-probes`"),
-                boundary(name, "import-probes", None),
-            ),
+            Self::CalleeArguments { boundary: name, entry } => {
+                let callee = entry.split_once('(').map_or(entry.as_str(), |(callee, _)| callee);
+                let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test that reads the calls with `ast`"));
+                return problem.docs(Docs::Inspect).setting(boundary(name, "forbid-calls", Some(entry)));
+            }
             Self::BadLambdaScope { boundary: name, entry } => (
                 problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the functions passed there, with `<lambda>` for the lambdas among them and `, KEY=\"GLOB\"` for the calls passing KEY a string the glob matches: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`, `'pkg.gates:PassSpec(when, name=\"strict*\")'`"),
                 boundary(name, "scopes", Some(entry)),
@@ -1653,7 +1647,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(target)),
             ),
             Self::AnyReceiver { target, context } => (
-                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets` or a boundary's `call-targets`: `\"<any>.split(\\\"#\\\")\"`"),
+                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets`: `\"<any>.split(\\\"#\\\")\"`"),
                 Setting::of_context(context, Some(target)),
             ),
             Self::Source { target, context, .. } => (

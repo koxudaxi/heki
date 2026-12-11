@@ -280,7 +280,7 @@ fn dotted_names_in_effect_boundaries() {
             &p,
             "EFF201",
             &format!(
-                "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"{scopes}\"]\nforbid = [\"calls\"]\ncall-targets = [\"{targets}\"]\n{rest}\n"
+                "[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"{scopes}\"]\nforbid-calls = [\"{targets}\"]\n{rest}\n"
             ),
         )
     };
@@ -389,7 +389,7 @@ fn malformed_module_patterns_exit_2() {
             "invalid pattern `pkg:` in call-owners.allowed-callers (expected `module:qualname`",
         ),
         (
-            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\":f\"]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.decide\"]\n".to_owned(),
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\":f\"]\nforbid-calls = [\"pkg.decide\"]\n".to_owned(),
             "invalid pattern `:f` in effect-boundaries.scopes",
         ),
         (

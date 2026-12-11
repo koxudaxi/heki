@@ -474,7 +474,7 @@ allowed-writers = ["pkg.model.Field.__init__", "pkg.model.Field.rename", "pkg.mo
 [[tool.heki.effect-boundaries]]
 name = "passes"
 scopes = ["pkg.passes"]
-write-universe = ["pkg.model.Model.fields", "pkg.model.Model.groups"]
+forbid-writes = ["pkg.model.Model.fields", "pkg.model.Model.groups"]
 "#;
 
 const ENTRY_MODEL: &str = r#"class Field:

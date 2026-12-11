@@ -31,7 +31,7 @@ LATER = sorted([3, 1], key=lambda n: Parser.results.count(n))
 
 fn config(scopes: &str, extra: &str) -> String {
     format!(
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = {scopes}\nread-universe = [\"Parser.*\"]\nallow-reads = [\"Parser.config\"]\n{extra}"
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = {scopes}\nforbid-reads = [\"Parser.*\"]\nallow-reads = [\"Parser.config\"]\n{extra}"
     )
 }
 
@@ -67,7 +67,7 @@ fn read(line: u64, attr: &str, sites: u64) -> (u64, String, u64) {
 }
 
 /// `lambda-parameters` types the first parameter of the lambdas a value's displays hold: the read of
-/// `self.results` is judged against `read-universe`, and `self.config` is allowed. The lambda
+/// `self.results` is judged against `forbid-reads`, and `self.config` is allowed. The lambda
 /// of the same module outside the value is not in the scope; `MODULE:<lambda>` takes it too
 /// (every lambda of the module body is one function to the reports).
 #[test]
@@ -219,7 +219,7 @@ OTHER = (
 fn siblings_config(scopes: &str) -> String {
     config(
         scopes,
-        "forbid = [\"sleep\", \"mutates-params\", \"calls\", \"writes-targets\", \"reads-environment\"]\ncall-targets = [\"pkg.model.helper\", '*(module=\"pkg.backend\")']\nwrite-targets = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
+        "forbid = [\"sleep\", \"mutates-params\", \"reads-environment\"]\nforbid-calls = [\"pkg.model.helper\", \"<any>.append\"]\nforbid-writes = [\"Parser.results\"]\nreferences = \"calls\"\nunresolved = \"report\"\n",
     )
 }
 
@@ -244,7 +244,7 @@ fn the_lambdas_outside_the_scope_count_for_nothing() {
     targets.sort();
     let each = [
         "gate:Parser.results",
-        "gate:calls:*(module=\"pkg.backend\")",
+        "gate:calls:<any>.append",
         "gate:calls:pkg.model.helper",
         "gate:mutates-params",
         "gate:reads-environment",

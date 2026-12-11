@@ -6157,7 +6157,7 @@ def tp_rebuild() -> None:
 fn memory_streams_process_handles_and_model_dumps_are_resolved() {
     let config = r#"[tool.heki.effect-boundaries-defaults]
 unresolved = "report"
-write-universe = ["Node.flag"]
+forbid-writes = ["Node.flag"]
 
 [[tool.heki.effect-boundaries]]
 name = "all"

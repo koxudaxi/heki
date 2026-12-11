@@ -333,7 +333,7 @@ fn a_glob_target_names_the_protocol_method_called() {
 fn a_boundary_exempts_a_protocol_call_by_its_declaration() {
     let boundary = |allowed: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-helpers\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"calls\"]\ncall-targets = [\"Host._helper\"]\n{allowed}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-helpers\"\nscopes = [\"pkg.use.*\"]\nforbid-calls = [\"Host._helper\"]\n{allowed}"
         )
     };
     let p = Project::new("protocol_boundary_allowed");
@@ -1429,14 +1429,14 @@ fn a_protocol_heki_cannot_list_leaves_the_accesses_to_the_strict_rules() {
     );
 }
 
-/// An effect boundary's `read-targets` and `call-targets` of a class cover the accesses through a
+/// An effect boundary's `forbid-reads` and `forbid-calls` of a class cover the accesses through a
 /// protocol only its family implements, and `allowed-callees` naming the implementation's method
 /// allows the call through the protocol as it allows the call through the class.
 #[test]
 fn a_boundary_covers_the_accesses_through_a_protocol_only_its_family_implements() {
     let boundary = |allowed: &str| {
         format!(
-            "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"reads-targets\", \"calls\"]\nread-targets = [\"pkg.host.Impl.table\"]\ncall-targets = [\"pkg.host.Impl.*\"]\n{allowed}"
+            "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid-reads = [\"pkg.host.Impl.table\"]\nforbid-calls = [\"pkg.host.Impl.*\"]\n{allowed}"
         )
     };
     let p = family_project("protocol_family_boundary", r#"["EFF201"]"#, &boundary(""));
@@ -1628,11 +1628,11 @@ allowed-readers = ["pkg.host"]
     );
 }
 
-/// An effect boundary's `call-targets` cover the static and class methods called through a
+/// An effect boundary's `forbid-calls` cover the static and class methods called through a
 /// protocol only the targets' family implements, as they cover its instance methods.
 #[test]
 fn a_boundary_covers_static_and_class_members_through_a_protocol_only_its_family_implements() {
-    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid = [\"reads-targets\", \"calls\"]\nread-targets = [\"pkg.host.Impl.build\"]\ncall-targets = [\"pkg.host.Impl.*\"]\n";
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"no-impl\"\nscopes = [\"pkg.use.*\"]\nforbid-reads = [\"pkg.host.Impl.build\"]\nforbid-calls = [\"pkg.host.Impl.*\"]\n";
     let p = members_project(
         "protocol_static_members_boundary",
         r#"["EFF201"]"#,

@@ -490,8 +490,7 @@ unresolved = "report"
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["tests.test_f"]
-forbid = ["writes-targets"]
-write-targets = ["pkg.api.LIMIT"]
+forbid-writes = ["pkg.api.LIMIT"]
 unresolved = "report"
 "#,
     );
@@ -564,7 +563,7 @@ def test_any(other, pairs, name):
     }
 }
 
-/// An effect boundary alone naming a module's name among its `write-targets`: a bulk change of
+/// An effect boundary alone naming a module's name among its `forbid-writes`: a bulk change of
 /// that module's namespace may write it, an unresolved write of the boundary as with an
 /// ownership target too.
 #[test]
@@ -577,8 +576,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["tests.test_f"]
-forbid = ["writes-targets"]
-write-targets = ["pkg.api.LIMIT"]
+forbid-writes = ["pkg.api.LIMIT"]
 unresolved = "report"
 "#,
     );
@@ -613,7 +611,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["tests.test_f"]
-write-universe = ["pkg.api.*", "pkg.other.*", "pkg.box.Box.*"]
+forbid-writes = ["pkg.api.*", "pkg.other.*", "pkg.box.Box.*"]
 allow-writes = ["pkg.api.*", "pkg.other.LIMIT", "pkg.box.Box.*"]
 unresolved = "report"
 unused-allowances = "warning"
@@ -671,7 +669,7 @@ def test_unknown(obj, name):
 /// An effect boundary judges the writes of a module's names its write entries name as it
 /// judges attribute writes, in every form `MUT201` follows: a store through the module object,
 /// a change in place through it, an import of the name, or a function of the module the scope
-/// calls. A `write-universe` entry reports the name it names, a glob entry the name written,
+/// calls. A `forbid-writes` entry reports the name it names, a glob entry the name written,
 /// and `allow-writes` allows a name and counts as used only where the boundary forbids the
 /// write.
 #[test]
@@ -684,9 +682,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["tests.test_g"]
-forbid = ["writes-targets"]
-write-targets = ["pkg.registry.HANDLERS"]
-write-universe = ["pkg.registry.*", "pkg.api.LIMIT"]
+forbid-writes = ["pkg.registry.HANDLERS", "pkg.registry.*", "pkg.api.LIMIT"]
 allow-writes = ["pkg.registry.TABLE", "pkg.api.run"]
 unused-allowances = "warning"
 "#,

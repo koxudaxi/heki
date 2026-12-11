@@ -471,8 +471,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "no-flag"
 scopes = ["pkg.passes"]
-forbid = ["writes-targets"]
-write-targets = ["Node.flag"]
+forbid-writes = ["Node.flag"]
 fresh-objects = "allow"
 "#;
 
@@ -680,7 +679,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pass"
 scopes = ["pkg.passes"]
-write-universe = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default"]
+forbid-writes = ["DataType.flag", "DataType.data_types", "Field._nullable_without_default"]
 allow-writes = []
 fresh-objects = "allow"
 "#;
@@ -848,7 +847,7 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "pass"
 scopes = ["pkg.passes"]
-write-universe = [{universe}]
+forbid-writes = [{universe}]
 allow-writes = []
 fresh-objects = "allow"
 "#

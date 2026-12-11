@@ -49,8 +49,7 @@ const BOUNDARY: &str = "\
 [[tool.heki.effect-boundaries]]
 name = \"no-post\"
 scopes = [\"tests.*\"]
-forbid = [\"calls\"]
-call-targets = [\"tests.ops.post\"]
+forbid-calls = [\"tests.ops.post\"]
 exempt-decorators = [{ name = \"pytest.mark.allow_post\" }]
 ";
 

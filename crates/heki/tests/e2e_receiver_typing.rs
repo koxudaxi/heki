@@ -1800,8 +1800,7 @@ forbidden-readers = ["pkg.uses"]
 [[tool.heki.effect-boundaries]]
 name = "pure"
 scopes = ["pkg.uses.class_attribute", "pkg.uses.named_class"]
-forbid = ["reads-targets"]
-read-targets = ["pkg.types.DataType.HOLDS_MEMBERS"]
+forbid-reads = ["pkg.types.DataType.HOLDS_MEMBERS"]
 "#;
 
 const CLASS_OBJECT_TYPES: &str = r#"from __future__ import annotations
@@ -2058,7 +2057,7 @@ class Builder(DataType):
 /// the class object of `C` or a subclass, as `cls` is: calling it constructs `C`, a class method
 /// called on it runs `C`'s, and reading an attribute through it reads `C`'s class attribute, as a
 /// read through any class object does (for `read-owners` and an effect boundary's
-/// `read-targets`). A call of a property's value (`self.data_type(...)`) calls what the
+/// `forbid-reads`). A call of a property's value (`self.data_type(...)`) calls what the
 /// property's annotation says it returns. A class object of a protocol, of `Any`, or of either of
 /// two classes is of no known class.
 #[test]

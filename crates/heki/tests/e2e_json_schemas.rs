@@ -198,9 +198,9 @@ const BOUNDARY: &str = "\
 [[tool.heki.effect-boundaries]]
 name = \"blind\"
 scopes = [\"app.run\"]
-write-universe = [\"Model.value\"]
+forbid-writes = [\"Model.value\"]
 allow-writes = []
-read-universe = [\"Model.value\"]
+forbid-reads = [\"Model.value\"]
 allow-reads = []
 unresolved = \"report\"
 ";

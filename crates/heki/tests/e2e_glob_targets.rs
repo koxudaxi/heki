@@ -908,7 +908,7 @@ fn a_boundary_glob_entry_matches_on_an_object_of_unknown_class_the_names_its_cla
     let p = Project::new("unknown_objects_boundary_globs");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope\"]\nforbid = [\"reads-targets\", \"writes-targets\"]\nread-targets = [\"pkg.live.Live._*\"]\nwrite-targets = [\"pkg.live.Live._*\"]\nunresolved = \"report\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.scope\"]\nforbid-reads = [\"pkg.live.Live._*\"]\nforbid-writes = [\"pkg.live.Live._*\"]\nunresolved = \"report\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/helpers.py", HELPERS)

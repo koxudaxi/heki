@@ -177,7 +177,7 @@ const SCOPES: &str = "[\"pkg.m:PassSpec(when)<lambda>\", \"pkg.m:specs.PassSpec(
 
 fn config(scopes: &str, extra: &str) -> String {
     format!(
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = {scopes}\nread-universe = [\"Parser.*\", \"State.*\", \"Other.*\"]\nallow-reads = [\"Parser.config\", \"State.with_import\"]\n{extra}"
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = {scopes}\nforbid-reads = [\"Parser.*\", \"State.*\", \"Other.*\"]\nallow-reads = [\"Parser.config\", \"State.with_import\"]\n{extra}"
     )
 }
 

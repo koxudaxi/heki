@@ -22,9 +22,6 @@ pub const UNLISTED_DICT_KEYS: &[&str] = &["ignore", "report"];
 /// class's own initializers.
 pub const UNLISTED_ATTRIBUTES: &[&str] = &["ignore", "report", "inventory"];
 
-/// `import-probes`: whether `reads-environment` also forbids the imports that probe for a module.
-pub const IMPORT_PROBES: &[&str] = &["allow", "report"];
-
 /// `references`: what a call contract counts as a call of a target besides calling it.
 pub const REFERENCES: &[&str] = &["ignore", "calls", "calls-and-bases", "reads"];
 

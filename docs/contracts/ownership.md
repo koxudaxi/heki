@@ -450,7 +450,7 @@ The read side of `write-owners`. A read is `ref.children`, a read through a loca
 through a class object, which reads the class attribute (`Reference.children`, `cls.children`, a value typed
 `type[Reference]`).
 
-A read, or a call (`call-owners`, and an effect boundary's `read-targets`, `call-targets`, and
+A read, or a call (`call-owners`, and an effect boundary's `forbid-reads`, `forbid-calls`, and
 `allowed-callees`), through a value typed with a project protocol that declares the member is
 judged by the protocol, the type the code uses it through: `def f(h: Host): h._m` reads
 `Host._m`, and a private method of an implementation called through the protocol keeps what it
@@ -775,7 +775,7 @@ forbidden-writers = ["tests.*"]
 ## Patch calls
 
 A call that replaces an attribute or an item for a test writes what it replaces, as the
-assignment it stands for does, for `write-owners` and an effect boundary's `writes-targets`:
+assignment it stands for does, for `write-owners` and an effect boundary's `forbid-writes`:
 
 ```python
 def test_run(monkeypatch, mocker):
@@ -826,7 +826,7 @@ def test_other(run): ...
 ## Symbols outside the project
 
 The `targets` of `call-owners` and `read-owners` can also name functions, classes, and module
-attributes outside the project, as an effect boundary's `call-targets` and `read-targets` do, so
+attributes outside the project, as an effect boundary's `forbid-calls` and `forbid-reads` do, so
 one contract guards the private members of both. The `targets` of `write-owners` name the
 attributes of modules and classes outside the project by full name too:
 

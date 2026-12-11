@@ -80,7 +80,7 @@ HANDLERS = {\"spec\": PassSpec}
 ITEM = HANDLERS[\"spec\"](\"item\", run_pass, when=lambda self, _: bool(self.results))
 ";
 
-const UNIVERSE: &str = "read-universe = [\"pkg.host.Parser.*\", \"pkg.host.HostLike.*\", \"pkg.state.State.*\", \"pkg.state.Snapshot.*\"]\nallow-reads = [\"pkg.host.Parser.config\", \"pkg.host.HostLike.config\", \"pkg.state.State.with_import\", \"pkg.state.Snapshot.with_import\"]\nunresolved = \"report\"\n";
+const UNIVERSE: &str = "forbid-reads = [\"pkg.host.Parser.*\", \"pkg.host.HostLike.*\", \"pkg.state.State.*\", \"pkg.state.Snapshot.*\"]\nallow-reads = [\"pkg.host.Parser.config\", \"pkg.host.HostLike.config\", \"pkg.state.State.with_import\", \"pkg.state.Snapshot.with_import\"]\nunresolved = \"report\"\n";
 
 fn config(extra: &str) -> String {
     format!(

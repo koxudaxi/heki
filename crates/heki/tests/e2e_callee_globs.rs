@@ -278,42 +278,7 @@ fn a_bad_string_glob_is_a_configuration_error() {
     assert!(stderr.contains("a string glob is not valid"), "{stderr}");
 }
 
-#[test]
-fn an_effect_boundary_names_every_call_passing_the_constants() {
-    let p = Project::new("callee_glob_boundary");
-    p.write(
-        "pyproject.toml",
-        r#"[project]
-name = "t"
-
-[tool.heki.lint]
-select = ["EFF201"]
-
-[[tool.heki.effect-boundaries]]
-name = "no-backend"
-scopes = ["pkg.parser.build", "pkg.parser.positional"]
-forbid = ["calls"]
-call-targets = ['*(module="pkg.backend.*")']
-"#,
-    )
-    .write("pkg/__init__.py", "")
-    .write("pkg/lib.py", LIB)
-    .write("pkg/parser.py", PARSER);
-    let (reports, _) = run(&p);
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    let (path, line, code, message) = &reports[0];
-    assert_eq!(
-        (path.as_str(), *line, code.as_str()),
-        ("pkg/parser.py", 7, "EFF201")
-    );
-    assert!(
-        message.contains(r#"`*(module="pkg.backend.*")`"#),
-        "{message}"
-    );
-}
-
-/// A project forbidding the calls of `pkg.client` that `targets` names, by `call-owners` and
-/// by an effect boundary on `pkg.client.fetch`.
+/// A project forbidding the calls of `pkg.client` that `targets` names, by `call-owners`.
 fn client_project(name: &str, targets: &str, client: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -323,19 +288,13 @@ fn client_project(name: &str, targets: &str, client: &str) -> Project {
 name = "t"
 
 [tool.heki.lint]
-select = ["MUT204", "EFF201"]
+select = ["MUT204"]
 
 [[tool.heki.call-owners]]
 name = "blocked"
 targets = [{targets}]
 forbidden-callers = ["pkg.client"]
 attribution = "lexical"
-
-[[tool.heki.effect-boundaries]]
-name = "no-blocked"
-scopes = ["pkg.client.fetch"]
-forbid = ["calls"]
-call-targets = [{targets}]
 "#
         ),
     )
@@ -366,17 +325,13 @@ def other(url):
     return requests.get(url, params="open")
 "#;
     let p = client_project("callee_glob_library", r#"'*(params="blocked")'"#, client);
-    assert_eq!(
-        lines_and_codes(&p),
-        vec![(5, "EFF201".to_owned()), (5, "MUT204".to_owned())]
-    );
+    assert_eq!(lines_and_codes(&p), vec![(5, "MUT204".to_owned())]);
 }
 
 #[test]
 fn a_glob_character_in_brackets_matches_itself() {
     // `[*]`, `[{]`, `[[]`, and `[?]` are the characters themselves, also beside a group with
-    // an empty alternative, which expands around them. The boundary reports the first call of
-    // each target, `MUT204` every call.
+    // an empty alternative, which expands around them.
     let client = r#"def fetch(factory):
     factory(module="pkg*")
     factory(module="pkgx")
@@ -395,12 +350,9 @@ fn a_glob_character_in_brackets_matches_itself() {
     assert_eq!(
         lines_and_codes(&p),
         vec![
-            report(2, "EFF201"),
             report(2, "MUT204"),
-            report(4, "EFF201"),
             report(4, "MUT204"),
             report(5, "MUT204"),
-            report(7, "EFF201"),
             report(7, "MUT204"),
         ]
     );

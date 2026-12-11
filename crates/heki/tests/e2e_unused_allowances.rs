@@ -999,7 +999,7 @@ fn boundary_project(name: &str, contract: &str) -> Project {
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
              [tool.heki.groups]\nold = {{ reason = \"Read by the 1.x views.\", entries = [\"Model.size\"] }}\n\n\
              [[tool.heki.effect-boundaries]]\nname = \"pure-render\"\nscopes = [\"pkg.render\"]\n\
-             write-universe = [\"Model.*\"]\nread-universe = [\"Model.*\"]\n{contract}\n"
+             forbid-writes = [\"Model.*\"]\nforbid-reads = [\"Model.*\"]\n{contract}\n"
         ),
     )
     .write("pkg/__init__.py", "")
@@ -1108,7 +1108,7 @@ fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() 
     // `render` (its parameter has no type): each would be reported without its entry.
     let p = boundary_project(
         "unused_allowances_callee_stops",
-        "forbid = [\"sleep\", \"calls\"]\ncall-targets = [\"pkg.log.quiet\"]\n\
+        "forbid = [\"sleep\"]\nforbid-calls = [\"pkg.log.quiet\"]\n\
          allowed-callees = [\"time.sleep\", \"time.monotonic\", \"pkg.log.quiet\", \"pkg.helpers.rename\"]\n\
          unused-allowances = \"warning\"\n",
     );
@@ -1140,7 +1140,7 @@ fn an_allowed_callee_is_used_where_it_stops_a_symbol_a_call_or_a_helper_write() 
 
 #[test]
 fn an_allowed_helper_changing_an_object_outside_the_universe_allowed_nothing() {
-    // `retouch` changes an `Other`, which `write-universe` does not name: the boundary would not
+    // `retouch` changes an `Other`, which `forbid-writes` does not name: the boundary would not
     // report it without the entry.
     let p = boundary_project(
         "unused_allowances_helper_outside_universe",
@@ -1246,9 +1246,9 @@ fn effect_boundary_entries_are_used_where_they_stop_a_report() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.render.build\", \"pkg.render.env\", \"pkg.render.clock\", \"pkg.render.put\", \"pkg.render.show\", \"pkg.render.flag\", \"pkg.render.warm\", \"pkg.render.idle\", \"pkg.render.spawn\", \"pkg.render:<lambda>\"]\n\
-         forbid = [\"sleep\", \"calls\", \"reads-environment\"]\ncall-targets = [\"pkg.log.Client\"]\n\
-         write-universe = [\"Model.items[\\\"a\\\"]\"]\nallow-writes = [\"Model.items\"]\n\
-         read-universe = [\"Model.*\"]\nallow-reads = [\"Model.name\", \"Other.flag\"]\n\
+         forbid = [\"sleep\", \"reads-environment\"]\nforbid-calls = [\"pkg.log.Client\"]\n\
+         forbid-writes = [\"Model.items[\\\"a\\\"]\"]\nallow-writes = [\"Model.items\"]\n\
+         forbid-reads = [\"Model.*\"]\nallow-reads = [\"Model.name\", \"Other.flag\"]\n\
          allowed-callees = [\"pkg.log.Client\", \"os.getenv\", \"time.monotonic\", \"subprocess.run\"]\n\
          exempt-decorators = [{ name = \"pkg.marks.allow_sleep\" }, { name = \"pkg.marks.allow_lambda\" }]\nunresolved = \"report\"\n\
          unused-allowances = \"warning\"\n",
@@ -1346,7 +1346,7 @@ fn a_reference_in_a_lambda_no_scope_selects_allowed_nothing() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
          [[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\n\
-         forbid = [\"calls\"]\ncall-targets = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
+         forbid-calls = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nreferences = \"calls\"\n\
          allowed-callees = [\"pkg.helpers.hook\", \"pkg.helpers.sink\"]\nunused-allowances = \"warning\"\n",
     )
     .write("pkg/__init__.py", "")

@@ -614,7 +614,7 @@ fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> Cont
             || cfg
                 .effect_boundaries
                 .iter()
-                .any(|b| b.forbid.iter().any(|t| t == "calls")),
+                .any(|b| !b.forbid_calls.is_empty()),
         ecosystem_calls: !cfg.effect_boundaries.is_empty(),
         import_walks: heki_rules::walks_imports(cfg, selection),
     }

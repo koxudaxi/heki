@@ -136,7 +136,7 @@ fn forbidden_callers_with_an_empty_alternative_equal_the_pair() {
 fn scopes_include_nested_functions_without_naming_them() {
     let boundary = |scopes: &str| {
         format!(
-            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid = [\"calls\"]\ncall-targets = [\"pkg.core.target\"]\n"
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid-calls = [\"pkg.core.target\"]\n"
         )
     };
     let plain = reports_of("empty_alt_scopes_plain", &boundary("\"pkg.run.outer\""));

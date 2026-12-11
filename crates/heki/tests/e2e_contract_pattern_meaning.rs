@@ -374,7 +374,7 @@ fn a_dotted_name_is_anchored_at_its_top_level_module() {
 #[test]
 fn the_forms_dotted_resolution_makes_writable_are_removed() {
     let p = shop("pattern_meaning_removed_q1");
-    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [\"shop.web -> shop.core:C\", \"shop.web:views -> shop.core.store:Order\", { importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [\"shop.web -> shop.core:C\", \"shop.web:views -> shop.core.store:Order\", { importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -403,34 +403,34 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
             ),
             ("call-owners.targets", "shop:top", "shop.top", 9),
             (
-                "effect-boundaries.read-targets",
+                "effect-boundaries.forbid-reads",
                 "shop.core:*",
                 "shop.core.*",
-                15
+                14
             ),
             (
                 "import-boundaries.allowed-imports",
                 "shop.core.store:Order",
                 "shop.core.store.Order",
-                20
+                19
             ),
             (
                 "import-boundaries.ignored-imports",
                 "shop.web -> shop.core:C",
                 "shop.web -> shop.core.C",
-                21
+                20
             ),
             (
                 "import-boundaries.ignored-imports",
                 "shop.web:views -> shop.core.store:Order",
                 "shop.web.views -> shop.core.store.Order",
-                21
+                20
             ),
             (
                 "import-boundaries.ignored-imports",
                 "{ importer = \"shop.web\", imported = \"shop.core:top\" }",
                 "{ importer = \"shop.web\", imported = \"shop.core.top\" }",
-                21
+                20
             ),
         ]
     );

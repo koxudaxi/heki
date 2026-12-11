@@ -1,6 +1,6 @@
 //! Contract extensions end to end through the real binary: `MUT204` call ownership (receiver
 //! classes, overrides, bound-method aliases, `getattr`, constructions, private delegation, the
-//! allowed-context rule), the `EFF201` `reads-targets` / `calls` / `allow-writes` boundaries and
+//! allowed-context rule), the `EFF201` `forbid-reads` / `forbid-calls` / `allow-writes` boundaries and
 //! a class's own initialization in them, `forbidden-*` scopes of the owner contracts, per-site
 //! Ratchet counts, configuration errors, and `heki rule MUT204`.
 
@@ -344,9 +344,8 @@ name = "t"
 [[tool.heki.effect-boundaries]]
 name = "decisions"
 scopes = ["pkg.decisions"]
-forbid = ["reads-targets", "calls"]
-read-targets = ["DataType.is_optional", "Model.class_name"]
-call-targets = ["FinalFacts", "DataType.replace_reference"]
+forbid-reads = ["DataType.is_optional", "Model.class_name"]
+forbid-calls = ["FinalFacts", "DataType.replace_reference"]
 allowed-callees = ["pkg.views.render_name"]
 message = "decisions read final facts only"
 
@@ -354,20 +353,18 @@ message = "decisions read final facts only"
 name = "pass-sort"
 scopes = ["pkg.passes.sort_bases"]
 allow-writes = ["Model.base_classes"]
-write-universe = ["Model.*", "DataType.*"]
+forbid-writes = ["Model.*", "DataType.*"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass-check"
 scopes = ["pkg.passes.check"]
-write-universe = ["Model.*"]
+forbid-writes = ["Model.*"]
 
 [[tool.heki.effect-boundaries]]
 name = "pass-both"
 scopes = ["pkg.passes.both"]
-forbid = ["writes-targets"]
-write-targets = ["Model.fields"]
+forbid-writes = ["Model.fields", "DataType.is_optional"]
 allow-writes = ["Model.fields"]
-write-universe = ["DataType.is_optional"]
 "#;
 
 const EFF201_MODEL: &str = r#"from dataclasses import dataclass
@@ -504,7 +501,7 @@ fn eff201_reads_calls_and_allowed_writes() {
     // `render_name`, `str.replace`, `DataType.__init__` reading and writing its own `self`; in
     // `pass-sort` the allowed `Model.base_classes`; in `pass-check` a write outside the universe
     // (`DataType`) and reads; in `pass-both` the write `allow-writes` names, also against
-    // `write-targets`.
+    // `forbid-writes`.
     assert_eq!(
         found(&diags),
         vec![
@@ -584,7 +581,7 @@ fn eff201_reads_calls_and_allowed_writes() {
     assert_eq!(related(&diags[6]), ["`seal` calls `pkg.model.FinalFacts`"]);
     assert_eq!(
         diags[7]["message"],
-        "`sort_bases` writes `Model.fields` (in place via `pkg.passes._touch`), which effect boundary `pass-sort` does not allow"
+        "`sort_bases` writes `Model.fields` (in place via `pkg.passes._touch`), which effect boundary `pass-sort` forbids"
     );
 }
 
@@ -594,15 +591,13 @@ name = "t"
 [[tool.heki.effect-boundaries]]
 name = "no-config-reads"
 scopes = ["pkg.passes.*"]
-read-universe = ["Config.*"]
+forbid-reads = ["Config.*"]
 allow-reads = ["Config.name"]
 
 [[tool.heki.effect-boundaries]]
 name = "targets"
 scopes = ["pkg.targets.*"]
-forbid = ["reads-targets"]
-read-targets = ["Config.debug", "Config.name"]
-read-universe = ["Config.*"]
+forbid-reads = ["Config.debug", "Config.name", "Config.*"]
 allow-reads = ["Config.name"]
 "#;
 
@@ -668,11 +663,11 @@ def reads_universe(config: Config) -> int:
     return config.level
 "#;
 
-/// `read-universe` with `allow-reads` states the reads a scope may make: a reached read of a
+/// `forbid-reads` with `allow-reads` states the reads a scope may make: a reached read of a
 /// universe entry that `allow-reads` does not name is reported once per read `Class.attr`, in
-/// every form `reads-targets` follows, on a subclass under the class the entry names, and
+/// every form a read takes, on a subclass under the class the entry names, and
 /// through the helpers it calls; a read of another class, or a class's own initialization
-/// reading its instance, is none. `allow-reads` also exempts reads of `read-targets`, and a
+/// reading its instance, is none. `allow-reads` also exempts reads of `forbid-reads`, and a
 /// universe read that a target matches is reported as the target.
 #[test]
 fn eff201_read_universe_and_allowed_reads() {
@@ -698,7 +693,7 @@ fn eff201_read_universe_and_allowed_reads() {
     );
     assert_eq!(
         by_qualname(&diags, "reads_through_helper")["message"],
-        "`reads_through_helper` reads `Config.level` (by attribute via `pkg.model.level`), which effect boundary `no-config-reads` does not allow"
+        "`reads_through_helper` reads `Config.level` (by attribute via `pkg.model.level`), which effect boundary `no-config-reads` forbids"
     );
     // `allow-reads` without the universe it allows reads of.
     p.write(
@@ -708,13 +703,13 @@ fn eff201_read_universe_and_allowed_reads() {
     let (code, stdout, stderr) = p.check(&["--select", "EFF201"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
     assert!(
-        stderr.contains("effect-boundaries `b` sets `allow-reads` but no `read-universe`"),
+        stderr.contains("effect-boundaries `b` sets `allow-reads` but no `forbid-reads`"),
         "{stderr}"
     );
     // A read is of a whole attribute: an entry of its container is no read entry.
     for keys in [
-        "read-universe = ['Config.name[\"k\"]']",
-        "read-universe = [\"Config.*\"]\nallow-reads = ['Config.name[\"k\"]']",
+        "forbid-reads = ['Config.name[\"k\"]']",
+        "forbid-reads = [\"Config.*\"]\nallow-reads = ['Config.name[\"k\"]']",
     ] {
         p.write(
             "pyproject.toml",
@@ -739,8 +734,7 @@ name = "t"
 [[tool.heki.effect-boundaries]]
 name = "no-store-ops"
 scopes = ["pkg.render"]
-forbid = ["calls"]
-call-targets = ["Store.*"]
+forbid-calls = ["Store.*"]
 allowed-callees = ["pkg.cache"]
 "#,
     )
@@ -908,9 +902,8 @@ name = "t"
 [[tool.heki.effect-boundaries]]
 name = "passes"
 scopes = ["pkg.passes.*"]
-forbid = ["reads-targets"]
-read-targets = ["Node.tag"]
-write-universe = ["Node.*"]
+forbid-reads = ["Node.tag"]
+forbid-writes = ["Node.*"]
 "#;
 
 /// An initializer hands its `self` to helpers: a private function, a private method, a public
@@ -1365,32 +1358,24 @@ fn extension_configuration_errors_exit_2() {
         format!("[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\n{rest}")
     };
     fails(
-        &boundary("forbid = [\"reads-targets\"]\n"),
-        "effect-boundaries `b` forbids `reads-targets` but sets no `read-targets`",
-    );
-    fails(
-        &boundary("forbid = [\"calls\"]\n"),
-        "effect-boundaries `b` forbids `calls` but sets no `call-targets`",
-    );
-    fails(
         &boundary("allow-writes = [\"Model.fields\"]\n"),
-        "effect-boundaries `b` sets `allow-writes` but no `write-universe`",
+        "effect-boundaries `b` sets `allow-writes` but no `forbid-writes`",
     );
     fails(
-        &boundary("forbid = [\"reads-targets\"]\nread-targets = [\"fields\"]\n"),
-        "invalid effect-boundaries.read-targets target `fields` (expected `Class.attr`)",
+        &boundary("forbid-reads = [\"fields\"]\n"),
+        "invalid effect-boundaries.forbid-reads target `fields` (expected `Class.attr`)",
     );
     fails(
-        &boundary("write-universe = [\"Model\"]\n"),
-        "invalid effect-boundaries.write-universe target `Model` (expected `Class.attr`)",
+        &boundary("forbid-writes = [\"Model\"]\n"),
+        "invalid effect-boundaries.forbid-writes target `Model` (expected `Class.attr`)",
     );
     fails(
-        &boundary("write-universe = [\"Model.*\"]\nallow-writes = [\"fields\"]\n"),
+        &boundary("forbid-writes = [\"Model.*\"]\nallow-writes = [\"fields\"]\n"),
         "invalid effect-boundaries.allow-writes target `fields` (expected `Class.attr`)",
     );
     fails(
-        &boundary("forbid = [\"calls\"]\ncall-targets = [\"Store.[x\"]\n"),
-        "invalid glob `Store.[x` in effect-boundaries.call-targets",
+        &boundary("forbid-calls = [\"Store.[x\"]\n"),
+        "invalid glob `Store.[x` in effect-boundaries.forbid-calls",
     );
     let owners = |rest: &str| format!("[[tool.heki.call-owners]]\nname = \"c\"\n{rest}");
     fails(
@@ -1475,10 +1460,10 @@ fn mut204_rule_doc() {
     }
     let (_, eff201, _) = p.heki(&["rule", "EFF201"]);
     for key in [
-        "reads-targets",
-        "call-targets",
+        "forbid-reads",
+        "forbid-calls",
         "allow-writes",
-        "write-universe",
+        "forbid-writes",
     ] {
         assert!(eff201.contains(key), "{key}: {eff201}");
     }

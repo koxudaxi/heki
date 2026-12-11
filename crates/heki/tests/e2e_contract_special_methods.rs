@@ -400,7 +400,7 @@ fn expected(code: &str, functions: &[&str]) -> Vec<(String, String)> {
 fn an_effect_boundary_follows_the_special_methods_operations_run() {
     let p = project(
         "special_methods_boundary",
-        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid = [\"reads-targets\"]\nread-targets = [\"Base.records\"]\n",
+        "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid-reads = [\"Base.records\"]\n",
     );
     // Not followed: iteration (`looped`, `comprehended`, `consumed`, `unpacked`, `in` on a
     // class without `__contains__`, and `rows[0]` on a class with only `__iter__`, which

@@ -8,14 +8,13 @@ use crate::mut_rules::{
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
     call_verb, contract_places, counts_references, decorated_for, group_texts,
     helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
-    parse_targets, project_classes, reports_import_probes, reports_unresolved, site_callee,
-    split_item, write_hits,
+    parse_targets, project_classes, reports_unresolved, site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
 use crate::{
-    CheckContext, ModuleUnit, RuleConfigError, RuleSelection, SitesByCaller, has_glob_syntax,
-    split_last_dot,
+    CheckContext, ModuleUnit, NamePart, RuleConfigError, RuleSelection, SitesByCaller,
+    has_glob_syntax, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{
@@ -1268,8 +1267,8 @@ pub(crate) fn eff124(
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
-/// forbids (`mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`,
-/// `writes-environment`, and `nondeterminism` forbid facts of another kind instead).
+/// forbids (`mutates-params`, `reads-environment`, `import-probes`, `writes-environment`, and
+/// `nondeterminism` forbid facts of another kind instead).
 const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("blocking", BLOCKING_EFFECTS),
     ("blocking-net", &[ExecEffectKind::BlockingNet]),
@@ -1279,10 +1278,8 @@ const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("blocking-sync", &[ExecEffectKind::BlockingSync]),
     ("sleep", &[ExecEffectKind::Sleep]),
     ("mutates-params", &[]),
-    ("writes-targets", &[]),
-    ("reads-targets", &[]),
-    ("calls", &[]),
     ("reads-environment", &[]),
+    ("import-probes", &[]),
     ("writes-environment", &[]),
     ("nondeterminism", &[]),
 ];
@@ -1307,6 +1304,20 @@ pub(crate) fn forbidden_effects(
         }
     }
     Ok(effects)
+}
+
+/// The `forbid` tokens a release removed, and the key whose list forbids what each forbade.
+const REMOVED_FORBID_TOKENS: &[(&str, &str)] = &[
+    ("writes-targets", "forbid-writes"),
+    ("reads-targets", "forbid-reads"),
+    ("calls", "forbid-calls"),
+];
+
+/// The key whose list forbids what the removed `forbid` token `token` forbade.
+pub(crate) fn forbidding_list(token: &str) -> Option<&'static str> {
+    (REMOVED_FORBID_TOKENS.iter())
+        .find(|(removed, _)| *removed == token)
+        .map(|(_, list)| *list)
 }
 
 /// The tokens of [`FORBID_TOKENS`].
@@ -1342,27 +1353,27 @@ pub(crate) struct BoundaryContract {
     effects: BTreeMap<ExecEffectKind, usize>,
     /// The place in `forbid` of `mutates-params`.
     mutates_params: Option<usize>,
-    writes_targets: bool,
-    write_targets: Vec<ContractTarget>,
-    /// Writes reported unless `allow_writes` names them (with or without `writes-targets`).
-    write_universe: Vec<ContractTarget>,
-    reads_targets: bool,
-    read_targets: Vec<ContractTarget>,
-    /// `read-targets` as names of module attributes outside the project, by the same index.
+    /// Writes reported unless `allow_writes` names them (`forbid-writes`).
+    forbid_writes: Vec<ContractTarget>,
+    /// Reads reported unless `allow_reads` names them (`forbid-reads`).
+    forbid_reads: Vec<ContractTarget>,
+    /// `forbid-reads` as names of module attributes outside the project, by the same index.
     external_reads: FunctionMatchers,
-    /// Reads reported unless `allow_reads` names them (with or without `reads-targets`).
-    read_universe: Vec<ContractTarget>,
+    /// By the same index, `M` of an entry `M.*`: the module whose attributes it names, which is
+    /// no attribute of it.
+    read_holders: Vec<Option<NamePart>>,
+    /// `forbid-calls` is not empty.
     calls: bool,
-    call_targets: CallTargets,
-    /// The references that count for `calls` (`references`).
+    forbid_calls: CallTargets,
+    /// The references that count as calls of `forbid-calls` entries (`references`).
     references: References,
     note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
     /// The place in `forbid` of `reads-environment`.
     reads_environment: Option<usize>,
-    /// `import-probes = "report"`: `reads-environment` also forbids import probes.
-    import_probes: bool,
+    /// The place in `forbid` of `import-probes`.
+    import_probes: Option<usize>,
     /// The place in `forbid` of `writes-environment`.
     writes_environment: Option<usize>,
     /// The place in `forbid` of `nondeterminism`.
@@ -1381,6 +1392,8 @@ pub(crate) struct BoundaryContract {
 pub(crate) struct BoundaryAllowances {
     allow_writes: Vec<ContractTarget>,
     allow_reads: Vec<ContractTarget>,
+    /// `allow-reads` as names of module attributes outside the project, by the same index.
+    external_allow_reads: Vec<FunctionMatcher>,
     allowed_callees: Vec<FunctionMatcher>,
     /// `exempt-decorators`: a function carrying one is an allowed callee, and a scope function
     /// carrying one (or nested in one that does) is not searched.
@@ -1520,26 +1533,15 @@ impl BoundaryContract {
         names_function(&self.scopes, key) || self.passed_functions.encloses(key)
     }
 
-    /// The entries the boundary judges reads by: the `read-targets` with `reads-targets`, then
-    /// the `read-universe`; each with its list and place.
+    /// The entries the boundary judges reads by (`forbid-reads`), each with its list and place.
     fn read_entries(&self) -> impl Iterator<Item = (EntryPlace, &ContractTarget)> {
-        let targets = (self.read_targets.iter().enumerate())
-            .filter(|_| self.reads_targets)
-            .map(|(k, t)| (("read-targets", k), t));
-        let universe =
-            (self.read_universe.iter().enumerate()).map(|(k, t)| (("read-universe", k), t));
-        targets.chain(universe)
+        (self.forbid_reads.iter().enumerate()).map(|(k, t)| (("forbid-reads", k), t))
     }
 
-    /// The entries the boundary judges writes by: the `write-targets` with `writes-targets`,
-    /// then the `write-universe`; each with its list and place.
+    /// The entries the boundary judges writes by (`forbid-writes`), each with its list and
+    /// place.
     fn write_entries(&self) -> impl Iterator<Item = (EntryPlace, &ContractTarget)> {
-        let targets = (self.write_targets.iter().enumerate())
-            .filter(|_| self.writes_targets)
-            .map(|(k, t)| (("write-targets", k), t));
-        let universe =
-            (self.write_universe.iter().enumerate()).map(|(k, t)| (("write-universe", k), t));
-        targets.chain(universe)
+        (self.forbid_writes.iter().enumerate()).map(|(k, t)| (("forbid-writes", k), t))
     }
 
     /// What the class families of the glob read and write entries have of the names their globs
@@ -1720,7 +1722,7 @@ impl Boundary {
         if !self.allows_call(cx, site) {
             return false;
         }
-        if self.marks.is_on() && !self.call_targets.called(cx.decls, site).is_empty() {
+        if self.marks.is_on() && !self.forbid_calls.called(cx.decls, site).is_empty() {
             let callees = site.project_callees().iter().map(|bc| &bc.callee);
             site.declared()
                 .into_iter()
@@ -1866,11 +1868,10 @@ impl Boundary {
         (!(own_body && self.in_scope(callee))).then_some(d)
     }
 
-    /// The container `Class.attr` of the entry targets (`Class.attr["key"]`) the boundary judges
-    /// the item write `w` by, when it names some for the written attribute and `allow_writes`
-    /// allows no write of the whole container: `writes-targets` entries, or `write-universe`
-    /// ones; with the list and place of the first such entry. `own_init` leaves out a class's
-    /// own initialization.
+    /// The container `Class.attr` of the entry targets (`Class.attr["key"]`) of `forbid-writes`
+    /// the boundary judges the item write `w` by, when it names some for the written attribute
+    /// and `allow_writes` allows no write of the whole container, with the list and place of the
+    /// first such entry. `own_init` leaves out a class's own initialization.
     fn names_entries_of(
         &self,
         w: &TypedFieldWriteSite,
@@ -1879,31 +1880,22 @@ impl Boundary {
     ) -> Option<(String, (&'static str, usize))> {
         let allowed =
             (allow_writes.iter()).any(|a| a.key.is_none() && a.matches(&w.class_qualname, &w.attr));
-        fn in_list<'t>(
-            key: &'static str,
-            list: &'t [ContractTarget],
-        ) -> impl Iterator<Item = ((&'static str, usize), &'t ContractTarget)> {
-            (list.iter().enumerate()).map(move |(position, t)| ((key, position), t))
-        }
-        let targets = in_list("write-targets", &self.write_targets);
-        let ((key, position), entry) = (targets.filter(|_| self.writes_targets))
-            .chain(in_list("write-universe", &self.write_universe))
-            .find(|(_, t)| {
-                t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !own_init(t)
-            })?;
+        let ((key, position), entry) = self.write_entries().find(|(_, t)| {
+            t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !own_init(t)
+        })?;
         // `Class.attr` of `Class.attr["key"]`, the class of `Class["key"]`.
         let (container, _) = split_item(&entry.text)?;
         (!allowed).then(|| (container.to_owned(), (key, position)))
     }
 
-    /// Whether the boundary checks writes: `writes-targets`, or a `write-universe`.
+    /// Whether the boundary checks writes (`forbid-writes`).
     fn checks_writes(&self) -> bool {
-        self.writes_targets || !self.write_universe.is_empty()
+        !self.forbid_writes.is_empty()
     }
 
-    /// Whether the boundary checks reads: `reads-targets`, or a `read-universe`.
+    /// Whether the boundary checks reads (`forbid-reads`).
     fn checks_reads(&self) -> bool {
-        self.reads_targets || !self.read_universe.is_empty()
+        !self.forbid_reads.is_empty()
     }
 
     /// What the class family of the glob entry at `place` has of the member `attr` from project
@@ -1987,14 +1979,48 @@ impl Boundary {
         allows
     }
 
-    /// How `reads-environment` forbids `access`, if it does ([`reads_environment`]).
+    /// What the boundary forbids the read of `name`, a module attribute outside the project, as:
+    /// the [`forbidden_text`] of the first `forbid-reads` entry naming it, with that entry.
+    /// Nothing when an `allow-reads` entry names it, which then counts as used. An entry
+    /// `M.*` names the attributes of `M`, not the module `M` read to reach one (`sys` of
+    /// `sys.platform`, `import sys`, or `email.parser` for `email.parse?.*`).
+    fn forbidden_external_read(&self, name: &str) -> Option<(String, EntryPlace)> {
+        let naming = self.external_reads.naming_external(name);
+        let holds = |k: usize| {
+            self.read_holders[k]
+                .as_ref()
+                .is_some_and(|m| m.is_match(name))
+        };
+        let &position = naming.iter().find(|&&k| !holds(k))?;
+        let allowing = (self.allowances.external_allow_reads.iter().enumerate())
+            .filter(|(_, a)| a.names_external(name))
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>();
+        if !allowing.is_empty() {
+            allowing.into_iter().for_each(|k| self.marks.reads.set(k));
+            return None;
+        }
+        let entry = &self.forbid_reads[position].text;
+        let text = if has_glob_syntax(entry) {
+            name.to_owned()
+        } else {
+            entry.clone()
+        };
+        Some((text, ("forbid-reads", position)))
+    }
+
+    /// How `reads-environment` or `import-probes` forbids `access`, if one does
+    /// ([`reads_environment`]): `import-probes` forbids the import probes, `reads-environment`
+    /// the other reads of the environment.
     fn forbids_environment(
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
     ) -> Option<EnvironmentUse> {
-        self.reads_environment?;
-        reads_environment(cx.kb, access, self.import_probes)
+        self.reads_environment.or(self.import_probes)?;
+        let how = reads_environment(cx.kb, access, self.import_probes.is_some())?;
+        let probe = matches!(how, EnvironmentUse::ImportProbe);
+        (probe || self.reads_environment.is_some()).then_some(how)
     }
 
     /// How `writes-environment` forbids `access`, if it does: a call of a function the
@@ -2061,7 +2087,7 @@ enum AllowList {
 
 /// How `access` reads the environment, as a boundary forbidding `reads-environment` forbids it:
 /// a call or a read the ecosystem catalog tags as one of the environment, an import of a module
-/// not established to be the project's, or, with `import_probes` (`import-probes = "report"`), an
+/// not established to be the project's, or, with `import_probes` (the `import-probes` token), an
 /// import probe.
 pub(crate) fn reads_environment(
     kb: &EffectiveEcosystemKb,
@@ -2151,40 +2177,33 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
     let parse = |&(index, b): &(usize, &EffectBoundaryRule)| {
         let effects = forbidden_effects(b)?;
         let position = |token: &str| b.forbid.iter().position(|t| t == token);
-        let forbids = |token: &str| position(token).is_some();
-        for (token, key, targets) in [
-            ("writes-targets", "write-targets", &b.write_targets),
-            ("reads-targets", "read-targets", &b.read_targets),
-            ("calls", "call-targets", &b.call_targets),
-        ] {
-            if forbids(token) && targets.is_empty() {
-                return Err(RuleConfigError::MissingTargets {
-                    boundary: b.name.clone(),
-                    token,
-                    key,
-                });
-            }
+        if !b.allow_writes.is_empty() && b.forbid_writes.is_empty() {
+            return Err(RuleConfigError::AllowWritesWithoutForbid(b.name.clone()));
         }
-        if !b.allow_writes.is_empty() && b.write_universe.is_empty() {
-            return Err(RuleConfigError::AllowWritesWithoutUniverse(b.name.clone()));
+        if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
+            return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
         }
-        if !b.allow_reads.is_empty() && b.read_universe.is_empty() {
-            return Err(RuleConfigError::AllowReadsWithoutUniverse(b.name.clone()));
-        }
-        let import_probes =
-            reports_import_probes(b.import_probes.as_deref(), "effect-boundaries", &b.name)?;
-        if import_probes && position("reads-environment").is_none() {
-            return Err(RuleConfigError::ImportProbesWithoutEnvironment(
-                b.name.clone(),
-            ));
+        if let Some(entry) = b.forbid_calls.iter().find(|t| t.contains('(')) {
+            return Err(RuleConfigError::CalleeArguments {
+                boundary: b.name.clone(),
+                entry: entry.clone(),
+            });
         }
         let external_reads = b
-            .read_targets
+            .forbid_reads
             .iter()
-            .map(|t| FunctionMatcher::named(t, "effect-boundaries.read-targets"))
+            .map(|t| FunctionMatcher::named(t, "effect-boundaries.forbid-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let external_reads =
-            FunctionMatchers::new(external_reads, "effect-boundaries.read-targets")?;
+            FunctionMatchers::new(external_reads, "effect-boundaries.forbid-reads")?;
+        let read_holders = (b.forbid_reads.iter())
+            .map(|t| {
+                let holder = t.strip_suffix(".*");
+                holder
+                    .map(|h| NamePart::new(h, t, "effect-boundaries.forbid-reads"))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let targets = |texts: &[String], context: &'static str| {
             let entries: Vec<AttributeEntry> = texts.iter().map(|t| t.as_str().into()).collect();
             parse_targets(cx, &all_classes, &entries, context, context)
@@ -2219,8 +2238,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
         let scopes = scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?;
-        let write_targets = targets(&b.write_targets, "effect-boundaries.write-targets")?;
-        let write_universe = targets(&b.write_universe, "effect-boundaries.write-universe")?;
+        let forbid_writes = targets(&b.forbid_writes, "effect-boundaries.forbid-writes")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
         let read_targets = |texts: &[String], context: &'static str| {
             let entries: Vec<AttributeEntry> = (texts.iter().cloned())
@@ -2228,17 +2246,19 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                 .collect();
             parse_read_targets(cx, &all_classes, &entries, context, context)
         };
-        let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;
-        let read_universe = read_targets(&b.read_universe, "effect-boundaries.read-universe")?;
+        let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
-        let call_texts: Vec<CallTargetText> = (b.call_targets.iter())
+        let external_allow_reads = (b.allow_reads.iter())
+            .map(|t| FunctionMatcher::named(t, "effect-boundaries.allow-reads"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let call_texts: Vec<CallTargetText> = (b.forbid_calls.iter())
             .map(|t| CallTargetText::pattern(t))
             .collect();
-        let call_targets = parse_call_targets(
+        let forbid_calls = parse_call_targets(
             cx,
             &all_classes,
             &call_texts,
-            "effect-boundaries.call-targets",
+            "effect-boundaries.forbid-calls",
             Subclasses::Covered,
         )?;
         let references = counts_references(b.references.as_deref(), "effect-boundaries", &b.name)?;
@@ -2257,20 +2277,17 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             lambda_parameters: b.lambda_parameters.clone(),
             effects,
             mutates_params: position("mutates-params"),
-            writes_targets: forbids("writes-targets"),
-            write_targets,
-            write_universe,
-            reads_targets: forbids("reads-targets"),
-            read_targets: read_targets_of,
+            forbid_writes,
+            forbid_reads,
             external_reads,
-            read_universe,
-            calls: forbids("calls"),
-            call_targets,
+            read_holders,
+            calls: !b.forbid_calls.is_empty(),
+            forbid_calls,
             references,
             note: b.message.clone(),
             allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
             reads_environment: position("reads-environment"),
-            import_probes,
+            import_probes: position("import-probes"),
             writes_environment: position("writes-environment"),
             nondeterminism: position("nondeterminism"),
             report_unresolved: reports_unresolved(
@@ -2289,6 +2306,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             allowances: Arc::new(BoundaryAllowances {
                 allow_writes,
                 allow_reads,
+                external_allow_reads,
                 allowed_callees,
                 exempt: crate::exempt_scopes::ExemptScopes::new(
                     &b.exempt_decorators,
@@ -2811,7 +2829,8 @@ struct Found {
     /// The kind of the first site (`direct_attr`, ..., or `calls` / `constructs`).
     kind: &'static str,
     /// The entry of the boundary the first site matched, when its key does not tell it (a
-    /// `write-universe` write, an item write under a key heki cannot tell): its list and place.
+    /// `forbid-writes` write or a `forbid-reads` read, an item write under a key heki cannot
+    /// tell): its list and place.
     entry: Option<(&'static str, usize)>,
     sites: BTreeSet<SiteId>,
     /// What each of [`Self::sites`] is, for the kinds whose reports list their sites (what a
@@ -2951,10 +2970,11 @@ fn note_environment(
     found.sites.insert(site);
 }
 
-/// The target of a reported `write-universe` write: the universe entry it matches, with a glob
-/// attribute part replaced by the written attribute (`DataModel.*` -> `DataModel.fields`), so
-/// writes to a subclass instance keep the class the configuration names.
-fn undeclared_text(entry: &str, attr: &str) -> String {
+/// The target of a reported write or read: the `forbid-writes` or `forbid-reads` entry it
+/// matches, with a glob attribute part replaced by the attribute (`DataModel.*` ->
+/// `DataModel.fields`), so accesses on a subclass instance keep the class the configuration
+/// names.
+fn forbidden_text(entry: &str, attr: &str) -> String {
     match split_last_dot(entry) {
         Some((class, pattern)) if has_glob_syntax(pattern) => {
             format!("{class}.{attr}")
@@ -2975,55 +2995,20 @@ struct UnjudgedRead<'t> {
     obj_params: u64,
 }
 
-/// What a forbidden read is reported as: a `read-targets` entry (by index), or, for a
-/// `read-universe` read that `allow-reads` does not name, its `undeclared_text`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum ReadBucket {
-    Target(usize),
-    Undeclared(String),
-}
-
-/// The entries of a boundary for one kind of access ([`name_buckets`]).
+/// The entries of a boundary for one kind of access ([`forbidden_name`]).
 struct NameEntries<'b> {
     allowances: &'b [ContractTarget],
     /// The uses of `allowances`.
     marks: &'b EntryMarks,
-    /// `None` when the boundary does not forbid accessing its targets.
-    targets: Option<&'b [ContractTarget]>,
-    /// The universe, with its key.
-    universe: (&'static str, &'b [ContractTarget]),
-}
-
-/// What a forbidden access of a name of a project module's namespace is reported as: a target
-/// entry (by index), or the text of the universe entry naming it.
-enum NameBucket {
-    Target(usize),
-    Undeclared(String),
-}
-
-impl From<NameBucket> for ReadBucket {
-    fn from(bucket: NameBucket) -> Self {
-        match bucket {
-            NameBucket::Target(ti) => Self::Target(ti),
-            NameBucket::Undeclared(text) => Self::Undeclared(text),
-        }
-    }
-}
-
-impl From<NameBucket> for WriteBucket {
-    fn from(bucket: NameBucket) -> Self {
-        match bucket {
-            NameBucket::Target(ti) => Self::Target(ti),
-            NameBucket::Undeclared(text) => Self::Undeclared(text),
-        }
-    }
+    /// The forbidden entries, with their key.
+    forbidden: (&'static str, &'b [ContractTarget]),
 }
 
 /// What a boundary forbids the access of `name` (`module:name`), a name of a project module's
-/// namespace, by, as it forbids an attribute access: each target naming it, or else the first
-/// universe entry naming it, with that entry. Nothing when an allowance names it, which then
+/// namespace, as, as it forbids an attribute access: the [`forbidden_text`] of the first
+/// forbidden entry naming it, with that entry. Nothing when an allowance names it, which then
 /// counts as used if the access is forbidden.
-fn name_buckets(name: &str, e: &NameEntries<'_>) -> Vec<(NameBucket, Option<EntryPlace>)> {
+fn forbidden_name(name: &str, e: &NameEntries<'_>) -> Option<(String, EntryPlace)> {
     let hits = |entries: &[ContractTarget]| -> Vec<usize> {
         (entries.iter().enumerate())
             .filter(|(_, t)| t.names_module_name(name))
@@ -3032,38 +3017,28 @@ fn name_buckets(name: &str, e: &NameEntries<'_>) -> Vec<(NameBucket, Option<Entr
     };
     let allowing = hits(e.allowances);
     if !allowing.is_empty() && !e.marks.is_on() {
-        return Vec::new();
+        return None;
     }
-    let mut buckets: Vec<(NameBucket, Option<EntryPlace>)> = (e.targets.into_iter())
-        .flat_map(&hits)
-        .map(|ti| (NameBucket::Target(ti), None))
-        .collect();
-    let (key, universe) = e.universe;
-    if buckets.is_empty()
-        && let Some(&ui) = hits(universe).first()
-    {
-        let entry = &universe[ui].text;
-        // A glob entry stands for the name accessed, written as a dotted name.
-        let text = match has_glob_syntax(entry) {
-            true => name.replacen(':', ".", 1),
-            false => entry.clone(),
-        };
-        buckets.push((NameBucket::Undeclared(text), Some((key, ui))));
-    }
+    let (key, forbidden) = e.forbidden;
+    let &position = hits(forbidden).first()?;
     if !allowing.is_empty() {
-        let exempts = !buckets.is_empty();
-        (allowing.into_iter().filter(|_| exempts)).for_each(|k| e.marks.set(k));
-        return Vec::new();
+        allowing.into_iter().for_each(|k| e.marks.set(k));
+        return None;
     }
-    buckets
+    let entry = &forbidden[position].text;
+    // A glob entry stands for the name accessed, written as a dotted name.
+    let text = match has_glob_syntax(entry) {
+        true => name.replacen(':', ".", 1),
+        false => entry.clone(),
+    };
+    Some((text, (key, position)))
 }
 
-/// What a forbidden write is reported as: a `write-targets` entry (by index), or, for a
-/// `write-universe` write that `allow-writes` does not name, its `undeclared_text`.
+/// What a forbidden write is reported as: the [`forbidden_text`] of the `forbid-writes` entry it
+/// matches, unless `allow-writes` names it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum WriteBucket {
-    Target(usize),
-    Undeclared(String),
+    Forbidden(String),
     /// An item write of the container `Class.attr` under a key heki cannot tell, where the
     /// boundary names entries of it.
     UnresolvedKey(String),
@@ -3095,8 +3070,9 @@ struct Reach<'a> {
     /// the reached functions write, by node, parameter, and whether the write changes a container
     /// in place ([`Self::param_routes`]).
     param_routes: FxHashMap<(usize, u8, bool), Handed>,
-    reads: BTreeMap<ReadBucket, Found>,
-    /// By the `call-targets` indices a call matches ([`called_targets`]).
+    /// By the name read, as [`forbidden_text`] writes it.
+    reads: BTreeMap<String, Found>,
+    /// By the `forbid-calls` indices a call matches ([`called_targets`]).
     calls: BTreeMap<Vec<usize>, Found>,
     environment: EnvironmentFound,
     environment_writes: EnvironmentFound,
@@ -3144,7 +3120,7 @@ enum Unjudged {
 
 impl<'a> Reach<'a> {
     /// Search from `start` over the call sites of `sites.0`; `sites.1` holds the reference
-    /// sites, which count for `calls` with `references = "calls"`.
+    /// sites, which count as calls of `forbid-calls` entries with `references = "calls"`.
     fn search<'c>(
         cx: &CheckContext<'c>,
         sites: (&SitesByCaller<'a>, &SitesByCaller<'_>),
@@ -3430,7 +3406,7 @@ impl<'a> Reach<'a> {
             })
     }
 
-    /// Note the `call-targets` groups `site` of node `i` (function `func`, in `path`) calls, or
+    /// Note the `forbid-calls` groups `site` of node `i` (function `func`, in `path`) calls, or
     /// hands on (`reference`).
     fn note_calls(
         &mut self,
@@ -3440,7 +3416,7 @@ impl<'a> Reach<'a> {
         (path, site): (&Path, &CallSite),
         reference: bool,
     ) {
-        for group in b.call_targets.called(cx.decls, site) {
+        for group in b.forbid_calls.called(cx.decls, site) {
             let nodes = &self.nodes;
             note(&mut self.calls, group, (func.fqn(), site.span), || {
                 let mut chain = chain_to(nodes, i);
@@ -3459,8 +3435,7 @@ impl<'a> Reach<'a> {
     /// call sites (a helper whose effects count mutating the field it is handed). Writes
     /// propagated from callees are left to the callees' own nodes, and an item write keyed by a
     /// parameter to the calls the search follows ([`Self::judge_keyed_writes`]). A write is
-    /// forbidden when it matches `write-targets` (with `writes-targets`) or `write-universe`,
-    /// and `allow-writes` does not name it.
+    /// forbidden when it matches `forbid-writes` and `allow-writes` does not name it.
     fn collect_writes(
         &mut self,
         cx: &CheckContext<'_>,
@@ -3731,25 +3706,17 @@ impl<'a> Reach<'a> {
         let own_init = |t: &ContractTarget| self.initializes(cx, i, &t.classes, w.obj_params);
         let mut buckets: Vec<(WriteBucket, Option<(&'static str, usize)>)> = Vec::new();
         let function = &self.nodes[i].0;
-        if b.writes_targets {
-            buckets.extend(
-                write_hits(cx.decls, function, &b.write_targets, w)
-                    .1
-                    .into_iter()
-                    .filter(|(_, t)| !own_init(t))
-                    .map(|(ti, _)| (WriteBucket::Target(ti), None)),
-            );
-        }
-        if buckets.is_empty() {
-            // Named as the attribution charges the write.
-            let (charged, universe) = write_hits(cx.decls, function, &b.write_universe, w);
-            if let Some((ui, t)) = universe.into_iter().find(|(_, t)| !own_init(t)) {
-                let text = match &t.key {
-                    None if !t.names_items() => undeclared_text(&t.text, &charged.attr),
-                    _ => t.text.clone(),
-                };
-                buckets.push((WriteBucket::Undeclared(text), Some(("write-universe", ui))));
-            }
+        // Named as the attribution charges the write.
+        let (charged, forbidden) = write_hits(cx.decls, function, &b.forbid_writes, w);
+        if let Some((position, t)) = forbidden.into_iter().find(|(_, t)| !own_init(t)) {
+            let text = match &t.key {
+                None if !t.names_items() => forbidden_text(&t.text, &charged.attr),
+                _ => t.text.clone(),
+            };
+            buckets.push((
+                WriteBucket::Forbidden(text),
+                Some(("forbid-writes", position)),
+            ));
         }
         if buckets.is_empty()
             && w.key_from == EntryKey::Unknown
@@ -3967,9 +3934,9 @@ impl<'a> Reach<'a> {
         chain
     }
 
-    /// Reads node `i` performs (read sites are local facts of every summary) of `read-targets`
-    /// (with `reads-targets`), or else of `read-universe`, that `allow-reads` does not name; a
-    /// class's own initialization reading its instance is no read.
+    /// Reads node `i` performs (read sites are local facts of every summary) of `forbid-reads`
+    /// that `allow-reads` does not name. A class's own initialization reading its instance is no
+    /// read.
     fn collect_reads(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         let reads = cx
             .index
@@ -3996,41 +3963,28 @@ impl<'a> Reach<'a> {
                     .map(|(k, _)| k)
                     .collect()
             };
-            // Each bucket, with the entry it matched when the bucket does not tell it.
-            let mut buckets: Vec<(ReadBucket, Option<(&'static str, usize)>)> = Vec::new();
-            if b.reads_targets {
-                buckets.extend(
-                    (hits(&b.read_targets).into_iter()).map(|ti| (ReadBucket::Target(ti), None)),
-                );
-            }
-            if buckets.is_empty()
-                && let Some(&ui) = hits(&b.read_universe).first()
-            {
-                let text = undeclared_text(&b.read_universe[ui].text, &r.attr);
-                buckets.push((ReadBucket::Undeclared(text), Some(("read-universe", ui))));
-            }
+            let Some(&position) = hits(&b.forbid_reads).first() else {
+                continue;
+            };
             if allowed {
-                if !buckets.is_empty() {
-                    let allowing = (b.allowances.allow_reads.iter().enumerate())
-                        .filter(|(_, a)| a.matches_read(cx.decls, r));
-                    allowing.for_each(|(position, _)| b.marks.reads.set(position));
-                }
+                let allowing = (b.allowances.allow_reads.iter().enumerate())
+                    .filter(|(_, a)| a.matches_read(cx.decls, r));
+                allowing.for_each(|(position, _)| b.marks.reads.set(position));
                 continue;
             }
-            for (bucket, entry) in buckets {
-                let nodes = &self.nodes;
-                let found = note(&mut self.reads, bucket, (func.fqn(), r.span), || {
-                    (chain_to(nodes, i), r.span, r.kind.describe())
-                });
-                found.entry = found.entry.or(entry);
-            }
+            let text = forbidden_text(&b.forbid_reads[position].text, &r.attr);
+            let nodes = &self.nodes;
+            let found = note(&mut self.reads, text, (func.fqn(), r.span), || {
+                (chain_to(nodes, i), r.span, r.kind.describe())
+            });
+            found.entry = found.entry.or(Some(("forbid-reads", position)));
         }
     }
 
     /// A read of a name of a project module's namespace in node `i`'s own body (`a`, through the
     /// module object, an import, or a load in the module's own code) that a read entry names,
-    /// as [`Self::collect_reads`] judges an attribute read: by `read-targets` (with
-    /// `reads-targets`), or else by `read-universe`, unless `allow-reads` names it.
+    /// as [`Self::collect_reads`] judges an attribute read: by `forbid-reads`, unless
+    /// `allow-reads` names it.
     fn collect_name_read(&mut self, b: &Boundary, i: usize, site: SiteId, a: &ExternalAccess) {
         if !matches!(
             a.kind,
@@ -4041,23 +3995,21 @@ impl<'a> Reach<'a> {
         let entries = NameEntries {
             allowances: &b.allowances.allow_reads,
             marks: &b.marks.reads,
-            targets: b.reads_targets.then_some(b.read_targets.as_slice()),
-            universe: ("read-universe", &b.read_universe),
+            forbidden: ("forbid-reads", &b.forbid_reads),
         };
-        for (bucket, entry) in name_buckets(&a.name, &entries) {
+        if let Some((text, entry)) = forbidden_name(&a.name, &entries) {
             let nodes = &self.nodes;
-            let found = note(&mut self.reads, bucket.into(), site.clone(), || {
+            let found = note(&mut self.reads, text, site.clone(), || {
                 (chain_to(nodes, i), a.span, a.kind.describe())
             });
-            found.entry = found.entry.or(entry);
+            found.entry = found.entry.or(Some(entry));
         }
     }
 
     /// The writes of names of a project module's namespace in node `i`'s own body, through the
     /// module object or an import, under `global` in a function of the module, or changing in
     /// place the container a name holds, judged as [`Self::collect_name_read`] judges a read: by
-    /// `write-targets` (with `writes-targets`), or else by `write-universe`, unless
-    /// `allow-writes` names them.
+    /// `forbid-writes`, unless `allow-writes` names them.
     fn collect_name_writes(
         &mut self,
         cx: &CheckContext<'_>,
@@ -4068,22 +4020,21 @@ impl<'a> Reach<'a> {
         let entries = NameEntries {
             allowances: &b.allowances.allow_writes,
             marks: &b.marks.writes,
-            targets: b.writes_targets.then_some(b.write_targets.as_slice()),
-            universe: ("write-universe", &b.write_universe),
+            forbidden: ("forbid-writes", &b.forbid_writes),
         };
         for (_, a) in cx.external_accesses(func) {
             if !matches!(a.kind, AccessKind::NamespaceWrite(_)) || self.outside_root(i, a.span) {
                 continue;
             }
-            for (bucket, entry) in name_buckets(&a.name, &entries) {
+            if let Some((text, entry)) = forbidden_name(&a.name, &entries) {
                 let nodes = &self.nodes;
                 let found = note(
                     &mut self.writes,
-                    bucket.into(),
+                    WriteBucket::Forbidden(text),
                     (func.fqn(), a.span),
                     || (chain_to(nodes, i), a.span, a.kind.describe()),
                 );
-                found.entry = found.entry.or(entry);
+                found.entry = found.entry.or(Some(entry));
             }
         }
     }
@@ -4350,8 +4301,7 @@ impl<'a> Reach<'a> {
     }
 
     /// The writes the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
-    /// those heki cannot tie to a class, of an attribute `write-targets` or `write-universe`
-    /// names (`EffectSummary::unresolved_write_sites`, as `MUT205` reads them).
+    /// those heki cannot tie to a class, of an attribute `forbid-writes` names (`EffectSummary::unresolved_write_sites`, as `MUT205` reads them).
     fn collect_unjudged_writes<'c>(
         &mut self,
         cx: &CheckContext<'c>,
@@ -4460,8 +4410,8 @@ impl<'a> Reach<'a> {
 
     /// What node `i` accesses outside the project in its own body that the boundary forbids
     /// (local facts of the index, kept for what some boundary forbids): calls of external
-    /// `call-targets` (`calls`), reads of module attributes `read-targets` names
-    /// (`reads-targets`), and the environment reads of `reads-environment` and writes of
+    /// `forbid-calls` entries, reads of module attributes `forbid-reads` names, and the
+    /// environment reads of `reads-environment` and `import-probes` and writes of
     /// `writes-environment`. A call `allowed-callees` names is allowed.
     fn collect_external(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         for (path, a) in cx.external_accesses(func) {
@@ -4470,7 +4420,7 @@ impl<'a> Reach<'a> {
             }
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(&a.name) {
-                let noted = b.calls && !b.call_targets.calling_external(a).is_empty()
+                let noted = b.calls && !b.forbid_calls.calling_external(a).is_empty()
                     || b.forbids_environment(cx, a).is_some()
                     || b.forbids_environment_write(cx, a).is_some()
                     || b.forbids_nondeterminism(cx, a).is_some();
@@ -4496,22 +4446,23 @@ impl<'a> Reach<'a> {
                 }));
                 chain
             };
-            let (calls, reads) = match a.kind {
-                AccessKind::Call if b.calls => (b.call_targets.calling_external(a), Vec::new()),
-                AccessKind::Read if b.reads_targets => {
-                    (Vec::new(), b.external_reads.naming_external(&a.name))
+            let (calls, read) = match a.kind {
+                AccessKind::Call if b.calls => (b.forbid_calls.calling_external(a), None),
+                AccessKind::Read if b.checks_reads() => {
+                    (Vec::new(), b.forbidden_external_read(&a.name))
                 }
-                _ => (Vec::new(), Vec::new()),
+                _ => (Vec::new(), None),
             };
             for t in calls {
                 note(&mut self.calls, vec![t], site.clone(), || {
                     (chain(), a.span, a.kind.describe())
                 });
             }
-            for t in reads {
-                note(&mut self.reads, ReadBucket::Target(t), site.clone(), || {
+            if let Some((text, entry)) = read {
+                let found = note(&mut self.reads, text, site.clone(), || {
                     (chain(), a.span, a.kind.describe())
                 });
+                found.entry = found.entry.or(Some(entry));
             }
             if let Some(how) = b.forbids_environment(cx, a) {
                 note_environment(&mut self.environment, site.clone(), how, || {
@@ -4539,14 +4490,14 @@ impl<'a> Reach<'a> {
             if self.outside_root(i, u.span) {
                 continue;
             }
-            for t in b.call_targets.called_unbound(u) {
+            for t in b.forbid_calls.called_unbound(u) {
                 let site: SiteId = (func.fqn(), u.span);
                 let nodes = &self.nodes;
                 let chain = || {
                     let mut chain = chain_to(nodes, i);
                     chain.push(CallHop {
                         caller: func.clone(),
-                        callee: b.call_targets.patterns[t].text.clone(),
+                        callee: b.forbid_calls.patterns[t].text.clone(),
                         span: u.span,
                         path: path.to_path_buf(),
                     });
@@ -4793,19 +4744,11 @@ impl<'a> Reach<'a> {
         for (bucket, found) in &self.writes {
             let via = via_first(found);
             match bucket {
-                WriteBucket::Target(ti) => {
-                    let target = &b.write_targets[*ti].text;
+                WriteBucket::Forbidden(attr) => {
                     let message = forbids(format!(
-                        "`{}` writes `{target}` ({}{via})",
+                        "`{}` writes `{attr}` ({}{via})",
                         key.qualname, found.kind
                     ));
-                    emit(found, target.clone(), message, Some(("write-targets", *ti)));
-                }
-                WriteBucket::Undeclared(attr) => {
-                    let message = format!(
-                        "`{}` writes `{attr}` ({}{via}), which {} does not allow",
-                        key.qualname, found.kind, b.label
-                    );
                     emit(found, attr.clone(), message, found.entry);
                 }
                 WriteBucket::UnresolvedKey(container) => {
@@ -4819,49 +4762,33 @@ impl<'a> Reach<'a> {
         }
         // Reads and calls name their kind in the target: one boundary may forbid writing and
         // reading the same `Class.attr`, and a report of each must stay a report of its own.
-        for (bucket, found) in &self.reads {
+        for (attr, found) in &self.reads {
             let via = via_first(found);
-            match bucket {
-                ReadBucket::Target(ti) => {
-                    let target = &b.read_targets[*ti].text;
-                    let message = forbids(format!(
-                        "`{}` reads `{target}` ({}{via})",
-                        key.qualname, found.kind
-                    ));
-                    emit(
-                        found,
-                        format!("reads:{target}"),
-                        message,
-                        Some(("read-targets", *ti)),
-                    );
-                }
-                ReadBucket::Undeclared(attr) => {
-                    let message = format!(
-                        "`{}` reads `{attr}` ({}{via}), which {} does not allow",
-                        key.qualname, found.kind, b.label
-                    );
-                    emit(found, format!("reads:{attr}"), message, found.entry);
-                }
-            }
+            let message = forbids(format!(
+                "`{}` reads `{attr}` ({}{via})",
+                key.qualname, found.kind
+            ));
+            emit(found, format!("reads:{attr}"), message, found.entry);
         }
         for (group, found) in &self.calls {
-            let (target, called) = group_texts(&b.call_targets, group, None);
+            let (target, called) = group_texts(&b.forbid_calls, group, None);
             let via = match found.chain.as_slice() {
                 [first, _, ..] => format!(" (via `{}`)", first.callee),
                 _ => String::new(),
             };
             let message = forbids(format!("`{}` {} {called}{via}", key.qualname, found.kind));
             // The first of the targets the call matches, as the report's target lists them.
-            let first = group.first().map(|&t| ("call-targets", t));
+            let first = group.first().map(|&t| ("forbid-calls", t));
             emit(found, format!("calls:{target}"), message, first);
         }
+        // The import probes of a function are among its reads of the environment, reported
+        // under `import-probes` only where the boundary does not forbid `reads-environment`.
+        let (reads, position) = match b.reads_environment {
+            Some(position) => ("reads-environment", Some(position)),
+            None => ("import-probes", b.import_probes),
+        };
         let environment = [
-            (
-                &self.environment,
-                "reads the environment",
-                "reads-environment",
-                b.reads_environment,
-            ),
+            (&self.environment, "reads the environment", reads, position),
             (
                 &self.environment_writes,
                 "writes the environment",

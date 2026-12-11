@@ -90,7 +90,7 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         key: "effect-boundaries",
-        table: "name = \"o\"\nscopes = [\"app.render\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Model.value\"]\n",
+        table: "name = \"o\"\nscopes = [\"app.render\"]\nforbid-writes = [\"Model.value\"]\n",
         files: &[("app.py", RENDER)],
         rule: "EFF201",
     },

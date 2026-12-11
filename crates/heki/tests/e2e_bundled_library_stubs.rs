@@ -16,8 +16,7 @@ version = "0"
 [[tool.heki.effect-boundaries]]
 name = "no-required"
 scopes = ["pkg.m.*"]
-forbid = ["writes-targets"]
-write-targets = ["Field.required"]
+forbid-writes = ["Field.required"]
 unresolved = "report"
 "#;
 

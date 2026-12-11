@@ -981,27 +981,22 @@ pub struct EffectBoundaryRule {
     /// or call-argument scope.
     pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
-    /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
-    /// `reads-targets`, `calls`, `reads-environment`, `writes-environment`, `nondeterminism`.
+    /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
+    /// `import-probes`, `writes-environment`, `nondeterminism`.
     pub forbid: Vec<String>,
-    /// `Class.attr` targets of `writes-targets`.
-    pub write_targets: Vec<String>,
-    /// `Class.attr` targets of `reads-targets`, or attributes of modules outside the project by
-    /// their full name (`sys.platform`).
-    pub read_targets: Vec<String>,
-    /// Functions, methods, or classes (construction) of `calls`, as for `call-owners` targets,
-    /// or functions and classes outside the project by their full name (`os.getenv`).
-    pub call_targets: Vec<String>,
-    /// `Class.attr` writes the boundary allows: every other reached write of `write-universe`
-    /// (or of `write-targets`) is reported.
+    /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.
+    pub forbid_writes: Vec<String>,
+    /// `Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or
+    /// attributes of modules outside the project by their full name (`sys.platform`).
+    pub forbid_reads: Vec<String>,
+    /// Functions, methods, or classes (construction) the boundary forbids calling, as for
+    /// `call-owners` targets without an argument list, or functions and classes outside the
+    /// project by their full name (`os.getenv`).
+    pub forbid_calls: Vec<String>,
+    /// `Class.attr` writes the boundary allows of those `forbid-writes` names.
     pub allow_writes: Vec<String>,
-    /// `Class.attr` entries whose writes are reported unless `allow-writes` names them.
-    pub write_universe: Vec<String>,
-    /// `Class.attr` reads the boundary allows: every other reached read of `read-universe` (or
-    /// of `read-targets`) is reported.
+    /// `Class.attr` reads the boundary allows of those `forbid-reads` names.
     pub allow_reads: Vec<String>,
-    /// `Class.attr` entries whose reads are reported unless `allow-reads` names them.
-    pub read_universe: Vec<String>,
     /// Callees (dotted patterns) whose effects are allowed: paths through them are not
     /// followed.
     pub allowed_callees: Vec<String>,
@@ -1010,19 +1005,15 @@ pub struct EffectBoundaryRule {
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]
     pub fresh_objects: Option<String>,
     /// `"calls"`, `"calls-and-bases"`, `"reads"`, or `"ignore"` (default), as for `call-owners`:
-    /// whether a reference handing a `call-targets` entry on (or using it otherwise) counts as a
-    /// call of it for `calls`.
+    /// whether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a
+    /// call of it.
     #[schemars(extend("enum" = modes::REFERENCES))]
     pub references: Option<String>,
-    /// `"allow"` (default) or `"report"`: whether `reads-environment` also forbids the imports
-    /// that probe whether a module is installed (`try: import yaml` / `except ImportError:`).
-    #[schemars(extend("enum" = modes::IMPORT_PROBES))]
-    pub import_probes: Option<String>,
     /// `"report"`: also report what the boundary cannot judge in its scopes' reach: a call heki
     /// cannot resolve, a function it does not model or whose body only a stub declares, a write
-    /// of an attribute `write-targets` or `write-universe` names on an object of unknown class,
-    /// and a read of one `read-targets` or `read-universe` names on such an object or under a
-    /// name computed at run time; `"ignore"` (default) does not.
+    /// of an attribute `forbid-writes` names on an object of unknown class, and a read of one
+    /// `forbid-reads` names on such an object or under a name computed at run time. `"ignore"`
+    /// (default) does not.
     #[schemars(extend("enum" = modes::UNRESOLVED))]
     pub unresolved: Option<String>,
     /// `true`: an entry naming a method (`Class.method`, `module.Class.method`) in the keys that
@@ -2312,19 +2303,16 @@ message = "announce the change to the store"
 [[tool.heki.effect-boundaries]]
 name = "pure-render"
 scopes = ["*.render"]
-forbid = ["writes-targets", "blocking", "reads-targets", "calls"]
-write-targets = ["DataModel.*"]
-read-targets = ["DataType.is_optional"]
-call-targets = ["FinalFacts"]
+forbid = ["blocking", "import-probes"]
+forbid-writes = ["DataModel.*"]
+forbid-reads = ["DataType.*"]
+forbid-calls = ["FinalFacts"]
 allow-writes = ["DataModel.base_classes"]
-write-universe = ["DataModel.*"]
 allow-reads = ["DataType.is_optional"]
-read-universe = ["DataType.*"]
 allowed-callees = ["pkg.logging.*"]
 message = "render must not mutate model state"
 fresh-objects = "allow"
 references = "calls"
-import-probes = "report"
 "#;
         let wrapper: PyProjectWrapper = toml::from_str(raw).unwrap();
         let cfg = wrapper.tool.heki.unwrap();
@@ -2407,24 +2395,16 @@ import-probes = "report"
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
                 lambda_parameters: Vec::new(),
-                forbid: vec![
-                    "writes-targets".into(),
-                    "blocking".into(),
-                    "reads-targets".into(),
-                    "calls".into()
-                ],
-                write_targets: vec!["DataModel.*".into()],
-                read_targets: vec!["DataType.is_optional".into()],
-                call_targets: vec!["FinalFacts".into()],
+                forbid: vec!["blocking".into(), "import-probes".into()],
+                forbid_writes: vec!["DataModel.*".into()],
+                forbid_reads: vec!["DataType.*".into()],
+                forbid_calls: vec!["FinalFacts".into()],
                 allow_writes: vec!["DataModel.base_classes".into()],
-                write_universe: vec!["DataModel.*".into()],
                 allow_reads: vec!["DataType.is_optional".into()],
-                read_universe: vec!["DataType.*".into()],
                 allowed_callees: vec!["pkg.logging.*".into()],
                 message: Some("render must not mutate model state".into()),
                 fresh_objects: Some("allow".into()),
                 references: Some("calls".into()),
-                import_probes: Some("report".into()),
                 unresolved: None,
                 include_overrides: None,
                 fail: None,

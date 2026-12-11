@@ -148,9 +148,9 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   call followed by an invalidator on every path, or on an object the exempt writer builds,
   needed no entry. A private helper counts whether or not its callers announce the change.
 - An `effect-boundaries` entry allowed an effect the boundary would report with its allowing
-  keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read of the universe
-  or the targets it names (also on an object of unknown class, with `unresolved = "report"`).
-  An `allowed-callees` entry, a call of the call targets, an ecosystem symbol with a forbidden
+  keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read `forbid-writes`
+  or `forbid-reads` names (also on an object of unknown class, with `unresolved = "report"`).
+  An `allowed-callees` entry, a call of a `forbid-calls` entry, an ecosystem symbol with a forbidden
   effect, or a project function the search stops at that reaches anything the boundary forbids
   when searched with its allowing keys empty. An `exempt-decorators` entry, the same for the
   functions it exempts, also a scope function it exempts. A function searched that way is
@@ -349,8 +349,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 
 - Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`,
   `exempt-methods`, `allowed-protocols`, and `forbid-cached-property-on` of `write-owners`,
-  `read-owners`, and `call-owners`. The `scopes`, `write-targets`, `write-universe`, and
-  `allow-writes` of `effect-boundaries`. The `targets`, `invalidators`, and
+  `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
+  `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
 - A [selector table](index.md#selector-tables) is judged as a whole. It warns when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
@@ -376,13 +376,13 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   heki cannot read warns with the reason and the constants with names like it (selects
   nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name);
   `pkg.keys.CACHE_KEY` exists).
-- The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
+- The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
   of an `ignored-imports` pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
-  functions, methods, or attributes (`read-targets`, `call-targets`, `allowed-callees`, and
+  functions, methods, or attributes (`forbid-reads`, `allow-reads`, `forbid-calls`, `allowed-callees`, and
   `producers`) judge a short entry too when its first name is a class or a module below the
   top level of the project (`Store.save`, `Outer.Inner.save`, `store.Store.save`), which then
   has to name a method or attribute of a project class. A dotted name is read from its top-level
