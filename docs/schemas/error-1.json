@@ -161,6 +161,13 @@
       "additionalProperties": false,
       "description": "An entry of the configuration written in a form heki no longer reads, and how it is written\nnow.",
       "properties": {
+        "differs": {
+          "description": "How what `instead` selects differs from what the entry selected, when no entry of the\nkey selects the same: `instead` is then the closest spelling.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "entry": {
           "description": "The entry as it is written.",
           "type": "string"

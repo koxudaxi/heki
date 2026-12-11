@@ -295,16 +295,51 @@ enum TableOf<'c> {
 }
 
 impl<'c> TableOf<'c> {
-    /// The `exclude` entries of the table, entries of the same list: each as written, with the
-    /// selector table it is.
-    fn excluded(self) -> Vec<(&'c str, Option<TableOf<'c>>)> {
+    /// The names written inside the table, which the list holding it reads as `shape`: its
+    /// `exclude` entries, entries of that list, and the classes of its `classes`, a class
+    /// pattern or a class table. Each comes with the selector table it is and its shape.
+    fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape)> {
+        let with = |entries: Vec<(&'c str, Option<TableOf<'c>>)>| {
+            entries
+                .into_iter()
+                .map(move |(text, table)| (text, table, shape))
+        };
+        let class = Shape::Definition(Definition::Class);
+        let classes = |entry: &'c Option<ClassEntry>| {
+            entry.iter().map(move |e| match e {
+                ClassEntry::Pattern(pattern) => (pattern.as_str(), None, class),
+                ClassEntry::Table(table) => {
+                    let of = TableOf::Class(table, Subclasses::Covered);
+                    (e.text(), Some(of), class)
+                }
+            })
+        };
         match self {
-            Self::Class(table, subclasses) => Listed::Classes(&table.exclude, subclasses).iter(),
-            Self::Function(table) => Listed::Functions(&table.exclude).iter(),
-            Self::Attribute(_, table) => Listed::Attributes(&table.exclude).iter(),
+            Self::Class(table, subclasses) => {
+                with(Listed::Classes(&table.exclude, subclasses).iter()).collect()
+            }
+            Self::Function(table) => (with(Listed::Functions(&table.exclude).iter()))
+                .chain(classes(&table.classes))
+                .collect(),
+            Self::Attribute(_, table) => (with(Listed::Attributes(&table.exclude).iter()))
+                .chain(classes(&table.classes))
+                .collect(),
             Self::Pair(_) | Self::PassedTo(_) => Vec::new(),
         }
     }
+}
+
+/// A name written in an entry of a key: the entry, or a name inside a selector table of it
+/// ([`TableOf::inner`]).
+#[derive(Clone, Copy)]
+struct Written<'c> {
+    /// The position of the key's entry holding it.
+    position: usize,
+    text: &'c str,
+    /// The selector table or pair table it is.
+    table: Option<TableOf<'c>>,
+    /// How it is read: the key's shape, or a class pattern's inside a table.
+    shape: Shape,
 }
 
 /// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
@@ -370,6 +405,39 @@ impl Key<'_> {
         self.context
             .split_once('.')
             .map_or(self.context, |(_, key)| key)
+    }
+}
+
+impl<'c> Key<'c> {
+    /// Every name written in the entries of the key, each entry before the names inside it
+    /// ([`Written`]).
+    fn written(&self) -> Vec<Written<'c>> {
+        let mut out = Vec::new();
+        for (position, (text, table)) in self.entries.iter().into_iter().enumerate() {
+            let mut next = out.len();
+            out.push(Written {
+                position,
+                text,
+                table,
+                shape: self.shape,
+            });
+            while let Some(&holder) = out.get(next) {
+                next += 1;
+                let inner = holder.table.map(|t| t.inner(holder.shape));
+                out.extend(
+                    inner
+                        .into_iter()
+                        .flatten()
+                        .map(|(text, table, shape)| Written {
+                            position,
+                            text,
+                            table,
+                            shape,
+                        }),
+                );
+            }
+        }
+        out
     }
 }
 
@@ -1223,22 +1291,30 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
 }
 
 /// The first entry of the contracts, of the kinds whose rules run, that the project reads two
-/// ways ([`two_readings`]): a configuration error naming both readings. A list naming modules
-/// only (importers, packages) reads one way, and an `ignored-imports` pair is read by its
-/// imported side (the error names an arrow as written, and the `imported` value of a table).
+/// ways ([`two_readings`]): a configuration error naming both readings. The names inside a
+/// selector table (its `exclude` entries, the classes of `classes`) are judged as entries. A
+/// list naming modules only (importers, packages) reads one way, and an `ignored-imports` pair
+/// is read by its imported side (the error names an arrow as written, and the `imported` value
+/// of a table).
 pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
     for key in judged_keys(cx.config, Some(cx.selection)) {
-        if matches!(key.shape, Shape::Module | Shape::Package) {
-            continue;
-        }
-        for (mut written, table) in key.entries.iter() {
+        for Written {
+            text: mut written,
+            table,
+            shape,
+            ..
+        } in key.written()
+        {
+            if matches!(shape, Shape::Module | Shape::Package) {
+                continue;
+            }
             let entry = match table {
                 Some(TableOf::Pair(pair)) => {
                     written = pair.imported.trim();
                     written
                 }
                 Some(_) => continue,
-                None if matches!(key.shape, Shape::ModulePair) => written
+                None if matches!(shape, Shape::ModulePair) => written
                     .split_once("->")
                     .map_or(written, |(_, imported)| imported.trim()),
                 None => written,
@@ -2417,9 +2493,9 @@ fn looks_like(word: &str, name: &str) -> bool {
 }
 
 /// An entry of the contracts, or a scope of `lint.inline-suppressions`, written in a removed
-/// form: a module part where a dotted spelling names what it named (`pkg.mod:name`, `pkg:*`,
-/// `pkg:<module>`), an empty alternative of nested scopes (`f{,.*}`), or every function of a
-/// module but its body (`pkg.mod:[!<]*`), which a function table names.
+/// form: a module part (`pkg.mod:name`, `pkg:*`, `pkg.*:name`), an empty alternative of nested
+/// scopes (`f{,.*}`), every function of a module but its body (`pkg.mod:[!<]*`), or a scope
+/// naming lambdas or what a call passes (`pkg.mod:F(param)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OldForm {
     pub kind: OldFormKind,
@@ -2431,12 +2507,16 @@ pub struct OldForm {
 pub enum OldFormKind {
     /// `module:name` and `module:<module>`.
     ModulePart,
-    /// `module:*` in a list of code, and `pkg.*:*`.
+    /// `module:NAME` with a glob in `NAME`.
+    GlobName,
+    /// `module:*` in a list of code.
     ModuleCode,
-    /// `module:*` outside the lists of code.
+    /// `module:*` in `scopes`, which left the module body out.
+    ScopeModule,
+    /// `module:*` in the other keys.
     ModuleDefinitions,
-    /// `pkg.*:name`.
-    BelowPackages,
+    /// A module part with a glob: `pkg.*:name`, which left `pkg` out, `pkg{,.*}:name`.
+    GlobModule,
     /// `name{,.*}`.
     NestedAlternative,
     /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
@@ -2452,12 +2532,22 @@ impl OldFormKind {
     pub fn rule(self) -> &'static str {
         match self {
             Self::ModulePart => "`module:name` is written `module.name`",
+            Self::GlobName => {
+                "`module:NAME` with a glob in `NAME` is written `{ modules = [\"module\"], names = [\"NAME\"] }` where the key takes tables, which read the module and the name apart as the colon did, and `module.NAME` elsewhere"
+            }
             Self::ModuleCode => "`module:*` in a list of code is written `module`",
-            Self::ModuleDefinitions => "`module:*` is written `module.*`",
-            Self::BelowPackages => "`pkg.*:name` is written `pkg.name` and `pkg.*.name`",
+            Self::ScopeModule => {
+                "`module:*` in `scopes`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` and `module.<module>.<locals>.*`"
+            }
+            Self::ModuleDefinitions => {
+                "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes"
+            }
+            Self::GlobModule => {
+                "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
+            }
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
             Self::PassedTo => {
-                "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined and selects the functions and lambdas its calls in every module pass, with no argument filter"
+                "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined"
             }
             Self::Lambdas => {
                 "`module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }`"
@@ -2469,90 +2559,211 @@ impl OldFormKind {
     }
 }
 
+/// How a removed form is written now: its kind, the entries to write in its place, and how
+/// they select other code, when no entry of its key selects the same.
+struct NewForm {
+    kind: OldFormKind,
+    instead: Vec<String>,
+    differs: Option<String>,
+}
+
+impl NewForm {
+    fn same(kind: OldFormKind, instead: Vec<String>) -> Self {
+        Self {
+            kind,
+            instead,
+            differs: None,
+        }
+    }
+
+    fn differing(kind: OldFormKind, instead: Vec<String>, differs: String) -> Self {
+        Self {
+            kind,
+            instead,
+            differs: Some(differs),
+        }
+    }
+}
+
+/// How a key reads the name an entry in a removed form wrote, which decides how it is written
+/// now. A colon form read its module part and its name apart: a function or class table does
+/// too, a dotted name reads them as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A list of code (`allowed-writers`, `forbidden-callers`, `exempt-methods`, the scopes of
+    /// an inline-suppression allow table), with whether it takes function tables: `module:*`
+    /// named the module's code, its body included.
+    Code { tables: bool },
+    /// `scopes` (which takes function tables) or `allowed-callees` of an effect boundary:
+    /// `module:*` named the module's functions and classes, not its body.
+    Scopes { tables: bool },
+    /// The targets of `call-owners` (which take function tables) or `forbid-calls`: what the
+    /// calls reach, the definitions of a module and the names it binds.
+    Calls { tables: bool },
+    /// `invalidators`: functions, which take function tables.
+    Functions,
+    /// A list of classes, which takes class tables.
+    Classes,
+    /// Attributes and the names of a module's namespace, as dotted names.
+    Names,
+    /// `readonly-returns` producers, as dotted names.
+    Producers,
+    /// `import-boundaries` module patterns: modules, and the names a module binds.
+    Imports,
+}
+
+impl Reading {
+    /// How a name of `shape`, written in the key `context` of a contract kind, is read.
+    fn of(shape: Shape, context: &str) -> Self {
+        let (kind, key) = context.split_once('.').unwrap_or((context, ""));
+        let tables = heki_env::takes_function_tables(kind, key);
+        match shape {
+            Shape::Definition(Definition::Class) => Self::Classes,
+            Shape::Definition(Definition::Scope) => Self::Scopes { tables },
+            Shape::Definition(Definition::CallTarget) => Self::Calls { tables },
+            Shape::Definition(_) if lists_code(context) => Self::Code { tables },
+            Shape::Definition(_) => Self::Functions,
+            Shape::Attribute => Self::Names,
+            Shape::Producer => Self::Producers,
+            Shape::Module | Shape::Imported | Shape::ModulePair | Shape::Package => Self::Imports,
+        }
+    }
+
+    /// Whether the key takes function tables, which read a module part and a name apart.
+    fn function_tables(self) -> bool {
+        matches!(
+            self,
+            Self::Code { tables: true }
+                | Self::Scopes { tables: true }
+                | Self::Calls { tables: true }
+                | Self::Functions
+        )
+    }
+}
+
+/// The module part of a removed form, by the modules it named.
+#[derive(Clone, Copy)]
+enum ModulePart<'e> {
+    /// A module (`pkg.mod`), or the modules a glob that `.*` does not end matches
+    /// (`pkg.{a,b}`).
+    Named(&'e str),
+    /// The modules below a package, without it (`pkg.*`).
+    Below(&'e str),
+    /// A package and the modules below it (`pkg{,.*}`).
+    AndBelow(&'e str),
+}
+
+impl<'e> ModulePart<'e> {
+    fn of(module: &'e str) -> Self {
+        if let Some(package) = module.strip_suffix(NESTED_ALTERNATIVE) {
+            Self::AndBelow(package)
+        } else if let Some(package) = module.strip_suffix(".*") {
+            Self::Below(package)
+        } else {
+            Self::Named(module)
+        }
+    }
+
+    /// A module with no glob, where the dotted name reads as the colon form did.
+    fn plain(self) -> bool {
+        matches!(self, Self::Named(m) if !has_glob_syntax(m))
+    }
+
+    /// The module glob of a table naming the same modules (`*` spans dots, and `pkg.*` names
+    /// `pkg` too now).
+    fn modules(self) -> String {
+        match self {
+            Self::Named(module) => module.to_owned(),
+            Self::Below(package) => format!("{package}.?*"),
+            Self::AndBelow(package) => format!("{package}.*"),
+        }
+    }
+
+    /// The dotted names of `name` in the modules: one for a module, and for a package and the
+    /// modules below it one for each.
+    fn dotted(self, name: &str) -> Vec<String> {
+        match self {
+            Self::Named(module) => vec![format!("{module}.{name}")],
+            Self::Below(package) => vec![format!("{package}.*.{name}")],
+            Self::AndBelow(package) => {
+                vec![format!("{package}.{name}"), format!("{package}.*.{name}")]
+            }
+        }
+    }
+
+    /// The function table of the code of the modules but their bodies.
+    fn without_bodies(self) -> String {
+        let body = match self {
+            Self::Named(module) if self.plain() => format!("{module}.<module>"),
+            _ => "<module>".to_owned(),
+        };
+        format!(
+            "{{ modules = [\"{}\"], exclude = [\"{body}\"] }}",
+            self.modules()
+        )
+    }
+}
+
+/// A function or class table of the definitions of `modules` whose qualname one of `names`
+/// matches (every definition with none).
+fn selector_table(modules: &str, names: &[&str]) -> String {
+    if names.is_empty() {
+        return format!("{{ modules = [\"{modules}\"] }}");
+    }
+    let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    format!(
+        "{{ modules = [\"{modules}\"], names = [{}] }}",
+        names.join(", ")
+    )
+}
+
 /// The key of the scopes of the allow tables of `lint.inline-suppressions`.
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
 /// Every entry of the contracts of `config`, and every scope of its inline-suppression allow
 /// tables, written in an [`OldForm`], each written place once: a scope once for each table.
+/// The names inside a selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
-    let mut push = |key: &str, entry: &str, (kind, instead), place: Option<EntryPlace>| {
+    let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
         let removed = RemovedEntry {
             key: key.to_owned(),
             entry: entry.to_owned(),
-            instead,
+            instead: form.instead,
+            differs: form.differs,
             place,
         };
         if !out.iter().any(|o| o.entry == removed) {
             out.push(OldForm {
-                kind,
+                kind: form.kind,
                 entry: removed,
             });
         }
     };
     for key in judged_keys(config, None) {
         let (kind, name) = (key.kind(), key.key());
-        let code = matches!(
-            key.shape,
-            Shape::Definition(
-                Definition::Function
-                    | Definition::Scope
-                    | Definition::Exempt
-                    | Definition::Marked(_)
-            )
-        ) && lists_code(key.context);
-        let pattern_form = |entry: &str| {
-            // An `entry-packages` entry names packages: one with a colon is its rule's error. A
-            // name of the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted
-            // spelling yet.
-            let names_in_module = matches!(key.shape, Shape::Package)
-                || matches!(key.shape, Shape::Attribute)
-                    && (entry.split_once(':'))
-                        .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
-            match key.shape {
-                _ if key.context == SCOPES => {
-                    lambda_form(entry).or_else(|| dotted_form(entry, code))
+        for written in key.written() {
+            let form = match written.table {
+                Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
+                Some(TableOf::PassedTo(to)) => {
+                    dotted_form(&to.passed_to, Reading::Names).map(|form| NewForm {
+                        instead: (form.instead.iter())
+                            .map(|d| passed_to_table(d, &to.parameter))
+                            .collect(),
+                        ..form
+                    })
                 }
-                Shape::ModulePair => entry
-                    .split_once("->")
-                    .and_then(|sides| pair_form(sides, false)),
-                // `module:[!<]*` is written as a function table, which only some keys take.
-                _ => dotted_form(entry, code)
-                    .filter(|_| !names_in_module || !entry.contains(':'))
-                    .filter(|(form, _)| {
-                        *form != OldFormKind::AllButBody
-                            || heki_env::takes_function_tables(kind, name)
-                    }),
-            }
-        };
-        for (position, top) in key.entries.iter().into_iter().enumerate() {
-            // The `exclude` entries of a table are entries of the same list, at the table's
-            // place.
-            let mut written = vec![top];
-            let mut next = 0;
-            while let Some(&(entry, table)) = written.get(next) {
-                next += 1;
-                written.extend(table.map(TableOf::excluded).unwrap_or_default());
-                let form = match table {
-                    Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
-                    Some(TableOf::PassedTo(to)) => {
-                        dotted_form(&to.passed_to, false).map(|(kind, instead)| {
-                            let table = |d: &String| passed_to_table(d, &to.parameter);
-                            (kind, instead.iter().map(table).collect())
-                        })
-                    }
-                    Some(_) => None,
-                    None => pattern_form(entry),
-                };
-                let Some(form) = form else {
-                    continue;
-                };
-                let sources = &config.sources;
-                let place = (sources.place(kind, key.index, name, position))
-                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
-                    .cloned();
-                push(key.context, entry, form, place);
-            }
+                Some(_) => None,
+                None => pattern_form(written.text, written.shape, key.context),
+            };
+            let Some(form) = form else {
+                continue;
+            };
+            let (sources, position) = (&config.sources, written.position);
+            let place = (sources.place(kind, key.index, name, position))
+                .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                .cloned();
+            push(key.context, written.text, form, place);
         }
     }
     let tables = config.lint.inline_suppression_table();
@@ -2561,18 +2772,43 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         .flat_map(|t| &t.allow)
         .flat_map(|a| a.scopes.iter().flatten())
     {
-        let form = dotted_form(scope, true).filter(|(form, _)| *form != OldFormKind::AllButBody);
-        if let Some((kind, instead)) = form {
+        // The scopes are read as a list of code that takes no table: `module:[!<]*` stays.
+        if let Some(form) = dotted_form(scope, Reading::Code { tables: false }) {
             let entry = RemovedEntry {
                 key: INLINE_SCOPES.to_owned(),
                 entry: scope.clone(),
-                instead,
+                instead: form.instead,
+                differs: form.differs,
                 place: None,
             };
-            out.push(OldForm { kind, entry });
+            out.push(OldForm {
+                kind: form.kind,
+                entry,
+            });
         }
     }
     out
+}
+
+/// How `entry`, a name of `shape` written in the key `context`, is written now, when it is in
+/// a removed form.
+fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewForm> {
+    // An `entry-packages` entry names packages: one with a colon is its rule's error. A name of
+    // the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted spelling yet.
+    let names_in_module = matches!(shape, Shape::Package)
+        || matches!(shape, Shape::Attribute)
+            && (entry.split_once(':'))
+                .is_some_and(|(m, name)| has_glob_syntax(m) && !name.contains('.'));
+    let reading = Reading::of(shape, context);
+    match shape {
+        Shape::ModulePair => entry
+            .split_once("->")
+            .and_then(|sides| pair_form(sides, false)),
+        Shape::Definition(Definition::Scope) if context == SCOPES => {
+            lambda_form(entry).or_else(|| dotted_form(entry, reading))
+        }
+        _ => dotted_form(entry, reading).filter(|_| !names_in_module || !entry.contains(':')),
+    }
 }
 
 /// The error for the removed entries of `forms` (at least one), with a configuration rooted at `root`
@@ -2643,13 +2879,19 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
 }
 
 /// `file:line `entry` -> `instead``, as a help line names a removed entry, without the arrow
-/// for an entry with no new form.
+/// for an entry with no new form, and with how `instead` differs when it does.
 fn removed_entry(removed: &RemovedEntry) -> String {
     let instead: Vec<String> = removed.instead.iter().map(|i| format!("`{i}`")).collect();
     let place =
         (removed.place.as_ref()).map_or_else(String::new, |p| format!("{}:{} ", p.file, p.line));
     let arrow = if instead.is_empty() { "" } else { " -> " };
-    format!("{place}`{}`{arrow}{}", removed.entry, instead.join(" and "))
+    let differs =
+        (removed.differs.as_ref()).map_or_else(String::new, |d| format!(" (not the same: {d})"));
+    format!(
+        "{place}`{}`{arrow}{}{differs}",
+        removed.entry,
+        instead.join(" and ")
+    )
 }
 
 /// The key whose entries name code or are passed-to tables.
@@ -2662,11 +2904,12 @@ fn passed_to_table(callable: &str, parameter: &str) -> String {
 
 /// How a removed scope naming lambdas or what a call passes is written now: `module:F(param)`,
 /// with `<lambda>` after it or an argument filter in it (`module:F(param, KEY="GLOB")`), as a
-/// passed-to table naming `F` through `module`, and `module:<lambda>` or
+/// passed-to table naming `F` through `module`, which selects more (the calls of every module,
+/// functions and lambdas alike, every argument), and `module:<lambda>` or
 /// `module:VALUE:<lambda>` with no new form. `None` for another entry.
-fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
+fn lambda_form(entry: &str) -> Option<NewForm> {
     if let Some(rest) = entry.strip_suffix(":<lambda>") {
-        return (!rest.is_empty()).then(|| (OldFormKind::Lambdas, Vec::new()));
+        return (!rest.is_empty()).then(|| NewForm::same(OldFormKind::Lambdas, Vec::new()));
     }
     let call = (entry.strip_suffix(")<lambda>")).or_else(|| entry.strip_suffix(')'))?;
     let (module, call) = call.split_once(':')?;
@@ -2678,37 +2921,44 @@ fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
     let named = [module, callable, parameter]
         .iter()
         .all(|part| !part.is_empty());
-    let table = passed_to_table(&format!("{module}.{callable}"), parameter);
-    named.then(|| (OldFormKind::PassedTo, vec![table]))
+    let callable = format!("{module}.{callable}");
+    let table = passed_to_table(&callable, parameter);
+    let differs = format!(
+        "selects what the calls of `{callable}` in every module pass as `{parameter}`, functions and lambdas alike, with no argument filter"
+    );
+    named.then(|| NewForm::differing(OldFormKind::PassedTo, vec![table], differs))
 }
 
-/// How `entry`, an [`OldForm`], is written now, or `None` for an entry in the current form.
-/// A form naming lambdas or arguments (`m:f(param)`, `:<lambda>`) is not a name and stays.
-/// `code`: the key lists code, where a bare module names the module's own code.
-fn dotted_form(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
+/// How `entry`, an [`OldForm`] in a key read as `reading`, is written now, or `None` for an
+/// entry in the current form. A form naming lambdas or arguments (`m:f(param)`,
+/// `:<lambda>`) is not a name and stays.
+fn dotted_form(entry: &str, reading: Reading) -> Option<NewForm> {
     // An item key is kept as written: a colon in it is no module part (`Store.data["a:b"]`).
     let Some((name, _)) = crate::mut_rules::split_item(entry) else {
-        return dotted_name(entry, code);
+        return dotted_name(entry, reading);
     };
     let item = &entry[name.len()..];
-    let (kind, instead) = dotted_name(name, code)?;
-    Some((
-        kind,
-        instead.into_iter().map(|d| format!("{d}{item}")).collect(),
-    ))
+    let form = dotted_name(name, reading)?;
+    Some(NewForm {
+        instead: form.instead.iter().map(|d| format!("{d}{item}")).collect(),
+        ..form
+    })
 }
 
 /// [`dotted_form`] of an `ignored-imports` pair, side by side, as an arrow or (`table`) as a pair
 /// table: a side without a removed form is kept as written, and a pair with no side in one
 /// (`pkg.a -> :B`, which names nothing) is left to its rule's error.
-fn pair_form(
-    (importer, imported): (&str, &str),
-    table: bool,
-) -> Option<(OldFormKind, Vec<String>)> {
-    let sides = [importer.trim(), imported.trim()].map(|side| (side, dotted_form(side, false)));
-    let kind = sides.iter().find_map(|(_, form)| Some(form.as_ref()?.0))?;
+fn pair_form((importer, imported): (&str, &str), table: bool) -> Option<NewForm> {
+    let sides =
+        [importer.trim(), imported.trim()].map(|side| (side, dotted_form(side, Reading::Imports)));
+    let kind = sides
+        .iter()
+        .find_map(|(_, form)| Some(form.as_ref()?.kind))?;
+    let differs = sides
+        .iter()
+        .find_map(|(_, form)| form.as_ref()?.differs.clone());
     let [importers, imported] = sides.map(|(side, form)| match form {
-        Some((_, instead)) => instead,
+        Some(form) => form.instead,
         None => vec![side.to_owned()],
     });
     let pairs = importers
@@ -2718,67 +2968,199 @@ fn pair_form(
             true => format!("{{ importer = \"{i}\", imported = \"{m}\" }}"),
             false => format!("{i} -> {m}"),
         });
-    Some((kind, pairs.collect()))
+    Some(NewForm {
+        kind,
+        instead: pairs.collect(),
+        differs,
+    })
 }
 
-/// [`dotted_form`] of an entry without an item key.
-fn dotted_name(entry: &str, code: bool) -> Option<(OldFormKind, Vec<String>)> {
-    use OldFormKind::{
-        AllButBody, BelowPackages, ModuleCode, ModuleDefinitions, ModulePart, NestedAlternative,
-    };
-    // Every function of a module but its body: the module's code, its body left out.
-    // A glob module part names several modules: `<module>` names the body of each.
+/// [`dotted_form`] of an entry without an item key. A colon form read its module part and its
+/// name apart, the module part as module globs (`pkg.*` the modules below `pkg`, without it).
+/// A plain module and a name with no glob read the same dotted. Otherwise a key that takes
+/// tables gets the table reading the two apart, and another key the dotted name with how it
+/// differs.
+fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
+    use OldFormKind::{AllButBody, GlobModule, GlobName, ModulePart as Part, NestedAlternative};
+    // Every function of a module but its body: the module's code, its body left out, which only
+    // a function table says. Where none is taken the form stays.
     if let Some(module) =
         (entry.strip_suffix(":[!<]*")).filter(|m| !m.is_empty() && !m.contains(':'))
     {
-        let body = match has_glob_syntax(module) {
-            true => "<module>".to_owned(),
-            false => format!("{module}.<module>"),
-        };
-        let table = format!("{{ modules = [\"{module}\"], exclude = [\"{body}\"] }}");
-        return Some((AllButBody, vec![table]));
+        let table = ModulePart::of(module).without_bodies();
+        return reading
+            .function_tables()
+            .then(|| NewForm::same(AllButBody, vec![table]));
     }
     if entry.contains(['(', '<']) && !entry.contains("<module>") {
         return None;
     }
-    let nested = entry.strip_suffix(NESTED_ALTERNATIVE);
-    let stem = nested.unwrap_or(entry);
-    let everything = if nested.is_some() { ".*" } else { "" };
-    // A module part ending in `{,.*}` is the module and the modules below it: `pkg.*` now.
-    let split = stem.split_once(':').map(|(module, qualname)| {
-        let module = (module.strip_suffix(NESTED_ALTERNATIVE))
-            .map_or_else(|| module.to_owned(), |m| format!("{m}.*"));
-        (module, qualname)
-    });
-    let (kind, dotted) = match split.as_ref().map(|(m, q)| (m.as_str(), *q)) {
-        // Without a module or a name, or with a second colon, the entry is no name: its rule's
-        // own error names it.
-        Some((module, qualname))
-            if module.is_empty() || qualname.is_empty() || qualname.contains(':') =>
-        {
-            return None;
-        }
-        Some((module, "*")) if code || module.ends_with(".*") => (ModuleCode, module.to_owned()),
-        Some((module, "*")) => return Some((ModuleDefinitions, vec![format!("{module}.*")])),
-        // `pkg.*` names `pkg` too, so the definitions of `pkg` itself need their own entry.
-        Some((module, qualname)) if module.ends_with(".*") => {
-            let package = &module[..module.len() - 2];
-            return Some((
-                BelowPackages,
-                vec![
-                    format!("{package}.{qualname}{everything}"),
-                    format!("{module}.{qualname}{everything}"),
-                ],
-            ));
-        }
-        Some((module, qualname)) => (ModulePart, format!("{module}.{qualname}")),
-        None if nested.is_some() => (NestedAlternative, stem.to_owned()),
-        None => return None,
+    let Some((module, name)) = entry.split_once(':') else {
+        let stem = entry.strip_suffix(NESTED_ALTERNATIVE)?;
+        return Some(NewForm::same(NestedAlternative, vec![format!("{stem}.*")]));
     };
-    Some(match nested {
-        Some(_) => (NestedAlternative, vec![format!("{dotted}.*")]),
-        None => (kind, vec![dotted]),
+    // Without a module or a name, or with a second colon, the entry is no name: its rule's own
+    // error names it.
+    if module.is_empty() || name.is_empty() || name.contains(':') {
+        return None;
+    }
+    let part = ModulePart::of(module);
+    if name == "*" {
+        return Some(module_star(part, reading));
+    }
+    let (stem, nested) =
+        (name.strip_suffix(NESTED_ALTERNATIVE)).map_or((name, false), |s| (s, true));
+    let literal = !has_glob_syntax(stem);
+    let dotted = if nested {
+        format!("{stem}.*")
+    } else {
+        stem.to_owned()
+    };
+    let kind = match (part.plain(), literal) {
+        (true, true) if nested => NestedAlternative,
+        (true, true) => Part,
+        (true, false) => GlobName,
+        (false, _) => GlobModule,
+    };
+    if part.plain() && literal {
+        return Some(NewForm::same(kind, part.dotted(&dotted)));
+    }
+    // A module body is no member of a class, so the dotted names of a glob module part name the
+    // bodies it named (`pkg.*.<module>`).
+    if stem == "<module>" && !nested {
+        return Some(NewForm::same(Part, part.dotted(&dotted)));
+    }
+    let names: Vec<&str> = match nested {
+        true => vec![stem, &dotted],
+        false => vec![stem],
+    };
+    let table = selector_table(&part.modules(), &names);
+    let one_glob = || {
+        format!(
+            "the dotted name reads `{module}` and `{dotted}` as one glob, where the colon form read them apart, and the key takes no table that does"
+        )
+    };
+    Some(match reading {
+        Reading::Classes => NewForm::same(kind, vec![table]),
+        // A call reaches a name a module binds too, which a table of definitions leaves out.
+        Reading::Calls { tables: true } => match part {
+            ModulePart::Named(module) if part.plain() => {
+                NewForm::same(kind, vec![format!("{module}.{dotted}"), table])
+            }
+            _ => NewForm::differing(
+                kind,
+                vec![table],
+                format!("leaves out the names the modules of `{module}` bind by an import"),
+            ),
+        },
+        _ if reading.function_tables() => NewForm::same(kind, vec![table]),
+        Reading::Names => NewForm::same(kind, part.dotted(&dotted)),
+        Reading::Imports if literal => NewForm::same(kind, part.dotted(&dotted)),
+        Reading::Imports => {
+            let instead = part.dotted(&dotted);
+            let differs = format!(
+                "also names the modules `{}` matches, imported as modules",
+                instead.join("` and `")
+            );
+            NewForm::differing(kind, instead, differs)
+        }
+        _ => NewForm::differing(kind, part.dotted(&dotted), one_glob()),
     })
+}
+
+/// How `module:*` (`part`) is written in a key read as `reading`: what it named there.
+fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
+    use OldFormKind::{ModuleCode, ModuleDefinitions, ScopeModule};
+    let modules = part.modules();
+    let definitions = || selector_table(&modules, &[]);
+    match (reading, part) {
+        // The scopes nested in a module body (a lambda it passes) were in, the body itself out:
+        // the table leaves out the body with what is nested in it, and the dotted names put
+        // that back.
+        (Reading::Scopes { tables: true }, _) => {
+            let mut instead = vec![part.without_bodies()];
+            instead.extend(part.dotted("<module>.<locals>.*"));
+            NewForm::same(ScopeModule, instead)
+        }
+        // A bare module names its own code, `pkg.*` `pkg` and the modules below it. The code of
+        // the modules a glob names is a table's.
+        (Reading::Code { tables } | Reading::Scopes { tables }, _) => match part {
+            ModulePart::Named(module) if part.plain() => {
+                NewForm::same(ModuleCode, vec![module.to_owned()])
+            }
+            ModulePart::AndBelow(_) => NewForm::same(ModuleCode, vec![modules]),
+            _ if tables => NewForm::same(ModuleCode, vec![definitions()]),
+            ModulePart::Below(package) => NewForm::differing(
+                ModuleCode,
+                vec![format!("{package}.*")],
+                format!("also names the code of `{package}` itself"),
+            ),
+            ModulePart::Named(module) => NewForm::differing(
+                ModuleCode,
+                vec![format!("{module}.*")],
+                format!("also names the code of the modules below the modules `{module}` names"),
+            ),
+        },
+        (Reading::Functions | Reading::Classes, _) => {
+            NewForm::same(ModuleDefinitions, vec![definitions()])
+        }
+        // A call reaches the definitions of a module, its methods among them, and the names it
+        // binds by an import: a table names the first, `module.?*` the names it binds.
+        (Reading::Calls { tables }, ModulePart::Named(module)) => {
+            let binds = format!("{module}.?*");
+            match tables {
+                true => NewForm::same(ModuleDefinitions, vec![binds, definitions()]),
+                false => NewForm::differing(
+                    ModuleDefinitions,
+                    vec![binds],
+                    format!("names what `{module}` binds, not the methods of its classes"),
+                ),
+            }
+        }
+        (Reading::Calls { .. }, ModulePart::AndBelow(package)) => {
+            NewForm::same(ModuleDefinitions, vec![format!("{package}.*")])
+        }
+        (Reading::Calls { tables }, ModulePart::Below(package)) => match tables {
+            true => NewForm::differing(
+                ModuleDefinitions,
+                vec![definitions()],
+                format!("leaves out the names the modules below `{package}` bind by an import"),
+            ),
+            false => NewForm::differing(
+                ModuleDefinitions,
+                vec![format!("{package}.*")],
+                format!("also names the definitions of `{package}` itself"),
+            ),
+        },
+        (Reading::Names, _) => NewForm::same(ModuleDefinitions, vec![format!("{modules}.?*")]),
+        (Reading::Producers, ModulePart::Named(module)) => NewForm::differing(
+            ModuleDefinitions,
+            vec![format!("{module}.?*")],
+            format!(
+                "also names the definitions of the modules below `{module}`, where it is a package"
+            ),
+        ),
+        (Reading::Producers, _) => NewForm::same(ModuleDefinitions, vec![format!("{modules}.?*")]),
+        // An import list names modules and the names a module binds alike: `module.?*` names
+        // the names, and the modules below `module` with them.
+        (Reading::Imports, ModulePart::Named(module)) => NewForm::differing(
+            ModuleDefinitions,
+            vec![format!("{module}.?*")],
+            format!(
+                "also names the imports of the modules below `{module}`, where it is a package"
+            ),
+        ),
+        (Reading::Imports, ModulePart::Below(package)) => NewForm::differing(
+            ModuleDefinitions,
+            vec![format!("{package}.?*.?*")],
+            format!("also names the imports of the modules more than one level below `{package}`"),
+        ),
+        (Reading::Imports, ModulePart::AndBelow(package)) => NewForm::differing(
+            ModuleDefinitions,
+            vec![format!("{package}.?*")],
+            format!("also names the imports of the modules below `{package}`"),
+        ),
+    }
 }
 
 /// The empty alternative that named a definition and the scopes nested in it (`f{,.*}`).
