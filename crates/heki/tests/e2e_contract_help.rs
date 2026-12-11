@@ -263,6 +263,34 @@ fn read_owner_reports_name_the_allowed_readers_that_read_the_target() {
     );
 }
 
+/// The contract's `message` comes first. After a message ending a sentence the allowed readers
+/// start a sentence of their own, after another one they follow a semicolon.
+#[test]
+fn the_help_follows_the_message_whether_or_not_it_ends_a_sentence() {
+    let config = READ_CONFIG
+        .replace(
+            "unresolved = \"report\"",
+            "unresolved = \"report\"\nmessage = \"Only Store reads the secret.\"",
+        )
+        .replace(
+            "forbidden-readers = [\"pkg.layer.*\"]",
+            "forbidden-readers = [\"pkg.layer.*\"]\nmessage = \"read balances outside the layer\"",
+        );
+    let p = project("help_after_message", &config);
+    p.write("pkg/model.py", MODEL)
+        .write("pkg/store.py", READ_STORE)
+        .write("pkg/layer.py", LAYER);
+    let diags = diagnostics(&p, "MUT203");
+    assert_eq!(
+        of(&diags, "MUT203", "leak")["help"],
+        "Only Store reads the secret. Allowed readers of `Vault.secret`: `pkg.store.Store.peek`"
+    );
+    assert_eq!(
+        of(&diags, "MUT203", "view")["help"],
+        "read balances outside the layer; allowed readers of `Ledger.balance`: `pkg.store.audit`"
+    );
+}
+
 const CALL_CONFIG: &str = r#"[[tool.heki.call-owners]]
 name = "ledger"
 targets = ["Ledger.post"]

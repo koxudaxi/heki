@@ -1310,7 +1310,7 @@ pub enum RuleConfigError {
     },
     /// A `guarded-by` lock that names no attribute of a class and no name of a module.
     #[error(
-        "invalid {section} `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module:NAME`)"
+        "invalid {section} `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module.NAME`)"
     )]
     InvalidLock {
         section: &'static str,
@@ -1506,7 +1506,7 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::InvalidLock { section, contract, lock } => (
-                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state:_LOCK\"`"),
+                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state._LOCK\"`"),
                 in_table(section, contract, Some("guarded-by"), Some(lock)),
             ),
             Self::ItemTarget { section, target, items } => (
@@ -3161,6 +3161,20 @@ pub(crate) fn split_last_dot(text: &str) -> Option<(&str, &str)> {
 /// `decide` of `pkg:decide`).
 pub(crate) fn last_name(text: &str) -> &str {
     text.rsplit(['.', ':']).next().unwrap_or(text)
+}
+
+/// The help of a contract report: the contract's `message`, then heki's own `help`. After a
+/// message ending a sentence the help starts one of its own, after another message it follows
+/// a semicolon.
+pub(crate) fn message_then_help(message: Option<&str>, help: Option<String>) -> Option<String> {
+    match (message, help) {
+        (Some(message), Some(help)) if message.ends_with(['.', '!', '?']) => {
+            let (first, rest) = help.split_at(help.chars().next().map_or(0, char::len_utf8));
+            Some(format!("{message} {}{rest}", first.to_uppercase()))
+        }
+        (Some(message), Some(help)) => Some(format!("{message}; {help}")),
+        (message, help) => message.map(str::to_owned).or(help),
+    }
 }
 
 #[cfg(test)]
