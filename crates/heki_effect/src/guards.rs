@@ -1129,9 +1129,7 @@ fn may_drop(
         (KeptSlot::Attr { param, attr, .. }, DroppedSlot::Attr(a)) => {
             a == attr && same_object(*param)
         }
-        (KeptSlot::Global { module, name, .. }, DroppedSlot::Global { name: n, module: m }) => {
-            n == name && m.as_ref().is_none_or(|m| m == module)
-        }
+        (KeptSlot::Global { name, .. }, DroppedSlot::Global(n)) => n == name,
         (
             KeptSlot::Attr { container, .. } | KeptSlot::Global { container, .. },
             DroppedSlot::Container,
@@ -2143,7 +2141,7 @@ impl LocalGuards {
         };
         let mut out: Vec<KeptSlot> = (self.regions(cx).iter())
             .filter(|r| r.blocks[bb.0 as usize] && r.root.is_some())
-            .filter_map(|r| region_slot(&r.initialized, cx.module))
+            .filter_map(|r| region_slot(&r.initialized, cx))
             .flat_map(|(slot, obj)| match (slot, obj) {
                 (
                     KeptSlot::Attr {
@@ -2244,7 +2242,7 @@ impl LocalGuards {
     /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
     /// initialization `kept` keeps: for an attribute, when the drop's object may be the kept one.
     fn drops_kept(&self, cx: &GuardInputs<'_, '_>, kept: &Initialized, d: &SlotDrop) -> bool {
-        region_slot(kept, cx.module).is_some_and(|(slot, obj)| {
+        region_slot(kept, cx).is_some_and(|(slot, obj)| {
             may_drop(&slot, &d.slot, d.resets, |_| {
                 obj.zip(d.holder)
                     .is_none_or(|(o, h)| self.may_be_same(cx, h, o))
@@ -2582,9 +2580,9 @@ impl LocalGuards {
     }
 }
 
-/// What a lazy initialization of a function of `module` keeps, with the object holding an
-/// attribute (its `param` is left to the caller). A local variable is no slot.
-fn region_slot(kept: &Initialized, module: &str) -> Option<(KeptSlot, Option<VarId>)> {
+/// What a lazy initialization keeps, with the object holding an attribute (its `param` is left
+/// to the caller). A local variable is no slot. A global set is one of the function's module.
+fn region_slot(kept: &Initialized, cx: &GuardInputs<'_, '_>) -> Option<(KeptSlot, Option<VarId>)> {
     let attr = |obj: VarId, attr: &String, container| {
         let slot = KeptSlot::Attr {
             param: None,
@@ -2593,20 +2591,13 @@ fn region_slot(kept: &Initialized, module: &str) -> Option<(KeptSlot, Option<Var
         };
         (slot, Some(obj))
     };
-    let global = |name: &String, container| {
-        let slot = KeptSlot::Global {
-            module: module.to_owned(),
-            name: name.clone(),
-            container,
-        };
-        (slot, None)
-    };
+    let global = |name: String, container| (KeptSlot::Global { name, container }, None);
     Some(match kept {
         Initialized::Attr(obj, a) => attr(*obj, a, false),
-        Initialized::Global(name) => global(name, false),
+        Initialized::Global(name) => global(format!("{}.{name}", cx.module), false),
         Initialized::Keyed { container, .. } => match container {
             Container::Attr(obj, a) => attr(*obj, a, true),
-            Container::Global(name) => global(name, true),
+            Container::Global(name) => global(global_read(cx, name), true),
         },
         Initialized::Local(_) => return None,
     })
@@ -2633,39 +2624,23 @@ struct SlotDrop {
 /// (any one when heki cannot tell); a container emptied or deleted from (`clear`, `pop`,
 /// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
 /// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
-/// which rebinds a container held there. A global the function stores is one of its module.
-/// The attribute of an object a module global holds is a global of the module an import binds
-/// there, or of any module.
+/// which rebinds a container held there. A global is named by its fully qualified name: the
+/// attribute of an object a module global holds is a global when that object is a module.
 fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
     // What an import binds to a name of the function's module, by its fully qualified name.
-    let imported = |name: &str| (cx.project.module(cx.module)).and_then(|m| m.imports.get(name));
-    let global = |module: &str, name: &str| DroppedSlot::Global {
-        name: name.to_owned(),
-        module: Some(module.to_owned()),
-    };
     let attr = |obj: VarId, a: &str, resets: bool| {
         let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
         if let Some(InstKind::LoadGlobal { name, .. }) = cx.def(cx.shape.copy_root(obj)) {
-            let slot = match imported(name) {
-                Some(m) => global(m, a),
-                None => DroppedSlot::Global {
-                    name: a.to_owned(),
-                    module: None,
-                },
-            };
+            let slot = DroppedSlot::Global(format!("{}.{a}", global_read(cx, name)));
             out.push((slot, resets, None));
         }
         out
     };
-    // A global the function reads is the object an import binds there, of the module before
-    // the last dot of its name.
-    let read = |name: &str| match imported(name).and_then(|f| f.rsplit_once('.')) {
-        Some((m, n)) => global(m, n),
-        None => global(cx.module, name),
-    };
     let emptied = |c: VarId| match container_of(cx, c) {
         Some(Container::Attr(obj, a)) => attr(obj, &a, false),
-        Some(Container::Global(name)) => vec![(read(&name), false, None)],
+        Some(Container::Global(name)) => {
+            vec![(DroppedSlot::Global(global_read(cx, &name)), false, None)]
+        }
         None => vec![(DroppedSlot::Container, false, Some(c))],
     };
     match kind {
@@ -2693,10 +2668,19 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
             value,
         } => attr(*obj, a, is_none(cx, value)),
         InstKind::StoreGlobal { name, value } => {
-            vec![(global(cx.module, name), is_none(cx, value), None)]
+            let slot = DroppedSlot::Global(format!("{}.{name}", cx.module));
+            vec![(slot, is_none(cx, value), None)]
         }
         _ => Vec::new(),
     }
+}
+
+/// The fully qualified name of the object the function reads as the module global `name`: what
+/// an import binds there, re-exports chased, or its module's own global.
+fn global_read(cx: &GuardInputs<'_, '_>, name: &str) -> String {
+    let own = || format!("{}.{name}", cx.module);
+    let read = (cx.project.module(cx.module)).and_then(|m| m.fixed_import(name).cloned());
+    cx.project.canonical(&read.unwrap_or_else(own))
 }
 
 /// A container that outlives the call: an attribute of an object, or a module global.

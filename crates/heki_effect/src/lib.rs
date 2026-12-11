@@ -2095,13 +2095,9 @@ pub enum KeptSlot {
         attr: String,
         container: bool,
     },
-    /// A global of `module` set once, or a container held there whose items are kept. A global
-    /// of another module with the same name is another one.
-    Global {
-        module: String,
-        name: String,
-        container: bool,
-    },
+    /// A module global set once, or a container held there whose items are kept, by its fully
+    /// qualified name: a global of another module with the same name is another one.
+    Global { name: String, container: bool },
     /// The results a `functools` cache keeps for the function of this fully qualified name.
     Cache { function: String },
 }
@@ -2126,12 +2122,9 @@ pub enum DroppedSlot {
     /// An attribute of an object. The call's arguments that may be that object have this
     /// drop's bit in [`ArgBinding::holds_dropped`].
     Attr(String),
-    /// A global of `module`, or an attribute of an object a module global holds (it may be a
-    /// module: `module` is `None`, any module's).
-    Global {
-        name: String,
-        module: Option<String>,
-    },
+    /// A module global, or an attribute of an object a module global holds (it may be a module),
+    /// by its fully qualified name (`pkg.mod._session`, `pkg.mod.HOLDER._session`).
+    Global(String),
     /// A container heki cannot tell apart from one whose items a memo keeps.
     Container,
     /// `f.cache_clear()`: the fully qualified name of the function `f` is, `None` when heki

@@ -2131,11 +2131,15 @@ fn lazy_initialization_reset_through_helpers() {
 }
 
 /// A global a callee keeps is its module's, also through a wrapper of another module: a reset
-/// of the wrapper's own global with the same name or of a third module's, a local of that name,
-/// or emptying the wrapper's own container keeps the callee's guard. The callee module's own
-/// reset or container emptied through a helper, its global set through the module, and its
-/// container emptied by the name an import binds drop it.
+/// of the wrapper's own global with the same name or of a third module's, of an attribute of an
+/// object a global holds, a local of that name, or emptying the wrapper's own container keeps
+/// the callee's guard. The callee module's own reset or container emptied through a helper, its
+/// global set through the module, also one a third module re-exports, and its container
+/// emptied by the name an import binds drop it, as a container a function imports and empties
+/// itself drops its own memo.
 const KEPT_MODULE: &str = r#"import requests
+
+from pkg.storage import _store
 
 _session = None
 _cache = {}
@@ -2161,9 +2165,17 @@ def reset():
 
 def empty():
     _cache.clear()
+
+
+def keyed_cleared(k):
+    _store.clear()
+    if k not in _store:
+        _store[k] = requests.Session()
+    return _store[k]
 "#;
 
 const WRAPPER_MODULE: &str = r#"from pkg import kept, other
+from pkg.bridge import kept as reset_target
 from pkg.kept import _cache as kept_cache
 
 _session = None
@@ -2196,7 +2208,7 @@ def empty():
 
 def reset_other():
     other._session = None
-    HOLDER._other = None
+    HOLDER._session = None
 
 
 def empty_alias():
@@ -2252,6 +2264,12 @@ def outer_other(force=False):
     return wrapped()
 
 
+def outer_bridge(force=False):
+    if force:
+        reset_target._session = None
+    return wrapped()
+
+
 def outer_alias(force=False):
     if force:
         empty_alias()
@@ -2268,7 +2286,9 @@ def run(items):
         outer_kept_empty(True)  # EFF102
         outer_attr(True)  # EFF102
         outer_other(True)
+        outer_bridge(True)  # EFF102
         outer_alias(True)  # EFF102
+        kept.keyed_cleared("a")  # EFF102
 "#;
 
 #[test]
@@ -2279,6 +2299,8 @@ fn lazy_initialization_reset_of_another_module() {
             ("pkg/__init__.py", ""),
             ("pkg/kept.py", KEPT_MODULE),
             ("pkg/other.py", "_session = None\n"),
+            ("pkg/bridge.py", "from pkg import kept\n"),
+            ("pkg/storage.py", "_store = {}\n"),
             ("pkg/wrapper.py", WRAPPER_MODULE),
         ],
         &[],
