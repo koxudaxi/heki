@@ -278,14 +278,12 @@ unresolved = "report"
 }
 
 /// With both lists, the forbidden imports are reported less the allowed ones; `exempt-importers`
-/// and `ignored-imports` take importers and single imports out. A pair is written with an arrow
-/// or as a table of its two sides.
+/// and `ignored-imports` take importers and single imports out. A pair is a table of its two
+/// sides.
 #[test]
 fn allowed_imports_and_ignored_pairs_carve_out_of_forbidden_ones() {
-    for ignored in [
-        r#"["pkg.views.legacy -> pkg.db.session", "pkg.views.* -> <stdlib>"]"#,
-        r#"[{ importer = "pkg.views.legacy", imported = "pkg.db.session" }, "pkg.views.* -> <stdlib>"]"#,
-    ] {
+    {
+        let ignored = r#"[{ importer = "pkg.views.legacy", imported = "pkg.db.session" }, { importer = "pkg.views.*", imported = "<stdlib>" }]"#;
         let p = project(
             "imp_carve",
             &format!(
@@ -416,16 +414,12 @@ forbidden-imports = ["pkg.parse", "pkg.lex"]
         stderr.starts_with("error: pyproject.toml:9:22: import-boundaries.forbidden-imports entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"),
         "{stderr}"
     );
-    // An importer names modules only, so it reads one way. A pair is read by its imported side,
-    // as an arrow and as a table: the error names the arrow, or the table's `imported`.
+    // An importer names modules only, so it reads one way. A pair is read by its imported side:
+    // the error names the table's `imported`.
     let pairs = [
         (
             "importers = [\"pkg.parse\"]\nforbidden-imports = [\"pkg.lex\"]",
             None,
-        ),
-        (
-            "importers = [\"app\"]\nforbidden-imports = [\"pkg.lex\"]\nignored-imports = [\"app -> pkg.parse\"]",
-            Some("pyproject.toml:9:20: import-boundaries.ignored-imports entry `app -> pkg.parse`"),
         ),
         (
             "importers = [\"app\"]\nforbidden-imports = [\"pkg.lex\"]\nignored-imports = [{ importer = \"app\", imported = \"pkg.parse\" }]",
@@ -777,7 +771,7 @@ fn reach_skips_accepted_imports_and_reports_open_sites_on_the_way() {
 name = "startup"
 importers = ["pkg.cli"]
 forbidden-imports = ["pkg", "pkg.heavy", "pkg.plugins.*", "yaml.loader"]
-ignored-imports = ["pkg.lazy -> pkg.heavy"]
+ignored-imports = [{ importer = "pkg.lazy", imported = "pkg.heavy" }]
 reach = "all"
 unresolved = "report"
 "#,
@@ -831,7 +825,11 @@ fn invalid_contracts_are_configuration_errors() {
         ),
         (
             "ignored-imports = [\"pkg.a pkg.b\"]",
-            "invalid pair `pkg.a pkg.b` in import-boundaries.ignored-imports",
+            "`pkg.a pkg.b` is no import pair: write a table, `{ importer = \"...\", imported = \"...\" }`",
+        ),
+        (
+            "ignored-imports = [{ importer = \"pkg.a\", imported = \" \" }]",
+            "invalid pair `{ importer = \"pkg.a\", imported = \" \" }` in import-boundaries.ignored-imports",
         ),
         (
             "reach = \"far\"",
@@ -867,7 +865,7 @@ fn invalid_contracts_are_configuration_errors() {
             "invalid name `pkg.a:` in import-boundaries.allowed-imports",
         ),
         (
-            "ignored-imports = [\"pkg.a -> :B\"]",
+            "ignored-imports = [{ importer = \"pkg.a\", imported = \":B\" }]",
             "invalid name `:B` in import-boundaries.ignored-imports",
         ),
         (
@@ -899,7 +897,7 @@ fn invalid_contracts_are_configuration_errors() {
              imported modules",
         ),
         (
-            "ignored-imports = [\"<stdlib> -> pkg.db\"]",
+            "ignored-imports = [{ importer = \"<stdlib>\", imported = \"pkg.db\" }]",
             "group `<stdlib>` in import-boundaries.ignored-imports: groups are only valid for \
              imported modules",
         ),
@@ -928,7 +926,7 @@ fn invalid_contracts_are_configuration_errors() {
         ),
         (
             "ignored-imports = [1]",
-            "expected a table with `importer` and `imported`, or the shorthand `\"importer -> imported\"`",
+            "expected a table with `importer` and `imported`",
         ),
         (
             "ignored-imports = [{ importer = \"pkg.a\", imported = 1 }]",
@@ -1133,7 +1131,9 @@ fn relative_imports_combine_with_the_other_lists() {
             vec!["pkg/_runtime/a.py:2 IMP201 <module> pkg._runtime.b"],
         ),
         (
-            format!("{relative}\nignored-imports = [\"pkg._runtime.a -> pkg._runtime.b\"]"),
+            format!(
+                "{relative}\nignored-imports = [{{ importer = \"pkg._runtime.a\", imported = \"pkg._runtime.b\" }}]"
+            ),
             vec![
                 "pkg/_runtime/a.py:1 IMP201 <module> json",
                 "pkg/_runtime/a.py:3 IMP201 <module> pkg.other",
@@ -1443,7 +1443,7 @@ fn a_name_of_a_module_is_allowed_or_ignored_by_itself() {
             vec!["app/ref/more.py:1 IMP201 <module> app.model.names"],
         ),
         (
-            "ignored-imports = [\"app.ref.use -> app.model.names.A\"]",
+            "ignored-imports = [{ importer = \"app.ref.use\", imported = \"app.model.names.A\" }]",
             vec![
                 "app/ref/use.py:2 IMP201 f app.model.names.B",
                 "app/ref/more.py:1 IMP201 <module> app.model.names",
@@ -1582,7 +1582,7 @@ fn a_forbidden_name_is_carved_out_like_a_forbidden_module() {
             by_name.to_vec(),
         ),
         (
-            "ignored-imports = [\"pkg.use -> pkg.parser.base._*\"]\n",
+            "ignored-imports = [{ importer = \"pkg.use\", imported = \"pkg.parser.base._*\" }]\n",
             by_name.to_vec(),
         ),
     ] {
@@ -1923,7 +1923,7 @@ fn private_group_forbids_private_modules_of_another_package() {
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 forbidden-imports = ["<private>"]
-ignored-imports = ["pkg.parser -> pkg.model._*"]
+ignored-imports = [{ importer = "pkg.parser", imported = "pkg.model._*" }]
 module-reads = "report"
 "#,
     );
@@ -2207,7 +2207,7 @@ fn entry_packages_follow_the_contract_keys() {
 name = "domain-packages"
 entry-packages = ["app.domain.*"]
 allowed-imports = ["app.domain.*.events"]
-ignored-imports = ["app.admin -> app.domain.orders.repository"]
+ignored-imports = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
 module-reads = "report"
 type-checking = "report"
 message = "import from the package, not from its modules"
@@ -2294,7 +2294,7 @@ requires-python = ">=3.11"
 name = "domain-packages"
 entry-packages = ["app.domain.orders"]
 allowed-imports = ["app.domain.*.events"]
-ignored-imports = ["app.admin -> app.domain.orders.repository"]
+ignored-imports = [{ importer = "app.admin", imported = "app.domain.orders.repository" }]
 module-reads = "report"
 type-checking = "report"
 "#,

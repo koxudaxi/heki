@@ -3,9 +3,8 @@
 //! callers and importers are re-analyzed only when a summary or declaration changed).
 //!
 //! Files are polled (no platform watcher dependency). A change to the configuration, the
-//! summary snapshot, or the Ratchet baseline, a switch of the module layout, or an edit that moves
-//! the rows of a source a contract judged in the summaries reads, reloads the whole workspace. A
-//! reload that fails, a path that disappears, and a check that fails on a rule option are
+//! summary snapshot, or the Ratchet baseline, or a switch of the module layout, reloads the whole
+//! workspace. A reload that fails, a path that disappears, and a check that fails on a rule option are
 //! reported while the watch goes on.
 
 use crate::check::{BaselineRun, Notices, Unparsed};
@@ -483,9 +482,8 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
         let reconfigured = !unchanged(&config, &now_config);
         // The racy files' content hashes of this poll are what the next one compares.
         config = now_config;
-        // A switch of the module layout, or an edit that moved the rows of a source a
-        // summary-side function table read: the workspace no longer stands for the project
-        // (`Workspace::reload_cause`, which a `heki check` restoring its cache asks too).
+        // A switch of the module layout: the workspace no longer stands for the project
+        // (`Workspace::reload_cause`). A `heki check` keys its cache on the layout instead.
         let relayout = ws.as_ref().is_some_and(|ws| ws.reload_cause().is_some());
         if reconfigured || relayout {
             match w.load((&files, &config)) {
@@ -544,10 +542,6 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             report.failure = None;
             report.apply(ws, &files, &now_files);
             files = now_files;
-            if ws.rows_moved() {
-                // The next poll reloads the workspace and reports.
-                continue;
-            }
         } else {
             continue;
         }

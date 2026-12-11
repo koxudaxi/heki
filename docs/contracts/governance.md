@@ -1,8 +1,7 @@
 # Governance and baselines
 
-Named groups, reasons for allowances, unused allowances, exempt decorators, included files, and
-baseline exclusions apply across contracts. [Contracts](index.md) lists every kind and the keys
-they share.
+Named groups, reasons for allowances, unused allowances, included files, and baseline exclusions
+apply across contracts. [Contracts](index.md) lists every kind and the keys they share.
 
 ## Named groups
 
@@ -61,13 +60,10 @@ fixtures-as-user-code = { reason = "Modules that stand in for user code inside a
 reason = "Writers from before the store; remove with the old loader."
 entries = ["pkg.old.load", "@fixtures-as-user-code"]
 
-[tool.heki.write-owners-defaults]
-allowance-reasons = "required"
-
 [[tool.heki.write-owners]]
 name = "fields"
 targets = ["pkg.model.Model.fields"]
-allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*` has no reason
+allowed-writers = ["@legacy-writers", "pkg.store.*"]
 ```
 
 - An entry's reason is the reason of the innermost group it comes through that has one: the
@@ -81,20 +77,13 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
   place a contract report points at (``from group `g`, reason "..."``), and the JSON of
   `heki recommend` (`reason` beside `group` in `written_at` and `entry_at`). A reason of several
   lines is shown on one, escaped.
-- `allowance-reasons = "required"` on a contract, or in its
-  [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), makes every entry of its allowing keys
-  come from a group with a reason: `allowed-writers`, `allowed-readers`, `allowed-callers`,
-  `allowed-imports`, `allowed-protocols`, `allow-calls`, `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
-  The other keys (`targets`, `forbidden-*`, `scopes`, ...) allow nothing and are written as
-  before. The
-  default, `"optional"`, asks for no reason. A table `heki recommend` suggests lists its
-  entries in the table, so under `"required"` move them into a group with a reason when you add
-  it.
+- A project that wants a reason for each allowance can check its configuration in a test: each
+  entry of an allowing key (`allowed-*`, `exempt-*`, `ignored-imports`, `allow-writes`,
+  `allow-reads`) is an `@name` of a group with a reason.
 - A reason is metadata: it changes no match, no report, and no baseline key.
-- Errors (exit code 2), each at its file and line: an entry of an allowing key that comes from
-  no group with a reason, under `"required"`, at the table, defaults table, or group that
-  writes it. A reason that is empty or only blanks. A group table with a key other than
-  `reason` and `entries`. A group table without `entries` is an empty group.
+- Errors (exit code 2), each at its file and line: a reason that is empty or only blanks. A
+  group table with a key other than `reason` and `entries`. A group table without `entries` is
+  an empty group.
 
 ## Unused allowances
 
@@ -103,7 +92,8 @@ writes the target keeps its place in `allowed-writers`, and a later write there 
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
-(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
+(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allowed-imports`,
+`exempt-importers`, `ignored-imports`, `exempt-writers`,
 `allow-calls`, `allow-writes`, `allow-reads`) that allowed no access the contract would
 report without them, and for an `ignored-imports` pair that also stopped no step of a `reach`
 walk:
@@ -126,8 +116,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   entry names the function the access is judged in, a helper the access is handed through,
   or an allowed caller of a function that only runs inside allowed functions. An
   `allowed-protocols` entry, the protocol the access
-  goes through. An `exempt-decorators` entry, a function it exempts, as an `allowed-*` entry
-  would. A caller of a function that is reported anyway allowed nothing.
+  goes through. A caller of a function that is reported anyway allowed nothing.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
   keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
   that the contract would not allow otherwise (an open import only with
@@ -150,8 +139,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   or `forbid-reads` names (also on an object of unknown class, with `unresolved = "report"`).
   An `allow-calls` entry, a call of a `forbid-calls` entry, an ecosystem symbol with a forbidden
   effect, or a project function the search stops at that reaches anything the boundary forbids
-  when searched with its allowing keys empty. An `exempt-decorators` entry, the same for the
-  functions it exempts, also a scope function it exempts. A function searched that way is
+  when searched with its allowing keys empty. A function searched that way is
   judged without the arguments the scope passes it, so an entry can count as used for an
   effect the scope's own calls never cause. A change of a parameter (`mutates-params`) is the
   exception: it counts only where the call hands the function a parameter of the scope
@@ -181,82 +169,6 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   Every other check of that configuration leaves them out too. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.
-
-## Exempting decorators
-
-A decorator the project writes on its functions can exempt them from a contract
-(`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, `import-boundaries`,
-`invalidation`) when it states why. heki ships no decorator: the contract names the decorators
-that exempt, here a pytest marker:
-
-```toml
-[[tool.heki.call-owners]]
-name = "no-pytest-fail"
-targets = ["pytest.fail"]
-forbidden-callers = ["tests.*"]
-exempt-decorators = [{ name = "pytest.mark.allow_fail", reasons = "required" }]
-```
-
-```python
-import pytest
-
-@pytest.mark.allow_fail("the plugin under test calls fail")
-def test_ok():
-    pytest.fail("x")        # exempt
-
-@pytest.mark.allow_fail
-def test_bad():
-    pytest.fail("x")        # reported; the decorator is reported too: it states no reason
-```
-
-- Each entry is a table: `name`, the decorator as the module that defines it names it, and
-  `reasons`, `"required"` (the default) or `"optional"`. Under `"required"` a decorator states a
-  reason when it is a call with exactly one argument, a string literal that is not blank, and no
-  keyword. One without a reason exempts nothing from that contract and is reported
-  (`exemption-without-reason`, an error, at the decorator). Under `"optional"` the bare decorator
-  exempts too.
-- A function carries the decorator when pytest applies the marker to it: written on the
-  function, on a class around it (pytest applies a class's marks to its methods), or through a
-  `pytestmark = ...` of its class or module (one value, or a list or tuple of them). Only the
-  value the body ends with counts: a `pytestmark` assigned under a condition, in a loop or a
-  `try`, or changed after its assignment (`+=`) exempts nothing. A function nested in another
-  function's body carries only its own decorators. A mark on one case
-  (`pytest.param(..., marks=...)`) exempts nothing.
-- The decorator is resolved as any name is: `import pytest`, `from pytest import mark`, or
-  `mark = pytest.mark` followed by `@mark.allow_fail("...")` all name `pytest.mark.allow_fail`.
-  A decorator heki cannot resolve exempts nothing, and a name no decorator resolves to matches
-  nothing.
-- The function counts as an allowed function of the contract, with the same path rules as
-  `allowed-*`: a nested scope that only runs inside it is judged with it, and a helper that only
-  runs inside exempt functions is allowed, in another module too.
-- For an `effect-boundaries` contract the function is an allowed callee (`allow-calls`):
-  a scope function carrying the decorator, and the scopes nested in it, are not searched, and
-  a search does not go into a callee carrying it. For `import-boundaries`, the imports in the
-  function's body and in the scopes nested in it are accepted. For `invalidation`, the function
-  is an exempt writer (`exempt-writers`).
-- `heki check --report-suppressed` lists each report a decorator hid, with
-  `directive.kind = "decorator"` at the decorator: the one on the report's function, or on the
-  nearest function whose exemption reaches it (the exempt caller of a helper, the exempt callee
-  of an effect boundary's scope function). The reports are found by a second analysis with
-  every `exempt-decorators` emptied, made only when a contract lists one.
-- With [`lint.report-unused-suppressions`](../configuration.md#unused-suppressions), `heki check` over the whole
-  project reports each exempting decorator that hid no report of a contract listing it, and
-  fails:
-
-  ```text
-  error: `pytest.mark.allow_fail` at tests/test_x.py:13:2 exempted no report of a contract that lists it (`lint.report-unused-suppressions`)
-  ```
-
-  A decorator counts as used when a hidden report is in a function carrying it, in a scope
-  nested in one, or in a function one runs (for an effect boundary, a function running one).
-  `--watch` and the language server do not report it.
-- The report of a decorator without a reason is made whatever rules run, wherever a contract
-  lists it under `"required"`. Like `suppression-without-code`, a suppression comment cannot hide
-  it and a baseline can record it.
-- `heki inspect` shows the role `exempt-by-decorator` of a function a contract's decorators
-  exempt.
-- The key can be set in a [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), and
-  `unused-allowances` reports an entry that exempted no access.
 
 ## Several configuration files
 
@@ -357,10 +269,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
 - A [function table](advanced.md#function-tables) is judged as a whole in the same way: it warns
   when the table selects no function, naming the first key that leaves none, when an `exclude`
-  entry removes nothing of the selection, and when `exclude` removes all of it. A table reading a
-  source also names each row whose method, of the class the row names, is no function the table
-  selects (`pkg.store.Archive.save`), even when another row names the same method of a class that
-  has it.
+  entry removes nothing of the selection, and when `exclude` removes all of it.
 - An [attribute table](advanced.md#attribute-tables) warns when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
@@ -368,11 +277,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   removes all of them. Keys count in both: in a table with `key = "a"`, an entry
   `Class.attr["b"]` removes nothing and `Class.attr["a"]` removes all. The members are those the code declares or writes on the classes and
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
-  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`. A table
-  naming its member or key through a [string constant](advanced.md#keys-named-through-a-constant)
-  heki cannot read warns with the reason and the constants with names like it (selects
-  nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name);
-  `pkg.keys.CACHE_KEY` exists).
+  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
@@ -392,11 +297,12 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - An `entry-packages` entry of `import-boundaries` names project packages, and is judged
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
-- A `call-owners` or `read-owners` target whose first name is no module of the project may name
-  code outside it. It is matched when the analyzed files call or read a symbol outside the
-  project it names, and it is not judged when it is an `<external>` entry or its first name is a
-  module outside the project (one of the standard library, or one a module of the analyzed files
-  imports at module level): it is a rule about any use of that code, now or later, and heki
+- A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
+  first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
+  It is matched when the analyzed files call or read a symbol outside the project it names, and
+  it is not judged when it is an `<external>` target or its first name is a module outside the
+  project (one of the standard library, or one a module of the analyzed files imports at module
+  level): it is a rule about any use of that code, now or later, and heki
   cannot list what such a module has. A `read-owners` target without a glob that the analyzed
   files only call (`pytest.skip`) can never match, since a call reads a name only where a library
   `__getattr__` serves it: with `unmatched-contract-entries = "error"` it is reported as naming
@@ -459,12 +365,6 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large
   module only the first get names. Every entry is still reported.
-- With `inherited-contract-entries = true`, a `Class.attr` entry that `Class` itself declares
-  nothing named `attr` for (no class-body name, no attribute its methods or module set), while a
-  project base does, is reported too, with the base: ``names no attribute, method, or `__dict__`
-  key declared on `pkg.Child` in the analyzed files (declared on `Base`)``. A table that names the
-  declaring class of each attribute can then check it. An entry on the declaring class, a glob,
-  and a class that gets attributes named at run time are not reported.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
@@ -479,8 +379,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   set, every run judges the files it analyzes.
 - An entry written in a file `include` lists, or in a group, is judged as one written in the
   contract (braces first, a glob holder by its written-out prefix). Each warning names where
-  the entry is written, in a table, an included file, or a group, and where its contracts are,
-  or the places their [`source` and `entry-sources`](advanced.md#where-a-contract-is-defined) name:
+  the entry is written, in a table, an included file, or a group, and where its contracts are:
   ``warning: `allowed-writers` entry `pkg.store.gone` of write-owners `fields` (from group `store`
   at contracts/store.toml:3; contract at pyproject.toml:12) names no function or method in the
   analyzed files``. JSON output of `heki recommend` gives them as `entry_at` and

@@ -49,8 +49,7 @@ pub struct RelatedLocation {
 }
 
 /// Where the configuration defines a contract a report is of, or the entry of it the report
-/// names: where a configuration file writes it, or the place the contract's `source` or
-/// `entry-sources` names instead.
+/// names: where a configuration file writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ContractLocation {
@@ -60,7 +59,7 @@ pub struct ContractLocation {
     pub path: PathBuf,
     /// The 1-based line.
     pub line: u32,
-    /// The 1-based byte column (1 for a place `source` or `entry-sources` names).
+    /// The 1-based byte column.
     pub column: u32,
     /// What is there: the contract (``write-owners contract `fields` ``), or the entry of it
     /// (``` `targets` entry `pkg.m.Model.fields` ```), with the group that holds it.

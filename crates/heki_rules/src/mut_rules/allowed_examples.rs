@@ -248,23 +248,25 @@ fn place_functions_with<'a, T>(
 struct OwnedNames {
     allowances: Vec<Allowance>,
     names: Vec<DottedPattern>,
-    /// A contract has `include-overrides`, whose entries name overrides in classes the
-    /// configuration alone does not tell: every function may be a place.
+    /// An allowing key of a contract has a selector table, whose functions the configuration
+    /// alone does not tell: every function may be a place.
     overrides: bool,
 }
 
 impl OwnedNames {
     /// `None` for a pattern that does not compile.
     fn new<'c>(
-        contracts: impl Iterator<Item = (AllowanceKeys<'c>, Vec<&'c str>, Option<bool>)>,
+        contracts: impl Iterator<Item = (AllowanceKeys<'c>, Vec<&'c str>)>,
         context: &'static str,
         name: impl Fn(&'c str) -> &'c str,
     ) -> Option<Self> {
         let mut out = Self::default();
-        for (keys, targets, include_overrides) in contracts {
+        for (keys, targets) in contracts {
             out.allowances
                 .push(Allowance::new(&keys, Overrides::Off).ok()?);
-            out.overrides |= include_overrides == Some(true);
+            out.overrides |= [keys.allowed, keys.forbidden]
+                .iter()
+                .any(|(entries, _)| has_table(entries));
             for t in targets {
                 out.names.push(DottedPattern::new(name(t), context).ok()?);
             }
@@ -284,6 +286,11 @@ impl OwnedNames {
     }
 }
 
+/// Whether an entry of `entries` is a selector table.
+fn has_table(entries: &[FunctionEntry]) -> bool {
+    entries.iter().any(|e| e.pattern().is_none())
+}
+
 /// What the contracts of a configuration accept as the places their reports' help can name,
 /// by name alone: the functions the owner contracts allow, with the names of their targets, and
 /// the exempt writers of the `invalidation` contracts. Built from the configuration, for the
@@ -293,8 +300,8 @@ pub struct ExampleOwners {
     readers: OwnedNames,
     callers: OwnedNames,
     exempt_writers: Vec<FunctionMatcher>,
-    /// An `invalidation` contract has `include-overrides`: every function may be an exempt
-    /// writer ([`OwnedNames::overrides`]).
+    /// An `invalidation` contract has a selector table in `exempt-writers`: every function may
+    /// be an exempt writer ([`OwnedNames::overrides`]).
     exempt_overrides: bool,
     invalidation: bool,
 }
@@ -312,14 +319,14 @@ impl ExampleOwners {
                 allowed: (&r.allowed_writers, "write-owners.allowed-writers"),
                 forbidden: (&r.forbidden_writers, "write-owners.forbidden-writers"),
             };
-            (keys, members(&r.targets), r.include_overrides)
+            (keys, members(&r.targets))
         });
         let readers = config.read_owners.iter().map(|r| {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_readers, "read-owners.allowed-readers"),
                 forbidden: (&r.forbidden_readers, "read-owners.forbidden-readers"),
             };
-            (keys, members(&r.targets), r.include_overrides)
+            (keys, members(&r.targets))
         });
         let callers = config.call_owners.iter().map(|r| {
             let keys = AllowanceKeys {
@@ -328,7 +335,7 @@ impl ExampleOwners {
             };
             // A selector table's methods are known with the project only: it may name any call.
             let targets = r.targets.iter().map(super::summary_call_target).collect();
-            (keys, targets, r.include_overrides)
+            (keys, targets)
         });
         let calls = "call-owners.targets";
         // A selector table gives no example of a place: without the project it names nothing.
@@ -347,8 +354,7 @@ impl ExampleOwners {
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
             callers: OwnedNames::new(callers, calls, last_name)?,
             exempt_writers: places(&exempt, "invalidation.exempt-writers", Overrides::Off).ok()?,
-            exempt_overrides: (config.invalidation.iter())
-                .any(|r| r.include_overrides == Some(true)),
+            exempt_overrides: (config.invalidation.iter()).any(|r| has_table(&r.exempt_writers)),
             invalidation: !config.invalidation.is_empty(),
         };
         let owners = [&out.writers, &out.readers, &out.callers];

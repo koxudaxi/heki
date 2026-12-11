@@ -3,7 +3,7 @@
 //! code it silences.
 
 use crate::find_rule;
-use crate::mut_rules::{FunctionMatcher, Overrides};
+use crate::mut_rules::FunctionMatcher;
 use crate::project::{FunctionLines, ParsedFile, SuppressionReport};
 use crate::selection::SelectionError;
 use heki_ast::{LineIndex, Span};
@@ -72,7 +72,7 @@ impl InlinePolicy {
         for entry in &table.allow {
             let scopes = (entry.scopes.iter().flatten())
                 .map(|pattern| {
-                    FunctionMatcher::place(pattern, SCOPES, Overrides::Off, true).map_err(|e| {
+                    FunctionMatcher::place(pattern, SCOPES).map_err(|e| {
                         SelectionError::InlineScope {
                             pattern: pattern.clone(),
                             message: e.to_string(),

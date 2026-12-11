@@ -186,7 +186,6 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](contracts/governance.md#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](contracts/governance.md#named-groups). |
-| `sources` | none | Tables of the code whose rows the entries of contracts read (attribute tables of `targets`, function tables of the lists of functions), each a `[sources.NAME]` table with `table`, `rows`, and `fields`. Read from the main configuration file only, by the contracts of every file. See [Members named by the rows of a table](contracts/advanced.md#members-named-by-the-rows-of-a-table). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](adoption.md#ratchet-baselines). |
 | `cache-dir` | `.heki_cache` | The folder of the cache of `heki check` and `heki recommend`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](#the-cache). |
 
@@ -284,8 +283,7 @@ settings restores that analysis and analyzes again only the changed, added, and 
 the files whose facts they reach, as the language server does after an edit, and prints what the
 analysis of the whole project prints. A run analyzes the whole project instead when the kept
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
-module layout or the rows of a contract's `source` moved, and with `--fix`, `--diff`, or
-`exempt-decorators` judged by `lint.report-unused-suppressions`.
+module layout moved, and with `--fix` or `--diff`.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
@@ -328,12 +326,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report is a warning unless `lint.severity` sets its rule's severity, or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), in which case it is an `error`. It can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](fixes.md#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
-| `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](#unused-suppressions). |
+| `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
 | `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](cli-reference.md#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
-| `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](contracts/governance.md#entries-that-match-nothing). |
 | `set-order-output-warnings` | `false` | `true`: [`EFF112`](rules/set-order-output.md) also counts the text of `warnings.warn` as an output, as it counts the message of a raised exception: a warning built from a set's order is reported where it is written. |
 | `baseline-exact` | `false` | `true`: a [baseline](adoption.md#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](adoption.md#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](adoption.md#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](adoption.md#reasons-for-entries). |
@@ -375,9 +372,11 @@ heuristic = true   # also the heuristic reports of the default rules
 
 ## Contracts
 
-Contracts have their own pages, starting with [Contracts](contracts/index.md). Older links to the
-sections of this page that moved there arrive at this table, which links to each section's new
-place.
+Contracts have their own pages, starting with [Contracts](contracts/index.md). A configuration
+that writes a contract form or key heki no longer reads fails with exit code 2, and
+[Moving to the dotted notation](contracts/migrating.md) says what to write instead of each. Older
+links to the sections of this page that moved there arrive at this table, which links to each
+section's new place.
 
 | Section | Page |
 | ------- | ---- |
@@ -385,9 +384,7 @@ place.
 | <a id="named-groups"></a>[Named groups](contracts/governance.md#named-groups) | [Governance and baselines](contracts/governance.md) |
 | <a id="reasons-for-allowances"></a>[Reasons for allowances](contracts/governance.md#reasons-for-allowances) | [Governance and baselines](contracts/governance.md) |
 | <a id="unused-allowances"></a>[Unused allowances](contracts/governance.md#unused-allowances) | [Governance and baselines](contracts/governance.md) |
-| <a id="exempting-decorators"></a>[Exempting decorators](contracts/governance.md#exempting-decorators) | [Governance and baselines](contracts/governance.md) |
 | <a id="several-configuration-files"></a>[Several configuration files](contracts/governance.md#several-configuration-files) | [Governance and baselines](contracts/governance.md) |
-| <a id="where-a-contract-is-defined"></a>[Where a contract is defined](contracts/advanced.md#where-a-contract-is-defined) | [Advanced keys](contracts/advanced.md) |
 | <a id="write-owners"></a>[`write-owners`](contracts/ownership.md#write-owners) | [Ownership contracts](contracts/ownership.md) |
 | <a id="items-of-a-container-class"></a>[Items of a container class](contracts/ownership.md#items-of-a-container-class) | [Ownership contracts](contracts/ownership.md) |
 | <a id="read-owners"></a>[`read-owners`](contracts/ownership.md#read-owners) | [Ownership contracts](contracts/ownership.md) |
@@ -696,8 +693,6 @@ a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppres
   (`--update-baseline` removes it)`. A heuristic report that the run withholds still matches its
   entry. Without the setting (or [`baseline-exact`](adoption.md#exact-baselines), which reports
   them too), the entry gets a note that it can shrink.
-- `heki check` over the whole project also reports a decorator a contract's
-  [`exempt-decorators`](contracts/governance.md#exempting-decorators) lists that hid no report, and exits with code 1.
 
 ### Suppressions that name no rule
 
