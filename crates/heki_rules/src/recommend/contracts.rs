@@ -35,7 +35,7 @@ use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::{
     AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig,
-    ReadOwnerRule, WriteOwnerRule, with_defaults,
+    ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1718,7 +1718,7 @@ impl<'a> Walls<'a> {
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
-                        scopes: patterns,
+                        scopes: patterns.into_iter().map(ScopeEntry::Code).collect(),
                         forbid: vec![wall.forbid().to_owned()],
                         ..EffectBoundaryRule::default()
                     }),

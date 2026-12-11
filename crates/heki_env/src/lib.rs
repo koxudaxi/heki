@@ -36,7 +36,8 @@ pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, IgnoredImport, PairTable, SourceTable, takes_function_tables,
+    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, SourceTable,
+    takes_function_tables,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -850,135 +851,21 @@ pub struct ImportsConfig {
     pub module_distributions: BTreeMap<String, Vec<String>>,
 }
 
-/// An effect-boundary scope naming lambdas or the functions calls pass: `MODULE:<lambda>`, every
-/// lambda of the module, `MODULE:VALUE:<lambda>`, the lambdas nested in the tuple, list, set, and
-/// dict displays of the value a module-level assignment binds to `VALUE`,
-/// `MODULE:CALLABLE(PARAM)`, every function the calls of the callable `CALLABLE` in the module pass
-/// to its parameter `PARAM`, or `MODULE:CALLABLE(PARAM)<lambda>`, the lambdas among them. A row
-/// filter, `MODULE:CALLABLE(PARAM, KEY="GLOB")`, keeps the calls that pass `KEY` a string constant
-/// the glob matches ([`RowFilter`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LambdaScope {
-    pub module: String,
-    pub holder: Option<String>,
-    pub passed_to: Option<PassedTo>,
-}
-
-/// The parameter of a callable a scope takes the functions passed to: `CALLABLE` as the
-/// scope's module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PassedTo {
-    pub callable: String,
-    pub param: String,
-    /// The entry ends in `<lambda>`: only the lambdas passed there.
-    pub lambdas_only: bool,
-    pub filter: Option<RowFilter>,
-}
-
-/// `KEY="GLOB"` of a call-argument scope: the calls whose argument for the parameter `KEY` (by
-/// keyword or at its position) is a string constant the glob matches. A call passing `KEY` no
-/// constant is not kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowFilter {
-    pub key: String,
-    pub glob: glob::AnyGlob,
-}
-
-/// The string constants one call passes, by the parameter each binds; only the parameters a
-/// row filter names are kept.
-pub type CallConstants = BTreeMap<String, String>;
-
-impl PassedTo {
-    /// Whether the scope keeps a call passing `constants`: always without a row filter.
-    pub fn keeps(&self, constants: &CallConstants) -> bool {
-        self.filter.as_ref().is_none_or(|filter| {
-            (constants.get(&filter.key)).is_some_and(|text| filter.glob.is_match(text))
-        })
-    }
-}
-
-impl LambdaScope {
-    /// The entry's scope, when it ends in `:<lambda>`, `)<lambda>`, or `)`: `Some(None)` when
-    /// what comes before is no dotted module name, optionally followed by `:` and a name, or by
-    /// `:`, a dotted name, and in parentheses a name, optionally followed by `, KEY="GLOB"`
-    /// with a name and a glob.
-    pub fn parse(entry: &str) -> Option<Option<Self>> {
-        let name = |s: &str| {
-            s.chars()
-                .next()
-                .is_some_and(|c| c.is_alphabetic() || c == '_')
-                && s.chars().all(|c| c.is_alphanumeric() || c == '_')
-        };
-        let dotted = |s: &str| s.split('.').all(name);
-        let passed = (entry.strip_suffix(")<lambda>").map(|rest| (rest, true)))
-            .or_else(|| entry.strip_suffix(')').map(|rest| (rest, false)));
-        if let Some((rest, lambdas_only)) = passed {
-            let parsed = rest.split_once(':').and_then(|(module, call)| {
-                let (callable, arguments) = call.split_once('(')?;
-                let (param, filter) = match arguments.split_once(',') {
-                    Some((param, filter)) => (param, Some(RowFilter::parse(filter.trim())?)),
-                    None => (arguments, None),
-                };
-                (dotted(module) && dotted(callable) && name(param)).then(|| Self {
-                    module: module.to_owned(),
-                    holder: None,
-                    passed_to: Some(PassedTo {
-                        callable: callable.to_owned(),
-                        param: param.to_owned(),
-                        lambdas_only,
-                        filter,
-                    }),
-                })
-            });
-            return Some(parsed);
-        }
-        let rest = entry.strip_suffix(":<lambda>")?;
-        let (module, holder) = match rest.split_once(':') {
-            Some((module, holder)) => (module, Some(holder)),
-            None => (rest, None),
-        };
-        let valid = dotted(module) && holder.is_none_or(name);
-        Some(valid.then(|| Self {
-            module: module.to_owned(),
-            holder: holder.map(str::to_owned),
-            passed_to: None,
-        }))
-    }
-}
-
-impl RowFilter {
-    /// `KEY="GLOB"`: `None` unless `KEY` is a name and the glob compiles.
-    fn parse(text: &str) -> Option<Self> {
-        let (key, quoted) = text.split_once('=')?;
-        let glob = (quoted.strip_prefix('"')?.strip_suffix('"')).filter(|g| !g.contains('"'))?;
-        let key = key.trim_end();
-        let is_name = key
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphabetic() || c == '_')
-            && key.chars().all(|c| c.is_alphanumeric() || c == '_');
-        Some(Self {
-            key: is_name.then(|| key.to_owned())?,
-            glob: glob::AnyGlob::new(glob).ok()?,
-        })
-    }
-}
-
 /// `[[tool.heki.effect-boundaries]]` contract for `EFF201`: effects that must not be reached,
 /// directly or through calls, from the functions of `scopes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct EffectBoundaryRule {
     pub name: String,
-    /// Modules, classes, or functions (dotted patterns) whose code is checked, lambdas, the
-    /// functions calls pass, or function tables (`{ modules = ["pkg.*"], exclude =
-    /// ["pkg.settings"] }`), each selecting the code nested in what it selects.
-    pub scopes: Vec<FunctionEntry>,
-    /// The classes of the parameters of the lambdas the lambda scopes select, by position: a
-    /// class or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,
-    /// any class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position
-    /// as it is. A defaults table gives it only to a table whose effective `scopes` hold a lambda
-    /// or call-argument scope.
+    /// Modules, classes, or functions (dotted patterns) whose code is checked, function tables
+    /// (`{ modules = ["pkg.*"], exclude = ["pkg.settings"] }`), each selecting the code nested
+    /// in what it selects, and passed-to tables naming the functions and lambdas calls pass.
+    pub scopes: Vec<ScopeEntry>,
+    /// The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by
+    /// position: a class or protocol as their module names it or by its full dotted name, or
+    /// `MODULE.GLOB`, any class of `MODULE` whose name the glob matches; `_` or an empty entry
+    /// leaves a position as it is. A defaults table gives it only to a table whose effective
+    /// `scopes` hold a passed-to table.
     pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,

@@ -4,7 +4,8 @@
 //! remove what they select from the table's selection. An attribute table names members:
 //! `{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`. An import pair table
 //! (`{ importer = "pkg.cli", imported = "pkg.db" }`) is the table form of an `ignored-imports`
-//! pair.
+//! pair. A passed-to table (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`) names
+//! the functions and lambdas the calls of a callable pass to one of its parameters.
 
 use serde::de::{Error as _, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
@@ -30,9 +31,11 @@ impl Kind {
 
 /// Every key of a selector table, in the order a table is written out, with the kinds of list
 /// whose tables take it.
-const KEYS: [(&str, &[&str]); 13] = [
+const KEYS: [(&str, &[&str]); 15] = [
     ("importer", &[PAIR]),
     ("imported", &[PAIR]),
+    (PASSED_TO, &[PASSED_TO]),
+    (PARAMETER, &[PASSED_TO]),
     ("source", &["function", "attribute"]),
     ("where", &["function", "attribute"]),
     ("classes", &["function", "attribute"]),
@@ -48,6 +51,12 @@ const KEYS: [(&str, &[&str]); 13] = [
 
 /// The word of an import pair table in [`KEYS`].
 const PAIR: &str = "import pair";
+
+/// The key of a passed-to table naming the callable, and the word of the table in [`KEYS`].
+const PASSED_TO: &str = "passed-to";
+
+/// The key of a passed-to table naming the parameter.
+const PARAMETER: &str = "parameter";
 
 /// The word of an attribute table in [`KEYS`].
 const ATTRIBUTE: &str = "attribute";
@@ -109,7 +118,7 @@ pub(crate) fn takes_tables(key: &str) -> bool {
 }
 
 /// Whether the key `key` of a `contract` table (or its defaults table) takes tables: selector
-/// tables, or import pair tables.
+/// tables (and passed-to tables in `scopes`), or import pair tables.
 pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
     kind_of(contract, key).is_some() || PAIR_LISTS.contains(&(contract, key))
 }
@@ -276,6 +285,142 @@ fn pair_table(table: &toml::Table) -> Result<PairTable, String> {
     Ok(PairTable {
         importer: side("importer")?,
         imported: side("imported")?,
+        text: written(table),
+    })
+}
+
+/// An entry of the `scopes` of an effect boundary: an entry of a list of functions (a pattern or
+/// a function table) naming code, or a passed-to table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ScopeEntry {
+    Code(FunctionEntry),
+    PassedTo(PassedTo),
+}
+
+impl ScopeEntry {
+    /// The entry as reports and baselines name it: the pattern, or the table in its inline form.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Code(entry) => entry.text(),
+            Self::PassedTo(table) => &table.text,
+        }
+    }
+
+    /// The entry naming code, when the entry is one.
+    pub fn code(&self) -> Option<&FunctionEntry> {
+        match self {
+            Self::Code(entry) => Some(entry),
+            Self::PassedTo(_) => None,
+        }
+    }
+
+    /// The passed-to table, when the entry is one.
+    pub fn passed_to(&self) -> Option<&PassedTo> {
+        match self {
+            Self::Code(_) => None,
+            Self::PassedTo(table) => Some(table),
+        }
+    }
+}
+
+impl From<&str> for ScopeEntry {
+    fn from(pattern: &str) -> Self {
+        Self::Code(pattern.into())
+    }
+}
+
+impl<'de> Deserialize<'de> for ScopeEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = ScopeEntry;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a function pattern, a table selecting functions, or a table with `passed-to` \
+                     and `parameter`",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
+                Ok(ScopeEntry::Code(pattern.into()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                if is_passed_to(&table) {
+                    passed_to_table(&table).map(ScopeEntry::PassedTo)
+                } else {
+                    function_table(&table)
+                        .map(|table| ScopeEntry::Code(FunctionEntry::Table(Box::new(table))))
+                }
+                .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
+    }
+}
+
+/// A passed-to table: every function and lambda the calls of the class or function `passed-to`,
+/// in any module, pass to its parameter `parameter`, by keyword or at its position.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub struct PassedTo {
+    /// The called class or function by its qualified name: the module that defines it and its
+    /// name (`pkg.passes.PassSpec`).
+    pub passed_to: String,
+    /// The name of the parameter.
+    pub parameter: String,
+    /// The table in its inline form ([`written`]).
+    #[serde(skip)]
+    text: String,
+}
+
+/// Whether the table of a `scopes` list is a passed-to table: it has `passed-to` or `parameter`,
+/// or a key no table takes that is near one of them (`param`, `passed_to`).
+pub(crate) fn is_passed_to(table: &toml::Table) -> bool {
+    table.keys().any(|key| {
+        key == PASSED_TO
+            || key == PARAMETER
+            || (!KEYS.iter().any(|(known, _)| known == key)
+                && !crate::problem::nearest(key, [PASSED_TO, PARAMETER]).is_empty())
+    })
+}
+
+/// `table` read as a passed-to table: `passed-to` and `parameter`, each a string, and no other
+/// key. A key near one of them is taken for it, and any other key names the callable when
+/// `passed-to` is missing.
+fn passed_to_table(table: &toml::Table) -> Result<PassedTo, String> {
+    let taken = "a passed-to table takes `passed-to` and `parameter`";
+    if let Some(key) = (table.keys()).find(|key| *key != PASSED_TO && *key != PARAMETER) {
+        let near = crate::problem::nearest(key, [PASSED_TO, PARAMETER]);
+        let help = match (near.first(), KEYS.iter().find(|(known, _)| known == key)) {
+            (Some(near), _) => format!(": did you mean `{near}`?"),
+            (None, Some((_, kinds))) => {
+                format!(", and `{key}` is a key of {} tables", kinds.join(" and "))
+            }
+            (None, None) if !table.contains_key(PASSED_TO) => {
+                ": name the called class or function with `passed-to`".to_owned()
+            }
+            (None, None) => String::new(),
+        };
+        return Err(format!("{taken}, and not `{key}`{help}"));
+    }
+    let value = |key: &str| match table.get(key) {
+        Some(toml::Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(format!(
+            "`{key}` of a passed-to table is written as a string"
+        )),
+        None => Err(format!("{taken}, and this one has no `{key}`")),
+    };
+    Ok(PassedTo {
+        passed_to: value(PASSED_TO)?,
+        parameter: value(PARAMETER)?,
         text: written(table),
     })
 }

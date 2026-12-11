@@ -1114,13 +1114,14 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                     (defaults_of_table.into_iter().flatten())
                         .find_map(|keys| Some(keys.get(SCOPES)?.0.clone()))
                 });
-                let scope_texts: Vec<String> = match scopes {
-                    Some(Field::List(entries)) => entries.into_iter().map(|e| e.text).collect(),
-                    _ => Vec::new(),
+                let passes = match scopes {
+                    Some(Field::List(entries)) => (entries.iter())
+                        .any(|e| e.table.as_ref().is_some_and(selector::is_passed_to)),
+                    _ => false,
                 };
                 for keys in defaults_of_table.into_iter().flatten() {
                     for (key, (field, groups_of_key)) in keys {
-                        let takes = takes_default(key, scope_texts.iter().map(String::as_str));
+                        let takes = takes_default(key, passes);
                         if takes && !expanded.contains_key(key) {
                             expanded.insert(key.clone(), field.clone());
                             used.extend(groups_of_key.iter().copied());

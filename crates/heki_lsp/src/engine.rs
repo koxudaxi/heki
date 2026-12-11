@@ -1199,7 +1199,12 @@ impl Workspace {
     /// error, so [`Self::check_failure`] then says whether `heki check` fails, though the
     /// language server checks only the files it shows.
     pub fn check_option_modules(&mut self, texts: &RunTexts<'_>) {
-        let modules = heki_rules::modules_checked_against_options(&self.env.cfg, &self.selection);
+        let modules = heki_rules::modules_checked_against_options(
+            &self.env.cfg,
+            &self.selection,
+            &self.index,
+            self.decls.completed(),
+        );
         let paths: Vec<PathBuf> = (self.files.iter())
             .filter(|(_, meta)| modules.contains(&meta.module_name))
             .map(|(path, _)| path.clone())

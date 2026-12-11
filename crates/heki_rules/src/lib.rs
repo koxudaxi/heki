@@ -1353,13 +1353,11 @@ pub enum RuleConfigError {
         "the `forbid-calls` entry `{entry}` of effect-boundaries `{boundary}` has an argument list: an entry names a callee, and heki matches no argument values"
     )]
     CalleeArguments { boundary: String, entry: String },
-    #[error(
-        "effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module or has a malformed row filter"
-    )]
-    BadLambdaScope { boundary: String, entry: String },
     #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
     ScopeReadsSource { boundary: String, entry: String },
-    #[error("effect-boundaries `{0}` sets `lambda-parameters` but has no lambda scope")]
+    #[error(
+        "effect-boundaries `{0}` sets `lambda-parameters` but has no passed-to table in `scopes`"
+    )]
     LambdaTypesWithoutLambdas(String),
     #[error(
         "`lambda-parameters` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`"
@@ -1586,16 +1584,12 @@ impl Explain for RuleConfigError {
                 let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test that reads the calls with `ast`"));
                 return problem.docs(Docs::Inspect).setting(boundary(name, "forbid-calls", Some(entry)));
             }
-            Self::BadLambdaScope { boundary: name, entry } => (
-                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the functions passed there, with `<lambda>` for the lambdas among them and `, KEY=\"GLOB\"` for the calls passing KEY a string the glob matches: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`, `'pkg.gates:PassSpec(when, name=\"strict*\")'`"),
-                boundary(name, "scopes", Some(entry)),
-            ),
             Self::ScopeReadsSource { boundary: name, entry } => (
                 problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
                 boundary(name, "scopes", Some(entry)),
             ),
             Self::LambdaTypesWithoutLambdas(name) => (
-                problem.help("`lambda-parameters` types parameters of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `lambda-parameters`"),
+                problem.help("`lambda-parameters` types parameters of the lambdas the boundary's passed-to tables select: add one (`{ passed-to = \"pkg.passes.PassSpec\", parameter = \"when\" }`), or remove `lambda-parameters`"),
                 boundary(name, "lambda-parameters", None),
             ),
             Self::LambdaTypeNamesNoClass { boundary: name, class, .. } => (

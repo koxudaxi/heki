@@ -33,8 +33,8 @@ use heki_effect::{
 };
 use heki_env::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, Docs, EntryPlace, FunctionEntry,
-    FunctionTable, HekiConfig, IgnoredImport, LambdaScope, PairTable, Problem, RemovedEntry,
-    Setting, UnmatchedEntries,
+    FunctionTable, HekiConfig, IgnoredImport, PairTable, PassedTo, Problem, RemovedEntry,
+    ScopeEntry, Setting, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -279,6 +279,7 @@ enum Listed<'c> {
     Functions(&'c [FunctionEntry]),
     Attributes(&'c [AttributeEntry]),
     Pairs(&'c [IgnoredImport]),
+    Scopes(&'c [ScopeEntry]),
 }
 
 /// A selector table of a judged list, or an import pair table.
@@ -290,6 +291,7 @@ enum TableOf<'c> {
     /// An attribute table, with the entry holding it.
     Attribute(&'c AttributeEntry, &'c AttributeTable),
     Pair(&'c PairTable),
+    PassedTo(&'c PassedTo),
 }
 
 /// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
@@ -313,12 +315,7 @@ impl<'c> Listed<'c> {
                     ClassEntry::Table(table) => (e.text(), Some(TableOf::Class(table, subclasses))),
                 })
                 .collect(),
-            Self::Functions(entries) => (entries.iter())
-                .map(|e| match e {
-                    FunctionEntry::Pattern(pattern) => (pattern.as_str(), None),
-                    FunctionEntry::Table(table) => (e.text(), Some(TableOf::Function(table))),
-                })
-                .collect(),
+            Self::Functions(entries) => entries.iter().map(function_entry).collect(),
             Self::Attributes(entries) => (entries.iter())
                 .map(|e| match e {
                     AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
@@ -331,7 +328,21 @@ impl<'c> Listed<'c> {
                     IgnoredImport::Table(table) => (e.text(), Some(TableOf::Pair(table))),
                 })
                 .collect(),
+            Self::Scopes(entries) => (entries.iter())
+                .map(|e| match e {
+                    ScopeEntry::Code(entry) => function_entry(entry),
+                    ScopeEntry::PassedTo(table) => (e.text(), Some(TableOf::PassedTo(table))),
+                })
+                .collect(),
         }
+    }
+}
+
+/// An entry of a list of functions as written, with the selector table it is.
+fn function_entry(entry: &FunctionEntry) -> (&str, Option<TableOf<'_>>) {
+    match entry {
+        FunctionEntry::Pattern(pattern) => (pattern.as_str(), None),
+        FunctionEntry::Table(table) => (entry.text(), Some(TableOf::Function(table))),
     }
 }
 
@@ -510,7 +521,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         let lists = [
             (
                 "effect-boundaries.scopes",
-                Listed::Functions(&r.scopes),
+                Listed::Scopes(&r.scopes),
                 Def(Scope),
             ),
             (
@@ -1296,6 +1307,7 @@ pub(crate) fn unmatched_entries(
                         Some(TableOf::Attribute(entry, table)) => {
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
+                        Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to),
                         // Judged as the same pair written with an arrow.
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
@@ -1748,12 +1760,6 @@ fn judge<'a>(
     (section, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Option<Missing>, RuleConfigError> {
-    if context == "effect-boundaries.scopes"
-        && let Some(scope) = LambdaScope::parse(entry)
-    {
-        // A lambda scope naming no module is a configuration error of `EFF201`.
-        return Ok(scope.and_then(|scope| selects_nothing(cx, names, &scope)));
-    }
     // A call target naming an attribute on any receiver names calls heki may bind to nothing;
     // a malformed one is a configuration error of the rule of its contract.
     if shape == Shape::Definition(Definition::CallTarget)
@@ -1840,54 +1846,20 @@ fn judge<'a>(
     Ok(Some(Missing::new(names_no.to_owned(), nearest)))
 }
 
-/// What the scope selects none of, when it selects nothing: a lambda for an entry ending in
-/// `<lambda>`, else a function or a lambda the calls of its module pass, saying how many values
-/// passed there heki cannot tie to a function, or that its row filter keeps no call
-/// ([`crate::eff_rules::passed_functions`]).
-fn selects_nothing(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    scope: &LambdaScope,
-) -> Option<Missing> {
-    if selects_lambdas(cx, names, scope) {
-        return None;
-    }
-    let to = match &scope.passed_to {
-        Some(to) if !to.lambdas_only => to,
-        _ => return Some(Missing::new("lambda".to_owned(), Vec::new())),
-    };
-    let passed = crate::eff_rules::passed_functions(cx, scope);
-    if passed.iter().any(|p| !p.functions.is_empty()) {
-        return None;
-    }
-    let names_no = match (passed.iter().map(|p| p.untied).sum::<u32>(), &to.filter) {
-        (0, None) => "function or lambda passed there".to_owned(),
-        (0, Some(filter)) => format!(
-            "call passing `{}` a string constant the filter matches",
-            filter.key
-        ),
-        (untied, _) => {
-            format!("function heki can tie to the values passed there ({untied} untied)")
+/// What the passed-to table `to` names none of: the project class or module function its
+/// `passed-to` names, or its parameter `parameter`, with the parameters like it.
+fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<String>, Missing)> {
+    let callable = cx.decls.canonical(&to.passed_to);
+    let missing = match cx.decls.parameter_names(&callable) {
+        None => Missing::new("class or function".to_owned(), Vec::new()),
+        Some(names) if names.contains(&to.parameter) => return Vec::new(),
+        Some(names) => {
+            let near = heki_env::problem::nearest(&to.parameter, names.iter().map(String::as_str));
+            let names_no = format!("parameter `{}` of `{callable}`", to.parameter);
+            Missing::new(names_no, near.into_iter().map(str::to_owned).collect())
         }
     };
-    Some(Missing::new(names_no, Vec::new()))
-}
-
-/// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the
-/// value it names hold ([`heki_effect::FileSummary::lambda_holders`]).
-fn selects_lambdas(cx: &CheckContext<'_>, names: &ProjectNames<'_>, scope: &LambdaScope) -> bool {
-    let files = || (cx.index.files.values()).filter(|f| f.module_name == scope.module);
-    if let Some(to) = &scope.passed_to {
-        let decls = cx.index.module_decls(&scope.module);
-        let callee = heki_effect::lambdas::scope_callable(cx.decls, decls.as_deref(), to);
-        let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
-        return files().any(|f| f.lambda_calls(&entry).any(|constants| to.keeps(constants)));
-    }
-    match &scope.holder {
-        None => (names.functions.iter())
-            .any(|k| k.module == scope.module && k.qualname.ends_with("<lambda>")),
-        Some(holder) => files().any(|f| f.lambda_holders().any(|h| h == holder)),
-    }
+    vec![(None, missing)]
 }
 
 /// [`judge`] of a `readonly-returns` producer, which names a function or method as a function
@@ -2453,6 +2425,10 @@ pub enum OldFormKind {
     BelowPackages,
     /// `name{,.*}`.
     NestedAlternative,
+    /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
+    PassedTo,
+    /// `module:<lambda>` and `module:VALUE:<lambda>` in `scopes`.
+    Lambdas,
     /// `module:[!<]*`.
     AllButBody,
 }
@@ -2466,6 +2442,12 @@ impl OldFormKind {
             Self::ModuleDefinitions => "`module:*` is written `module.*`",
             Self::BelowPackages => "`pkg.*:name` is written `pkg.name` and `pkg.*.name`",
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
+            Self::PassedTo => {
+                "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined and selects the functions and lambdas its calls in every module pass, with no argument filter"
+            }
+            Self::Lambdas => {
+                "`module:<lambda>` and `module:VALUE:<lambda>` are removed: name the lambdas by the call they are passed to, `{ passed-to = \"module.F\", parameter = \"param\" }`"
+            }
             Self::AllButBody => {
                 "`module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`"
             }
@@ -2515,6 +2497,15 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             ) && lists_code(key.context);
             let form = match table {
                 Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported), true),
+                Some(TableOf::PassedTo(to)) => {
+                    dotted_form(&to.passed_to, false).map(|(kind, instead)| {
+                        let table = |d: &String| passed_to_table(d, &to.parameter);
+                        (kind, instead.iter().map(table).collect())
+                    })
+                }
+                None if key.context == SCOPES => {
+                    lambda_form(entry).or_else(|| dotted_form(entry, code))
+                }
                 Some(_) => None,
                 None if matches!(key.shape, Shape::ModulePair) => entry
                     .split_once("->")
@@ -2624,12 +2615,44 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     problem.help("`--output-format json` lists every entry with how it is written now")
 }
 
-/// `file:line `entry` -> `instead``, as a help line names a removed entry.
+/// `file:line `entry` -> `instead``, as a help line names a removed entry, without the arrow
+/// for an entry with no new form.
 fn removed_entry(removed: &RemovedEntry) -> String {
     let instead: Vec<String> = removed.instead.iter().map(|i| format!("`{i}`")).collect();
     let place =
         (removed.place.as_ref()).map_or_else(String::new, |p| format!("{}:{} ", p.file, p.line));
-    format!("{place}`{}` -> {}", removed.entry, instead.join(" and "))
+    let arrow = if instead.is_empty() { "" } else { " -> " };
+    format!("{place}`{}`{arrow}{}", removed.entry, instead.join(" and "))
+}
+
+/// The key whose entries name code or are passed-to tables.
+const SCOPES: &str = "effect-boundaries.scopes";
+
+/// `{ passed-to = "callable", parameter = "parameter" }`.
+fn passed_to_table(callable: &str, parameter: &str) -> String {
+    format!("{{ passed-to = \"{callable}\", parameter = \"{parameter}\" }}")
+}
+
+/// How a removed scope naming lambdas or what a call passes is written now: `module:F(param)`,
+/// with `<lambda>` after it or an argument filter in it (`module:F(param, KEY="GLOB")`), as a
+/// passed-to table naming `F` through `module`, and `module:<lambda>` or
+/// `module:VALUE:<lambda>` with no new form. `None` for another entry.
+fn lambda_form(entry: &str) -> Option<(OldFormKind, Vec<String>)> {
+    if let Some(rest) = entry.strip_suffix(":<lambda>") {
+        return (!rest.is_empty()).then(|| (OldFormKind::Lambdas, Vec::new()));
+    }
+    let call = (entry.strip_suffix(")<lambda>")).or_else(|| entry.strip_suffix(')'))?;
+    let (module, call) = call.split_once(':')?;
+    let (callable, arguments) = call.split_once('(')?;
+    let parameter = arguments
+        .split_once(',')
+        .map_or(arguments, |(p, _)| p)
+        .trim();
+    let named = [module, callable, parameter]
+        .iter()
+        .all(|part| !part.is_empty());
+    let table = passed_to_table(&format!("{module}.{callable}"), parameter);
+    named.then(|| (OldFormKind::PassedTo, vec![table]))
 }
 
 /// How `entry`, an [`OldForm`], is written now, or `None` for an entry in the current form.
