@@ -1293,3 +1293,119 @@ fn kept_to_the_return_stripped_where_an_implementer_may_run_the_use() {
         );
     }
 }
+
+const LOCALE_MIXIN: &str = r#"from functools import cached_property
+
+
+class LocaleMixin:
+    @cached_property
+    def by_getattr(self) -> bool:
+        return getattr(self, "model", None) is not None
+
+    @cached_property
+    def by_attribute(self) -> bool:
+        return self.model is not None
+
+    @cached_property
+    def by_call(self) -> bool:
+        return self.get_model() is not None
+"#;
+
+const LOCALE_VIEWS: &str = r#"from pkg.mixins import LocaleMixin
+
+
+class View:
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
+
+
+class EditView(LocaleMixin, View):
+    model = None
+
+    def get_model(self) -> object:
+        return None
+
+    def get_object(self) -> object:
+        self.kwargs["pk"] = 1
+        return self.kwargs
+
+
+class DeleteView(LocaleMixin, View):
+    model = None
+
+    def get_model(self) -> object:
+        return None
+
+    def get_object(self) -> object:
+        self.kwargs["pk"] = 2
+        return self.kwargs
+
+
+class PlainView(LocaleMixin, View):
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.model = None
+
+    def get_model(self) -> object:
+        return self.model
+
+    def get_object(self) -> object:
+        self.kwargs["pk"] = 3
+        return self.kwargs
+"#;
+
+const LOCALE_TASKS: &str = r#"from pkg.views import EditView
+
+
+class EditTask(EditView):
+    @property
+    def model(self) -> object:
+        return self.kwargs.get("model")
+
+    def get_model(self) -> object:
+        return self.kwargs.get("model")
+"#;
+
+const LOCALE_READERS: &str = r#"from pkg.views import DeleteView, EditView
+
+
+def edit_enabled(view: EditView) -> bool:
+    return view.by_getattr
+
+
+def delete_enabled(view: DeleteView) -> bool:
+    return view.by_getattr
+"#;
+
+/// A mixin's cached property reads `self.model` (as `getattr(self, "model", None)`, as an
+/// attribute, and through `self.get_model()`). It reads the attribute a writer changes only on
+/// the instances that run a definition reading it: an `EditTask` (a subclass of `EditView` in
+/// another module) runs `EditView.get_object` and its own `model`, so `EditView`'s write is
+/// reported and so is a reader of an `EditView`. `DeleteView` names `model = None` and
+/// `PlainView` stores `self.model`, so neither runs the `model` of `EditTask`, a class outside
+/// their MRO and their subclasses.
+#[test]
+fn self_reads_of_a_cached_property_follow_the_writers_instances() {
+    let p = Project::new("mut101_self_reads_on_instances");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/mixins.py", LOCALE_MIXIN)
+        .write("pkg/views.py", LOCALE_VIEWS)
+        .write("pkg/tasks.py", LOCALE_TASKS)
+        .write("pkg/readers.py", LOCALE_READERS);
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+    // `Project::check` runs with `--fail-on warning`.
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/readers.py:5:12: MUT111 [warning, heuristic] `edit_enabled` reads `by_getattr`, which `EditView.get_object` can leave stale",
+            "pkg/views.py:16:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `by_attribute`, without invalidating it",
+            "pkg/views.py:16:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `by_call`, without invalidating it",
+            "pkg/views.py:16:9: MUT101 [warning, heuristic] `EditView.get_object` mutates `self.kwargs`, read by `@cached_property` `by_getattr`, without invalidating it",
+        ],
+        "{stdout}"
+    );
+}
