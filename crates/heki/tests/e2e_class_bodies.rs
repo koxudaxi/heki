@@ -282,12 +282,11 @@ forbid-calls = ["pkg.store.load"]
     );
 }
 
-/// A write in a class body at module level of an attribute no target names is the class's, and
-/// a `universe` scopes it as any other write: an object of a universe class is reported under
-/// the class, one of a class outside the universe is not.
+/// A write in a class body at module level is the class's: the write of a target outside its
+/// writers is reported under the class, and one of an attribute no target names is not.
 #[test]
-fn a_class_body_write_of_an_unlisted_attribute_in_the_universe_is_the_class() {
-    let p = Project::new("class_bodies_universe");
+fn a_class_body_write_of_a_target_is_the_class() {
+    let p = Project::new("class_bodies_target_write");
     p.write("src/pkg/__init__.py", "")
         .write(
             "src/pkg/store.py",
@@ -317,13 +316,9 @@ class Settings:
         )
         .write(
             "heki.toml",
-            r#"[write-owners-defaults]
-universe = ["pkg.store.Store"]
-unlisted-attributes = "report"
-
-[[write-owners]]
+            r#"[[write-owners]]
 name = "state"
-targets = ["pkg.store.Store.owner", "pkg.store.Cache.size"]
+targets = ["pkg.store.Store.owner", "pkg.store.Store.alias", "pkg.store.Cache.size"]
 allowed-writers = ["pkg.store"]
 "#,
         );

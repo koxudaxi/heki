@@ -102,7 +102,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             "[tool.heki]\nnope = 1\n",
             &[
                 "error: pyproject.toml:5:1: unknown key `nope` in [tool.heki]",
-                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `library-types`, `lint`, `path-boundaries`, `path-boundaries-defaults`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `sources`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
+                "  = help: expected one of `baseline`, `cache-dir`, `call-owners`, `call-owners-defaults`, `ecosystem`, `effect-boundaries`, `effect-boundaries-defaults`, `exclude`, `extend-exclude`, `groups`, `import-boundaries`, `import-boundaries-defaults`, `imports`, `include`, `invalidation`, `invalidation-defaults`, `library-types`, `lint`, `read-owners`, `read-owners-defaults`, `readonly-returns`, `readonly-returns-defaults`, `required-version`, `sources`, `src`, `target-version`, `write-owners`, `write-owners-defaults`",
                 &docs("configuration/#top-level-settings"),
             ],
         ),
@@ -421,14 +421,6 @@ fn contract_errors_point_at_the_value() {
             "configuration/#effect-boundaries",
         ),
         (
-            format!("{boundary}forbid-calls = [\"m.g\", \"m.f(x=1)\"]\n"),
-            vec![
-                "error: pyproject.toml:7:24: the `forbid-calls` entry `m.f(x=1)` of effect-boundaries `b` has an argument list: an entry names a callee, and heki matches no argument values",
-                "  = help: write the callee alone (`m.f`), and check the argument values in a test that reads the calls with `ast`",
-            ],
-            "coding-agents/#what-a-function-does-heki-inspect-experimental",
-        ),
-        (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"fields\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:6:12: invalid write-owners target `fields` (expected `Class.attr`)",
@@ -467,14 +459,6 @@ fn contract_errors_point_at_the_value() {
                 "  = help: a read target is `Class.attr`: drop the `[\"key\"]`, or make the entry a `write-owners` target",
             ],
             "configuration/#read-owners",
-        ),
-        (
-            "[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.DataType(is_dict=)\"]\n".to_owned(),
-            vec![
-                "error: pyproject.toml:9:12: invalid argument list in call-owners.targets target `pkg.DataType(is_dict=)`: a value is no constant (expected `name(parameter=value, ...)` with `True`, `False`, `None`, an integer, or a quoted string)",
-                "  = help: write the arguments as `name(parameter=value)`: `\"DataType(is_dict=True)\"`",
-            ],
-            "configuration/#call-owners",
         ),
         (
             "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\neffects = [\"blocking_nett\"]\n".to_owned(),

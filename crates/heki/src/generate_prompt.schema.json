@@ -15,7 +15,7 @@
   "properties": {
     "version": {
       "description": "The version of this object.",
-      "const": 2
+      "const": 3
     },
     "question": {
       "description": "The question given to --generate-prompt, or null without one.",
@@ -114,7 +114,6 @@
             "effect-boundaries",
             "import-boundaries",
             "invalidation",
-            "path-boundaries",
             "read-owners",
             "readonly-returns",
             "write-owners"
@@ -131,9 +130,6 @@
               "$ref": "#/$defs/contract_tables"
             },
             "invalidation": {
-              "$ref": "#/$defs/contract_tables"
-            },
-            "path-boundaries": {
               "$ref": "#/$defs/contract_tables"
             },
             "read-owners": {

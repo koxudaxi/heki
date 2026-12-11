@@ -223,7 +223,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
 #[test]
 fn json_lists_every_removed_entry() {
     let p = shop("pattern_meaning_removed_json");
-    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nuniverse = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
+    let config = "[[effect-boundaries]]\nname = \"no-env\"\nscopes = [\"shop:*\", \"shop.*:<module>\"]\nforbid = [\"reads-environment\"]\n\n[[write-owners]]\ntargets = [\"Order.status\", \"Order.tags['a:b']\", \"shop.core:Order.tags['k:v']\"]\nallowed-protocols = [\"shop.core.store:*\"]\nallowed-writers = [\"shop.core.store:reset{,.*}\", \"shop.core.store:Store.save\", \"shop.web{,.*}:*\"]\n\n[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.web:*\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"type-checkers\"]\nscopes = [\"shop.web:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -253,7 +253,7 @@ fn json_lists_every_removed_entry() {
                 7,
             ),
             entry(
-                "write-owners.universe",
+                "write-owners.allowed-protocols",
                 "shop.core.store:*",
                 &["shop.core.store.*"],
                 8
@@ -487,7 +487,7 @@ fn every_function_but_the_module_body_is_a_scope_table() {
 fn a_removed_form_in_exclude_fails_the_run_like_one_of_the_list() {
     let p = shop("pattern_meaning_removed_in_exclude");
     let config = format!(
-        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\n",
+        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\n",
         boundary(
             "{ modules = [\"shop.*\"], exclude = [\"shop.core:[!<]*\", { modules = [\"shop\"], exclude = [\"shop:top\"] }] }"
         )
@@ -497,7 +497,7 @@ fn a_removed_form_in_exclude_fails_the_run_like_one_of_the_list() {
     let lines: Vec<&str> = stderr.lines().collect();
     for expected in [
         "error: heki.toml:6:1: 3 configuration entries are written in a form heki no longer reads",
-        "  = help: `module:name` is written `module.name` (2): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:13 `shop.core.store:Store` -> `shop.core.store.Store`",
+        "  = help: `module:name` is written `module.name` (2): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:12 `shop.core.store:Store` -> `shop.core.store.Store`",
         "  = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`",
     ] {
         assert!(lines.contains(&expected), "{expected}\n{stderr}");
@@ -652,41 +652,6 @@ fn a_scope_table_naming_nothing_is_warned() {
             format!(
                 "warning: `scopes` entry `{table}` of effect-boundaries `no-env` (from heki.toml:6; contract at heki.toml:4) {why}"
             )
-        );
-    }
-}
-
-/// A call target with arguments keeps its module part, which names calls: a glob module part
-/// (`pkg.*:*(flag=True)`) the functions of the modules below `pkg`, and a literal one
-/// (`pkg:*(flag=True)`) a name the module binds, called through the module object.
-#[test]
-fn the_module_part_of_a_call_target_with_arguments_names_calls() {
-    for (target, init, app, called) in [
-        (
-            "pkg.*:*(flag=True)",
-            "",
-            "from pkg.impl import run\n\n\ndef go():\n    run(flag=True)\n",
-            "pkg.impl.run(flag=True)",
-        ),
-        (
-            "pkg:*(flag=True)",
-            "from .impl import run\n",
-            "import pkg\n\n\ndef go():\n    pkg.run(flag=True)\n",
-            "pkg.run(flag=True)",
-        ),
-    ] {
-        let p = Project::new("pattern_meaning_kept_calls");
-        p.write("pkg/__init__.py", init)
-            .write("pkg/impl.py", "def run(flag=False):\n    pass\n")
-            .write("app.py", app);
-        let config = format!(
-            "[[call-owners]]\nname = \"c\"\ntargets = [\"{target}\"]\nallowed-callers = [\"pkg.*\"]\n"
-        );
-        let (code, stderr, stdout) = check_config(&p, &config, "concise");
-        assert_eq!(code, 1, "{stderr}");
-        assert!(
-            stdout.starts_with(&format!("app.py:5:5: MUT204 [error, heuristic] `go` calls `{called}` outside the call owners of `c`\n")),
-            "{target}: {stdout}"
         );
     }
 }

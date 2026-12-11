@@ -570,11 +570,11 @@ fn allowed_protocols_name_classes_by_pattern_and_a_bad_glob_is_a_configuration_e
         vec!["undeclared", "concrete"],
         "{found:#?}"
     );
-    // With `protocol-subclasses = false` the pattern names `RuntimeFlags` alone: the accesses
+    // A table leaving `RenderHost` out with `exclude` names `RuntimeFlags` alone: the accesses
     // through `RuntimeFlags` are allowed, those through `RenderHost` judged.
     let exact = host_project(
         "allowed_protocols_base_exact",
-        "attribution = \"lexical\"\nallowed-protocols = [\"RuntimeFlags\"]\nprotocol-subclasses = false\n",
+        "attribution = \"lexical\"\nallowed-protocols = [{ names = [\"RuntimeFlags\"], exclude = [\"pkg.parser._render.RenderHost\"] }]\n",
     );
     let found = named(&exact);
     assert_eq!(
@@ -825,12 +825,12 @@ def render_flag(host: RenderHost) -> bool:
 "#;
 
 /// A project of the host rule's shape: the private members of every class of `pkg.parser` are
-/// targets inside `pkg.parser._shared`, and the accesses through `*Host` protocols are allowed,
-/// with `keys` added to each contract.
-fn subprotocol_project(name: &str, keys: &str) -> Project {
+/// targets inside `pkg.parser._shared`, and the accesses through the protocols `allowed` (the
+/// value of `allowed-protocols` in each contract) selects are allowed.
+fn subprotocol_project(name: &str, allowed: &str) -> Project {
     let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.*._*\"]\nforbidden-{who} = [\"pkg.parser._shared\"]\nattribution = \"lexical\"\nallowed-protocols = [\"*Host\"]\n{keys}\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.*._*\"]\nforbidden-{who} = [\"pkg.parser._shared\"]\nattribution = \"lexical\"\nallowed-protocols = {allowed}\n\n"
         )
     };
     let p = Project::new(name);
@@ -850,32 +850,25 @@ fn subprotocol_project(name: &str, keys: &str) -> Project {
     p
 }
 
-/// An `allowed-protocols` pattern names the subprotocols of the protocols it matches, unless
-/// `protocol-subclasses = false`: then the accesses through `RuntimeExpressionFlags`, a protocol
-/// deriving from `GraphBuilderHost`, stay judged, also of the members it inherits from it, while
-/// those through `GraphBuilderHost` and `RenderHost` (a subprotocol whose own name matches) stay
-/// allowed. Each contract kind reads the key.
+/// An `allowed-protocols` pattern names the subprotocols of the protocols it matches, unless a
+/// table leaves one out with `exclude`: then the accesses through `RuntimeExpressionFlags`, a
+/// protocol deriving from `GraphBuilderHost`, stay judged, also of the members it inherits from
+/// it, and so do those through `RenderHost`, which derives from the excluded protocol, while
+/// those through `GraphBuilderHost` stay allowed. Each contract kind reads the key.
 #[test]
-fn protocol_subclasses_false_names_the_matching_protocols_only() {
+fn an_allowed_protocols_table_leaves_out_the_subprotocols_its_exclude_names() {
     let at = |line: u64, code: &str, func: &str, target: &str| {
         (line, code.to_owned(), func.to_owned(), target.to_owned())
     };
     let flags = "pkg.parser._shared.RuntimeExpressionFlags";
     assert_eq!(
-        named(&subprotocol_project("protocol_subclasses_unset", "")),
+        named(&subprotocol_project("subprotocols_named", "[\"*Host\"]")),
         vec![]
     );
     assert_eq!(
         named(&subprotocol_project(
-            "protocol_subclasses_true",
-            "protocol-subclasses = true\n"
-        )),
-        vec![]
-    );
-    assert_eq!(
-        named(&subprotocol_project(
-            "protocol_subclasses_false",
-            "protocol-subclasses = false\n"
+            "subprotocols_excluded",
+            &format!("[{{ names = [\"*Host\"], exclude = [\"{flags}\"] }}]")
         )),
         vec![
             at(
@@ -902,12 +895,14 @@ fn protocol_subclasses_false_names_the_matching_protocols_only() {
                 "runtime_expressions",
                 &format!("{flags}._has_runtime_expressions")
             ),
+            at(
+                45,
+                "MUT203",
+                "render_flag",
+                "pkg.parser._shared.RenderHost._has_runtime_expressions"
+            ),
         ]
     );
-    let p = subprotocol_project("protocol_subclasses_bad", "protocol-subclasses = \"no\"\n");
-    let (code, stdout, stderr) = p.check(&[]);
-    assert_eq!(code, 2, "{stdout}{stderr}");
-    assert!(stderr.contains("protocol-subclasses"), "{stderr}");
 }
 
 const KEYWORDS_BASE: &str = r#"class Parser:
@@ -1019,7 +1014,7 @@ type Schemas = SchemaHost
 fn class_object_project(name: &str, allowed: &str) -> Project {
     let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.base.Parser._*\"]\nforbidden-{who} = [\"pkg.parser._keywords\"]\nattribution = \"lexical\"\nallowed-protocols = {allowed}\nprotocol-subclasses = false\nunresolved = \"report\"\n\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.parser.base.Parser._*\"]\nforbidden-{who} = [\"pkg.parser._keywords\"]\nattribution = \"lexical\"\nallowed-protocols = {allowed}\nunresolved = \"report\"\n\n"
         )
     };
     let p = Project::new(name);
@@ -1130,7 +1125,6 @@ forbidden-callers = ["pkg.parser._keywords"]
 attribution = "lexical"
 own-receiver = "allow"
 allowed-protocols = ["*Host"]
-protocol-subclasses = false
 unresolved = "report"
 "#,
     )
@@ -1708,7 +1702,6 @@ targets = ["pkg.m.FieldsHost._*", "pkg.m.Rendering._*"]
 forbidden-callers = ["pkg.m"]
 allowed-protocols = ["*Host"]
 own-receiver = "allow"
-protocol-subclasses = false
 "#,
     )
     .write("pkg/__init__.py", "")
@@ -1784,8 +1777,7 @@ select = ["MUT203", "MUT204", "MUT206", "MUT207"]
 name = "host-private-call"
 targets = ["pkg.parser.Parser._[!_]*"]
 forbidden-callers = ["pkg.inner.*"]
-allowed-protocols = ["*Host"]
-protocol-subclasses = false
+allowed-protocols = [{ names = ["*Host"], exclude = ["pkg.inner.helpers.ItemsSub"] }]
 own-receiver = "allow"
 unresolved = "report"
 
@@ -1793,8 +1785,7 @@ unresolved = "report"
 name = "host-private-read"
 targets = ["pkg.parser.Parser._[!_]*"]
 forbidden-readers = ["pkg.inner.*"]
-allowed-protocols = ["*Host"]
-protocol-subclasses = false
+allowed-protocols = [{ names = ["*Host"], exclude = ["pkg.inner.helpers.ItemsSub"] }]
 own-receiver = "allow"
 unresolved = "report"
 "#;

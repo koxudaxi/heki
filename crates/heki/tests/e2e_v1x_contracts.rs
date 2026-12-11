@@ -61,9 +61,7 @@ name = "t"
 [[tool.heki.write-owners]]
 name = "generation-store"
 targets = ["DataModel.fields"]
-allowed-writers = ["Store.*"]
-exempt-methods = ["__deepcopy__", "DataModel.copy_deep", "clone_*"]
-forbid-cached-property-on = ["PydanticModel"]
+allowed-writers = ["Store.*", { methods = "__deepcopy__" }, "DataModel.copy_deep", { methods = "clone_*" }]
 message = "use GenerationStore.set_fields() instead"
 "#;
 
@@ -156,16 +154,16 @@ def build():
 "#;
 
 #[test]
-fn mut201_exempt_methods_messages_and_class_family_initializers() {
+fn mut201_allowed_methods_messages_and_class_family_initializers() {
     let p = Project::new("v1x_mut201");
     p.write("pyproject.toml", MUT201_CONFIG)
         .write("model.py", MUT201_MODEL);
     let diags = diagnostics(&p, &["--select", "MUT201"]);
     let m = "model.py";
     let t = "DataModel.fields";
-    // Not reported: exempt methods by plain name (`__deepcopy__`, also through its private
-    // helper `_fill`), by dotted pattern (`DataModel.copy_deep`) and by glob (`clone_*`); the
-    // allowed writer `Store.set_fields` through `_fill`; the class family's own initialization
+    // Not reported: allowed writers by method name (`__deepcopy__`, also through its private
+    // helper `_fill`), by dotted pattern (`DataModel.copy_deep`) and by a method name glob
+    // (`clone_*`); the allowed writer `Store.set_fields` through `_fill`; the class family's own initialization
     // on `self` — `DataModel.__init__` through the private `self._init_fields()`, the subclass
     // `PydanticModel.__init__` (inherited field, local alias, `super().__init__()`), the
     // inherited helper from `Other.__init__`, `_setup(self)` typed with the base class from
@@ -175,7 +173,6 @@ fn mut201_exempt_methods_messages_and_class_family_initializers() {
     // anywhere (`fresh-objects = "allow"`, the default).
     let reported = vec![
         d(m, 28, "DataModel.reset", t),
-        d(m, 42, "PydanticModel.size", "PydanticModel.size"),
         // Other objects written from an initializer: another parameter, through a private
         // helper, an attribute of `self`; and an initializer of a class outside the target
         // family.
@@ -194,7 +191,7 @@ fn mut201_exempt_methods_messages_and_class_family_initializers() {
         )
         .write("model.py", MUT201_MODEL);
     let mut with_fresh = reported.clone();
-    with_fresh.insert(4, d(m, 63, "Other.__init__", t));
+    with_fresh.insert(3, d(m, 63, "Other.__init__", t));
     assert_eq!(
         found(&diagnostics(&strict, &["--select", "MUT201"])),
         with_fresh
@@ -210,19 +207,15 @@ fn mut201_exempt_methods_messages_and_class_family_initializers() {
         diags[0]["message"],
         "`DataModel.reset` writes `DataModel.fields` (by attribute) outside the write owners of `generation-store`"
     );
-    assert_eq!(
-        diags[1]["message"],
-        "`@cached_property` `size` is defined on `PydanticModel`, which `generation-store` forbids caching on"
-    );
     assert!(
-        diags[3]["message"]
+        diags[2]["message"]
             .as_str()
             .unwrap()
             .contains("(by attribute) via `model.Other._copy_into`"),
         "{diags:#?}"
     );
     assert_eq!(
-        related(&diags[3]),
+        related(&diags[2]),
         ["`Other.__init__` calls `model.Other._copy_into`"]
     );
     assert!(diags.iter().all(|x| x["fix"].is_null()));
@@ -233,8 +226,7 @@ fn mut201_exempt_methods_messages_and_class_family_initializers() {
 const MUT203_CONFIG: &str = r#"[[read-owners]]
 name = "reference-children"
 targets = ["Reference.children"]
-allowed-readers = ["*GenerationIndex*"]
-exempt-methods = ["__repr__", "Sub2.dump"]
+allowed-readers = ["*GenerationIndex*", { methods = "__repr__" }, "Sub2.dump"]
 message = "read children through GenerationIndex instead"
 "#;
 
@@ -362,8 +354,8 @@ fn mut203_reads_aliases_getattr_dict_and_private_delegation() {
     // Not reported: other attributes (`getattr(r, "name")`, `__dict__.get("name")`); a read
     // through an unannotated parameter (`untyped`, a known limitation); the private helpers
     // themselves (`_kids`, `_deeper`, `_walk`, `_collect_again`: their callers are reported);
-    // the allowed reader `GenerationIndex` (also through its private helper `_collect`); the
-    // exempt `__repr__` (plain name) and `Sub2.dump` (dotted pattern); and the initializer's
+    // the allowed readers `GenerationIndex` (also through its private helper `_collect`),
+    // `__repr__` (method name) and `Sub2.dump` (dotted pattern); and the initializer's
     // reads of its own `self` (directly and through `self._index()`).
     assert_eq!(
         found(&diags),
@@ -392,11 +384,11 @@ fn mut203_reads_aliases_getattr_dict_and_private_delegation() {
         ],
         "{diags:#?}"
     );
-    // The contract's `message`, then the allowed reader that reads the target itself.
+    // The contract's `message`, then the allowed readers that read the target themselves.
     assert!(
         diags.iter().all(|d| d["help"]
             == "read children through GenerationIndex instead; allowed readers of \
-                `Reference.children`: `pkg.model.GenerationIndex.kids`"),
+                `Reference.children`: `pkg.model.GenerationIndex.kids`, `pkg.model.Sub2.dump`"),
         "{diags:#?}"
     );
     assert_eq!(
@@ -852,12 +844,8 @@ fn contract_configuration_errors_exit_2() {
         "invalid glob `x.[y` in read-owners.allowed-readers",
     );
     fails(
-        &readers("targets = [\"Ref.children\"]\nexempt-methods = [\"Ref.[z\"]\n"),
-        "invalid glob `Ref.[z` in read-owners.exempt-methods",
-    );
-    fails(
-        "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Model.fields\"]\nexempt-methods = [\"[bad\"]\n",
-        "invalid glob `[bad` in write-owners.exempt-methods",
+        "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"[bad\"]\n",
+        "invalid glob `[bad` in write-owners.allowed-writers",
     );
     // A contract whose rules do not run (`MUT203`, and its strict mode `MUT206`) is not
     // validated (as for `write-owners`).
@@ -1253,7 +1241,7 @@ fn contract_rule_docs() {
     for (code, slug, option) in [
         ("MUT203", "read-owner-violation", "allowed-readers"),
         ("EFF201", "effect-boundary-violation", "allowed-callees"),
-        ("MUT201", "write-owner-violation", "exempt-methods"),
+        ("MUT201", "write-owner-violation", "allowed-writers"),
     ] {
         let (status, doc, _) = p.heki(&["rule", code]);
         assert_eq!(status, 0);

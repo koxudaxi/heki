@@ -1115,7 +1115,6 @@ mod fanout_exclusive;
 mod held_across_io;
 mod lock_retaken;
 mod never_iterated;
-mod path_boundaries;
 pub(crate) mod recursion_handlers;
 mod retried_effects;
 mod set_order_output;
@@ -1188,19 +1187,6 @@ pub(crate) fn eff114(
 /// what it returns.
 pub(crate) fn eff115(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     unawaited_callables::run(cx, unit, out);
-}
-
-pub(crate) use path_boundaries::{PATH_OPERATIONS, PathBoundaries};
-
-/// `EFF202` (contract, experimental): a read, copy, or listing of a path below a root of a
-/// `path-boundaries` contract.
-pub(crate) fn eff202(
-    cx: &CheckContext<'_>,
-    boundaries: &PathBoundaries<'_>,
-    unit: &crate::UnitRun<'_, '_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    path_boundaries::run(cx, boundaries, unit, out);
 }
 
 /// `EFF116` (opt-in): a call of a generator function whose generator nothing iterates.
@@ -2181,12 +2167,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         }
         if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
             return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
-        }
-        if let Some(entry) = b.forbid_calls.iter().find(|t| t.contains('(')) {
-            return Err(RuleConfigError::CalleeArguments {
-                boundary: b.name.clone(),
-                entry: entry.clone(),
-            });
         }
         let external_reads = b
             .forbid_reads
@@ -4483,30 +4463,6 @@ impl<'a> Reach<'a> {
                         None => a.name.clone(),
                     };
                     (chain(), a.span, a.kind, name)
-                });
-            }
-        } // A call heki binds to no project code calls each target naming every callee whose
-        // constants it passes.
-        let unbound = cx.unbound_calls(func).filter(|_| b.calls);
-        for (path, u) in unbound {
-            if self.outside_root(i, u.span) {
-                continue;
-            }
-            for t in b.forbid_calls.called_unbound(u) {
-                let site: SiteId = (func.fqn(), u.span);
-                let nodes = &self.nodes;
-                let chain = || {
-                    let mut chain = chain_to(nodes, i);
-                    chain.push(CallHop {
-                        caller: func.clone(),
-                        callee: b.forbid_calls.patterns[t].text.clone(),
-                        span: u.span,
-                        path: path.to_path_buf(),
-                    });
-                    chain
-                };
-                note(&mut self.calls, vec![t], site, || {
-                    (chain(), u.span, AccessKind::Call.describe())
                 });
             }
         }

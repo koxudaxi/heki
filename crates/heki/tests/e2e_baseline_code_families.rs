@@ -33,13 +33,6 @@ const UNRESOLVED: &str = "def run(x):\n    x.save()\n    return x.data\n";
 const RESOLVED: &str =
     "from pkg.store import Store\n\n\ndef run(x: Store):\n    x.save()\n    return x.data\n";
 
-/// `run` calls `load(force=True)`, which a target requires, on an object of unknown class.
-const FORCED: &str = "def run(x):\n    x.load(force=True)\n";
-
-/// The same call on a `Store`.
-const FORCED_RESOLVED: &str =
-    "from pkg.store import Store\n\n\ndef run(x: Store):\n    x.load(force=True)\n";
-
 /// A project with strict `call-owners` and `read-owners` contracts on the methods and the data of
 /// `pkg/store.py`, and `pkg/use.py` holding `use_py`.
 fn project(name: &str, use_py: &str) -> Project {
@@ -49,7 +42,7 @@ fn project(name: &str, use_py: &str) -> Project {
         "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
          [tool.heki.lint]\nselect = [\"MUT203\", \"MUT204\", \"MUT206\", \"MUT207\"]\n\n\
          [[tool.heki.call-owners]]\nname = \"saves\"\n\
-         targets = [\"pkg.store.Store.save\", \"pkg.store.Store.load(force=True)\", \"pkg.store.Cache.save\"]\n\
+         targets = [\"pkg.store.Store.save\", \"pkg.store.Store.load\", \"pkg.store.Cache.save\"]\n\
          allowed-callers = [\"pkg.store.*\"]\nunresolved = \"report\"\n\n\
          [[tool.heki.read-owners]]\nname = \"reads\"\ntargets = [\"Store.data\"]\n\
          allowed-readers = [\"pkg.store.*\"]\nunresolved = \"report\"\n",
@@ -104,14 +97,6 @@ fn a_site_heki_resolves_or_no_longer_resolves_matches_its_entry() {
             UNRESOLVED,
             &["MUT207", "MUT206"],
             &["MUT204", "MUT203"],
-        ),
-        // A target that requires an argument: the member is the name before the arguments.
-        (
-            "cf_arguments",
-            FORCED,
-            FORCED_RESOLVED,
-            &["MUT204"],
-            &["MUT207"],
         ),
     ] {
         let p = project(name, before);
@@ -207,7 +192,7 @@ fn a_report_the_family_does_not_hold_is_a_regression() {
             "cf_member",
             UNRESOLVED.to_owned(),
             format!("{header}def run(x: Store):\n    x.load(force=True)\n    return x.data\n"),
-            &["pkg/use.py::run MUT204 pkg.store.Store.load(force=True)"][..],
+            &["pkg/use.py::run MUT204 pkg.store.Store.load"][..],
         ),
         (
             "cf_function",

@@ -825,20 +825,6 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF201.md"),
     },
     RuleMeta {
-        code: "EFF202",
-        slug: "path-boundary-violation",
-        family: RuleFamily::Eff,
-        certainty: Certainty::Heuristic,
-        activation: Activation::Contract,
-        consequence: Consequence::Bug,
-        size_dependent_fix: false,
-        unsafe_fix: false,
-        auto_fix_default: false,
-        resolved_code: None,
-        summary: "Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes.",
-        doc: include_str!("../rule-docs/EFF202.md"),
-    },
-    RuleMeta {
         code: "DATA101",
         slug: "loop-carried-concat",
         family: RuleFamily::Data,
@@ -1200,6 +1186,13 @@ pub const REMOVED_RULES: &[RemovedRule] = &[
             "ty's `missing-direct-dependency` reports imports of distributions declared only in a dependency group",
         ),
     },
+    RemovedRule {
+        code: "EFF202",
+        slug: Some("path-boundary-violation"),
+        fate: Removal::Removed(
+            "a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did",
+        ),
+    },
 ];
 
 /// The removed rule `query` names by its code or its name.
@@ -1348,11 +1341,6 @@ pub enum RuleConfigError {
     AllowWritesWithoutForbid(String),
     #[error("effect-boundaries `{0}` sets `allow-reads` but no `forbid-reads`")]
     AllowReadsWithoutForbid(String),
-    /// A `forbid-calls` entry with an argument list (`m.f(x=1)`).
-    #[error(
-        "the `forbid-calls` entry `{entry}` of effect-boundaries `{boundary}` has an argument list: an entry names a callee, and heki matches no argument values"
-    )]
-    CalleeArguments { boundary: String, entry: String },
     #[error("effect-boundaries `{boundary}` has a `scopes` table reading a source, `{entry}`")]
     ScopeReadsSource { boundary: String, entry: String },
     #[error(
@@ -1457,15 +1445,6 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
-    /// An entry naming `<any>` other than as a call target `<any>.<name>`, with or without an
-    /// argument list.
-    #[error(
-        "invalid {context} entry `{target}`: `<any>` stands for any receiver of a call target, followed by one attribute name and an optional argument list (`<any>.split(\"#\")`)"
-    )]
-    AnyReceiver {
-        target: String,
-        context: &'static str,
-    },
     /// An entry reading the rows of a source the configuration does not define, or a field the
     /// source does not list.
     #[error("invalid {context} entry `{target}`: {why}")]
@@ -1494,15 +1473,6 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// A call target's argument list (`DataType(is_dict=True)`) heki cannot read.
-    #[error(
-        "invalid argument list in {context} target `{target}`: {reason} (expected `name(parameter=value, ...)` with `True`, `False`, `None`, an integer, or a quoted string)"
-    )]
-    InvalidArguments {
-        target: String,
-        context: &'static str,
-        reason: &'static str,
-    },
     #[error("the globs of {context} are too many to match together: {cause}")]
     GlobSet {
         context: &'static str,
@@ -1510,16 +1480,6 @@ pub enum RuleConfigError {
     },
     #[error("{0} `invalidation` contracts declared; at most {MAX_INVALIDATIONS} are supported")]
     TooManyInvalidations(usize),
-    /// A `forbid` token or a `roots` entry of a path boundary heki cannot read.
-    #[error(
-        "invalid `{key}` entry `{value}` in path-boundaries `{contract}` (expected {expected})"
-    )]
-    PathBoundaryEntry {
-        contract: String,
-        key: &'static str,
-        value: String,
-        expected: &'static str,
-    },
 }
 
 impl Explain for RuleConfigError {
@@ -1564,13 +1524,6 @@ impl Explain for RuleConfigError {
                 },
                 boundary(name, "forbid", Some(token)),
             ),
-            Self::PathBoundaryEntry { contract, key, value, .. } => (
-                match *key {
-                    "forbid" => problem.did_you_mean(near(value, eff_rules::PATH_OPERATIONS)),
-                    _ => problem.help("write a root as a directory relative to the project root, with `/` between its names: `\"tests/data/expected\"`"),
-                },
-                in_table("path-boundaries", contract, Some(key), Some(value)),
-            ),
             Self::AllowWritesWithoutForbid(name) => (
                 problem.help("add `forbid-writes`, the attributes whose writes the boundary forbids, of which `allow-writes` lists the ones it allows"),
                 boundary(name, "allow-writes", None),
@@ -1579,11 +1532,6 @@ impl Explain for RuleConfigError {
                 problem.help("add `forbid-reads`, the attributes whose reads the boundary forbids, of which `allow-reads` lists the ones it allows"),
                 boundary(name, "allow-reads", None),
             ),
-            Self::CalleeArguments { boundary: name, entry } => {
-                let callee = entry.split_once('(').map_or(entry.as_str(), |(callee, _)| callee);
-                let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test that reads the calls with `ast`"));
-                return problem.docs(Docs::Inspect).setting(boundary(name, "forbid-calls", Some(entry)));
-            }
             Self::ScopeReadsSource { boundary: name, entry } => (
                 problem.help("a table of `scopes` names code directly: select it with `modules`, `names`, `classes`, `methods`, or `subclasses-of`, and leave out what it should not hold with `exclude`"),
                 boundary(name, "scopes", Some(entry)),
@@ -1640,10 +1588,6 @@ impl Explain for RuleConfigError {
                 problem.help("write `<external>.` and the last name of the symbols, a glob or a name: `\"<external>._*\"`"),
                 Setting::of_context(context, Some(target)),
             ),
-            Self::AnyReceiver { target, context } => (
-                problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets`: `\"<any>.split(\\\"#\\\")\"`"),
-                Setting::of_context(context, Some(target)),
-            ),
             Self::Source { target, context, .. } => (
                 problem.help("define the source under `[sources]`, and read only the fields its `fields` lists"),
                 Setting::of_context(context, Some(target)),
@@ -1658,10 +1602,6 @@ impl Explain for RuleConfigError {
                     .help(format!("read the other way, it goes through the object `{package}` binds `{name}` to"))
                     .help("name the definition by the module that defines it, or rename the module or the name"),
                 Setting::of_context(context, Some(entry)),
-            ),
-            Self::InvalidArguments { target, context, .. } => (
-                problem.help("write the arguments as `name(parameter=value)`: `\"DataType(is_dict=True)\"`"),
-                Setting::of_context(context, Some(target)),
             ),
             Self::GlobSet { context, .. } => (
                 problem.help("write fewer patterns: a pattern with `*` covers many names"),
@@ -2329,7 +2269,6 @@ pub fn check_project(
     let (readonly, reads) = &judged.readonly;
     ReadLog::replay(cx.decls, Arc::clone(reads));
     let readonly = readonly.as_ref().map_err(Clone::clone)?;
-    let path_boundaries = eff_rules::PathBoundaries::new(&cx)?;
     // Assumption A1(b) is project-wide: one module patching `builtins` taints them all.
     let opt_opts = heki_soundness::AnalysisOptions {
         project_patches_builtins: extras.project_patches_builtins.unwrap_or_else(|| {
@@ -2377,7 +2316,6 @@ pub fn check_project(
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);
         eff_rules::eff124(&cx, u, &mut d);
-        eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);
         opt_rules::opt(&cx, u, &opt_opts, &mut d);
@@ -2662,20 +2600,6 @@ impl<'a> CheckContext<'a> {
         index.file_of(func).into_iter().flat_map(move |path| {
             let own = index.files[path].external_accesses.get(func);
             own.into_iter().flatten().map(move |a| (path, a))
-        })
-    }
-
-    /// The calls `func` makes that heki binds to no project code, in its own body and in the
-    /// class bodies it runs ([`heki_effect::FileSummary::unbound_calls`]), with the file
-    /// defining it.
-    pub(crate) fn unbound_calls<'f>(
-        &self,
-        func: &'f FuncKey,
-    ) -> impl Iterator<Item = (&'a Path, &'a heki_effect::UnboundCall)> + use<'a, 'f> {
-        let index = self.index;
-        index.file_of(func).into_iter().flat_map(move |path| {
-            let own = index.files[path].unbound_calls.get(func);
-            own.into_iter().flatten().map(move |u| (path, u))
         })
     }
 
