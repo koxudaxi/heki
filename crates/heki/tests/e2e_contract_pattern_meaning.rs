@@ -804,6 +804,15 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             None,
             false,
         ),
+        // callers module:Class.*: the class body calls too, and `Cfg.*` names it now
+        (
+            owners("\"app.model.impl.act\"", "\"app.sub.mod:Cfg.*\""),
+            "app.sub.mod:Cfg.*",
+            &["{ modules = [\"app.sub.mod\"], names = [\"Cfg.?*\"] }"],
+            &["app/sub/mod.py:10 Cfg.method"],
+            None,
+            false,
+        ),
         // callers module:[!<]*
         (
             owners("\"app.model.impl.act\"", "\"app.sub.mod:[!<]*\""),
@@ -859,14 +868,14 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             Some(&["client_name.py:1 <module>", "client_sub.py:1 <module>"]),
             true,
         ),
-        // imports pkg.*:name
+        // imports pkg.*:name: the dotted glob names a module `thing` below `pkg` too
         (
             imports("\"pkg.*:thing\""),
             "pkg.*:thing",
             &["pkg.*.thing"],
             &["client_sub.py:1 <module>"],
             None,
-            false,
+            true,
         ),
         // universe module:*
         (

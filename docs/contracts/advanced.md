@@ -99,7 +99,9 @@ These three settings change what a contract reports more than their names sugges
   `pkg.mod:[!<]*` (every function of a module but its body) is
   `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`. A glob in the module part or the
   name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
-  (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. Where nothing the
+  (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
+  `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
+  `{ modules = ["pkg.mod"], names = ["Cfg.?*"] }`). Where nothing the
   key takes selects the same (an import list reads a glob as modules and names alike), the error
   says how the new entry differs, and `--output-format json` lists each entry with `instead`, and
   `differs` where it differs. The scopes naming lambdas or what a call passes (`m:f(param)`,

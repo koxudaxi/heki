@@ -830,6 +830,33 @@ fn a_function_table_selects_a_class_body_as_the_module_string_does() {
     }
 }
 
+/// An invalidator is a function the code calls: a class body is no invalidator (constructing the
+/// class announces nothing), so a table of `invalidators` selecting only a class selects nothing.
+#[test]
+fn an_invalidator_table_selecting_only_a_class_selects_no_function() {
+    let cases = [("Reset", true), ("invalidate", false)];
+    for (i, (name, unmatched)) in cases.into_iter().enumerate() {
+        let p = Project::new(&format!("selectors_invalidator_class_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.invalidation]]\nname = \"i\"\ntargets = [\"pkg.core.Product.price\"]\ninvalidators = [{{ modules = [\"pkg.core\"], names = [\"{name}\"] }}]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/core.py",
+            "class Product:\n    def __init__(self):\n        self.price = 0\n\n\nclass Reset:\n    done = True\n\n\ndef invalidate():\n    pass\n\n\ndef reprice(p: Product):\n    p.price = 1\n    invalidate()\n",
+        );
+        let (_, _, stderr) = p.check(&["--select", "MUT208"]);
+        assert_eq!(
+            stderr.contains("selects no function"),
+            unmatched,
+            "{name}: {stderr}"
+        );
+    }
+}
+
 /// A class table in `classes` takes `decorated-with` as any class table does: a class carries a
 /// decorator by the object it is bound to, here through an alias.
 #[test]

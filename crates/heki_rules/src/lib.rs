@@ -2690,6 +2690,14 @@ impl<'a> CheckContext<'a> {
             .collect()
     }
 
+    /// The keys of the summarized functions and module bodies: [`Self::code_keys`] without the
+    /// class bodies, for a list of functions called.
+    pub(crate) fn function_keys(&self) -> Vec<&'a FuncKey> {
+        (self.index.files.values())
+            .flat_map(|f| f.local_functions.keys())
+            .collect()
+    }
+
     /// Every summarized function once, from its defining file, sorted by key.
     pub fn defined_functions(&self) -> Vec<(&'a FuncKey, &'a EffectSummary)> {
         let mut funcs: Vec<(&FuncKey, &EffectSummary)> = self

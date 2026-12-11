@@ -1789,7 +1789,12 @@ fn unmatched_functions(
             return found(why);
         }
     }
-    let code = cx.code_keys();
+    // A class body is code a list of code and a scope select, and a call target names the
+    // class's construction. An invalidator is a function the code calls.
+    let code = match lists_code(context) {
+        true => cx.code_keys(),
+        false => cx.function_keys(),
+    };
     if let Some(why) = selector.unmatched(cx.decls, &code) {
         return found(why);
     }
@@ -3011,10 +3016,11 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
     let (stem, nested) =
         (name.strip_suffix(NESTED_ALTERNATIVE)).map_or((name, false), |s| (s, true));
     let literal = !has_glob_syntax(stem);
-    let dotted = if nested {
-        format!("{stem}.*")
-    } else {
-        stem.to_owned()
+    // The name glob `f.*` named what is below `f`, which is `f.?*` now (`f.*` is `f` too).
+    let dotted = match (nested, stem.strip_suffix(".*")) {
+        (true, _) => format!("{stem}.*"),
+        (false, Some(holder)) => format!("{holder}.?*"),
+        (false, None) => stem.to_owned(),
     };
     let kind = match (part.plain(), literal) {
         (true, true) if nested => NestedAlternative,
@@ -3032,7 +3038,7 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
     }
     let names: Vec<&str> = match nested {
         true => vec![stem, &dotted],
-        false => vec![stem],
+        false => vec![&dotted],
     };
     let table = selector_table(&part.modules(), &names);
     let one_glob = || {
@@ -3055,7 +3061,7 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
         },
         _ if reading.function_tables() => NewForm::same(kind, vec![table]),
         Reading::Names => NewForm::same(kind, part.dotted(&dotted)),
-        Reading::Imports if literal => NewForm::same(kind, part.dotted(&dotted)),
+        // An import list reads a glob as modules and names alike, the glob of a module part too.
         Reading::Imports => {
             let instead = part.dotted(&dotted);
             let differs = format!(
