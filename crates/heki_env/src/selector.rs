@@ -866,7 +866,7 @@ impl AttributeTable {
 
 /// The keys of a selector table that read the rows of a table of the code, and what to write
 /// instead.
-const REMOVED_KEYS: [&str; 2] = ["source", "where"];
+pub(crate) const REMOVED_KEYS: [&str; 2] = ["source", "where"];
 
 /// Why `key` of a selector table is not taken when [`REMOVED_KEYS`] holds it.
 fn removed_key(key: &str) -> String {

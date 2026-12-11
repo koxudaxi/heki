@@ -14,6 +14,7 @@ use crate::{
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -553,9 +554,11 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
 /// and the error names the new one.
 const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")];
 
-/// The keys a release removed, and the keys written by analogy with a key their table has, by
-/// their table (`lint` or a contract kind, whose defaults table counts as its own) and the key:
-/// the key is unknown, and the error says what to write instead.
+/// The keys a release removed from the contracts and the settings about them, and the keys
+/// written by analogy with a key their table has, by their table (`lint`, the top level, or a
+/// contract kind, whose defaults table counts as its own) and the key: the key is unknown, and the
+/// error says what to write instead. The contracts migration page has a row for each
+/// ([`removed_contract_keys`]).
 const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
@@ -682,6 +685,10 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
         "sources",
         "`[sources]` is removed: list the entries in the contract, or check the rows of the code's table in a project test over `heki inspect --project`",
     ),
+];
+
+/// The keys of rule selection a release removed, as [`KEY_HELP`] lists them.
+const RULE_KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "lint",
         "measured-heuristic",
@@ -719,6 +726,16 @@ const CONTRACT_KEY_HELP: &[(&str, &str)] = &[
     ),
 ];
 
+/// The keys a release removed from the contract tables, their defaults tables, the selector
+/// tables, and the settings about contracts, each once: those of [`KEY_HELP`] and
+/// [`CONTRACT_KEY_HELP`], and the removed keys of a selector table.
+pub fn removed_contract_keys() -> BTreeSet<&'static str> {
+    (KEY_HELP.iter().map(|(_, key, _)| *key))
+        .chain(CONTRACT_KEY_HELP.iter().map(|(key, _)| *key))
+        .chain(crate::selector::REMOVED_KEYS)
+        .collect()
+}
+
 /// `problem` about the key `key` that `table` does not have, with what to do: what replaces a
 /// removed key, the new name of a renamed table, the table the key belongs in (and the keys its
 /// own table takes), the tables of a table it should not have opened, or the keys its table has.
@@ -732,7 +749,7 @@ pub(crate) fn explain_unknown_key(
     let path = child(table, key);
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
-        (KEY_HELP.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
+        (KEY_HELP.iter().chain(RULE_KEY_HELP)).find(|(t, removed, _)| *t == kind && *removed == key)
     {
         let problem = (instead.iter()).fold(problem.help(*help), |p, line| p.help(line.as_str()));
         // The classes of the lambdas' parameters went to the `lambda-parameters` tables.

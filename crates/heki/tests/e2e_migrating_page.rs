@@ -335,3 +335,19 @@ fn each_removed_form_has_the_help_its_row_shows() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// Every key heki removed from a contract table, a defaults table, a selector table, or the
+/// settings about contracts ([`heki_env::removed_contract_keys`]) is the old form of a row, as
+/// written or as a table (`[sources]`): a key removed later is not left off the page.
+#[test]
+fn every_removed_contract_key_has_a_row() {
+    let page = repo_file(PAGE);
+    let written: BTreeSet<String> = (rows(&page).into_iter()).flat_map(|r| r.written).collect();
+    let missing: Vec<&str> = (heki_env::removed_contract_keys().into_iter())
+        .filter(|key| !written.contains(*key) && !written.contains(&format!("[{key}]")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{PAGE}: no row under `{HEADING}` writes the removed keys {missing:?}"
+    );
+}

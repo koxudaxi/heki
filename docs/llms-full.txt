@@ -5598,7 +5598,8 @@ An entry of `classes` naming no class of the lambdas' module is a configuration 
 whose `passed-to` names no class, function, or method of the project, or whose `parameter` the
 callable does not have, types nothing: `unmatched-contract-entries` names it at its line, as it
 names such a passed-to table of `scopes` ([Entries that match
-nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)). The tables may be written in the main configuration file and in the files `include` lists. The
+nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)). So does one whose calls pass no lambda
+there, a function passed by its name included. The tables may be written in the main configuration file and in the files `include` lists. The
 `lambda-parameters` key of an effect boundary and of its defaults table, and the `self-type` key
 before it, are removed: the error shows the tables to write, one for each passed-to table of the
 boundary's `scopes`.
@@ -6191,8 +6192,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
 - A [`lambda-parameters` table](https://heki.koxudaxi.dev/contracts/effects/#types-of-the-lambdas-parameters) is judged whatever
-  rules run, as the passed-to table it names would be in `scopes`, and the warning is at the
-  table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
+  rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
+  it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
   (at pyproject.toml:12) names no class, function, or method in the analyzed files ``.
 - A [selector table](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables) is judged as a whole. It warns when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
@@ -7016,7 +7017,7 @@ how it differs after the form.
 | `path-boundaries`, `path-boundaries-defaults` | `[tool.heki]` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/) or a fixture that keeps the tests off the files below a directory |
 | `EFF202`, `path-boundary-violation` | `lint.select`, `lint.extend-select`, `lint.ignore`, `lint.per-file-ignores`, `lint.severity` | the same project test or fixture, as the rule `EFF202` is gone with its contract |
 | `lambda-parameters` | `effect-boundaries`, `effect-boundaries-defaults` | a top-level `[[tool.heki.lambda-parameters]]` table for each passed-to table of the boundary's scopes, with its `passed-to` and `parameter`, and the classes in `classes` |
-| `self-type` | `effect-boundaries` | a `[[tool.heki.lambda-parameters]]` table with the `passed-to` and `parameter` of the boundary's passed-to table, and the class as the first entry of `classes` |
+| `self-type` | `effect-boundaries`, `effect-boundaries-defaults` | a `[[tool.heki.lambda-parameters]]` table with the `passed-to` and `parameter` of the boundary's passed-to table, and the class as the first entry of `classes` |
 | `allowance-reasons` | every contract table, such as `write-owners`, `effect-boundaries` and `import-boundaries` | nothing, as a group's `reason` (`name = { reason = "...", entries = [...] }`) is still shown with the reports of its entries. A [project test](https://heki.koxudaxi.dev/contracts/migrating/#checks-that-move-to-a-project-test) over the configuration can require one for each allowance. |
 | `exempt-decorators` | every contract table, such as `write-owners` and `effect-boundaries` | the exempted functions in an allowing key of the contract, or a `# heki: ignore[CODE]` comment on the line of a report, which `--report-suppressed` lists |
 | `include-overrides` | every contract table, such as `write-owners` and `call-owners` | a [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) naming a method and its overrides, `{ subclasses-of = ["pkg.Base"], methods = "run" }` |
@@ -7432,8 +7433,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   the candidates and blocks it holds back, and the candidates a trial rejected, with the report
   it made.
 - **Contract entries that match nothing**: the entries of the contracts configured now that name
-  no definition, attribute, method, or `__dict__` key in the analyzed files, with the existing
-  names like each, as `heki check` warns about them
+  no definition, attribute, method, or `__dict__` key in the analyzed files, and the
+  `lambda-parameters` tables that select no lambda, with the existing names like each, as
+  `heki check` warns about them
   ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)). They are listed
   whatever `lint.unmatched-contract-entries` says, and the section is left out when there is
   none.
@@ -8057,7 +8059,7 @@ added field: read a value you do not know as unknown.
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
 | `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places, for `call-owners` the methods of the first 32 classes), which no trial declared, for `effect-boundaries` per family with the family's `forbid` |
-| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
+| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position; none for a `lambda-parameters` table, whose kind is `lambda-parameters`, key `passed-to`, and entry the passed-to table it names), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
 | `notes` | the notes |
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |
 | `content` | the report as the text output prints it |
