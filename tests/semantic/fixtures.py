@@ -281,3 +281,58 @@ def forced_note_per_item_tn(conn: _KeptConnection, names: list[str]) -> None:
     for _ in names:
         # MUST NOT report EFF102: the helper resets nothing, the callee keeps its connection
         conn.outer_note(True)
+
+
+_kept_conn = None
+_outer_conn = None
+
+
+class _ConnHolder:
+    _kept_conn = None
+
+
+_CONN_HOLDER = _ConnHolder()
+
+
+def _kept_connection():
+    import sqlite3
+
+    global _kept_conn
+    if _kept_conn is None:
+        _kept_conn = sqlite3.connect(":memory:")
+    return _kept_conn
+
+
+def _reset_kept_connection() -> None:
+    global _kept_conn
+    _kept_conn = None
+
+
+def _outer_connection(force: bool = False):
+    global _outer_conn
+    if _outer_conn is None or force:
+        if force:
+            _reset_kept_connection()
+        _outer_conn = _kept_connection()
+    return _outer_conn
+
+
+def _outer_holder_connection(force: bool = False):
+    global _outer_conn
+    if _outer_conn is None or force:
+        if force:
+            _CONN_HOLDER._kept_conn = None
+        _outer_conn = _kept_connection()
+    return _outer_conn
+
+
+def forced_global_reset_per_item_tp(names: list[str]) -> None:
+    for _ in names:
+        # EXPECT: EFF102 (a helper resets the kept global connection, so each forced call connects)
+        _outer_connection(True)
+
+
+def forced_holder_reset_per_item_tn(names: list[str]) -> None:
+    for _ in names:
+        # MUST NOT report EFF102: an attribute of an object a global holds is not the kept global
+        _outer_holder_connection(True)
