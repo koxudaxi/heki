@@ -2175,6 +2175,33 @@ def make() -> object:
         .map(|d| d["help"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(helps, ["import from the package, not from its modules"; 7]);
+
+    // Listed by name, `app.domain` stays open: `app.domain.orders` itself is imported and read
+    // freely, and only its modules are entered through it.
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+requires-python = ">=3.11"
+
+[[tool.heki.import-boundaries]]
+name = "domain-packages"
+entry-packages = ["app.domain.orders"]
+allowed-imports = ["app.domain.*.events"]
+ignored-imports = ["app.admin -> app.domain.orders.repository"]
+module-reads = "report"
+type-checking = "report"
+"#,
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "app/admin.py:2 IMP201 <module> app.domain.orders.models",
+            "app/web/views.py:6 IMP201 <module> app.domain.orders.models.Order",
+            "app/web/views.py:9 IMP201 <module> app.domain.orders.repository.Repository",
+            "app/web/views.py:13 IMP201 make app.domain.orders.models",
+        ]
+    );
 }
 
 /// `entry-packages` beside `<private>` in one contract: an import breaking both is one report,
