@@ -541,11 +541,11 @@ fn a_readonly_report_fails_the_run_only_for_the_tables_whose_depth_covers_the_ch
 }
 
 #[test]
-fn a_producer_in_a_submodule_is_not_one_of_a_pattern_naming_its_package() {
+fn a_producer_in_a_submodule_is_not_one_of_a_name_of_its_package() {
     let p = Project::new("fail_readonly_submodule");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"package\"\nproducers = [\"pkg.*\"]\nfail = true\n\n[[tool.heki.readonly-returns]]\nname = \"sub\"\nproducers = [\"pkg.sub.load\"]\nfail = false\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"package\"\nproducers = [\"pkg.load_top\"]\nfail = true\n\n[[tool.heki.readonly-returns]]\nname = \"sub\"\nproducers = [\"pkg.sub.load\"]\nfail = false\n",
     )
     .write(
         "pkg/__init__.py",

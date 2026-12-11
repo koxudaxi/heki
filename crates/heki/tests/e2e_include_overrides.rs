@@ -445,8 +445,8 @@ fn boundary_scopes_and_allowed_callees_name_the_overrides() {
     let by_hand = BOUNDARY
         .replace("KEY", "")
         .replace(
-            "\"pkg.page:show\"]",
-            "\"pkg.page:show\", \"Page.render\", \"Shown.render\", \"pkg.page:Page.draw\"]",
+            "\"pkg.page.show\"]",
+            "\"pkg.page.show\", \"Page.render\", \"Shown.render\", \"pkg.page.Page.draw\"]",
         )
         .replace("[\"Pause.wait\"]", "[\"Pause.wait\", \"Nap.wait\"]");
     let keyed = [
@@ -523,7 +523,7 @@ KEY
 #[test]
 fn a_module_in_exempt_writers_exempts_its_functions() {
     let files = [("pkg/nodes.py", NODES), ("pkg/more_nodes.py", MORE_NODES)];
-    for entry in ["pkg.more_nodes", "pkg.more_nodes"] {
+    for entry in ["pkg.more_nodes"] {
         let config = (INVALIDATION.replace("KEY", "unused-allowances = \"error\""))
             .replace("[\"Builder.build\"]", &format!("[\"{entry}\"]"));
         assert_eq!(

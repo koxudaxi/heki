@@ -727,8 +727,8 @@ allowed-writers = ["@more-writers"]
         .collect();
     for expected in [
         "the group `unused` (pyproject.toml:9) is used by no contract",
-        "`targets` entry `pkg.m.Model.gone` of write-owners `main` (from pyproject.toml:13; contract at pyproject.toml:11) names no attribute, method, or `__dict__` key of `pkg.m:Model` in the analyzed files",
-        "`targets` entry `pkg.m.Model.missing` of write-owners `included` (from contracts/w.toml:6; contract at contracts/w.toml:4) names no attribute, method, or `__dict__` key of `pkg.m:Model` in the analyzed files",
+        "`targets` entry `pkg.m.Model.gone` of write-owners `main` (from pyproject.toml:13; contract at pyproject.toml:11) names no attribute, method, or `__dict__` key of `pkg.m.Model` in the analyzed files",
+        "`targets` entry `pkg.m.Model.missing` of write-owners `included` (from contracts/w.toml:6; contract at contracts/w.toml:4) names no attribute, method, or `__dict__` key of `pkg.m.Model` in the analyzed files",
     ] {
         assert!(warned.contains(&expected), "{expected}\n{stdout}{stderr}");
     }

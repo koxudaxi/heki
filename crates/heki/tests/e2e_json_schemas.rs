@@ -1310,12 +1310,18 @@ fn what_a_failed_command_writes_meets_its_schema() {
         "[tool.heki]\nselct = []\n",
         &[("a.py", "x = 1\n")],
     );
+    let removed_form = project(
+        "schema_error_removed_form",
+        "[[tool.heki.write-owners]]\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.m:f\"]\n",
+        &[("a.py", "x = 1\n")],
+    );
     let plain = project("schema_error_plain", "", &[("a.py", "x = 1\n")]);
     for (p, args) in [
         (&plain, vec!["check", "missing.py"]),
         (&plain, vec!["check", "--select", "NOPE1"]),
         (&broken_config, vec!["check"]),
         (&unknown_key, vec!["check"]),
+        (&removed_form, vec!["check"]),
         (&plain, vec!["check", "--baseline", "absent.toml"]),
     ] {
         let mut all_args = args.clone();

@@ -2202,8 +2202,8 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
         reason(&p, &[])
     };
     assert_eq!(
-        contract("backen[d].config.env:*"),
-        "`backen[d].config.env:*` (scopes) of the effect-boundaries contract `config` names \
+        contract("backen[d].config.env"),
+        "`backen[d].config.env` (scopes) of the effect-boundaries contract `config` names \
          module `backend.config.env`, and would not name it as module `config.env`"
     );
     assert_eq!(
@@ -2212,8 +2212,8 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
          `backend.config.env.load`, and would not name it as `config.env.load`"
     );
     assert_eq!(
-        contract("config.env:*"),
-        "`config.env:*` (scopes) of the effect-boundaries contract `config` would name module \
+        contract("config.env"),
+        "`config.env` (scopes) of the effect-boundaries contract `config` would name module \
          `backend.config.env` as module `config.env`, which it does not name now"
     );
     // Patterns that name the same definitions under both names let the directory in; the

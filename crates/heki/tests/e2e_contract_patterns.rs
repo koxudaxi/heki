@@ -265,13 +265,13 @@ fn a_module_part_in_the_class_of_attribute_targets() {
     };
     assert_eq!(
         reads("pkg"),
-        vec![d(USER_PY, 24, "grow", "pkg:Model.fields")]
+        vec![d(USER_PY, 24, "grow", "pkg.Model.fields")]
     );
     assert_eq!(
         reads("nowhere"),
         vec![
-            d(PKG_PY, 36, "view", "pkg:Model.fields"),
-            d(USER_PY, 24, "grow", "pkg:Model.fields"),
+            d(PKG_PY, 36, "view", "pkg.Model.fields"),
+            d(USER_PY, 24, "grow", "pkg.Model.fields"),
         ]
     );
 }
@@ -327,7 +327,7 @@ fn a_module_part_in_invalidation_and_readonly_returns() {
         )
     };
     // `via` writes through `set_value`, which the summary of `via` ties to `Model`.
-    let t = "inv:pkg:Model.value";
+    let t = "inv:pkg.Model.value";
     let notify = "invalidators = [\"pkg.notify\"]";
     assert_eq!(
         invalidation("pkg.Model.value", notify),
