@@ -2869,3 +2869,43 @@ fn mut114_tuples_of_different_lengths_read_no_position_from_the_end() {
         .collect();
     assert_eq!(reported, ["first"], "{diags:#?}");
 }
+
+const EXTERNAL_INVALIDATOR: &str = r#"import importlib
+
+
+class Model:
+    def __init__(self) -> None:
+        self.value = 0
+
+
+def ok(m: Model) -> None:
+    m.value = 1
+    importlib.invalidate_caches()
+
+
+def bad(m: Model) -> None:
+    m.value = 2
+"#;
+
+/// A glob in the last segment of an invalidator outside the project matches the last name of
+/// the call, and the rest of the text a dotted suffix of what holds it: `importlib.invalidate_*`
+/// names `importlib.invalidate_caches`, and `lib.invalidate_*` does not.
+#[test]
+fn mut208_a_glob_invalidator_outside_the_project_names_the_call_by_what_holds_it() {
+    for (invalidator, reported) in [
+        ("importlib.invalidate_*", &["bad"][..]),
+        ("lib.invalidate_*", &["ok", "bad"][..]),
+    ] {
+        let p = Project::new("mut208_external_glob_invalidator");
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n[[tool.heki.invalidation]]\nname = \"m\"\ntargets = [\"Model.value\"]\ninvalidators = [\"{invalidator}\"]\n"),
+        )
+        .write("m.py", EXTERNAL_INVALIDATOR);
+        let diags = diagnostics(&p, &["--select", "MUT208"]);
+        let qualnames: Vec<&str> = (diags.iter())
+            .map(|d| d["qualname"].as_str().unwrap())
+            .collect();
+        assert_eq!(qualnames, reported, "{invalidator}");
+    }
+}
