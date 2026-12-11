@@ -56,9 +56,9 @@ own imports are judged, as for `<private>`. A report names the package:
 entered through `app.billing` only ``.
 
 `allowed-imports`, `forbidden-imports` and the imported side of an `ignored-imports` pair also
-take one name of a module, `module:name` (`"pkg.model.names:Resolver"`. A glob may stand in
-either part). Only `from pkg.model.names import Resolver` is that import. Another name of the
-module is reported as before. A forbidden name (`forbidden-imports = ["pkg.parser.*:_*"]`)
+take one name of a module, written dotted (`"pkg.model.names.Resolver"`, and a glob may stand in
+any part). Only `from pkg.model.names import Resolver` is that import. Another name of the
+module is reported as before. A forbidden name (`forbidden-imports = ["pkg.parser.*._*"]`)
 reports `from pkg.parser.base import _helper` and not `from pkg.parser import jsonschema` (a
 submodule) or `from pkg.parser.base import Parser`. An allowed module, an allowed name, or an
 `ignored-imports` pair still carves it out. A by-name import takes no name, so it never breaks
