@@ -71,8 +71,8 @@ allowed-writers = ["Cache.close"]        # may write without the lock (after the
 fail = true
 
 [[tool.heki.write-owners]]
-targets = ["pkg.state:_REGISTRY"]
-guarded-by = "pkg.state:_LOCK"
+targets = ["pkg.state._REGISTRY"]
+guarded-by = "pkg.state._LOCK"
 ```
 
 - A `Class.attr` lock is the lock of the object the write goes through: `self._entries` needs

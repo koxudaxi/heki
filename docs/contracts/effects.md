@@ -36,9 +36,9 @@ forbid = ["reads-environment", "import-probes"]
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](index.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](#scopes-a-call-passes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so is the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](index.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
-| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#lambda-scopes)). A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the passed-to tables of `scopes` select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. The types belong to the lambdas, not to the boundary: every contract kind reads them ([below](#types-of-the-lambdas-parameters)). A defaults table gives it only to the boundaries with a passed-to table in `scopes`. |
 | `forbid-writes` | `[]` | `Class.attr` entries (and `Class[*]` items) whose writes the scope functions must not reach: a reached write of one that `allow-writes` does not name is reported, once per written `Class.attr`. `Class.attr["key"]` names one entry, `Class[*]` / `Class["key"]` the items of a container class, and `pkg.api.HANDLERS` a name of a module's namespace, as in `write-owners`. An attribute pattern (`Class.*`) does not name the items. |
 | `forbid-reads` | `[]` | `Class.attr` entries whose reads the scope functions must not reach: a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name. Reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
 | `forbid-calls` | `[]` | Functions, methods, or classes the scope functions must not call, matched as the `targets` of `call-owners` without an argument list (an entry with one is a configuration error: heki matches no argument values). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -78,7 +78,7 @@ the modules below it. Otherwise the entry is a `Class.attr` entry, and one namin
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "gate"
-scopes = ["pkg.tables:GATES:<lambda>"]
+scopes = ["pkg.tables.has_entries", "pkg.tables.over_limit"]
 forbid-reads = ["pkg.tables.*"]
 allow-reads = ["pkg.tables.LIMIT"]
 ```
@@ -88,10 +88,13 @@ allow-reads = ["pkg.tables.LIMIT"]
 REGISTRY: dict[str, int] = {}
 LIMIT = 3
 
-GATES = (
-    ("registry", lambda self, _: bool(REGISTRY)),  # EFF201
-    ("limit", lambda self, _: LIMIT > 1),
-)
+
+def has_entries() -> bool:
+    return bool(REGISTRY)  # EFF201
+
+
+def over_limit() -> bool:
+    return LIMIT > 1
 ```
 
 - A read is one `read-owners` counts: `pkg.tables.REGISTRY` or `getattr(tables, "REGISTRY")`
@@ -333,62 +336,29 @@ function of the scope, which reports its own read, so it is not reported again. 
 table of `scopes`, not of the boundary: `exclude = [...]` beside `scopes` is an unknown key whose
 help shows the table, and a table of `scopes` reads no `source`.
 
-### Lambda scopes
+### Functions and lambdas a call passes
 
-A `scopes` entry ending in `:<lambda>` names lambdas: `pkg.gates:<lambda>` every lambda of the
-module `pkg.gates` (in its functions and class bodies too), and `pkg.gates:GATES:<lambda>` the
-lambdas the module-level value `GATES` holds in its tuple, list, set, or dict display, nested
-displays included. The boundary judges their bodies as it judges a function's. A lambda's first
-parameter is typed by the boundary's `lambda-parameters`, or else by the annotation of the value
-holding it, which gives the lambda's place a `Callable[[Parser, ...], R]`:
-
-```toml
-[[tool.heki.effect-boundaries]]
-name = "gate"
-scopes = ["pkg.gates:GATES:<lambda>"]
-lambda-parameters = ["Parser"]
-forbid-reads = ["Parser.*"]
-allow-reads = ["Parser.config"]
-```
-
-```python
-GATES = (
-    ("option", lambda self, _: self.config.flag),
-    ("fact", lambda self, _: bool(self.results)),  # EFF201: reads `Parser.results`
-)
-```
-
-Without `lambda-parameters`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types `self`
-the same way: a tuple by position (or `tuple[X, ...]` by its item), a list, set, or sequence by its
-item, and a dict or mapping by its key or value, also inside `Final`. Only the lambdas a lambda
-scope selects are typed, and when two boundaries type one lambda, the first in the configuration
-wins. The lambdas of one function are one function to the reports, so a read repeated in several of
-them is one report with more sites, and what the lambdas no scope selects do (their calls, reads,
-writes, and changes of their parameters) counts for none. An entry whose module has no lambda, or
-whose value holds none, matches nothing ([Entries that match
-nothing](governance.md#entries-that-match-nothing)).
-
-`pkg.passes:PassSpec(when)<lambda>` names the lambdas written in the module `pkg.passes`, the
-module whose code holds the lambdas and the calls, passed to the parameter `when` of the callable
-`PassSpec`, by keyword or at the position the callable's signature gives `when`, wherever in that
-module the call is (in a display, a module constant, a function). `PassSpec` itself may be
-defined in another module.
-`PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
-name, and the call names it directly. A lambda bound to a local first counts when the call passes
-that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
-form changes meaning. `<lambda>` keeps the lambdas among the functions the calls pass there
-([Scopes a call passes](#scopes-a-call-passes)). Other lambdas of the call (`run` below) are not
-in the scope:
+A passed-to table in `scopes`, `{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, names
+every function and lambda the calls of the class or function `passed-to` pass to its parameter
+`parameter`, by keyword or at the position the callable's signature gives it, in every module of
+the project and wherever in the module the call is (in a display, a module constant, a loop, a
+function). `passed-to` names the callable where it is defined, by its full dotted name, and a name
+a module re-exports (`pkg.PassSpec` when `pkg/__init__.py` imports it) names the same callable.
+The calls may name it as their module imports it (`PassSpec`, `specs.PassSpec`). A lambda bound to
+a local first counts when the call passes that local. The boundary judges the selected functions
+and lambdas as it judges a scope function, and the other arguments of the call (`run` below) are
+not in the scope:
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "gate"
-scopes = ["pkg.passes:PassSpec(when)<lambda>"]
+scopes = [{ passed-to = "pkg.passes.PassSpec", parameter = "when" }]
 forbid-reads = ["Parser.*", "State.*"]
 allow-reads = ["Parser.config", "State.with_import"]
 ```
 
 ```python
+# pkg/passes.py
 @dataclass(frozen=True)
 class PassSpec:
     name: str
@@ -403,67 +373,13 @@ PASSES = (
 )
 ```
 
-Every parameter of a lambda passed to a parameter of a project callable annotated `Callable[[A, B],
-R]` takes its class from the annotation by position, scope or not: a module function's parameter,
-a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
-of a field winning), and an `__init__` parameter. `X | None` and `Optional[X]` count as `X`, and
-`Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
-elsewhere keeps a class only where every use gives it the same one. `lambda-parameters`, when
-set, types the parameters instead.
+What a call passes to the parameter is selected as follows:
 
-`lambda-parameters` gives the classes of the selected lambdas' parameters by position, for an
-annotation that gives them none, such as the type variables of a generic class
-(`Callable[[P, S], bool]` in a `PassSpec(Generic[P, S])`). Each entry is a class or protocol, as
-the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every class the module
-`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`). `_` or `""`
-leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
-of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
-A pattern of more than eight classes types nothing, as such a union does. The entries win over the
-annotation. The types are facts about the selected lambdas, so they are not limited to the table
-that sets them: `read-owners`, `call-owners`, `write-owners`, and every other effect boundary or
-contract kind see the lambdas with these types. A `read-owners` contract with `unresolved = "report"` reports a read through the lambda's
-parameter as `MUT206` (class unknown) until any boundary types it, then as `MUT203` on `Parser`.
-Running `heki check --update-baseline` once after adding the key is expected. The key on a boundary without a lambda or call-argument scope is a configuration
-error, as is an entry naming no class of the lambdas' module. Set in
-`[tool.heki.effect-boundaries-defaults]`, it goes only to the boundaries with such a scope, so one
-defaults table can type the lambdas of many boundaries next to boundaries over named functions.
-The `self-type` key of earlier releases is removed: `self-type = "Parser"` is now written
-`lambda-parameters = ["Parser"]`.
-
-```toml
-[[tool.heki.effect-boundaries]]
-name = "gate"
-scopes = ["pkg.tables:PassSpec(when)<lambda>"]
-lambda-parameters = ["Parser", "pkg.state.*"]
-forbid-reads = ["Parser.*", "pkg.state.State.*"]
-allow-reads = ["Parser.config", "pkg.state.State.with_import"]
-```
-
-```python
-PASSES: tuple[PassSpec[Parser, State], ...] = (
-    PassSpec("option", run_pass, when=lambda self, _: self.config.flag),
-    PassSpec("fact", run_pass, when=lambda self, _: bool(self.results)),  # EFF201
-)
-EXPLICIT = (PassSpec[Parser, State]("explicit", run_pass, when=lambda self, _: bool(self.results)),)  # EFF201
-```
-
-A call through a subscripted project class (`PassSpec[Parser, State](...)`) passes its lambdas to
-the class as `PassSpec(...)` does, unless the project defines the subscript (a `__class_getitem__`
-of the class, or a metaclass), which may return another class. A subscript of anything else
-(`HANDLERS[kind](...)`) calls an item, which names no callable.
-
-### Scopes a call passes
-
-Without `<lambda>`, `pkg.passes:PassSpec(run)` names every function the calls of `PassSpec` in
-the module `pkg.passes` pass to its parameter `run`, found as for the lambda form (by keyword or
-by position, in a display, through `PassSpec[...]`):
-
-- a lambda, as `PassSpec(run)<lambda>` selects it, and, when its body is one call of project
-  functions (`lambda self, s: run_pass(self, s.models)`), those functions: the callee reports its
-  effects where it is defined and the lambda what its own body runs (the reads of its parameters,
-  the calls inside the arguments). A lambda whose result is anything else (a conditional
-  expression, `and` / `or`, a call of a value heki cannot tie, a class constructed, another
-  lambda) stays as written and reports what it calls;
+- a lambda, and, when its body is one call of project functions (`lambda self, s: run_pass(self,
+  s.models)`), those functions: the callee reports its effects where it is defined and the lambda
+  what its own body runs (the reads of its parameters, the calls inside the arguments). A lambda
+  whose result is anything else (a conditional expression, `and` / `or`, a call of a value heki
+  cannot tie, a class constructed, another lambda) stays as written and reports what it calls;
 - a project function or method named directly (`run_pass`, `steps.run_pass`, `Steps.build`);
 - a bound method (`steps.build`): every implementation the class heki gives the receiver may run;
 - a `functools.partial` object of one of these;
@@ -477,13 +393,15 @@ by position, in a display, through `PassSpec[...]`):
 A selected function is a scope function as an entry naming it would make it: its reports carry
 its own file and qualified name, wherever it is defined, and a class passed there (which the call
 constructs) is not selected. The functions and lambdas defined in it belong to its scope, as for
-a named scope, so a passed factory covers the callback it returns. `lambda-parameters` types the
-lambdas among them:
+a named scope, so a passed factory covers the callback it returns. The lambdas of one function
+are one function to the reports, so a read repeated in several of them is one report with more
+sites, and what the lambdas no scope selects do (their calls, reads, writes, and changes of their
+parameters) counts for none.
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "run"
-scopes = ["pkg.passes:PassSpec(run)"]
+scopes = [{ passed-to = "pkg.passes.PassSpec", parameter = "run" }]
 forbid-reads = ["Parser.*"]
 allow-reads = ["Parser.config"]
 ```
@@ -496,39 +414,68 @@ PASSES = (
 )
 ```
 
-#### Rows a filter keeps
+The table selects every call of the callable: it has no filter on the other arguments. To hold one
+row of a table of calls to its own rule, check its argument values in a test that reads the calls
+with `ast`. A passed-to table takes `passed-to` and `parameter` only, each a string. One whose
+`passed-to` names no class or function of the project, or whose `parameter` the callable does not
+have (the warning names the parameters it has), matches nothing ([Entries that match
+nothing](governance.md#entries-that-match-nothing)). A scope string naming lambdas
+(`"pkg.gates:<lambda>"`, `"pkg.gates:GATES:<lambda>"`) or what a call passes
+(`"pkg.passes:PassSpec(when)"`, with `<lambda>` or an argument filter) is a configuration error:
+lambdas are named through the call they are passed to.
 
-`pkg.passes:PassSpec(run, name="collect")` keeps the calls whose argument for `name` is a string
-constant the glob `collect` matches, and selects what those calls pass to `run`; the other calls
-of the module are not in the scope. The key is a parameter of the callable, passed by keyword or
-at the position its signature gives it, and the constant is a literal or a module-level name bound
-once to one (`NAME = "collect"`, also imported from another module). A call passing the key a
-value of any other kind (a call's result, a name bound twice) is not kept. The entry holds `"`, so
-TOML writes it in single quotes. With one boundary per row and the filter as its key, each row's
-reports name its boundary, and `<lambda>` still keeps the lambdas among the selected values:
+#### Types of the lambdas' parameters
+
+Every parameter of a lambda passed to a parameter of a project callable annotated `Callable[[A, B],
+R]` takes its class from the annotation by position, scope or not: a module function's parameter,
+a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
+of a field winning), and an `__init__` parameter. `X | None` and `Optional[X]` count as `X`, and
+`Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
+elsewhere keeps a class only where every use gives it the same one. When two boundaries type one
+lambda, the first in the configuration wins. `lambda-parameters`, when set, types the parameters
+instead.
+
+`lambda-parameters` gives the classes of the selected lambdas' parameters by position, for an
+annotation that gives them none, such as the type variables of a generic class
+(`Callable[[P, S], bool]` in a `PassSpec(Generic[P, S])`). Each entry is a class or protocol, as
+the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every class the module
+`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`). `_` or `""`
+leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
+of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
+A pattern of more than eight classes types nothing, as such a union does. The entries win over the
+annotation. The types are facts about the selected lambdas, so they are not limited to the table
+that sets them: `read-owners`, `call-owners`, `write-owners`, and every other effect boundary or
+contract kind see the lambdas with these types. A `read-owners` contract with `unresolved = "report"` reports a read through the lambda's
+parameter as `MUT206` (class unknown) until any boundary types it, then as `MUT203` on `Parser`.
+Running `heki check --update-baseline` once after adding the key is expected. The key on a boundary
+without a passed-to table in `scopes` is a configuration error, as is an entry naming no class of
+the lambdas' module. Set in `[tool.heki.effect-boundaries-defaults]`, it goes only to the
+boundaries with such a table, so one defaults table can type the lambdas of many boundaries next
+to boundaries over named functions. The `self-type` key of earlier releases is removed:
+`self-type = "Parser"` is now written `lambda-parameters = ["Parser"]`.
 
 ```toml
 [[tool.heki.effect-boundaries]]
-name = "pass:collect"
-scopes = ['pkg.passes:PassSpec(run, name="collect")']
-forbid-reads = ["Parser.*"]
-allow-reads = ["Parser.config"]
+name = "gate"
+scopes = [{ passed-to = "pkg.passes.PassSpec", parameter = "when" }]
+lambda-parameters = ["Parser", "pkg.state.*"]
+forbid-reads = ["Parser.*", "pkg.state.State.*"]
+allow-reads = ["Parser.config", "pkg.state.State.with_import"]
 ```
 
 ```python
-# pkg/passes.py
-PASSES = (
-    PassSpec("collect", run=steps.collect),  # EFF201 in pkg/steps.py
-    PassSpec("render", run=steps.render),  # another row: not in the scope
+# pkg/tables.py
+PASSES: tuple[PassSpec[Parser, State], ...] = (
+    PassSpec("option", run_pass, when=lambda self, _: self.config.flag),
+    PassSpec("fact", run_pass, when=lambda self, _: bool(self.results)),  # EFF201
 )
+EXPLICIT = (PassSpec[Parser, State]("explicit", run_pass, when=lambda self, _: bool(self.results)),)  # EFF201
 ```
 
-An entry that selects no function matches nothing ([Entries that match
-nothing](governance.md#entries-that-match-nothing)): the module makes no such call, no call passes
-anything to the parameter, the filter keeps no call, or what the kept calls pass there is no
-function heki can tie (an item of a table, a call's result), which the warning counts. Each
-alternative of a brace group in the glob is judged by itself: `name="{collect,colect}"` keeps the
-`collect` row and warns that the entry with `colect` matches nothing.
+A call through a subscripted project class (`PassSpec[Parser, State](...)`) passes its lambdas to
+the class as `PassSpec(...)` does, unless the project defines the subscript (a `__class_getitem__`
+of the class, or a metaclass), which may return another class. A subscript of anything else
+(`HANDLERS[kind](...)`) calls an item, which names no callable.
 
 ## `path-boundaries`
 

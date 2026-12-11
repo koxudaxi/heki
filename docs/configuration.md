@@ -398,7 +398,7 @@ place.
 | <a id="allowed-and-forbidden-functions"></a>[Allowed and forbidden functions](contracts/ownership.md#allowed-and-forbidden-functions) | [Ownership contracts](contracts/ownership.md) |
 | <a id="effect-boundaries"></a>[`effect-boundaries`](contracts/effects.md#effect-boundaries) | [Effect and path boundaries](contracts/effects.md) |
 | <a id="names-of-a-project-module-in-read-entries"></a>[Names of a project module in read entries](contracts/effects.md#names-of-a-project-module-in-read-entries) | [Effect and path boundaries](contracts/effects.md) |
-| <a id="lambda-scopes"></a>[Lambda scopes](contracts/effects.md#lambda-scopes) | [Effect and path boundaries](contracts/effects.md) |
+| <a id="lambda-scopes"></a>[Functions and lambdas a call passes](contracts/effects.md#functions-and-lambdas-a-call-passes) | [Effect and path boundaries](contracts/effects.md) |
 | <a id="readonly-returns"></a>[`readonly-returns`](contracts/ownership.md#readonly-returns) | [Ownership contracts](contracts/ownership.md) |
 | <a id="invalidation"></a>[`invalidation`](contracts/ownership.md#invalidation) | [Ownership contracts](contracts/ownership.md) |
 | <a id="import-boundaries"></a>[`import-boundaries`](contracts/imports.md#import-boundaries) | [Import contracts](contracts/imports.md) |

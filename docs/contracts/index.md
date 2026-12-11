@@ -22,7 +22,7 @@ These three settings change what a contract reports more than their names sugges
 | Setting | Default | What it changes |
 | ------- | ------- | --------------- |
 | [`attribution = "lexical"`](ownership.md#how-contracts-report) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function. A helper that only allowed functions call is no longer allowed through them, and a private helper reports its own accesses, not at its callers. |
-| [`pkg.passes` in `pkg.passes:PassSpec(when)`](effects.md#scopes-a-call-passes) | none | The module part of a scope a call passes is the module whose code holds the calls. `PassSpec` itself, and the functions passed, may be defined in other modules, and without `<lambda>` the scope takes every function passed there, not only lambdas. A row filter (`PassSpec(run, name="collect")`) keeps only the calls passing that constant. |
+| [`passed-to = "pkg.passes.PassSpec"`](effects.md#functions-and-lambdas-a-call-passes) | none | A passed-to table in `scopes` names the callable where it is defined, and selects what its calls pass to the parameter in every module of the project, functions and lambdas alike, with no filter on the other arguments. |
 | [`unresolved = "report"`](#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. An ownership contract also takes `"unique"`, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. |
 
 ## Keys the kinds share
@@ -430,8 +430,8 @@ references = "ignore"
   nothing. In a file that is not a `pyproject.toml` it is written without the `tool.heki`
   prefix (`[call-owners-defaults]`).
 - `lambda-parameters` of `[tool.heki.effect-boundaries-defaults]` goes only to the effect
-  boundaries whose `scopes` hold a lambda or call-argument entry: the others have no lambda to
-  type ([Lambda scopes](effects.md#lambda-scopes)).
+  boundaries whose `scopes` hold a passed-to table: the others have no lambda to type
+  ([Types of the lambdas' parameters](effects.md#types-of-the-lambdas-parameters)).
   The types the key gives are facts about those lambdas: every contract kind reads them, not
   only the boundary that sets the key.
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
