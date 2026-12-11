@@ -6344,7 +6344,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
   first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
   It is matched when the analyzed files call or read a symbol outside the project it names, and
-  it is not judged when it is an `<external>` entry or its first name is a module outside the
+  it is not judged when it is an `<external>` target or its first name is a module outside the
   project (one of the standard library, or one a module of the analyzed files imports at module
   level): it is a rule about any use of that code, now or later, and heki
   cannot list what such a module has. A `read-owners` target without a glob that the analyzed
