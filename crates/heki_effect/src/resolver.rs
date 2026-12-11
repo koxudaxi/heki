@@ -921,7 +921,7 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredElsewhere {
     /// The join of the values' types, `Some(None)` when one is unknown or no tracked type covers
-    /// them; `None` when every store rebinds the name in place.
+    /// them; `None` when every store rebinds the name in place or copies it ([`Self::copied`]).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -950,13 +950,17 @@ pub struct StoredElsewhere {
     /// dataclass does not reject ([`ProjectDecls::field_holds_given`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past_guard: bool,
+    /// A store binds the name to its value on another instance of the class
+    /// (`second.client = first.client`), which adds no type to what the stores give.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copied: bool,
 }
 
 impl StoredElsewhere {
     /// Whether a store binds the name to an object: what a change in place alone leaves is the
     /// object the name held.
     pub(crate) fn binds(&self) -> bool {
-        self.ty.is_some() || self.in_place || self.none
+        self.ty.is_some() || self.in_place || self.none || self.copied
     }
 }
 

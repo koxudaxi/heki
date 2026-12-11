@@ -2256,3 +2256,114 @@ fn absolute_paths_through_a_link_into_the_working_directory_print_relative() {
     let out = String::from_utf8(out.stdout).unwrap();
     assert!(out.starts_with("pkg/a.py:8:16: OPT120 "), "{out}");
 }
+
+const COPY_BUILDERS: &str = r#"from pathlib import Path
+
+
+class Builder:
+    def render(self, path: Path) -> str:
+        return path.read_text()
+
+
+class Quiet:
+    def render(self, path: Path) -> str:
+        return str(path)
+"#;
+
+const COPY_BASE: &str = r#"from abc import ABC
+
+
+class Base(ABC):
+    pass
+"#;
+
+const COPY_CLASSES: &str = r#"from pathlib import Path
+
+from .base import Base
+from .builders import Builder, Quiet
+
+
+class Analyzer(Base):
+    def __init__(self) -> None:
+        self.builder = Builder()
+
+    async def run(self, path: Path) -> str:
+        return self.builder.render(path)
+
+
+def rebuilt(first: Analyzer) -> Analyzer:
+    second = Analyzer.__new__(Analyzer)
+    second.builder = first.builder
+    return second
+
+
+class Plain:
+    def __init__(self) -> None:
+        self.builder = Builder()
+
+    async def run(self, path: Path) -> str:
+        return self.builder.render(path)
+
+
+class Widened:
+    def __init__(self) -> None:
+        self.builder = Builder()
+        self.quiet = Quiet()
+
+    async def run(self, path: Path) -> str:
+        return self.builder.render(path)
+
+
+class Shared:
+    def __init__(self) -> None:
+        self.builder = Builder()
+
+    async def run(self, path: Path) -> str:
+        return self.builder.render(path)
+
+
+class Sibling(Shared):
+    pass
+"#;
+
+const COPY_TESTS: &str = r#"from pkg.classes import Analyzer, Plain, Shared, Widened
+
+
+def test_rebuilt() -> None:
+    first = Analyzer()
+    second = Analyzer.__new__(Analyzer)
+    second.builder = first.builder
+
+
+def test_plain(first: Plain, second: Plain) -> None:
+    second.builder = first.builder
+
+
+def test_widened(first: Widened, second: Widened) -> None:
+    second.builder = first.quiet
+
+
+def test_shared(first: Shared, second: Shared) -> None:
+    second.builder = first.builder
+"#;
+
+#[test]
+fn a_copy_of_an_attribute_between_instances_of_its_class_widens_nothing() {
+    // `second.builder = first.builder` stores what the attribute of an instance of the class
+    // holds already, in another module or in the class's own module with a base in another
+    // one, and on an instance `__new__` allocates: `run` still reaches the file read through
+    // `self.builder`. Storing another attribute's value widens the type, and so does a copy
+    // through a class with a subclass, whose instances may hold what the subclass stores.
+    let p = Project::new("reg_attribute_copies");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/builders.py", COPY_BUILDERS)
+        .write("pkg/base.py", COPY_BASE)
+        .write("pkg/classes.py", COPY_CLASSES)
+        .write("tests/test_copies.py", COPY_TESTS);
+    let diags = diagnostics(&p, &["--select", "EFF105"]);
+    assert_eq!(
+        reported(&diags),
+        pairs(&[("Analyzer.run", "EFF105"), ("Plain.run", "EFF105")]),
+        "{diags:#?}"
+    );
+}
