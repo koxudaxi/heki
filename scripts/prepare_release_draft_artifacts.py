@@ -390,8 +390,10 @@ def _summarise_over_budget(
     def replace(index: int, label: str) -> None:
         nonlocal characters, line_count
         summary = _summary_line(nonce, files[index], label)
-        characters += len(summary) + 1 - sizes[index][0]
-        line_count += 1 - sizes[index][1]
+        # Characters, as `sizes` counts them: the marker is several bytes but one character each.
+        replaced = _measure([summary])
+        characters += replaced[0] - sizes[index][0]
+        line_count += replaced[1] - sizes[index][1]
         prepared[index] = [("summary", summary)]
 
     summarised: dict[str, list[str]] = {"generated": [], "test": [], "hand-written": []}

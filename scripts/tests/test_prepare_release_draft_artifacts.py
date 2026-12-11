@@ -545,6 +545,42 @@ def test_other_files_are_summarised_largest_first_and_only_until_the_copy_fits(
     assert "were not read" in sections
 
 
+def wide_added_file_diff(path: str, lines: int, characters: int) -> bytes:
+    """Return the diff of a new file of ``lines`` lines, ``characters`` characters in all."""
+    header = (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\nindex 0000000..2222222\n"
+        f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n"
+    )
+    body = characters - len(header) - 2 * lines
+    width, extra = divmod(body, lines)
+    rows = ["+" + "x" * (width + (1 if index < extra else 0)) + "\n" for index in range(lines)]
+    text = header + "".join(rows)
+    assert len(text) == characters
+    return text.encode()
+
+
+def test_a_summary_line_is_measured_in_characters_so_a_file_that_fits_is_kept(
+    history: tuple[Repository, str, str], tmp_path: Path
+) -> None:
+    repository, base, merge = history
+    test = wide_added_file_diff("crates/heki/tests/e2e_wide.rs", 500, 500_000)
+    summary = (
+        f"{MARKER} test file summarised: crates/heki/tests/e2e_wide.rs (added, 500 added and 0 removed lines)\n"
+    )
+    # The marker is two characters of three bytes each: counted in bytes, this copy would be over the budget.
+    source = wide_added_file_diff(
+        "crates/heki_rules/src/wide.rs", 400, artifacts.BUDGET_CHARACTERS - len(summary)
+    )
+
+    result, paths = prepare(
+        tmp_path, test + source, repository=repository.path, merge_sha=merge, base_sha=base, releases=[]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert paths["claude.diff"].read_bytes() == summary.encode() + source
+    assert "were not read" not in paths["sections.md"].read_text(encoding="utf-8")
+
+
 def test_a_summary_line_names_at_most_six_functions_of_the_hunks(
     history: tuple[Repository, str, str], tmp_path: Path
 ) -> None:
