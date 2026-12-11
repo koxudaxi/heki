@@ -479,13 +479,9 @@ fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The span of `setting` in the configuration `text`: in its own table, else, for a key an
-/// entry of a contract leaves to its defaults, in the contract's defaults table.
-fn locate_setting(text: &str, layout: ConfigLayout, setting: &Setting) -> Option<Range<usize>> {
-    locate_settings(text, layout, setting).into_iter().next()
-}
-
-/// The spans of `setting` in `text`, one for each table that writes it.
+/// The spans of `setting` in the configuration `text`, one for each table that writes it: in its
+/// own tables, else, for a key an entry of a contract leaves to its defaults, in the contract's
+/// defaults table.
 fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
     let doc = toml_edit::Document::parse(text).ok();
     let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
@@ -652,7 +648,7 @@ mod tests {
                 key: key.map(str::to_owned),
                 value: value.map(str::to_owned),
             };
-            locate_setting(text, ConfigLayout::PyProject, &setting)
+            (locate_settings(text, ConfigLayout::PyProject, &setting).first())
                 .map(|span| line_column(text, span.start))
         };
         assert_eq!(
@@ -669,7 +665,7 @@ mod tests {
         assert_eq!(at("missing", None, None, None), None);
         let inline = "lint = { select = \"EFF\" }\necosystem = [{ symbol = \"m.f\" }]\n";
         let found = |setting: &Setting| {
-            locate_setting(inline, ConfigLayout::TopLevel, setting)
+            (locate_settings(inline, ConfigLayout::TopLevel, setting).first())
                 .map(|span| line_column(inline, span.start))
         };
         assert_eq!(
@@ -685,12 +681,12 @@ mod tests {
             Some((2, 16))
         );
         assert_eq!(
-            locate_setting("[", ConfigLayout::TopLevel, &Setting::default()),
-            None
+            locate_settings("[", ConfigLayout::TopLevel, &Setting::default()),
+            []
         );
         assert_eq!(
-            locate_setting("x = 1\n", ConfigLayout::PyProject, &Setting::default()),
-            None
+            locate_settings("x = 1\n", ConfigLayout::PyProject, &Setting::default()),
+            []
         );
     }
 
