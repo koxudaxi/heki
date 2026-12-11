@@ -82,7 +82,7 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
   `heki recommend` (`reason` beside `group` in `written_at` and `entry_at`). A reason of several
   lines is shown on one, escaped.
 - `allowance-reasons = "required"` on a contract, or in its
-  [defaults table](index.md#defaults-for-the-tables-of-a-kind), makes every entry of its allowing keys
+  [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), makes every entry of its allowing keys
   come from a group with a reason: `allowed-writers`, `allowed-readers`, `allowed-callers`,
   `allowed-imports`, `allowed-protocols`, `allowed-callees`, `exempt-methods`,
   `exempt-importers`, `ignored-imports`, `allow-writes`, `allow-reads`, and `exempt-writers`.
@@ -103,7 +103,7 @@ An entry of an allowing key stays after the code it allowed is gone: a function 
 writes the target keeps its place in `allowed-writers`, and a later write there is allowed
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
-[defaults table](index.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
+[defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
 (`allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-methods`, `allowed-protocols`,
 `exempt-decorators`, `allowed-imports`, `exempt-importers`, `ignored-imports`, `exempt-writers`,
 `allowed-callees`, `allow-writes`, `allow-reads`) that allowed no access the contract would
@@ -163,7 +163,7 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   to the project's call edges: each function, call site, and callee a search checks takes a
   step of it. Once it is spent, a search does not run, or stops where it is, and the entries it
   would judge count as used.
-- A [function table](index.md#function-tables) is an entry as well, judged as a whole: it is
+- A [function table](advanced.md#function-tables) is an entry as well, judged as a whole: it is
   reported when no function it selects allowed an access.
 - Each contract is judged by itself: a group several contracts use is judged in each that
   opts in, and its entry is reported for each contract it allowed nothing in.
@@ -257,7 +257,7 @@ def test_bad():
   it and a baseline can record it.
 - `heki inspect` shows the role `exempt-by-decorator` of a function a contract's decorators
   exempt.
-- The key can be set in a [defaults table](index.md#defaults-for-the-tables-of-a-kind), and
+- The key can be set in a [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), and
   `unused-allowances` reports an entry that exempted no access.
 
 ## Several configuration files
@@ -330,7 +330,7 @@ baseline = "never"
   same way.
 - A report that several contracts find stays out of the baseline when one of them has
   `baseline = "never"`.
-- `baseline = "never"` in a [`<kind>-defaults` table](index.md#defaults-for-the-tables-of-a-kind) applies
+- `baseline = "never"` in a [`<kind>-defaults` table](advanced.md#defaults-for-the-tables-of-a-kind) applies
   to every table of the kind that does not set `baseline` itself. Any other value is a
   configuration error.
 
@@ -352,19 +352,19 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
   `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
-- A [selector table](index.md#selector-tables) is judged as a whole. It warns when the table
+- A [selector table](advanced.md#selector-tables) is judged as a whole. It warns when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
   12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
   whether the decorator marks classes outside the keys before it, decorates nothing, or names
   nothing in its project module. It also warns when an `exclude` entry removes nothing of the
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
-- A [function table](index.md#function-tables) is judged as a whole in the same way: it warns
+- A [function table](advanced.md#function-tables) is judged as a whole in the same way: it warns
   when the table selects no function, naming the first key that leaves none, when an `exclude`
   entry removes nothing of the selection, and when `exclude` removes all of it. A table reading a
   source also names each row whose method, of the class the row names, is no function the table
   selects (`pkg.store.Archive.save`), even when another row names the same method of a class that
   has it.
-- An [attribute table](index.md#attribute-tables) warns when its `classes` selects no class (a
+- An [attribute table](advanced.md#attribute-tables) warns when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
@@ -372,7 +372,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `Class.attr["b"]` removes nothing and `Class.attr["a"]` removes all. The members are those the code declares or writes on the classes and
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`. A table
-  naming its member or key through a [string constant](index.md#keys-named-through-a-constant)
+  naming its member or key through a [string constant](advanced.md#keys-named-through-a-constant)
   heki cannot read warns with the reason and the constants with names like it (selects
   nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name);
   `pkg.keys.CACHE_KEY` exists).
@@ -484,7 +484,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - An entry written in a file `include` lists, or in a group, is judged as one written in the
   contract (braces first, a glob holder by its written-out prefix). Each warning names where
   the entry is written, in a table, an included file, or a group, and where its contracts are,
-  or the places their [`source` and `entry-sources`](index.md#where-a-contract-is-defined) name:
+  or the places their [`source` and `entry-sources`](advanced.md#where-a-contract-is-defined) name:
   ``warning: `allowed-writers` entry `pkg.store.gone` of write-owners `fields` (from group `store`
   at contracts/store.toml:3; contract at pyproject.toml:12) names no function or method in the
   analyzed files``. JSON output of `heki recommend` gives them as `entry_at` and
