@@ -684,6 +684,58 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
     assert_eq!(contract_reports(&p), [("app/later.py".to_owned(), 5)]);
 }
 
+/// The store writes `Cart.tags`, and `Cart` has another name, `note`, which a function writes on
+/// an object of unknown class: no class outside `Cart` has the name, so the block of `tags`
+/// (`unresolved = "unique"`) counts that write against `Cart.*`. The pattern is refused, and the
+/// block lists its target.
+#[test]
+fn a_class_pattern_whose_trial_reports_an_access_of_unknown_class_is_refused() {
+    let p = Project::new("recommend_contract_pattern_refused");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from dataclasses import dataclass, field\n\n\n@dataclass\nclass Cart:\n    \
+             tags: list[str] = field(default_factory=list)\n    note: str = \"\"\n",
+        )
+        .write(
+            "app/store.py",
+            "from app.models import Cart\n\n\nclass Store:\n    \
+             def cart_tag(self, cart: Cart, tag: str) -> None:\n        cart.tags.append(tag)\n",
+        )
+        .write(
+            "app/views.py",
+            "from app.models import Cart\n\n\ndef show(cart: Cart) -> str:\n    \
+             return f\"{cart.tags} {cart.note}\"\n",
+        )
+        .write(
+            "app/api.py",
+            "from app.models import Cart\n\n\ndef summary(cart: Cart) -> list[object]:\n    \
+             return [cart.tags, cart.note]\n\n\ndef renote(o) -> None:\n    o.note = \"x\"\n",
+        );
+    let report = recommend_json(&p, &["--ignore", "EFF201"]);
+    let block = candidate(&report, "write-owners", "app.models.Cart.tags");
+    let pattern = &block["patterns"][0];
+    assert_eq!(
+        (
+            &block["targets"],
+            &pattern["pattern"],
+            &pattern["kept"],
+            &pattern["trial"]["reports"]
+        ),
+        (
+            &json!(["app.models.Cart.tags"]),
+            &json!("app.models.Cart.*"),
+            &json!(false),
+            &json!({"MUT201": 0, "MUT205": 1})
+        )
+    );
+    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let line = "    app.models.Cart.* was tried in place of app.models.Cart.tags (MUT201 0, MUT205 \
+                1): MUT205 at app/api.py:9, so the block lists the targets\n";
+    assert!(section(&out).contains(line), "{line}\nin\n{out}");
+}
+
 #[test]
 fn a_class_pattern_leaves_an_effect_boundary_its_scopes() {
     let p = patterns("recommend_contract_pattern_and_boundary");

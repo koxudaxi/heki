@@ -2548,8 +2548,8 @@ fn an_order_stored_under_a_key_is_read_back_under_it() {
 /// A choice between a listing of one directory and a deeper one, sorted by the entry's name, is
 /// decided per branch: names differ among the entries of one directory, so that branch's order
 /// ends at the sort, while names may tie across the directories of `rglob` or `**`, whose order
-/// a stable sort keeps. Also chosen by an `if` statement and sorted in place. Two directories'
-/// listings joined into one list may tie names too.
+/// a stable sort keeps. Also chosen by an `if` statement, sorted in place, and tested before the
+/// sort. Two directories' listings joined into one list may tie names too.
 const CHOSEN: &str = r#"from pathlib import Path
 
 
@@ -2576,6 +2576,12 @@ def chosen_in_place(root: Path, deep: bool) -> None:
 def joined(a: Path, b: Path) -> None:
     paths = list(a.iterdir()) + list(b.iterdir())
     print([p.name for p in sorted(paths, key=lambda p: p.name)])
+
+
+def chosen_and_tested(root: Path, deep: bool) -> None:
+    paths = list(root.rglob("*")) if deep else list(root.iterdir())
+    if paths:
+        print([p.name for p in sorted(paths, key=lambda p: p.name)])
 "#;
 
 #[test]
@@ -2606,15 +2612,23 @@ fn a_choice_of_listings_sorted_by_name_is_decided_per_branch() {
                 ),
                 d("pkg/chosen.py", 25, "joined", "joined->builtins.print"),
                 d("pkg/chosen.py", 25, "joined", "joined->builtins.print"),
+                d(
+                    "pkg/chosen.py",
+                    30,
+                    "chosen_and_tested",
+                    "chosen_and_tested->builtins.print"
+                ),
             ],
             "{version}"
         );
         // On the lines holding both branches, the deeper listing is the one reported.
         let columns: Vec<u64> = (diags.iter())
-            .filter(|d| d["rule_code"] == "EFF112" && (d["line"] == 5 || d["line"] == 19))
+            .filter(|d| {
+                d["rule_code"] == "EFF112" && [5, 19, 30].contains(&d["line"].as_u64().unwrap())
+            })
             .map(|d| d["column"].as_u64().unwrap())
             .collect();
-        assert_eq!(columns, vec![13, 18], "{version}");
+        assert_eq!(columns, vec![13, 18, 18], "{version}");
     }
 }
 
