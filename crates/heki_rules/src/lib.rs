@@ -1581,7 +1581,7 @@ impl Explain for RuleConfigError {
             ),
             Self::CalleeArguments { boundary: name, entry } => {
                 let callee = entry.split_once('(').map_or(entry.as_str(), |(callee, _)| callee);
-                let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test over what `heki inspect` lists of the calls"));
+                let problem = problem.help(format!("write the callee alone (`{callee}`), and check the argument values in a test that reads the calls with `ast`"));
                 return problem.docs(Docs::Inspect).setting(boundary(name, "forbid-calls", Some(entry)));
             }
             Self::BadLambdaScope { boundary: name, entry } => (

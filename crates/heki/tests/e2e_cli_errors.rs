@@ -424,7 +424,7 @@ fn contract_errors_point_at_the_value() {
             format!("{boundary}forbid-calls = [\"m.g\", \"m.f(x=1)\"]\n"),
             vec![
                 "error: pyproject.toml:7:24: the `forbid-calls` entry `m.f(x=1)` of effect-boundaries `b` has an argument list: an entry names a callee, and heki matches no argument values",
-                "  = help: write the callee alone (`m.f`), and check the argument values in a test over what `heki inspect` lists of the calls",
+                "  = help: write the callee alone (`m.f`), and check the argument values in a test that reads the calls with `ast`",
             ],
             "coding-agents/#what-a-function-does-heki-inspect-experimental",
         ),

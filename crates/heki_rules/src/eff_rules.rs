@@ -13,8 +13,8 @@ use crate::mut_rules::{
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
 use crate::{
-    CheckContext, ModuleUnit, RuleConfigError, RuleSelection, SitesByCaller, has_glob_syntax,
-    split_last_dot,
+    CheckContext, ModuleUnit, NamePart, RuleConfigError, RuleSelection, SitesByCaller,
+    has_glob_syntax, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{
@@ -1359,6 +1359,9 @@ pub(crate) struct BoundaryContract {
     forbid_reads: Vec<ContractTarget>,
     /// `forbid-reads` as names of module attributes outside the project, by the same index.
     external_reads: FunctionMatchers,
+    /// By the same index, `M` of an entry `M.*`: the module whose attributes it names, which is
+    /// no attribute of it.
+    read_holders: Vec<Option<NamePart>>,
     /// `forbid-calls` is not empty.
     calls: bool,
     forbid_calls: CallTargets,
@@ -1977,11 +1980,15 @@ impl Boundary {
     /// the [`forbidden_text`] of the first `forbid-reads` entry naming it, with that entry.
     /// Nothing when an `allow-reads` entry names it, which then counts as used. An entry
     /// `M.*` names the attributes of `M`, not the module `M` read to reach one (`sys` of
-    /// `sys.platform`, or `import sys`).
+    /// `sys.platform`, or `import sys`; `email.parser` for `email.parse?.*`).
     fn forbidden_external_read(&self, name: &str) -> Option<(String, EntryPlace)> {
         let naming = self.external_reads.naming_external(name);
-        let &position = (naming.iter())
-            .find(|&&k| self.forbid_reads[k].text.strip_suffix(".*") != Some(name))?;
+        let holds = |k: usize| {
+            self.read_holders[k]
+                .as_ref()
+                .is_some_and(|m| m.is_match(name))
+        };
+        let &position = naming.iter().find(|&&k| !holds(k))?;
         let allowing = (self.allowances.external_allow_reads.iter().enumerate())
             .filter(|(_, a)| a.names_external(name))
             .map(|(k, _)| k)
@@ -2186,6 +2193,14 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             .collect::<Result<Vec<_>, _>>()?;
         let external_reads =
             FunctionMatchers::new(external_reads, "effect-boundaries.forbid-reads")?;
+        let read_holders = (b.forbid_reads.iter())
+            .map(|t| {
+                let holder = t.strip_suffix(".*");
+                holder
+                    .map(|h| NamePart::new(h, t, "effect-boundaries.forbid-reads"))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let targets = |texts: &[String], context: &'static str| {
             let entries: Vec<AttributeEntry> = texts.iter().map(|t| t.as_str().into()).collect();
             parse_targets(cx, &all_classes, &entries, context, context)
@@ -2253,6 +2268,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             forbid_writes,
             forbid_reads,
             external_reads,
+            read_holders,
             calls: !b.forbid_calls.is_empty(),
             forbid_calls,
             references,

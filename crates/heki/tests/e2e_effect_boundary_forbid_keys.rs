@@ -2,8 +2,7 @@
 //! `forbid-writes` with `allow-writes`, `forbid-reads` with `allow-reads` (attributes, names of
 //! a project module, attributes of a module outside the project), `forbid-calls` with
 //! `allowed-callees`, and the `forbid` token `import-probes`, alone and with
-//! `reads-environment`. Each report is one the keys these lists replaced gave on the same code,
-//! worded "which ... forbids".
+//! `reads-environment`.
 
 mod common;
 
@@ -166,21 +165,27 @@ fn forbid_reads_and_allow_reads_name_attributes_outside_the_project() {
         ]
     );
     // A glob entry reports each attribute read under its name, and not the module read to
-    // reach it.
-    let glob = boundary(
-        "b",
-        "scopes = [\"shop.env\"]\nforbid-reads = [\"sys.*\"]\nallow-reads = [\"sys.platform\"]\n",
-    );
-    assert_eq!(
-        reports("forbid_keys_outside_glob", &glob),
-        [
-            "shop/env.py:18:12: EFF201 [error, heuristic] `size` reads `sys.maxsize` (as a module attribute), which effect boundary `b` forbids"
-        ]
-    );
-    assert_eq!(
-        targets("forbid_keys_outside_glob_targets", &glob),
-        ["b:reads:sys.maxsize"]
-    );
+    // reach it, also where a glob names the module.
+    for entry in ["sys.*", "sy?.*"] {
+        let glob = boundary(
+            "b",
+            &format!(
+                "scopes = [\"shop.env\"]\nforbid-reads = [\"{entry}\"]\nallow-reads = [\"sys.platform\"]\n"
+            ),
+        );
+        assert_eq!(
+            reports("forbid_keys_outside_glob", &glob),
+            [
+                "shop/env.py:18:12: EFF201 [error, heuristic] `size` reads `sys.maxsize` (as a module attribute), which effect boundary `b` forbids"
+            ],
+            "{entry}"
+        );
+        assert_eq!(
+            targets("forbid_keys_outside_glob_targets", &glob),
+            ["b:reads:sys.maxsize"],
+            "{entry}"
+        );
+    }
 }
 
 /// `forbid-calls` lists the callees the scopes must not reach, outside the project too, and
