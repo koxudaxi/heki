@@ -2639,6 +2639,80 @@ fn catalog_arguments_switch_helper_waits_off() {
     );
 }
 
+// ========================================================= one effect under different guards
+
+/// Helpers that sleep in two branches under different tests of their parameters: a call
+/// whose arguments switch both branches off does not wait, also through a helper passing its
+/// own parameters on, and one that switches a branch on does.
+const DIFFERENT_GUARDS: &str = r#"import time
+
+
+def pause(delay=None, backoff=None):
+    if delay is not None:
+        time.sleep(delay)
+    if backoff is not None:
+        time.sleep(backoff)
+
+
+def wait_for(x):
+    if isinstance(x, str):
+        time.sleep(1)
+    elif isinstance(x, bytes):
+        time.sleep(2)
+
+
+def wait_in(mode):
+    if mode == "slow":
+        time.sleep(1)
+    if mode == "slower":
+        time.sleep(2)
+
+
+def pause_on(delay=None, backoff=None):
+    pause(delay, backoff)
+
+
+async def no_delay() -> None:
+    pause()
+
+
+async def a_number() -> None:
+    wait_for(3)
+
+
+async def fast() -> None:
+    wait_in("fast")
+
+
+async def passed_on() -> None:
+    pause_on()
+
+
+async def backoff() -> None:
+    pause(backoff=1)  # EFF101 [heuristic]
+
+
+async def slower() -> None:
+    wait_in("slower")  # EFF101 [heuristic]
+
+
+async def backoff_passed_on() -> None:
+    pause_on(backoff=2)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn arguments_switch_each_guarded_way_off() {
+    check_marks(
+        "guards_different_ways",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/helpers.py", DIFFERENT_GUARDS),
+        ],
+        &["--select", "EFF101"],
+        &["EFF101"],
+    );
+}
+
 // =================================================================== the caller's own tests
 
 /// A file opened only under `isinstance(self._input, PathLike)`, called where the caller has

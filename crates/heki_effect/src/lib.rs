@@ -2046,11 +2046,16 @@ pub struct InputGuard {
     pub holds: bool,
 }
 
-/// The guards common to every occurrence of one execution effect in a function.
+/// The guards of the occurrences of one execution effect in a function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectGuards {
     /// Tests of the function's inputs that every occurrence needs.
     pub inputs: BTreeSet<InputGuard>,
+    /// Where occurrences need different tests of the function's inputs, the tests of each (each
+    /// among them those of `inputs`): the effect runs only where the tests of one hold. Empty
+    /// for one occurrence and past the bounds of [`MayGiven`], where `inputs` alone stands.
+    #[serde(default, skip_serializing_if = "MayGiven::never")]
+    pub paths: MayGiven,
     /// Lazy initialization: every occurrence runs only while an attribute of an object (or a
     /// module global) is unset, and the function then sets it, or in a
     /// `functools.cached_property` getter, so it runs at most once per object. The objects come
