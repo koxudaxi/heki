@@ -113,6 +113,36 @@ class RemovalLoops:
         self.state = state
 
 
+class ModelMixin:
+    @cached_property
+    def has_model(self) -> bool:
+        return getattr(self, "model", None) is not None
+
+
+class NoModelView(ModelMixin):
+    model = None
+
+    def __init__(self, source: dict[str, object]) -> None:
+        self.source = source
+
+    def set_source(self, source: dict[str, object]) -> None:
+        # MUST NOT report MUT101: `model = None` hides the `model` property of a sibling class
+        self.source = source
+
+
+class SourceModelView(ModelMixin):
+    def __init__(self, source: dict[str, object]) -> None:
+        self.source = source
+
+    @property
+    def model(self) -> object:
+        return self.source.get("model")
+
+    def set_source(self, source: dict[str, object]) -> None:
+        # EXPECT: MUT101 (the instance's own `model` property reads the attribute)
+        self.source = source
+
+
 # ==============================================================================
 # MUT201: Declarative Write Ownership
 # Targets: Model.fields | Allowed writers: Store.*

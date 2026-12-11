@@ -788,6 +788,16 @@ const STAMP_MIDDLE: &str = "from pkg.stamp import Stamp\n\n\nclass Middle(Stamp)
 const STAMP_MIDDLE_EQ: &str = "from pkg.stamp import Stamp\n\n\nclass Middle(Stamp):\n    def __eq__(self, other):\n        return self is other\n\n    def _prepare(self, parts):\n        self._decode(parts)\n";
 const STAMPED: &str = "from pkg.stamp_middle import Middle\n\n\nclass Stamped(Middle):\n    def add(self, part):\n        self.parts.append(part)\n\n    def _decode(self, parts):\n        self.name = str(parts)\n";
 
+// Self reads on the writer's instances (`MUT101`): a mixin's cached property reads
+// `getattr(self, "model", None)`, and a view naming `model = None` changes what the `model`
+// property of a sibling view in another module reads.
+const LOCALE_MIXIN: &str = "from functools import cached_property\n\n\nclass LocaleMixin:\n    @cached_property\n    def enabled(self):\n        return getattr(self, \"model\", None) is not None\n";
+const LOCALE_VIEWS: &str = "from pkg.locale_mixin import LocaleMixin\n\n\nclass View:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n\n\nclass DeleteView(LocaleMixin, View):\n    model = None\n\n    def get_object(self):\n        self.kwargs[\"pk\"] = 2\n";
+const LOCALE_SIBLING: &str = "from pkg.locale_mixin import LocaleMixin\nfrom pkg.locale_views import View\n\n\nclass EditTask(LocaleMixin, View):\n    @property\n    def model(self):\n        return self.kwargs.get(\"model\")\n";
+const LOCALE_TASK: &str = "from pkg.locale_views import DeleteView\n\n\nclass DeleteTask(DeleteView):\n    @property\n    def model(self):\n        return self.kwargs.get(\"model\")\n";
+const LOCALE_TASK_PLAIN: &str =
+    "from pkg.locale_views import DeleteView\n\n\nclass DeleteTask(DeleteView):\n    pass\n";
+
 // Lazy initialization (`MUT101`): a cached property reads a connection only through a mixin
 // helper in another module that initializes it lazily, so the lazy initialization of a
 // subclass in a third module cannot find it unset after; the helper stops initializing it.
@@ -1839,6 +1849,10 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/rack_ops.py", RACK_OPS),
         ("pkg/rack_view.py", RACK_VIEW),
         ("pkg/named.py", NAMED),
+        ("pkg/locale_mixin.py", LOCALE_MIXIN),
+        ("pkg/locale_views.py", LOCALE_VIEWS),
+        ("pkg/locale_sibling.py", LOCALE_SIBLING),
+        ("pkg/locale_task.py", LOCALE_TASK_PLAIN),
         ("pkg/labeled.py", LABELED),
         ("pkg/sheet.py", SHEET),
         ("pkg/grid.py", GRID),
@@ -9914,6 +9928,25 @@ fn steps_receiver_changes() -> Vec<Step> {
     ]
 }
 
+/// A cached property of a mixin reads, on the instances running a writer, what the definitions
+/// their MRO finds read: a `model` property of a sibling view leaves `DeleteView`'s write
+/// silent, one of a subclass of `DeleteView` in another module makes it a report, and removing
+/// that property silences it again.
+fn steps_self_reads_on_instances() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a subclass of the writer's class in another module defines the property read",
+            vec![save("pkg/locale_task.py", LOCALE_TASK)],
+        )
+        .present(&[("pkg/locale_views.py", "MUT101")]),
+        Step::new(
+            "the subclass drops the property, and only a sibling view defines it",
+            vec![save("pkg/locale_task.py", LOCALE_TASK_PLAIN)],
+        )
+        .absent(&[("pkg/locale_views.py", "MUT101")]),
+    ]
+}
+
 /// A class's family includes the methods it inherits: the inherited writer's report appears in
 /// the base class's file when a subclass in another module starts caching what it writes, and
 /// goes away when the subclass overrides the writer. A private writer of the base that a
@@ -15355,6 +15388,7 @@ sessions!(editing, Session::start, {
     receiver_changes: steps_receiver_changes,
     captured_parameters: steps_captured_parameters,
     inherited_writers: steps_inherited_writers,
+    self_reads_on_instances: steps_self_reads_on_instances,
     hash_writers: steps_hash_writers,
     mut111: steps_mut111,
     container_abcs: steps_container_abcs,

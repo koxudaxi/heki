@@ -286,6 +286,7 @@ fn stale_writes<'m, 'a>(
     methods: &'m [Method<'a>],
     family: &[&'m Method<'a>],
     init_called: &FxHashSet<FuncKey>,
+    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
     writers: impl Fn(&Method<'_>) -> bool,
     mut found: impl FnMut(StaleWrite<'m, 'a>),
 ) {
@@ -297,6 +298,7 @@ fn stale_writes<'m, 'a>(
             continue;
         }
         let p_name = p.name();
+        let mut reads_by_class: FxHashMap<String, FxHashSet<&str>> = FxHashMap::default();
         let mut reads: BTreeMap<&str, Vec<&Option<String>>> = BTreeMap::new();
         for r in &ps.reads_self_attrs {
             if r.attr != p_name {
@@ -346,6 +348,7 @@ fn stale_writes<'m, 'a>(
                 continue;
             }
             let receiver = receiver_class(decls, m, p);
+            let read_on_instances = std::cell::OnceCell::new();
             let calls = std::cell::OnceCell::new();
             let mut kept: Vec<Option<kept_values::KeptAfterWrites<'_>>> =
                 flows.iter().map(|_| None).collect();
@@ -364,6 +367,17 @@ fn stale_writes<'m, 'a>(
                     || decls.attr_write_hook(&receiver, attr, writer_asker)
                         == Some(WriteHook::OnClass)
                 {
+                    continue;
+                }
+                // The property reads the attribute on an instance running the writer: each
+                // `self` call and property read in it runs the definition the instance's MRO
+                // finds, not one of a class outside the receiver's line (a class attribute
+                // `model = None` on the receiver hides a `model` property of a sibling class).
+                let on_instances = read_on_instances.get_or_init(|| {
+                    let sites = sites.get_or_init(|| crate::sites_by_caller(index));
+                    reads_on_instances(index, decls, sites, &p.key, &receiver, &mut reads_by_class)
+                });
+                if !on_instances.contains(attr) {
                     continue;
                 }
                 let first = flows.iter().zip(&invalidations).enumerate().find_map(
@@ -449,6 +463,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         stale_reads::CachedReads::default()
     };
     let read_classes = reads.property_classes();
+    let sites = std::cell::OnceCell::new();
     let mut seen = FxHashSet::default();
     let mut stale: FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>> = FxHashMap::default();
     for (class, methods) in &classes.by_class {
@@ -467,6 +482,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             methods,
             &family,
             &init_called,
+            &sites,
             writers,
             |w| {
                 // An overriding `@cached_property` shares the instance `__dict__` slot: one report
@@ -541,6 +557,7 @@ pub fn stale_writes_by_file(
     wanted: impl Fn(&Path) -> bool,
 ) -> FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> {
     let classes = ClassMethods::new(&[], index);
+    let sites = std::cell::OnceCell::new();
     let mut out: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> = FxHashMap::default();
     for (class, methods) in &classes.by_class {
         let family = classes.family(decls, class);
@@ -556,6 +573,7 @@ pub fn stale_writes_by_file(
             methods,
             &family,
             &init_called,
+            &sites,
             writers,
             |w| {
                 out.entry(w.writer.path.to_path_buf())
@@ -7445,9 +7463,9 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     if writes.is_empty() {
                         continue;
                     }
-                    let read_on_receiver = reads_on
-                        .entry(receiver.clone())
-                        .or_insert_with(|| self_reads_on(cx, sites, &h.key, &receiver));
+                    let read_on_receiver = reads_on.entry(receiver.clone()).or_insert_with(|| {
+                        self_reads_on(cx.index, cx.decls, sites, &h.key, &receiver)
+                    });
                     // Filter 4: stored hashes (`self._hash`, which a deserialization hook
                     // recomputes), disjoint constant keys. The write is a plain store, and
                     // the hash reads the attribute on the writer's instances.
@@ -7521,6 +7539,29 @@ fn receiver_class(decls: &ProjectDecls, writer: &Method<'_>, reader: &Method<'_>
     }
 }
 
+/// The `self` attributes the cached property `prop` reads on the instances of `receiver` and of
+/// its project subclasses ([`self_reads_on`] for each class, decided once per class in
+/// `by_class`).
+fn reads_on_instances<'s, 'k>(
+    index: &'s ProjectIndex,
+    decls: &ProjectDecls,
+    sites: &SitesByCaller<'k>,
+    prop: &'k FuncKey,
+    receiver: &str,
+    by_class: &mut FxHashMap<String, FxHashSet<&'s str>>,
+) -> FxHashSet<&'s str> {
+    let mut out = FxHashSet::default();
+    let classes =
+        std::iter::once(receiver.to_owned()).chain(decls.subclasses_of(receiver, Asker::Tests));
+    for class in classes {
+        let reads = by_class
+            .entry(class)
+            .or_insert_with_key(|class| self_reads_on(index, decls, sites, prop, class));
+        out.extend(reads.iter().copied());
+    }
+    out
+}
+
 /// The `self` attributes `method` reads when it runs on an instance of `receiver`: its own
 /// reads, and those of the `self` methods and properties it calls, each call running the
 /// definition `receiver`'s MRO finds. The summary of `method` joins the reads of every
@@ -7529,13 +7570,14 @@ fn receiver_class(decls: &ProjectDecls, writer: &Method<'_>, reader: &Method<'_>
 /// over the project index, so its budget is unmetered (`heki check` and the language server
 /// visit the same methods).
 fn self_reads_on<'s, 'k>(
-    cx: &CheckContext<'s>,
+    index: &'s ProjectIndex,
+    decls: &ProjectDecls,
     sites: &SitesByCaller<'k>,
     method: &'k FuncKey,
     receiver: &str,
 ) -> FxHashSet<&'s str> {
     let mro: Vec<String> = std::iter::once(receiver.to_owned())
-        .chain(cx.decls.ancestors_of(receiver))
+        .chain(decls.ancestors_of(receiver))
         .collect();
     let mro_position = |k: &FuncKey| {
         let class = format!("{}.{}", k.module, k.qualname.rsplit_once('.')?.0);
@@ -7558,10 +7600,9 @@ fn self_reads_on<'s, 'k>(
     };
     let mut reads = FxHashSet::default();
     let visit = |k: &'k FuncKey| {
-        let local = cx
-            .index
+        let local = index
             .file_of(k)
-            .and_then(|p| cx.index.files.get(p))
+            .and_then(|p| index.files.get(p))
             .and_then(|f| f.local_functions.get(k));
         reads.extend(
             local
@@ -7570,7 +7611,7 @@ fn self_reads_on<'s, 'k>(
         );
         Visit::<()>::Expand
     };
-    let budget = Budget::unmetered("MUT107 hash reads");
+    let budget = Budget::unmetered("self reads on a receiver");
     reach(&budget, [method], next, visit).open_means(None);
     reads
 }
