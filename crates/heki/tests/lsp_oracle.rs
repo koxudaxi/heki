@@ -6066,7 +6066,10 @@ fn steps_lambda_scopes() -> Vec<Step> {
             "the parameter the passed-to table names is renamed",
             vec![save(
                 "pkg/gates.py",
-                &gates("bool(self.results)").replace("name, check):\n    return check", "name, test):\n    return test"),
+                &gates("bool(self.results)").replace(
+                    "name, check):\n    return check",
+                    "name, test):\n    return test",
+                ),
             )],
         )
         .absent(&[("pkg/gates.py", "EFF201")]),

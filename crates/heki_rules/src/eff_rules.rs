@@ -1510,7 +1510,14 @@ impl PassedScopes {
 /// entries naming places ([`scope_entries`]), each in the order of the list.
 pub(crate) fn split_scopes(scopes: &[ScopeEntry]) -> (Vec<&PassedTo>, Vec<FunctionEntry>) {
     let passed = scopes.iter().filter_map(ScopeEntry::passed_to).collect();
-    (passed, scopes.iter().filter_map(ScopeEntry::code).cloned().collect())
+    (
+        passed,
+        scopes
+            .iter()
+            .filter_map(ScopeEntry::code)
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The matchers of the entries of a key covering the scopes nested in what it names (`scopes`,
@@ -2210,8 +2217,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
         }
         // A scope names code: a table reading the rows of a source names methods by data.
-        if let Some(table) = (places.iter())
-            .find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
+        if let Some(table) =
+            (places.iter()).find(|e| matches!(e, FunctionEntry::Table(t) if t.source.is_some()))
         {
             return Err(RuleConfigError::ScopeReadsSource {
                 boundary: b.name.clone(),
