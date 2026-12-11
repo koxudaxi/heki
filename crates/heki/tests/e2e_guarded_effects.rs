@@ -2427,7 +2427,7 @@ class Store:
         self.connect().execute("INSERT INTO t VALUES (?)", (item,))
 
 
-def run(store, items):
+def run(store: Store, items):
     for item in items:
         record(item)
         record_after_close(item)  # EFF102
