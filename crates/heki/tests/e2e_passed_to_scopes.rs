@@ -166,6 +166,39 @@ fn a_passed_to_table_naming_nothing_is_unmatched() {
     }
 }
 
+/// A table whose calls pass no lambda and no function heki can tie selects nothing: an
+/// `unmatched-contract-entries` warning saying how many values passed there heki cannot tie.
+/// `PlainSpec` is called once, with a string as `name`, and `is_big` is never called. A table
+/// whose calls pass a lambda (`NAMED` passes one as `name`) is no warning.
+#[test]
+fn a_passed_to_table_whose_calls_pass_nothing_heki_can_tie_is_unmatched() {
+    for (scope, expected) in [
+        (
+            "[{ passed-to = \"shop.passes.PlainSpec\", parameter = \"name\" }]",
+            Some(
+                "names no function heki can tie to the values passed there (1 untied) in the analyzed files",
+            ),
+        ),
+        (
+            "[{ passed-to = \"shop.rules.is_big\", parameter = \"order\" }]",
+            Some("names no function or lambda passed there in the analyzed files"),
+        ),
+        (
+            "[{ passed-to = \"shop.passes.PassSpec\", parameter = \"name\" }]",
+            None,
+        ),
+    ] {
+        let (_, warnings) = reports(&project("passed_to_untied", scope, ""));
+        match expected {
+            Some(expected) => assert!(
+                warnings.len() == 1 && warnings[0].ends_with(expected),
+                "{scope}: {warnings:?}"
+            ),
+            None => assert!(warnings.is_empty(), "{scope}: {warnings:?}"),
+        }
+    }
+}
+
 /// Each table written wrong is a configuration error naming what the table takes.
 #[test]
 fn a_passed_to_table_written_wrong_is_a_configuration_error() {

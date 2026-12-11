@@ -1860,12 +1860,18 @@ fn judge<'a>(
 }
 
 /// What the passed-to table `to` names none of: the project class or module function its
-/// `passed-to` names, or its parameter `parameter`, with the parameters like it.
+/// `passed-to` names, its parameter `parameter`, with the parameters like it, or a function or
+/// lambda the calls in every module pass there ([`passes_nothing`]).
 fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<String>, Missing)> {
     let callable = cx.decls.canonical(&to.passed_to);
     let missing = match cx.decls.parameter_names(&callable) {
         None => Missing::new("class or function".to_owned(), Vec::new()),
-        Some(names) if names.contains(&to.parameter) => return Vec::new(),
+        Some(names) if names.contains(&to.parameter) => {
+            let Some(names_no) = passes_nothing(cx, to, &callable) else {
+                return Vec::new();
+            };
+            Missing::new(names_no, Vec::new())
+        }
         Some(names) => {
             let near = heki_env::problem::nearest(&to.parameter, names.iter().map(String::as_str));
             let names_no = format!("parameter `{}` of `{callable}`", to.parameter);
@@ -1873,6 +1879,23 @@ fn unmatched_passed_to(cx: &CheckContext<'_>, to: &PassedTo) -> Vec<(Option<Stri
         }
     };
     vec![(None, missing)]
+}
+
+/// What the calls in every module pass to the parameter of `callable` the passed-to table `to`
+/// names none of, when they pass no lambda and no function heki can tie
+/// ([`crate::eff_rules::passed_functions`]), saying how many values passed there it cannot tie.
+fn passes_nothing(cx: &CheckContext<'_>, to: &PassedTo, callable: &str) -> Option<String> {
+    let entry = heki_effect::lambdas::passed_entry(callable, &to.parameter);
+    let passed = crate::eff_rules::passed_functions(cx, to);
+    let ties = passed.iter().any(|p| !p.functions.is_empty())
+        || (cx.index.files.values()).any(|f| f.passes_lambdas_to(&entry));
+    if ties {
+        return None;
+    }
+    Some(match passed.iter().map(|p| p.untied).sum::<u32>() {
+        0 => "function or lambda passed there".to_owned(),
+        untied => format!("function heki can tie to the values passed there ({untied} untied)"),
+    })
 }
 
 /// [`judge`] of a `readonly-returns` producer, which names a function or method as a function

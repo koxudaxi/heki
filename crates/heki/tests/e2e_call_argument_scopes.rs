@@ -570,7 +570,7 @@ fn the_functions_defined_in_a_passed_function_are_in_scope() {
 
 /// An identity-typed wrapper is seen through only when the call passes it its one argument: a
 /// call with a second argument, by position or by keyword, passes on nothing heki can tie, so
-/// `wrapped` is no scope.
+/// `wrapped` is no scope and the table selects nothing.
 #[test]
 fn a_wrapper_called_with_another_argument_shape_is_not_seen_through() {
     let p = project(
@@ -580,7 +580,13 @@ fn a_wrapper_called_with_another_argument_shape_is_not_seen_through() {
     );
     let (found, warnings) = reports(&p);
     assert_eq!(found, Vec::new(), "{warnings:?}");
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].ends_with(
+            "names no function heki can tie to the values passed there (2 untied) in the analyzed files"
+        ),
+        "{warnings:?}"
+    );
 }
 
 /// A function passed twice in the tables, once to the scope's parameter and once to another
