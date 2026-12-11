@@ -2477,7 +2477,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
     let mut problem = Problem::new(format!(
         "{count} configuration {entries} {are} written in a form heki no longer reads"
     ))
-    .docs(Docs::Contracts);
+    .docs(Docs::MigratingContracts);
     if let Some(place) = forms.iter().find_map(|f| f.entry.place.as_ref()) {
         problem = problem.at(&root.join(&place.file), place.line, 1);
     }

@@ -336,7 +336,7 @@ error: heki.toml:6:1: 1 configuration entry is written in a form heki no longer 
   | ^
   = help: `module:name` is written `module.name` (1): heki.toml:6 `shop.core:sub` -> `shop.core.sub`
   = help: `--output-format json` lists every entry with how it is written now
-  = docs: https://heki.koxudaxi.dev/configuration/#contracts
+  = docs: https://heki.koxudaxi.dev/contracts/migrating/#removed-forms-and-keys
 "
     );
 }
@@ -358,7 +358,7 @@ fn removed_forms_of_two_kinds_get_a_line_each_with_their_count() {
             "  = help: `module:name` is written `module.name` (5): heki.toml:3 `shop:top` -> `shop.top`, heki.toml:3 `shop.core:sub` -> `shop.core.sub`, heki.toml:7 `shop.core.store:Order.status` -> `shop.core.store.Order.status`, and 2 more",
             "  = help: `name{,.*}` is written `name.*` (2): heki.toml:3 `shop.web{,.*}` -> `shop.web.*`, heki.toml:8 `shop.core{,.*}` -> `shop.core.*`",
             "  = help: `--output-format json` lists every entry with how it is written now",
-            "  = docs: https://heki.koxudaxi.dev/configuration/#contracts",
+            "  = docs: https://heki.koxudaxi.dev/contracts/migrating/#removed-forms-and-keys",
         ]
     );
 }

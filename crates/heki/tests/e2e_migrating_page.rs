@@ -159,6 +159,10 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             Entry,
             "[tool.heki.lint.per-file-ignores]\n\"pkg/*\" = [@]\n".into(),
         ),
+        "effect-boundaries-defaults" => (
+            Key,
+            "[tool.heki.effect-boundaries-defaults]\n@\n".into(),
+        ),
         "effect-boundaries" => (Key, format!("{boundary}forbid = [\"blocking\"]\n@\n")),
         "write-owners" | "read-owners" => (Key, owners(place, "pkg.mod.Store.items") + "@\n"),
         "call-owners" => (Key, owners(place, "pkg.mod.run") + "@\n"),

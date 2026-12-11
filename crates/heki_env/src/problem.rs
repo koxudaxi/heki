@@ -61,6 +61,7 @@ docs_pages! {
     Lint => "configuration/#rule-selection-toolhekilint",
     InlineSuppressions => "configuration/#denying-inline-suppressions",
     Contracts => "configuration/#contracts",
+    MigratingContracts => "contracts/migrating/#removed-forms-and-keys",
     WriteOwners => "configuration/#write-owners",
     ReadOwners => "configuration/#read-owners",
     CallOwners => "configuration/#call-owners",
