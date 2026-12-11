@@ -421,6 +421,111 @@ fn an_initializer_writes_its_own_self_fresh_and_once() {
     }
 }
 
+const JOBS: &str = r#"from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+
+class Box:
+    def __init__(self):
+        self.x = 0
+
+    def refresh(self):
+        self.x = 1
+
+
+def bump(box: Box):
+    box.x = 1
+
+
+def submitted(box: Box):
+    box.x = 2
+    with ProcessPoolExecutor() as pool:
+        pool.submit(bump, box)
+        pool.submit(box.refresh)
+        pool.map(bump, [box])
+
+
+def both(box: Box):
+    bump(box)
+    with ProcessPoolExecutor() as pool:
+        pool.submit(bump, box)
+
+
+def threaded(box: Box):
+    box.x = 2
+    with ThreadPoolExecutor() as pool:
+        pool.submit(bump, box)
+"#;
+
+/// The whole output, one line per record (`fqn path line other_lines`) and one per entry of
+/// each of its lists, so that a test states every fact of a small project.
+fn flat(records: &[Value]) -> String {
+    let lists = [
+        "reads/attrs",
+        "reads/globals",
+        "writes/attrs",
+        "writes/globals",
+        "calls",
+        "unresolved",
+    ];
+    let mut out = String::new();
+    for r in records {
+        assert_eq!(r["schema"], "facts-preview-1");
+        let (fqn, path) = (r["fqn"].as_str().unwrap(), r["path"].as_str().unwrap());
+        out += &format!("{fqn} {path} {} {}\n", r["line"], r["other_lines"]);
+        for list in lists {
+            for entry in r.pointer(&format!("/{list}")).unwrap().as_array().unwrap() {
+                out += &format!("  {list} {entry}\n");
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_worker_in_another_process_writes_no_object_of_the_caller() {
+    let p = Project::new("inspect_project_pool");
+    p.write("app/__init__.py", "").write("app/jobs.py", JOBS);
+    // A process pool's worker changes a pickled copy of its arguments, the object of a bound
+    // method among them: `submitted` keeps its own write alone, and `both` reaches the write
+    // through its direct call only. A thread pool's worker changes the caller's object.
+    let expected = r#"app.<module> app/__init__.py 1 []
+app.jobs.<module> app/jobs.py 1 []
+app.jobs.Box.__init__ app/jobs.py 5 []
+  writes/attrs {"at":{"column":9,"line":6},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":true,"key":null,"kind":"direct_attr","via":[]}
+app.jobs.Box.refresh app/jobs.py 8 []
+  writes/attrs {"at":{"column":9,"line":9},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":false,"key":null,"kind":"direct_attr","via":[]}
+app.jobs.bump app/jobs.py 12 []
+  writes/attrs {"at":{"column":5,"line":13},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":false,"key":null,"kind":"direct_attr","via":[]}
+app.jobs.submitted app/jobs.py 16 []
+  reads/attrs {"at":{"column":21,"line":20},"attr":"refresh","class":"app.jobs.Box","class_object":false,"kind":"direct_attr","through_protocol":false}
+  reads/globals {"at":{"column":21,"line":19},"module":"app.jobs","name":"bump"}
+  reads/globals {"at":{"column":18,"line":21},"module":"app.jobs","name":"bump"}
+  writes/attrs {"at":{"column":5,"line":17},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":false,"key":null,"kind":"direct_attr","via":[]}
+  calls {"at":{"column":10,"line":18},"callee":"concurrent.futures.ProcessPoolExecutor","candidates":1,"library":true}
+  calls {"at":{"column":9,"line":19},"callee":"app.jobs.bump","candidates":1,"library":false}
+  calls {"at":{"column":9,"line":19},"callee":"concurrent.futures.ProcessPoolExecutor.submit","candidates":1,"library":true}
+  calls {"at":{"column":9,"line":20},"callee":"app.jobs.Box.refresh","candidates":1,"library":false}
+  calls {"at":{"column":9,"line":20},"callee":"concurrent.futures.ProcessPoolExecutor.submit","candidates":1,"library":true}
+  calls {"at":{"column":9,"line":21},"callee":"app.jobs.bump","candidates":1,"library":false}
+  calls {"at":{"column":9,"line":21},"callee":"concurrent.futures.ProcessPoolExecutor.map","candidates":1,"library":true}
+app.jobs.both app/jobs.py 24 []
+  reads/globals {"at":{"column":21,"line":27},"module":"app.jobs","name":"bump"}
+  writes/attrs {"at":null,"attr":"x","class":"app.jobs.Box","direct":false,"fresh":false,"key":null,"kind":"direct_attr","via":[{"at":{"column":5,"line":25},"callee":"app.jobs.bump","candidates":1,"library":false}]}
+  calls {"at":{"column":5,"line":25},"callee":"app.jobs.bump","candidates":1,"library":false}
+  calls {"at":{"column":10,"line":26},"callee":"concurrent.futures.ProcessPoolExecutor","candidates":1,"library":true}
+  calls {"at":{"column":9,"line":27},"callee":"app.jobs.bump","candidates":1,"library":false}
+  calls {"at":{"column":9,"line":27},"callee":"concurrent.futures.ProcessPoolExecutor.submit","candidates":1,"library":true}
+app.jobs.threaded app/jobs.py 30 []
+  reads/globals {"at":{"column":21,"line":33},"module":"app.jobs","name":"bump"}
+  writes/attrs {"at":{"column":5,"line":31},"attr":"x","class":"app.jobs.Box","direct":true,"fresh":false,"key":null,"kind":"direct_attr","via":[]}
+  writes/attrs {"at":null,"attr":"x","class":"app.jobs.Box","direct":false,"fresh":false,"key":null,"kind":"direct_attr","via":[{"at":{"column":9,"line":33},"callee":"app.jobs.bump","candidates":1,"library":false}]}
+  calls {"at":{"column":10,"line":32},"callee":"concurrent.futures.ThreadPoolExecutor","candidates":1,"library":true}
+  calls {"at":{"column":9,"line":33},"callee":"app.jobs.bump","candidates":1,"library":false}
+  calls {"at":{"column":9,"line":33},"callee":"concurrent.futures.ThreadPoolExecutor.submit","candidates":1,"library":true}
+"#;
+    assert_eq!(flat(&facts(&p, &[])), expected);
+}
+
 #[test]
 fn calls_list_project_and_library_functions() {
     let p = shop();
