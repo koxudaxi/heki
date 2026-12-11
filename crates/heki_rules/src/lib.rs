@@ -3179,7 +3179,11 @@ impl DottedPattern {
 pub(crate) fn suffix_names(fqn: &str, qualname: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (fqn, qualname) in def_spellings(fqn, qualname) {
-        out.extend(qualname.match_indices('.').map(|(i, _)| qualname[i + 1..].to_owned()));
+        out.extend(
+            qualname
+                .match_indices('.')
+                .map(|(i, _)| qualname[i + 1..].to_owned()),
+        );
         out.push(qualname.into_owned());
         out.push(fqn.into_owned());
     }
