@@ -6985,9 +6985,9 @@ how it differs after the form.
 | `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name` |
 | `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
 | `module:*` | a list of code, such as `allowed-writers`, `exempt-writers` and the scopes of `lint.inline-suppressions` | `module` |
-| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*` |
+| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*`. In scopes they check the class bodies too, which `module:*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
 | `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
-| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*` |
+| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*`. In scopes they check the class bodies too, which `pkg.*:*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
 | `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
 | `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
 | `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
@@ -6996,8 +6996,8 @@ how it differs after the form.
 | `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
-| `module:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }` |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` |
+| `module:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
@@ -7083,8 +7083,9 @@ These change what a name selects, or add a form. No error points at them.
 
 - A class name in a list of code names the class body, its methods and the scopes nested in
   them, as a function name names its nested scopes. `allowed-writers = ["pkg.mod:Store"]` named
-  the class body alone, and `["pkg.mod.Store"]` names the methods too. The class body alone has
-  no spelling now, and `pkg.mod:Store.*` is `pkg.mod.Store` as well.
+  the class body alone, and `["pkg.mod.Store"]` names the methods too. The class body alone is
+  `{ modules = ["pkg.mod"], names = ["Store"], exclude = ["pkg.mod.Store.?*"] }`, and
+  `pkg.mod:Store.*` is `pkg.mod.Store` as well.
 - `exclude` in a function table of a list of code names code as in `scopes`.
   `{ modules = ["pkg.mod"], exclude = ["pkg.mod:Store"] }` left the methods of `Store` in. Write
   `exclude = ["pkg.mod.Store"]` to leave out the class body, its methods and the scopes nested in
@@ -7094,6 +7095,22 @@ These change what a name selects, or add a form. No error points at them.
   boundary, write `scopes = ["pkg.mod.<module>", "pkg.mod.Legacy"]`, or `scopes = ["pkg.mod"]`
   for the module with all its classes. A class in `scopes` checks its body, and in `exclude` takes
   it out.
+- No colon form put a class body in the `scopes` of an effect boundary, and `pkg.mod:Store`
+  there checked the methods of `Store` alone. The dotted names and tables that replace them check
+  the class bodies they name: `pkg.mod.Store`, and the tables the error gives for `module:*`,
+  `module:[!<]*`, `pkg.*:*` and `pkg.*:[!<]*`, whose help says so. To leave out the body of one
+  class and keep its methods, as the colon form did, add the table of the class body alone to the
+  `exclude` of the table:
+
+  ```toml
+  scopes = [
+      { modules = ["pkg.mod"], exclude = [
+          "pkg.mod.<module>",
+          { modules = ["pkg.mod"], names = ["Store"], exclude = ["pkg.mod.Store.?*"] },
+      ] },
+  ]
+  ```
+
 - Not a removal: an effect boundary can take `exclude` beside `scopes`. It takes its entries out
   of every entry of `scopes`, and no entry puts them back. The `exclude` of a table in `scopes`
   takes them out of that table only. `scopes = ["pkg.*"]` with `exclude = ["pkg.settings"]`
