@@ -84,6 +84,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 
 - [Design Philosophy](https://heki.koxudaxi.dev/philosophy/): heki asks nothing of your code and never runs it
 - [Rule Precision](https://heki.koxudaxi.dev/precision/): heki reports a claim only when it can back it
+- [Agent Evaluation](https://heki.koxudaxi.dev/agent-evaluation/): This page reports an evaluation of heki 0.28.0 that gave coding agents the same project rules as prose in AGENTS.md and as contracts in heki.toml
 - [Scope & Limitations](https://heki.koxudaxi.dev/scope/): This page says what heki checks, what it leaves to other tools, where its knowledge comes from, and what it does when it cannot tell
 - [Development](https://heki.koxudaxi.dev/development/): This page covers building and testing heki, its checks against CPython, the memory budget, the documentation, releases, and the crates
 
