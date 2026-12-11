@@ -273,7 +273,7 @@ def elapsed() -> float:
     // An allowed callee's calls are allowed: a catalog symbol, or the project function calling it.
     let allowed = reports(
         "nondet_allowed",
-        "forbid = [\"nondeterminism\"]\nallowed-callees = [\"uuid.uuid4\", \"pkg.helpers.elapsed\"]\n",
+        "forbid = [\"nondeterminism\"]\nallow-calls = [\"uuid.uuid4\", \"pkg.helpers.elapsed\"]\n",
         "",
         &tree,
     );

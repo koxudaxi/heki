@@ -597,12 +597,13 @@ fn contract_errors_point_at_the_value() {
             ],
             "configuration/#ecosystem-knowledge-toolhekiecosystem",
         ),
-        // `exclude` belongs in a table of `scopes`, whose keys are those of a function table.
+        // The `exclude` of a boundary takes the entries of a list of functions, its tables the
+        // keys of a function table.
         (
-            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nexclude = [\"pkg.config\"]\nforbid = [\"blocking\"]\n".to_owned(),
+            "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nexclude = [{ module = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:1: unknown key `exclude` in [[tool.heki.effect-boundaries]]",
-                "  = help: `exclude` goes in a table of `scopes`: `scopes = [{ modules = [\"m.*\"], exclude = [\"m.config\"] }]`",
+                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `source`, `where`, `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "  = help: `exclude` takes an array, for example: `exclude = [\"pkg.settings\"]`",
             ],
             "configuration/#effect-boundaries",
         ),
@@ -638,14 +639,14 @@ fn contract_errors_point_at_the_value() {
     }
 }
 
-/// The effect-boundary keys the `forbid-*` lists replaced, and the keys written by analogy with
-/// `allow-writes`, are unknown keys whose help says what to write. A near miss of a new key gets
-/// the nearest keys.
+/// The effect-boundary keys the `forbid-*` lists replaced, and `allowed-callees`, now
+/// `allow-calls`, are unknown keys whose help says what to write. A near miss of a key gets the
+/// nearest keys.
 #[test]
 fn removed_and_near_miss_boundary_keys_say_what_to_write() {
     let writes = "list the attributes whose writes the boundary forbids in `forbid-writes`, and keep the exceptions in `allow-writes`";
     let reads = "list the attributes whose reads the boundary forbids in `forbid-reads`, and keep the exceptions in `allow-reads`";
-    let callees = "  = help: `allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them";
+    let callees = "  = help: `allowed-callees` is now `allow-calls`: rename the key, its entries are the same";
     let probes = "  = help: `import-probes` is removed: for `\"report\"`, add `\"import-probes\"` to `forbid`, and for `\"allow\"`, the default, drop the key";
     let cases: Vec<(&str, String)> = vec![
         ("write-targets = [\"M.a\"]", format!("  = help: `write-targets` is removed: {writes}")),
@@ -658,9 +659,15 @@ fn removed_and_near_miss_boundary_keys_say_what_to_write() {
         ),
         ("import-probes = \"report\"", probes.to_owned()),
         ("import-probes = \"allow\"", probes.to_owned()),
-        ("allow-calls = [\"m.f\"]", callees.to_owned()),
-        ("allowed-calls = [\"m.f\"]", callees.to_owned()),
-        ("allow-callees = [\"m.f\"]", callees.to_owned()),
+        ("allowed-callees = [\"m.f\"]", callees.to_owned()),
+        (
+            "allowed-calls = [\"m.f\"]",
+            "  = help: did you mean `allow-calls` or `allow-reads`?".to_owned(),
+        ),
+        (
+            "allow-callees = [\"m.f\"]",
+            "  = help: did you mean `allow-calls` or `allowance-reasons`?".to_owned(),
+        ),
         ("forbid-write = [\"M.a\"]", "  = help: did you mean `forbid-writes` or `forbid`?".to_owned()),
         (
             "forbidden-writes = [\"M.a\"]",
@@ -684,18 +691,26 @@ fn removed_and_near_miss_boundary_keys_say_what_to_write() {
         fails_with(&p, &["check"], &[&error, help, &section]);
     }
     // The defaults table of the kind reads the same help.
-    let p = project(
-        "boundary_key_defaults",
-        "[tool.heki.effect-boundaries-defaults]\nwrite-universe = [\"M.*\"]\n",
-    );
-    fails_with(
-        &p,
-        &["check"],
-        &[
-            "error: pyproject.toml:5:1: unknown key `write-universe` in [tool.heki.effect-boundaries-defaults]",
-            &format!("  = help: `write-universe` is removed: {writes}"),
-        ],
-    );
+    for (i, (line, help)) in [
+        (
+            "write-universe = [\"M.*\"]",
+            format!("  = help: `write-universe` is removed: {writes}"),
+        ),
+        ("allowed-callees = [\"m.f\"]", callees.to_owned()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let key = line.split_once(' ').unwrap().0;
+        let p = project(
+            &format!("boundary_key_defaults_{i}"),
+            &format!("[tool.heki.effect-boundaries-defaults]\n{line}\n"),
+        );
+        let error = format!(
+            "error: pyproject.toml:5:1: unknown key `{key}` in [tool.heki.effect-boundaries-defaults]"
+        );
+        fails_with(&p, &["check"], &[&error, help, &section]);
+    }
 }
 
 /// Of two contract rules with a mistake each, the error is that of the rule listed first in

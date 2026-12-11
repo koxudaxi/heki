@@ -824,8 +824,8 @@ allowance-reasons = "optional"
         ),
         // At the defaults table that writes it.
         (
-            "[tool.heki.effect-boundaries-defaults]\nallowed-callees = [\"pkg.m.helper\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m.napper\"]\nforbid = [\"sleep\"]\n",
-            "pyproject.toml:5:20: `allowed-callees` entry `pkg.m.helper` of effect-boundaries `e` comes from no group with a reason",
+            "[tool.heki.effect-boundaries-defaults]\nallow-calls = [\"pkg.m.helper\"]\nallowance-reasons = \"required\"\n\n[[tool.heki.effect-boundaries]]\nname = \"e\"\nscopes = [\"pkg.m.napper\"]\nforbid = [\"sleep\"]\n",
+            "pyproject.toml:5:16: `allow-calls` entry `pkg.m.helper` of effect-boundaries `e` comes from no group with a reason",
             "configuration/#reasons-for-allowances",
         ),
         (

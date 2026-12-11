@@ -925,7 +925,7 @@ fn mut201_counts_a_method_changing_its_receiver_as_an_in_place_write() {
     let p = Project::new("mut201_receiver_changes");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"through-ledger\"\ntargets = [\"pkg.model.Holder.bag\", \"pkg.model.Holder.items\", \"pkg.model.Holder.sub\", \"pkg.model.Holder.counted\"]\nallowed-writers = [\"pkg.model.ledger_add\", \"pkg.model.Holder.__init__\", \"pkg.model.Bag.*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.shapes\"]\nforbid-writes = [\"pkg.model.Holder.counted\"]\nallowed-callees = [\"pkg.model.Counted.*\"]\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"through-ledger\"\ntargets = [\"pkg.model.Holder.bag\", \"pkg.model.Holder.items\", \"pkg.model.Holder.sub\", \"pkg.model.Holder.counted\"]\nallowed-writers = [\"pkg.model.ledger_add\", \"pkg.model.Holder.__init__\", \"pkg.model.Bag.*\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.passes.shapes\"]\nforbid-writes = [\"pkg.model.Holder.counted\"]\nallow-calls = [\"pkg.model.Counted.*\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", RECEIVER_MODEL)

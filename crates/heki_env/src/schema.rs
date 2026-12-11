@@ -236,6 +236,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "effect-boundaries.scopes",
         r#"["pkg.api", { modules = ["pkg.*"], exclude = ["pkg.settings"] }]"#,
     ),
+    ("effect-boundaries.exclude", r#"["pkg.settings"]"#),
     (
         "effect-boundaries.forbid",
         r#"["blocking", "import-probes"]"#,
@@ -248,7 +249,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["DataModel.base_classes"]"#,
     ),
     ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
-    ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
+    ("effect-boundaries.allow-calls", r#"["pkg.logging.*"]"#),
     (
         "effect-boundaries.lambda-parameters",
         r#"["pkg.parser.Parser", "pkg.state.*"]"#,
@@ -553,11 +554,6 @@ const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")
 const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "effect-boundaries",
-        "exclude",
-        "`exclude` goes in a table of `scopes`: `scopes = [{ modules = [\"m.*\"], exclude = [\"m.config\"] }]`",
-    ),
-    (
-        "effect-boundaries",
         "self-type",
         "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
     ),
@@ -663,18 +659,8 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "effect-boundaries",
-        "allow-calls",
-        "`allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them",
-    ),
-    (
-        "effect-boundaries",
-        "allowed-calls",
-        "`allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them",
-    ),
-    (
-        "effect-boundaries",
-        "allow-callees",
-        "`allowed-callees` lists the callees the boundary allows, and heki does not follow the calls into them",
+        "allowed-callees",
+        "`allowed-callees` is now `allow-calls`: rename the key, its entries are the same",
     ),
     (
         "lint",

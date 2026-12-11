@@ -353,7 +353,7 @@ through a class object, which reads the class attribute (`Reference.children`, `
 `type[Reference]`).
 
 A read, or a call (`call-owners`, and an effect boundary's `forbid-reads`, `forbid-calls`, and
-`allowed-callees`), through a value typed with a project protocol that declares the member is
+`allow-calls`), through a value typed with a project protocol that declares the member is
 judged by the protocol, the type the code uses it through: `def f(h: Host): h._m` reads
 `Host._m`, and a private method of an implementation called through the protocol keeps what it
 reads and calls. It is also an access of a target `C.m` when heki lists the project classes
@@ -365,7 +365,7 @@ value typed with a base class of the family gives none, and neither does a proto
 class implements. A protocol whose implementations heki cannot list (more than eight) leaves the
 access to `unresolved = "report"` (`MUT206`, `MUT207`). An access matching `Impl._m` and a
 `Host._m` target of the same contract is one report, named by the target configured first, and
-`allowed-callees` naming every method a call through the protocol may run allows it, as naming
+`allow-calls` naming every method a call through the protocol may run allows it, as naming
 the declaration does. A static or class method the protocol declares, called through such a
 value (`h.build()`), is judged the same way as an instance method: the receiver tells the
 protocol. A write through such a value still writes the implementations'
@@ -788,7 +788,7 @@ allowed-readers = ["pkg.parser.index.*"]
 | set | set | accesses by the forbidden functions, except the allowed ones |
 
 - Which keys need a function's nested scopes named:
-  - `scopes` and `allowed-callees` of an effect boundary, and the lists of code
+  - `scopes`, `exclude`, and `allow-calls` of an effect boundary, and the lists of code
     (`allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
     `exempt-writers` of `invalidation`), name a function, class, or module and everything nested
     in it: `pkg.run.outer` covers `outer.<locals>.inner`, `pkg.run.Store` covers the class body,
@@ -801,16 +801,16 @@ allowed-readers = ["pkg.parser.index.*"]
 - With `include-overrides = true` on a contract (or in its [defaults table](advanced.md#defaults-for-the-tables-of-a-kind)),
   an entry naming a method, `Class.method` or `module.Class.method`, in the keys that name places
   or callees (`allowed-*`, `forbidden-*`, an effect boundary's
-  `scopes` and `allowed-callees`, and the `invalidators` and `exempt-writers` of `invalidation`)
+  `scopes`, `exclude`, and `allow-calls`, and the `invalidators` and `exempt-writers` of `invalidation`)
   also names the methods of that name in the project subclasses of `Class`, in any module: the
   family a `call-owners` target `Class.method` covers. Where the key covers nested scopes
-  (`scopes`, `allowed-callees`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
+  (`scopes`, `exclude`, `allow-calls`, or an entry ending in `.*`), the overrides' nested scopes count too. A private
   name (`Base.__run`) names the method of `Base` only: a subclass's `__run` is its own. The
   reports are those of the same contract listing every override by hand, so the key is off by
   default: it widens what a contract allows, and a new subclass's override is allowed without a
   change of the configuration, which a project using the configuration as a review wall should
   know. An entry still has to name a method of `Class` itself, and is judged as before ([Entries that
-  match nothing](governance.md#entries-that-match-nothing)): an `allowed-callees` entry only when its first name
+  match nothing](governance.md#entries-that-match-nothing)): an `allow-calls` entry only when its first name
   is a module of the project, as that section says.
 
   ```toml

@@ -1909,7 +1909,7 @@ forbidden-callers = ["m.render"]
 name = "pure-render"
 scopes = ["m.render"]
 forbid = ["blocking"]
-allowed-callees = ["m.Store.read"]
+allow-calls = ["m.Store.read"]
 
 [[tool.heki.readonly-returns]]
 name = "shared"
@@ -2038,6 +2038,20 @@ fn contracts_name_the_roles_a_function_has() {
     for (e, symbol) in entries.iter().zip(symbols) {
         assert_eq!(e["contracts"], report(&p, symbol)["contracts"], "{symbol}");
     }
+    // A function the boundary's `exclude` names is no scope of it.
+    let excluded = CONTRACTS.replace(
+        "scopes = [\"m.render\"]\n",
+        "scopes = [\"m.render\"]\nexclude = [\"m.render\"]\n",
+    );
+    p.write("pyproject.toml", &excluded);
+    assert_eq!(
+        roles(&report(&p, "render")),
+        [
+            entry("write-owners", "store", &["forbidden-writer"]),
+            entry("read-owners", "secrets", &["forbidden-reader"]),
+            entry("call-owners", "saves", &["forbidden-caller"]),
+        ]
+    );
 }
 
 /// A `MUT202` report is of a `readonly-returns` contract, so `inspect` lists it as `reported`.

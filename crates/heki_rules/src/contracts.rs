@@ -7,7 +7,7 @@
 //! `heki check` and the LSP engine hand them to the analysis, so a wrapper of a producer and an
 //! invalidator reached through calls are known across files without IR.
 
-use crate::eff_rules::{forbidden_effects, names_function, scope_entries, split_scopes};
+use crate::eff_rules::{BoundaryScopes, forbidden_effects, names_function, scope_entries};
 use crate::exempt_scopes::ExemptScopes;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
@@ -993,9 +993,9 @@ pub(crate) struct Declared {
     /// The targets of the `call-owners` contracts.
     call_targets: Vec<FunctionMatcher>,
     /// The scopes of the effect boundaries forbidding every blocking effect.
-    blocking_scopes: Vec<FunctionMatcher>,
+    blocking_scopes: Vec<Arc<BoundaryScopes>>,
     /// The scopes of the effect boundaries forbidding `reads-environment`.
-    environment_scopes: Vec<FunctionMatcher>,
+    environment_scopes: Vec<Arc<BoundaryScopes>>,
 }
 
 /// The effects an `effect-boundaries` candidate of `heki recommend` forbids: each family is
@@ -1076,16 +1076,14 @@ impl Declared {
             let environment = (boundary.forbid.iter()).any(|t| t == Wall::Environment.forbid());
             if blocking || environment {
                 let overrides = Overrides::of(boundary.include_overrides, cx, &all_classes);
-                let context = "effect-boundaries.scopes";
                 // A candidate's wall is drawn around modules, and is compared with the entries
                 // naming places only: the passed-to tables are left out.
-                let (_, places) = split_scopes(&boundary.scopes);
-                let scopes = scope_entries(&places, context, overrides)?;
+                let scopes = Arc::new(BoundaryScopes::of(boundary, overrides)?);
                 if blocking {
-                    blocking_scopes.extend(scopes.iter().cloned());
+                    blocking_scopes.push(Arc::clone(&scopes));
                 }
                 if environment {
-                    environment_scopes.extend(scopes);
+                    environment_scopes.push(scopes);
                 }
             }
         }
@@ -1120,7 +1118,7 @@ impl Declared {
             Wall::Blocking => &self.blocking_scopes,
             Wall::Environment => &self.environment_scopes,
         };
-        names_function(scopes, function)
+        scopes.iter().any(|s| s.hold(function))
     }
 }
 
@@ -1218,12 +1216,13 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     for r in &config.effect_boundaries {
         let lists = [
             ("scopes", scopes(&r.scopes)),
+            ("exclude", functions(&r.exclude)),
             ("forbid-writes", texts(&r.forbid_writes)),
             ("forbid-reads", texts(&r.forbid_reads)),
             ("forbid-calls", texts(&r.forbid_calls)),
             ("allow-writes", texts(&r.allow_writes)),
             ("allow-reads", texts(&r.allow_reads)),
-            ("allowed-callees", texts(&r.allowed_callees)),
+            ("allow-calls", texts(&r.allow_calls)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);
     }
@@ -1275,7 +1274,7 @@ pub struct ContractRoles<'c> {
     /// Each `call-owners` contract's targets and callers.
     call_owners: Vec<(Vec<FunctionMatcher>, Allowance)>,
     /// Each `effect-boundaries` contract's scopes and allowed callees.
-    effect_boundaries: Vec<(Vec<FunctionMatcher>, Vec<FunctionMatcher>)>,
+    effect_boundaries: Vec<(BoundaryScopes, Vec<FunctionMatcher>)>,
     /// The functions each contract's `exempt-decorators` exempts, by kind
     /// ([`crate::exempt_scopes::ExemptScopes`]; the owner contracts' are in their allowances).
     effect_decorated: Vec<ExemptScopes>,
@@ -1356,12 +1355,10 @@ impl<'c> ContractRoles<'c> {
             .iter()
             .map(|rule| {
                 let overrides = Overrides::of(rule.include_overrides, cx, &all_classes);
-                let scopes = "effect-boundaries.scopes";
-                let callees = "effect-boundaries.allowed-callees";
-                let (_, code) = split_scopes(&rule.scopes);
+                let callees = "effect-boundaries.allow-calls";
                 Ok((
-                    scope_entries(&code, scopes, overrides)?,
-                    scope_entries(&rule.allowed_callees, callees, overrides)?,
+                    BoundaryScopes::of(rule, overrides)?,
+                    scope_entries(&rule.allow_calls, callees, overrides)?,
                 ))
             })
             .collect::<Result<_, RuleConfigError>>()?;
@@ -1469,7 +1466,7 @@ impl<'c> ContractRoles<'c> {
             (config.effect_boundaries.iter().zip(&self.effect_boundaries)).enumerate()
         {
             let mut roles = Vec::new();
-            if key.qualname != "<module>" && names_function(scopes, key) {
+            if key.qualname != "<module>" && scopes.hold(key) {
                 roles.push("boundary-scope");
             }
             if names_function(callees, key) {
