@@ -536,18 +536,8 @@ fn tables_from(kind: &Kind, from: usize) -> String {
 /// `write-owners` (with the main file's defaults) and two more kinds, and a third file the other
 /// kinds and the group `napper`, which the second file uses.
 fn split_project(name: &str) -> Project {
-    let [
-        write,
-        read,
-        call,
-        effect,
-        readonly,
-        invalidation,
-        import,
-        path,
-    ] = KINDS
-    else {
-        panic!("eight contract kinds");
+    let [write, read, call, effect, readonly, invalidation, import] = KINDS else {
+        panic!("seven contract kinds");
     };
     let main = format!(
         "[tool.heki]\ninclude = [\"contracts/owners.toml\", \"contracts/./boundaries.toml\"]\n\n\
@@ -564,11 +554,10 @@ fn split_project(name: &str) -> Project {
         with_defaults_table(effect).replace("[\"pkg.m.napper\"]", "[\"@napper\"]"),
     ));
     let boundaries = at_top_level(&format!(
-        "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}{}",
+        "[tool.heki.groups]\nnapper = [\"pkg.m.napper\"]\nok-readers = [\"pkg.m.ok_read\"]\n\n{}{}{}",
         with_defaults_table(readonly),
         with_defaults_table(invalidation),
         with_defaults_table(import),
-        with_defaults_table(path),
     ));
     let p = project(name, &main);
     p.write("contracts/owners.toml", &owners);

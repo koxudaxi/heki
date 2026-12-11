@@ -421,14 +421,6 @@ fn contract_errors_point_at_the_value() {
             "configuration/#effect-boundaries",
         ),
         (
-            format!("{boundary}forbid-calls = [\"m.g\", \"m.f(x=1)\"]\n"),
-            vec![
-                "error: pyproject.toml:7:24: the `forbid-calls` entry `m.f(x=1)` of effect-boundaries `b` has an argument list: an entry names a callee, and heki matches no argument values",
-                "  = help: write the callee alone (`m.f`), and check the argument values in a test that reads the calls with `ast`",
-            ],
-            "coding-agents/#what-a-function-does-heki-inspect-experimental",
-        ),
-        (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"fields\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:6:12: invalid write-owners target `fields` (expected `Class.attr`)",

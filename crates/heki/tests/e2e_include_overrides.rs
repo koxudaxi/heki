@@ -88,7 +88,7 @@ class Base:
 
 // A subclass in another module: an override writing itself and through a helper only it calls,
 // an override inside the forbidden writers, a private method of the same name, and an
-// exempt method's override. `Other.save` is no override.
+// allowed reader's override. `Other.save` is no override.
 const SUB: &str = r#"from pkg.model import Base, Box
 
 
@@ -135,7 +135,7 @@ KEY
 [[tool.heki.read-owners]]
 name = "secret"
 targets = ["Box.secret"]
-exempt-methods = ["Base.copy"]
+allowed-readers = ["Base.copy"]
 KEY
 "#;
 
@@ -161,7 +161,7 @@ fn owner_entries_name_the_overrides_of_their_methods() {
         off
     );
     // With it, `Sub.save` and the helper only it calls are allowed, `Sub.render` is a forbidden
-    // writer, and `Sub.copy` is exempt; the private `Sub.__run` overrides nothing.
+    // writer, and `Sub.copy` is an allowed reader. The private `Sub.__run` overrides nothing.
     let by_hand = OWNERS
         .replace("KEY", "")
         .replace("\"Base.__run\"]", "\"Base.__run\", \"pkg.sub.Sub.save\"]")

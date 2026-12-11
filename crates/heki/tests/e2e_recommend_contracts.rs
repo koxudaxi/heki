@@ -2961,24 +2961,6 @@ fn a_method_a_call_owners_target_names_is_not_proposed() {
         ],
         "{report:#}"
     );
-    // A target naming the method with argument conditions names it too, a colon in a string
-    // of its list included.
-    for condition in ["(entry=\\\"x\\\")", "(entry=\\\"a:b\\\")"] {
-        p.write(
-            "pyproject.toml",
-            &format!(
-                "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"records\"\n\
-                 targets = [\"app.ledger.Ledger.record{condition}\"]\n\
-                 allowed-callers = [\"app.ledger\"]\n"
-            ),
-        );
-        let report = recommend_json(&p, &[]);
-        let mut conditioned: Vec<&Value> = (call_blocks(&report).into_iter())
-            .flat_map(|b| b["targets"].as_array().unwrap())
-            .collect();
-        conditioned.sort_by_key(|t| t.as_str());
-        assert_eq!(conditioned, proposed, "{condition}: {report:#}");
-    }
     // A configuration ignoring `MUT204` gets no `call-owners` candidate.
     p.write(
         "pyproject.toml",

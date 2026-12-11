@@ -714,18 +714,16 @@ def run_known(raw) -> object:
 /// in a function nothing calls (`forward`), or a caller passes an object of unknown class
 /// (`loaded`), an instance of another class (`run_plain`), or nothing (`run_default`). A write of
 /// such a name is `MUT201`'s at a caller binding an instance, and a name computed at run time
-/// written on an `Options` stays reported. With `unlisted-attributes = "report"`, a write of a
-/// name the class does not have is a new attribute, as on any class. A written-out `_other`
-/// matches by name on any object.
+/// written on an `Options` stays reported. A written-out `_other` matches by name on any object.
 #[test]
 fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_binds() {
-    let config = |read: &str, unlisted: &str| {
+    let config = |read: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options.Options._[!_]*\"{read}]\nallowed-readers = [\"pkg.options.Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options.Options.*\"]\nallowed-writers = [\"pkg.options.Options.*\"]\nunresolved = \"report\"\n{unlisted}"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\"]\n\n[[tool.heki.read-owners]]\nname = \"readers\"\ntargets = [\"pkg.options.Options._[!_]*\"{read}]\nallowed-readers = [\"pkg.options.Options.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"writers\"\ntargets = [\"pkg.options.Options.*\"]\nallowed-writers = [\"pkg.options.Options.*\"]\nunresolved = \"report\"\n"
         )
     };
     let p = Project::new("unknown_objects_data_names");
-    p.write("pyproject.toml", &config("", ""))
+    p.write("pyproject.toml", &config(""))
         .write("pkg/__init__.py", "")
         .write("pkg/options.py", OPTIONS)
         .write("pkg/use.py", OPTIONS_USE);
@@ -743,10 +741,7 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
     );
     p.write(
         "pyproject.toml",
-        &config(
-            ", \"pkg.options.Options._other\"",
-            "unlisted-attributes = \"report\"\n",
-        ),
+        &config(", \"pkg.options.Options._other\""),
     );
     assert_eq!(
         lines(&p),
@@ -754,8 +749,6 @@ fn a_name_only_data_gives_a_class_is_its_glob_targets_on_an_instance_a_caller_bi
             (9, "MUT206"),
             (17, "MUT206"),
             (21, "MUT205"),
-            (25, "MUT205"),
-            (29, "MUT205"),
             (33, "MUT206"),
             (45, "MUT206"),
         ])
@@ -848,25 +841,22 @@ fn placed(found: &[(&str, u64, &str)]) -> Vec<(String, u64, String)> {
 /// project code, in every contract kind: a name written on an object of unknown class gives no
 /// class a member, so `obj._zzz` is no access of `Live._*` anywhere, while `_extra`, written on an
 /// object typed `Live`, and `_helper_set`, written by a helper `Live` hands itself to, are names
-/// of it. A write of a name the class does not have is a new attribute: with
-/// `unlisted-attributes = "report"` it is reported as one.
+/// of it.
 #[test]
 fn a_name_written_on_an_object_of_unknown_class_is_no_glob_member() {
-    let contract = |section: &str, who: &str, extra: &str| {
+    let contract = |section: &str, who: &str| {
         format!(
-            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.live.Live._*\"]\nallowed-{who} = [\"pkg.live\"]\nunresolved = \"report\"\n{extra}\n"
+            "[[tool.heki.{section}]]\nname = \"{section}\"\ntargets = [\"pkg.live.Live._*\"]\nallowed-{who} = [\"pkg.live\"]\nunresolved = \"report\"\n\n"
         )
     };
-    let config = |extra: &str| {
-        format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\", \"MUT207\"]\n\n{}{}{}",
-            contract("write-owners", "writers", extra),
-            contract("read-owners", "readers", ""),
-            contract("call-owners", "callers", ""),
-        )
-    };
+    let config = format!(
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"MUT206\", \"MUT207\"]\n\n{}{}{}",
+        contract("write-owners", "writers"),
+        contract("read-owners", "readers"),
+        contract("call-owners", "callers"),
+    );
     let p = Project::new("unknown_objects_written_names");
-    p.write("pyproject.toml", &config(""))
+    p.write("pyproject.toml", &config)
         .write("pkg/__init__.py", "")
         .write("pkg/helpers.py", HELPERS)
         .write("pkg/live.py", LIVE)
@@ -878,22 +868,6 @@ fn a_name_written_on_an_object_of_unknown_class_is_no_glob_member() {
             ("pkg/use.py", 6, "MUT206"),
             ("pkg/use.py", 10, "MUT206"),
             ("pkg/use.py", 18, "MUT207"),
-            ("pkg/use.py", 26, "MUT205"),
-            ("pkg/use.py", 30, "MUT206"),
-        ])
-    );
-    p.write(
-        "pyproject.toml",
-        &config("unlisted-attributes = \"report\""),
-    );
-    assert_eq!(
-        placed_codes(&p),
-        placed(&[
-            ("pkg/fill.py", 5, "MUT205"),
-            ("pkg/use.py", 6, "MUT206"),
-            ("pkg/use.py", 10, "MUT206"),
-            ("pkg/use.py", 18, "MUT207"),
-            ("pkg/use.py", 22, "MUT205"),
             ("pkg/use.py", 26, "MUT205"),
             ("pkg/use.py", 30, "MUT206"),
         ])

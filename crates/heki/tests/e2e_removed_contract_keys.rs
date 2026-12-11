@@ -136,6 +136,14 @@ fn removed_ownership_keys_say_what_checks_them_now() {
         let error =
             format!("error: pyproject.toml:7:1: unknown key `{key}` in [[tool.heki.write-owners]]");
         fails_with(&p, &[&error, help, &docs]);
+        let p = project(
+            &format!("removed_write_owners_defaults_{i}"),
+            &format!("[tool.heki.write-owners-defaults]\n{line}\n"),
+        );
+        let error = format!(
+            "error: pyproject.toml:5:1: unknown key `{key}` in [tool.heki.write-owners-defaults]"
+        );
+        fails_with(&p, &[&error, help, &docs]);
     }
 }
 
@@ -192,5 +200,47 @@ forbid-calls = [\"pkg.store.Store(items=1)\"]
             "  = help: a call target with an argument list or `<any>` is removed: check the arguments in a project test, with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>` (7): pyproject.toml:6 `pkg.store.Store(items=True)`, pyproject.toml:6 `*(module=\"pkg.*\")`, pyproject.toml:6 `*(stacklevel>2)`, and 4 more",
             "  = help: `--output-format json` lists every entry with how it is written now",
         ],
+    );
+}
+
+/// With `--output-format json`, the error lists each call target in a removed form with no
+/// spelling to write instead, at the line of its list.
+#[test]
+fn json_lists_the_call_targets_in_removed_forms_with_no_spelling_instead() {
+    let config = "\
+[[tool.heki.call-owners]]
+name = \"c\"
+targets = [\"pkg.store.Store(items=True)\", \"<any>.split(\\\"#\\\")\", \"pkg.store.Store\"]
+
+[[tool.heki.effect-boundaries]]
+name = \"b\"
+scopes = [\"pkg\"]
+forbid-calls = [\"pkg.store.Store(items=1)\"]
+";
+    let p = project("removed_argument_lists_json", config);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    let error: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let entry = |key: &str, entry: &str, line: u64| {
+        serde_json::json!({
+            "key": key, "entry": entry, "instead": [],
+            "place": {"file": "pyproject.toml", "line": line},
+        })
+    };
+    assert_eq!(
+        error["error"]["entries"],
+        serde_json::json!([
+            entry("call-owners.targets", "pkg.store.Store(items=True)", 6),
+            entry("call-owners.targets", "<any>.split(\"#\")", 6),
+            entry(
+                "effect-boundaries.forbid-calls",
+                "pkg.store.Store(items=1)",
+                11
+            ),
+        ])
+    );
+    assert_eq!(
+        error["error"]["message"],
+        "3 configuration entries are written in a form heki no longer reads"
     );
 }
