@@ -143,6 +143,45 @@ class SourceModelView(ModelMixin):
         self.source = source
 
 
+class SourceReader:
+    source: dict[str, object]
+
+    def read(self) -> dict[str, object]:
+        return self.source
+
+
+read_source = SourceReader.read
+
+
+class SourceMixin:
+    @cached_property
+    def size(self) -> int:
+        return len(self.read())
+
+
+class InstalledReadView(SourceMixin):
+    read = read_source
+
+    def __init__(self, source: dict[str, object]) -> None:
+        self.source = source
+
+    def set_source(self, source: dict[str, object]) -> None:
+        # EXPECT: MUT101 (the method the class installs as `read` reads the attribute)
+        self.source = source
+
+
+class OwnReadView(SourceMixin):
+    def __init__(self, source: dict[str, object]) -> None:
+        self.source = source
+
+    def read(self) -> dict[str, object]:
+        return {}
+
+    def set_source(self, source: dict[str, object]) -> None:
+        # MUST NOT report MUT101: the class's own `read` reads nothing, a sibling installs the other
+        self.source = source
+
+
 # ==============================================================================
 # MUT201: Declarative Write Ownership
 # Targets: Model.fields | Allowed writers: Store.*

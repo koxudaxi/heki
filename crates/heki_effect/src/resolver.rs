@@ -10722,6 +10722,27 @@ impl ProjectDecls {
         }
     }
 
+    /// The objects the body of the project class `class` binds its names to outside
+    /// `staticmethod` (`read = Source.read`, [`NamedAttr::body`], [`NamedAttr::body_paths`]), by
+    /// fqn: a function among them is a method of the class's instances, defined outside the class.
+    pub fn installed_objects(&self, class: &str) -> Vec<String> {
+        let class = self.canonical(class);
+        self.read(|k| k.note(KeyKind::ClassFact, &class));
+        let decl = self.class(&class);
+        let names = decl
+            .into_iter()
+            .flat_map(|d| d.named_attrs.values())
+            .flat_map(|named| {
+                let body = named.body.iter().filter(|_| !named.body_static);
+                let paths = (named.body_paths.iter())
+                    .filter_map(|(name, is_static)| (!is_static).then_some(name));
+                body.chain(paths)
+            });
+        names
+            .map(|name| self.object_named(name, Asker::Production))
+            .collect()
+    }
+
     /// Whether some class body binds `attr` to a module-level name (`ClassDecl::named_attrs`):
     /// otherwise no class reads it as an alias ([`Self::class_aliases`]).
     pub(crate) fn binds_alias(&self, attr: &str) -> bool {

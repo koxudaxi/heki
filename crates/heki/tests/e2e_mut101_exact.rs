@@ -1409,3 +1409,147 @@ fn self_reads_of_a_cached_property_follow_the_writers_instances() {
         "{stdout}"
     );
 }
+
+const INSTALLED_HELPERS: &str = r#"class Source:
+    def read(self) -> object:
+        return self.source
+
+
+class Sizes:
+    @staticmethod
+    def length(holder) -> int:
+        return len(holder.source)
+"#;
+
+const INSTALLED_READERS: &str = r#"from __future__ import annotations
+
+from functools import cached_property
+
+from pkg.helpers import Sizes, Source
+
+_read = Source.read
+
+
+class SourceMixin:
+    @cached_property
+    def size(self) -> int:
+        return len(self.read())
+
+
+class Installed(SourceMixin):
+    read = Source.read
+
+    def __init__(self, source: list[int]) -> None:
+        self.source = source
+
+    def set_source(self, source: list[int]) -> None:
+        self.source = source
+
+
+class Constant(SourceMixin):
+    def __init__(self, source: list[int]) -> None:
+        self.source = source
+
+    def read(self) -> object:
+        return []
+
+    def set_source(self, source: list[int]) -> None:
+        self.source = source
+
+
+class Base:
+    read = _read
+
+
+class Inherited(Base):
+    def __init__(self, source: list[int]) -> None:
+        self.source = source
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.read())
+
+    def set_source(self, source: list[int]) -> None:
+        self.source = source
+
+
+class Quiet:
+    def __init__(self, source: list[int]) -> None:
+        self.source = source
+
+    def read(self) -> object:
+        return []
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.read())
+
+    def set_source(self, source: list[int]) -> None:
+        self.source = source
+
+
+class Loud(Quiet):
+    read = Source.read
+
+
+class Measured:
+    measure = staticmethod(Sizes.length)
+
+    def __init__(self, source: list[int], other: Measured) -> None:
+        self.source = source
+        self.other = other
+
+    @cached_property
+    def size(self) -> int:
+        return self.measure(self.other)
+
+    def set_source(self, source: list[int]) -> None:
+        self.source = source
+"#;
+
+const INSTALLED_KEYS: &str = r#"from pkg.helpers import Source
+
+
+class Item:
+    key = Source.read
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+
+    def __hash__(self) -> int:
+        return hash(self.key())
+
+    def rename(self, source: str) -> None:
+        self.source = source
+"#;
+
+/// A cached property (and a `__hash__`) calls `self.read()`, a method of a class of another
+/// module that a class body installs (`read = Source.read`, or a module alias of it): an
+/// instance runs it when its class installs it, a base along its MRO does (`Inherited`), or a
+/// subclass does (`Loud` of `Quiet`), so the write of the attribute it reads is reported there.
+/// `Constant` finds its own `read`, a sibling's installed method never runs on it, and
+/// `Measured` installs one in `staticmethod`, which binds no instance: it reads the attribute of
+/// the object the call passes.
+#[test]
+fn self_reads_through_a_method_a_class_installs() {
+    let p = Project::new("mut101_installed_methods");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/helpers.py", INSTALLED_HELPERS)
+        .write("pkg/readers.py", INSTALLED_READERS)
+        .write("pkg/keys.py", INSTALLED_KEYS);
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT107", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/keys.py:14:9: MUT107 [warning, heuristic] `Item.rename` rebinds `self.source` outside initialization, and `Item.__hash__` reads it",
+            "pkg/readers.py:23:9: MUT101 [warning, heuristic] `Installed.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/readers.py:50:9: MUT101 [error] `Inherited.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/readers.py:65:9: MUT101 [warning, heuristic] `Quiet.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+        ],
+        "{stdout}"
+    );
+}
