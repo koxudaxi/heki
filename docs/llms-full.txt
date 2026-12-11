@@ -23,11 +23,8 @@ one module changes, and writes them into `heki.toml` as contracts for you to rev
 with the contract's message as the fix. Once `heki.toml` denies suppression comments, a new
 `# noqa` or `# type: ignore` fails it too.
 
-In an evaluation on 15 tasks, coding agents given a project's rules as prose in `AGENTS.md` ended
-14 of 270 runs with a broken rule, all in tests they wrote, and agents given the same rules as heki
-contracts, with `heki check` and a Stop hook, ended none of 270. Pass rates showed no measurable
-difference, and the runs with contracts used about 4 % more tokens
-([Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/)).
+[Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) compares coding agents given a
+project's rules as prose in `AGENTS.md` and as heki contracts.
 
 With no configuration, heki also finds bugs that cross files, such as a cached result that its
 caller in another file changes in place, or an `async` function that reaches a blocking call
@@ -2808,7 +2805,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 
 The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too, and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
 
-A contract rule is on as soon as a contract table exists. Its reports are warnings until you set `fail = true` in the table. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
+A contract rule is on as soon as a contract table exists. Its reports fail the run unless the table sets `fail = false`. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
 A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
 
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](https://heki.koxudaxi.dev/adoption/#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
@@ -3526,7 +3523,7 @@ heki reports: `watch` yields while the `asyncio.timeout` scope, entered at line 
 
 ## 📜 Contracts for execution effects
 
-`effect-boundaries` marks code that must stay free of an effect: a render function that makes no blocking call, a decision pass that writes no model state, a generator that does not read the environment. Any function in scope that reaches the effect, directly or through calls, is reported as [`EFF201`](https://heki.koxudaxi.dev/rules/effect-boundary-violation/) (heuristic, contract).
+`effect-boundaries` marks code that must stay free of an effect: a render function that makes no blocking call, a decision pass that writes no model state, a generator that does not read the environment. Any function in scope that reaches the effect, directly or through calls, is reported as [`EFF201`](https://heki.koxudaxi.dev/rules/effect-boundary-violation/) (heuristic, contract). Its reports fail the run unless the table sets `fail = false`.
 
 ```toml
 # heki.toml
@@ -6529,10 +6526,17 @@ These three settings change what a contract reports more than their names sugges
   `pkg.mod.*` elsewhere), as `{,.*}` (now `.*`) is: a target naming a name of a module's
   namespace (`pkg.api:LIMIT` is `pkg.api.LIMIT`), a call target (`pkg:run`), `guarded-by`, and a
   name of a module in `import-boundaries` (`app.billing:Invoice`) too. The error counts them by
-  form, and `--output-format json` lists each entry with its dotted spelling. The lambda and
-  argument scopes (`m:f(param)`, `:<lambda>`) keep their module part. `module:[!<]*` (every
+  form, and `--output-format json` lists each entry with its dotted spelling. `module:[!<]*` (every
   function of a module but its body) is the function table
   `{ modules = ["module"], exclude = ["module.<module>"] }`.
+- A scope naming lambdas (`m:<lambda>`, `m:VALUE:<lambda>`) or what a call passes
+  (`m:register(cb)`, `m:register(cb, name="strict*")`) is a configuration error with no dotted
+  spelling: a passed-to table names the parameter instead
+  ([Functions and lambdas a call passes](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes)). The
+  table selects what every call of the callable passes there, in every module, functions and
+  lambdas alike, so a scope that held only some of them (the lambdas, the calls of its own
+  module, or the calls whose other arguments match a filter) has no equivalent table: a project
+  test that reads the calls with `ast` can check their arguments.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
