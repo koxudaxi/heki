@@ -5205,7 +5205,9 @@ const FN_OK: &str = "from pkg.fn_base import FnBase\n\n\nclass Ok(FnBase):\n    
 /// The function tables of a contract's `allowed-writers` follow the project: a class that
 /// becomes a subclass of the base joins a `subclasses-of` table, and a method that leaves the
 /// `methods` glob of the table stops being allowed. The help of a report in another module stops
-/// naming an allowed method once it no longer writes the attribute.
+/// naming an allowed method once it no longer writes the attribute. A table of `call-owners`
+/// targets selects the classes of another module, whose construction it then names: a renamed
+/// class leaves it.
 fn steps_function_tables() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"fn-tables\"\ntargets = [\"FnBase.count\"]\nallowed-writers = [{{ subclasses-of = [\"pkg.fn_base.FnBase\"], methods = \"bump\" }}]\n"
@@ -5215,6 +5217,10 @@ fn steps_function_tables() -> Vec<Step> {
             "from pkg.fn_base import FnBase\n\n\nclass Late{base}:\n    def {method}(self, b: FnBase) -> None:\n        b.count = 1\n"
         )
     };
+    let targets = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"ct-jobs\"\ntargets = [{{ modules = [\"pkg.ct_model\"], names = [\"Ct*\"] }}]\nforbidden-callers = [\"pkg.ct_use\"]\n"
+    );
+    let ct_use = "from pkg.ct_model import CtJob\n\n\ndef make():\n    return CtJob()\n";
     vec![
         Step::new(
             "a class outside the table writes the attribute",
@@ -5250,6 +5256,37 @@ fn steps_function_tables() -> Vec<Step> {
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
+        Step::new(
+            "a call target table selects a class another module constructs",
+            vec![
+                Action::Configure(targets),
+                Action::Create("pkg/ct_model.py", "class CtJob:\n    pass\n".to_owned()),
+                Action::Create("pkg/ct_use.py", ct_use.to_owned()),
+            ],
+        )
+        .present(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "the class is renamed out of the table's `names`",
+            vec![save(
+                "pkg/ct_model.py",
+                "class Job:\n    pass\n\n\nCtJob = Job\n",
+            )],
+        )
+        .absent(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "it takes its name back",
+            vec![save("pkg/ct_model.py", "class CtJob:\n    pass\n")],
+        )
+        .present(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "the call target files and contract are removed",
+            vec![
+                Action::Delete("pkg/ct_use.py"),
+                Action::Delete("pkg/ct_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ct_use.py", "MUT204")]),
     ]
 }
 

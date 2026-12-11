@@ -875,7 +875,7 @@ message = "tell the store which models changed"
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
-| `invalidators` | `[]` | Functions or methods whose call announces the change. |
+| `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
 | `exempt-writers` | `[]` | Functions whose writes need no announcement of their own: the owner's operations, which announce or batch the change themselves, and construction methods. |
 | `include-overrides` | `false` | `true`: an `invalidators` or `exempt-writers` entry naming a method (`Class.method`, `module.Class.method`) also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `message` | none | The help of every report of the contract. |

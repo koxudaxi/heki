@@ -348,7 +348,7 @@ fn a_call_argument_scope_through_a_receiver_is_written_with_the_callable_where_i
     );
     let (code, stdout, stderr) = p.check(&["--no-cache"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
-    let expected = "help: `module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module (1): pyproject.toml:9 `shop.rules:registry.register(on)`\n";
+    let expected = "help: `module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module, each selecting what the calls in every module pass, functions and lambdas alike, with no argument filter (1): pyproject.toml:9 `shop.rules:registry.register(on)`\n";
     assert!(stderr.contains(expected), "{expected}\n{stderr}");
     let (_, stdout, _) = p.check(&["--no-cache", "--output-format", "json"]);
     let error: Value = serde_json::from_str(&stdout).unwrap();

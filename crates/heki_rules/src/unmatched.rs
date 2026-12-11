@@ -13,7 +13,9 @@
 //! a group with an empty alternative is one name with its extensions. The keys that may name
 //! code outside the project by its full name (an effect boundary's read and call targets and
 //! allowed callees, the producers of `readonly-returns`, and the module patterns of
-//! `import-boundaries`) are judged when an entry's first name is a module of the project.
+//! `import-boundaries`) are judged when an entry's first name is a module of the project. The
+//! targets of `call-owners` and `read-owners` and the `invalidators` are not judged when they
+//! name code outside the project the files use or a module outside it.
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
@@ -951,8 +953,8 @@ impl<'a> ProjectNames<'a> {
         nearest_written(entry, written, &mut self.nearest_left)
     }
 
-    /// Whether `entry` of the `call-owners` or `read-owners` targets (`context`) names code
-    /// outside the project: a symbol outside the project the analyzed files call or read, or any
+    /// Whether `entry` of the `call-owners` or `read-owners` targets or of the `invalidators`
+    /// (`context`) names code outside the project: a symbol outside the project the analyzed files call or read, or any
     /// symbol of a module outside the project, which heki cannot list. An `<external>` entry, or
     /// one whose first name is a module of the standard library or a module the analyzed files
     /// import from outside the project (`sys._getframe`), is a rule about any use of that code,
@@ -963,7 +965,7 @@ impl<'a> ProjectNames<'a> {
     /// ([`Self::starts_like_project_code`]).
     fn names_outside(&self, context: &'static str, entry: &str) -> Result<bool, RuleConfigError> {
         let used = match context {
-            "call-owners.targets" => &self.outside_calls,
+            "call-owners.targets" | "invalidation.invalidators" => &self.outside_calls,
             "read-owners.targets" => &self.outside_reads,
             "write-owners.targets" => &self.outside_writes,
             _ if JUDGED_BY_FIRST_NAME.contains(&context) => {
@@ -2293,7 +2295,7 @@ impl OldFormKind {
             }
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
             Self::PassedToMethod => {
-                "`module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module"
+                "`module:receiver.method(param)` is written with the callable where it is defined: `{ passed-to = \"pkg.Class.method\", parameter = \"param\" }` for a method called on an instance, `{ passed-to = \"pkg.mod.function\", parameter = \"param\" }` for a function called through its module, each selecting what the calls in every module pass, functions and lambdas alike, with no argument filter"
             }
             Self::PassedTo => {
                 "`module:F(param)` is written `{ passed-to = \"module.F\", parameter = \"param\" }`, which names `F` where it is defined"

@@ -85,14 +85,15 @@ These three settings change what a contract reports more than their names sugges
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
-- A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`)
-  is, in every key and inside the tables. The error names each entry with what selects the same
-  code now, reading the module part and the name apart as the colon form did, `pkg.*` as the
-  modules below `pkg` without it. A plain module and name are the dotted name (`pkg.mod:run` is
-  `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`, `app.billing:Invoice` is
-  `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In `scopes` it named
-  the code nested in the module body (a lambda the body passes), not the body itself: it is
-  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }` and
+- A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
+  in every key and inside the tables, except a name of the namespaces of the modules a glob names
+  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet. The
+  error names each entry with what selects the same code now, reading the module part and the name
+  apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
+  name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
+  `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
+  `scopes` it named the code nested in the module body (a lambda the body passes), not the body
+  itself: it is `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }` and
   `pkg.mod.<module>.<locals>.*`. In the other keys it is what it named there: `pkg.mod.?*` (the
   names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
   functions and classes) beside it in call targets, and a table in the lists of classes.
@@ -101,16 +102,16 @@ These three settings change what a contract reports more than their names sugges
   name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
   (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
   `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
-  `{ modules = ["pkg.mod"], names = ["Cfg.?*"] }`). Where nothing the
-  key takes selects the same (an import list reads a glob as modules and names alike), the error
-  says how the new entry differs, and `--output-format json` lists each entry with `instead`, and
-  `differs` where it differs. The scopes naming lambdas or what a call passes (`m:f(param)`,
-  `m:f(param)<lambda>`, `m:<lambda>`) are removed too: a
-  [passed-to table](effects.md#functions-and-lambdas-a-call-passes) selects what the calls of
-  every module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has
-  no new form. A call through a receiver (`m:registry.register(on)`) is written with the callable
-  where it is defined: the method in its class (`pkg.Registry.register`) for an instance, the
-  function in its module for a module.
+  `{ modules = ["pkg.mod"], names = ["Cfg.?*"] }`). Where nothing the key takes selects the same
+  (an import list reads a glob as modules and names alike), the error says how the new entry
+  differs, and `--output-format json` lists each entry with `instead`, and `differs` where it
+  differs. The scopes naming lambdas or what a call passes (`m:f(param)`, `m:f(param)<lambda>`,
+  `m:<lambda>`) are removed too: a
+  [passed-to table](effects.md#functions-and-lambdas-a-call-passes) selects what the calls of every
+  module pass, functions and lambdas alike, with no argument filter, and `m:<lambda>` has no new
+  form. A call through a receiver (`m:registry.register(on)`) is written with the callable where it
+  is defined: the method in its class (`pkg.Registry.register`) for an instance, the function in
+  its module for a module, each with no argument filter.
 - A name the project reads two ways is a configuration error that shows both readings: the
   package `pkg` binds `api` to an object (a class it defines, an assignment, an import of
   another name) and `pkg.api` is also a module, so `pkg.api` names both. Name the definition by
