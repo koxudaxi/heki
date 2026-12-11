@@ -1016,7 +1016,7 @@ def one_call_with_many_string_arguments(n: int) -> str:
 def sleep_in_spec_runs(n: int) -> str:
     """An `effect-boundaries` contract on the function `one_call_with_many_string_arguments` hands
     to `Spec`."""
-    return '\n[[effect-boundaries]]\nname = "run"\nscopes = [\'m:Spec(run)\']\nforbid = ["sleep"]\n'
+    return '\n[[effect-boundaries]]\nname = "run"\nscopes = [{ passed-to = "m.Spec", parameter = "run" }]\nforbid = ["sleep"]\n'
 
 
 @dataclass(frozen=True)
