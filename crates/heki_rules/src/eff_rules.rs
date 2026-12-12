@@ -2850,8 +2850,10 @@ enum PassedObject {
         via_protocol: Option<Rc<str>>,
         owns_containers: bool,
     },
-    /// A known class outside the families the boundary checks.
-    Other,
+    /// A later relay can type this object by a protocol the boundary checks.
+    Other {
+        owns_containers: bool,
+    },
     New {
         owns_containers: bool,
     },
@@ -4441,7 +4443,7 @@ impl<'a> Reach<'a> {
                             owns_containers,
                         }
                     } else {
-                        PassedObject::Other
+                        PassedObject::Other { owns_containers }
                     };
                     classes.push(Some(object));
                 }
@@ -4483,6 +4485,7 @@ impl<'a> Reach<'a> {
             let owns = match value {
                 Some(
                     PassedObject::New { owns_containers }
+                    | PassedObject::Other { owns_containers }
                     | PassedObject::Class {
                         owns_containers, ..
                     },
@@ -4491,24 +4494,23 @@ impl<'a> Reach<'a> {
             };
             let rebound = classes(edge, p, owns);
             // A helper retaining the object ends its freshness, but preserves its class.
-            let inherited = rebound.is_empty().then(|| match value.cloned() {
-                Some(value @ PassedObject::New { .. }) => {
-                    matches!(construction(edge, p, false), Construction::Param { .. })
-                        .then_some(value)
+            let inherited = rebound.is_empty().then(|| {
+                let mut object = value.cloned()?;
+                match &mut object {
+                    PassedObject::New { .. } => {
+                        if !matches!(construction(edge, p, false), Construction::Param { .. }) {
+                            return None;
+                        }
+                    }
+                    PassedObject::Class {
+                        owns_containers, ..
+                    }
+                    | PassedObject::Other { owns_containers } => {
+                        *owns_containers = owns
+                            && matches!(construction(edge, p, true), Construction::Param { .. });
+                    }
                 }
-                Some(PassedObject::Class {
-                    name,
-                    via_protocol,
-                    owns_containers: true,
-                }) => Some(PassedObject::Class {
-                    name,
-                    via_protocol,
-                    owns_containers: matches!(
-                        construction(edge, p, true),
-                        Construction::Param { .. }
-                    ),
-                }),
-                value => value,
+                Some(object)
             });
             rebound.into_iter().chain(inherited)
         })
@@ -4803,7 +4805,7 @@ impl<'a> Reach<'a> {
                 continue;
             };
             for &(ref object, state, length) in routes {
-                if matches!(object, Some(PassedObject::Other)) {
+                if matches!(object, Some(PassedObject::Other { .. })) {
                     continue;
                 }
                 let Some(PassedObject::Class {
@@ -5103,7 +5105,7 @@ impl<'a> Reach<'a> {
             // site knows which entry of its container the helper changed.
             for &(ref object, state, _) in routes {
                 match (object, &w.construction) {
-                    (Some(PassedObject::Other), _) => continue,
+                    (Some(PassedObject::Other { .. }), _) => continue,
                     (
                         Some(PassedObject::Class {
                             name,

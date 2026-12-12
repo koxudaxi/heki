@@ -1626,6 +1626,27 @@ def keep(p: Parser):
 
 def gate_kept():
     keep(Parser())
+
+from typing import Protocol
+
+class HasResults(Protocol):
+    results: dict[str, int]
+
+class Other:
+    def __init__(self):
+        self.results: dict[str, int] = {}
+
+def through_protocol(p: HasResults):
+    update(p)
+
+def pass_other(p):
+    through_protocol(p)
+
+def gate_other():
+    pass_other(Other())
+
+def gate_protocol(p: HasResults):
+    through_protocol(p)
 "#,
     );
     let lines = || {
@@ -1642,12 +1663,12 @@ def gate_kept():
     };
     // The shallow copy shares the input's dictionary. Only the second call in
     // gate_mixed hands the relay an existing object.
-    assert_eq!(lines(), [34, 37, 41, 50]);
+    assert_eq!(lines(), [34, 37, 41, 50, 71]);
     p.write(
         "pyproject.toml",
         &format!("{config}\nfresh-objects = \"report\"\n"),
     );
-    assert_eq!(lines(), [22, 25, 28, 31, 34, 37, 40, 50]);
+    assert_eq!(lines(), [22, 25, 28, 31, 34, 37, 40, 50, 68, 71]);
 }
 
 #[test]
