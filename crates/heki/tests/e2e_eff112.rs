@@ -2719,6 +2719,33 @@ def local_parameter(names: set[str], wraps) -> str:
     );
 }
 
+/// The module reads its own import directly. The decorator preserves both keys,
+/// so only the second sort can tie distinct elements.
+#[test]
+fn a_module_sort_key_uses_the_decorator_imported_in_that_module() {
+    let p = Project::new("eff112_module_key_decorator");
+    let source = r#"from functools import wraps
+import json
+
+@wraps(str)
+def rank(name):
+    return name
+
+@wraps(str)
+def folded(name):
+    return name.lower()
+
+print(json.dumps(sorted({"A", "a"}, key=rank)))
+print(json.dumps(sorted({"A", "a"}, key=folded)))
+"#;
+    p.write("keys.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d("keys.py", 13, "<module>", "<module>->json.dumps")]
+    );
+}
+
 /// A global decorator can keep the original function when the factory's parameter might
 /// replace it, or replace the function when the factory's import would keep it.
 #[test]

@@ -990,6 +990,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// A `global` declaration in the creating function or an enclosing one makes the
     /// decorator's first name a global load even when a factory binds the same name.
     fn key_decorator(&self, text: &str, span: &Span) -> Option<String> {
+        // Module imports are SSA locals in the module body, even when the decorator
+        // has no LoadGlobal instruction. Resolve them in the module's own bindings.
+        if self.f.is_module_body {
+            return self.cx.module.decorator_symbol(text);
+        }
         let globals = self.global_loads.get_or_init(|| {
             self.f
                 .blocks
