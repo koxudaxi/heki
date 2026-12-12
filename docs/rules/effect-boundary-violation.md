@@ -53,6 +53,10 @@ count for a read.
     a new object nothing kept yet), as for `MUT201`. If `node.publish(node)` stores its argument
     before writing `self.flag`, the write counts because both names refer to the same object.
     A store after the write leaves the write part of the construction.
+    Restoring a copy's state can also expose it. For instance, a descriptor for
+    `__dict__` can save the new instance in a shared list during `copy.copy` or
+    `copy.deepcopy`. A subsequent write to the copy counts when that lookup can
+    expose it. A plain copy that stays local can still be initialized.
   - `forbid-reads`: reads of its `Class.attr` entries (and their
     subclasses), in every form `MUT203` follows (`obj.attr`, `getattr(obj, "attr")`,
     `obj.__dict__["attr"]` or `vars(obj)["attr"]`, `itemgetter("attr")(vars(obj))`, a call of
@@ -164,6 +168,10 @@ when `pool.map(itemgetter(key), rows)` runs `row[key]` on a worker, the boundary
 the reads of the subscript method. A getter made with two constant keys runs the method
 once with each key. The method receives the key even if it declares a default for it. Only a lookup on the calling thread counts towards the
 scope's blocking effects.
+For an asynchronous `__getitem__`, `await itemgetter(key)(row)` runs the method body
+even when the key is dynamic. A multi-key getter produces a tuple of results.
+Constructing it does not await the individual lookups.
+
 A process worker (`ProcessPoolExecutor`) works on copies of the arguments and on module state of
 its own process, so its writes and the changes of what it is handed do not count either. What it
 runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)` and a call of a
