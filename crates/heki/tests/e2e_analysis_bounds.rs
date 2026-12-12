@@ -12907,7 +12907,7 @@ fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
 
 /// One attribute read below many calls to the same long chain. Increasing the number of
 /// classes and the length together must not multiply the work of passing a receiver on.
-fn helper_fan_in(n: usize, classes: &str) -> Project {
+fn helper_fan_in(n: usize, classes: &str, writes: &str) -> Project {
     let p = Project::new(&format!("bounds_helper_fan_in_{n}"));
     p.write(
         "pyproject.toml",
@@ -12921,6 +12921,7 @@ select = ["EFF201"]
 name = "gate"
 scopes = ["m.gate"]
 forbid-reads = ["m.{classes}.flag"]
+forbid-writes = ["m.{classes}.flag"]
 unresolved = "report"
 "#
         ),
@@ -12933,10 +12934,11 @@ unresolved = "report"
     for i in 1..n {
         source.push_str(&format!("def h{i}(x):\n    return h{}(x)\n\n", i - 1));
     }
-    source.push_str("def gate():\n");
+    source.push_str("def _set_flag(obj):\n    obj.flag = 1\n\ndef gate(q):\n");
     for i in 0..n {
         source.push_str(&format!("    h{}(A{i}())\n", n - 1));
     }
+    source.push_str(writes);
     p.write("m.py", &source);
     p
 }
@@ -12950,14 +12952,29 @@ fn classes_passed_into_a_chain_share_one_graph_budget() {
             .map(|d| d["target"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let one = check_linear(600, |n| helper_fan_in(n, "A0"));
+    let one = check_linear(600, |n| helper_fan_in(n, "A0", ""));
     assert_eq!(targets(one), ["gate:reads:m.A0.flag"]);
     // When every class is a candidate, exhausting the graph budget must leave the
     // receiver unresolved. A partial list cannot decide it for all callers.
     let all = check_past_budgets(600, &["eff_rules::Reach::passed_classes"], |n| {
-        helper_fan_in(n, "A*")
+        helper_fan_in(n, "A*", "")
     });
     assert_eq!(targets(all), ["gate:unresolved-reads:flag"]);
+
+    // The read paths exhaust the class budget while construction is still known.
+    // A separate helper only writes a fresh object unless it also receives q.
+    let writes = |calls| {
+        check_past_budgets(50, &["eff_rules::Reach::passed_classes"], |n| {
+            helper_fan_in(n, "A*", calls)
+        })
+    };
+    let fresh = writes("    _set_flag(A0())\n");
+    assert_eq!(targets(fresh), ["gate:unresolved-reads:flag"]);
+    let both = writes("    _set_flag(A0())\n    _set_flag(q)\n");
+    assert_eq!(
+        targets(both),
+        ["gate:unresolved-reads:flag", "gate:unresolved-writes:flag"]
+    );
 }
 
 /// The calls all pass the same receiver and a different key through the same relays.

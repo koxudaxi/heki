@@ -3762,16 +3762,15 @@ impl<'a> Reach<'a> {
                 reach.collect_unjudged(cx, b, i, &func, (bound[i], modules[i]));
             }
         }
-        // The writes, once every followed call into each node is known: a write to the object a
-        // parameter holds constructs it when every one of them hands it a new object.
-        if b.allow_fresh {
-            reach.param_routes = reach.param_routes(cx, &bodies);
-        }
         let objects = if b.report_unresolved {
             reach.passed_classes(cx, b, &bodies)
         } else {
             PassedValues::default()
         };
+        // A write constructs its receiver when every followed call passes a new object.
+        if b.allow_fresh {
+            reach.param_routes = reach.param_routes(cx, &bodies, &objects);
+        }
         let mut entries = EntryWrites::default();
         if b.report_unresolved && b.checks_writes() {
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
@@ -4112,6 +4111,7 @@ impl<'a> Reach<'a> {
         &self,
         cx: &CheckContext<'_>,
         bodies: &[bool],
+        objects: &PassedValues<PassedObject>,
     ) -> FxHashMap<(usize, u8, bool), Handed> {
         let mut wanted: [Vec<(usize, u8)>; 2] = [Vec::new(), Vec::new()];
         for (i, (func, _, _)) in self.nodes.iter().enumerate() {
@@ -4130,10 +4130,12 @@ impl<'a> Reach<'a> {
                 &s.unresolved_write_sites,
                 |w| w.span,
             );
-            // A receiver passed to an untyped parameter has its own route for each class and
-            // kind of new object (`passed_classes`). A route for the whole node can mix them.
-            let unresolved = unresolved
-                .filter(|w| w.obj_params == 0 || !matches!(w.what, Unresolved::Receiver(_)));
+            // Use each receiver's own route when available. If the class walk spent its
+            // budget, the calls may still agree that they all pass a new object.
+            let unresolved = unresolved.filter(|w| {
+                !matches!(w.what, Unresolved::Receiver(_))
+                    || passed_objects(objects, i, w.obj_params).is_none()
+            });
             let typed = typed.map(|w| &w.construction);
             for construction in typed.chain(unresolved.map(|w| &w.construction)) {
                 if let Construction::Param { param, own, .. } = construction {
