@@ -3626,9 +3626,9 @@ pub enum CallbackBinding {
     Getter {
         /// A later component of a dotted name runs on the preceding result.
         on_argument: bool,
-        /// A single lookup or the last component of a single dotted name gives
-        /// the getter's result. Several names or keys produce a new tuple.
-        result: bool,
+        /// A single name or key can give back this lookup or a field stored
+        /// below it. Several names or keys produce a new tuple.
+        result: Option<ReturnStep>,
     },
 }
 

@@ -5011,18 +5011,28 @@ fn steps_getter_receivers() -> Vec<Step> {
 import requests
 
 class Holder:
+    items: list
+
     @cached_property
     def client(self):
         return requests.Session()
 
 class Row:
     inner: Holder
+
+class Root:
+    @cached_property
+    def row(self) -> Row:
+        return Row()
 "#;
     const USE: &str = r#"from operator import attrgetter
-from pkg.getter_row import Row
+from pkg.getter_row import Root, Row
 
 def read(rows: list[Row]):
     return list(map(attrgetter("inner.client"), rows))
+
+def add(root: Root):
+    attrgetter("row.inner.items")(root).append(1)
 "#;
     let computed = STORED.replace(
         "inner: Holder",
@@ -5032,11 +5042,14 @@ def read(rows: list[Row]):
         Step::new(
             "the dotted getter reads a plain field",
             vec![
+                Action::Configure(format!(
+                    "{CONFIG}\n[[tool.heki.readonly-returns]]\nname = \"rows\"\nproducers = [\"pkg.getter_row.Root.row\"]\ndeep = true\n"
+                )),
                 Action::Create("pkg/getter_row.py", STORED.to_owned()),
                 Action::Create("pkg/getter_map.py", USE.to_owned()),
             ],
         )
-        .reported("pkg/getter_map.py", &[]),
+        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
         Step::new(
             "the field becomes a property that builds a holder",
             vec![save("pkg/getter_row.py", &computed)],
@@ -5046,7 +5059,7 @@ def read(rows: list[Row]):
             "the caller reads a plain field again",
             vec![save("pkg/getter_row.py", STORED)],
         )
-        .reported("pkg/getter_map.py", &[]),
+        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
     ]
 }
 

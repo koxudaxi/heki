@@ -19,6 +19,11 @@ The results of `functools.lru_cache` / `functools.cache` functions are checked w
 configuration by `MUT114` (`cached-result-mutation`). A value that is a producer's on some paths
 and a cached function's on others is reported under both rules.
 
+With `deep = true`, a dotted `operator.attrgetter` lookup can reach a stored field
+of a shared value. If `root.child` returns the producer's result, appending to
+`attrgetter("child.items")(root)` changes the shared list stored as `items`.
+A property that returns a newly allocated list gives the caller its own list.
+
 Mutations through attributes, subscripts, container methods, in-place operators, and helpers
 that mutate their argument (also run on a worker thread: `asyncio.to_thread(clear, shared)`, not
 a worker in another process, which changes a copy made by pickling: `ProcessPoolExecutor`,

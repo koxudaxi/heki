@@ -674,7 +674,7 @@ enum ImplicitMethod {
     Getter {
         callee: Callee,
         receiver: Option<GetterReceiver>,
-        result: bool,
+        result: Option<ReturnStep>,
         is_awaited: bool,
         callback: Option<Box<GetterRun>>,
         /// A subscript always supplies a key, even when its value is unknown.
@@ -8505,7 +8505,7 @@ impl<'a> Extractor<'a> {
             position: Some(position),
             binding: CallbackBinding::Getter {
                 on_argument: receiver.is_some() || callback.per_item.is_some(),
-                result: false,
+                result: None,
             },
         });
         current.per_item = callback.per_item.map(Box::new);
@@ -12154,7 +12154,7 @@ impl<'a> Extractor<'a> {
         span: Span,
         callback: Option<&GetterRun>,
         is_awaited: bool,
-        result: bool,
+        result: Option<ReturnStep>,
     ) {
         let receiver = on.receiver(None);
         let (var, val) = match on {
@@ -12247,7 +12247,7 @@ impl<'a> Extractor<'a> {
                 span,
                 callback,
                 is_awaited && single_item,
-                single_item,
+                single_item.then_some(ReturnStep::ITSELF),
             );
             return;
         }
@@ -12259,6 +12259,7 @@ impl<'a> Extractor<'a> {
         for path in paths {
             let mut on = first.clone();
             let mut stored = true;
+            let mut source = None;
             for (index, name) in path.iter().enumerate() {
                 let owner = self.read_owner(&on);
                 self.typed_read(owner, name, ReadKind::GetAttr, span);
@@ -12279,10 +12280,14 @@ impl<'a> Extractor<'a> {
                         on.receiver(None)
                     };
                     let result = paths.len() == 1 && index + 1 == path.len();
+                    // A later property can construct a fresh value. Only the last one
+                    // can supply a result reached through plain fields.
+                    source = (paths.len() == 1 && !result && callback.is_none())
+                        .then_some(self.pending_methods.len());
                     self.pending_methods.push(ImplicitMethod::Getter {
                         callee,
                         receiver,
-                        result,
+                        result: result.then_some(ReturnStep::ITSELF),
                         is_awaited: is_awaited && result,
                         callback: callback.map(|c| Box::new(c.clone())),
                         key: None,
@@ -12290,8 +12295,15 @@ impl<'a> Extractor<'a> {
                     stored = false;
                 } else if stored && index + 1 < path.len() {
                     stored = ty.is_some_and(|ty| self.stored_field(ty, name));
+                } else if source.is_some() && !ty.is_some_and(|ty| self.stored_field(ty, name)) {
+                    source = None;
                 }
                 on = ReadOn::Typed(ty.and_then(|t| self.cx.attribute_ty(t, name)));
+            }
+            if let Some(i) = source
+                && let ImplicitMethod::Getter { result, .. } = &mut self.pending_methods[i]
+            {
+                *result = Some(ReturnStep::ELEMENT);
             }
         }
     }

@@ -540,8 +540,8 @@ deep = true
     check("MUT202");
 }
 
-/// Only the final lookup of a single path gives a getter its result. An earlier
-/// lookup can return a cached object whose property constructs a fresh list.
+/// Only the final property of a single path can supply the getter's result.
+/// An earlier property can return a cached object whose property constructs a fresh list.
 #[test]
 fn getter_results_use_only_the_final_lookup_of_a_single_path() {
     let p = Project::new("getter-result");
@@ -617,6 +617,82 @@ deep = true
 "#,
     );
     check("MUT202");
+}
+
+/// A deep contract protects fields stored below the property result. A later
+/// property or a lookup hook can supply a fresh object instead.
+#[test]
+fn getter_results_keep_stored_fields_of_deep_producers() {
+    let p = Project::new("getter-stored-result");
+    p.write(
+        "app.py",
+        r#"from operator import attrgetter
+
+class Inner:
+    def __init__(self):
+        self.items = []
+
+class Dynamic:
+    def __getattr__(self, name):
+        return []
+
+class Child:
+    def __init__(self):
+        self.field = []
+        self.inner = Inner()
+        self.dynamic = Dynamic()
+
+    @property
+    def fresh(self) -> Inner:
+        return Inner()
+
+def cached() -> Child:
+    return Child()
+
+class Root:
+    @property
+    def child(self) -> Child:
+        return cached()
+
+def stored(root: Root):
+    attrgetter("child.field")(root).append(1)
+
+def nested(root: Root):
+    attrgetter("child.inner.items")(root).append(1)
+
+def fresh(root: Root):
+    attrgetter("child.fresh.items")(root).append(1)
+
+def computed(root: Root):
+    attrgetter("child.dynamic.field")(root).append(1)
+"#,
+    );
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.readonly-returns]]
+name = "readonly"
+producers = ["app.cached"]
+deep = true
+"#,
+    );
+    let args = ["--select", "MUT202", "--output-format", "json"];
+    let (code, stdout, stderr) = p.check(&args);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(sites, ["stored", "nested"], "{stdout}");
+    assert!(ds.iter().all(|d| d["target"] == "app.cached"), "{stdout}");
+
+    p.write(
+        "pyproject.toml",
+        &p.read("pyproject.toml")
+            .replace("deep = true", "deep = false"),
+    );
+    let (code, stdout, stderr) = p.check(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
 /// The worker consumes its own options. A keyword forwarded to the
