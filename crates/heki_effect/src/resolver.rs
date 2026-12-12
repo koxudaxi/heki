@@ -9191,7 +9191,7 @@ impl ProjectDecls {
             // Shallow copying looks up __copy__ on the class. Pickle hooks
             // such as __reduce_ex__ can also be installed on the instance.
             let runs_code = fill.is_some_and(|insert| {
-                let rebuild = ["__new__", "__setattr__", insert];
+                let rebuild = ["__new__", "__dict__", "__setattr__", insert];
                 self.stores_any_attr(&c, d)
                     || rebuild.iter().any(|name| d.members.contains(*name))
                     || hooks
@@ -9206,8 +9206,11 @@ impl ProjectDecls {
                                         || self.attr_stored_untyped(name))
                         })
             });
+            // Restoring state reads the copy's __dict__ at either depth. A
+            // descriptor in the class body can publish even an ordinary copy.
             if hooked(d)
                 || lookup_hooks.iter().any(|h| d.members.contains(*h))
+                || d.body_binds("__dict__")
                 || runs_code
                 || d.custom_metaclass
                 || unknown_base
