@@ -8252,7 +8252,7 @@ fn many_sort_key_decorators_share_the_enclosing_scope_walk_budget() {
         indent.push_str("    ");
         for i in 0..n {
             source.push_str(&format!(
-                "{indent}@wraps(str.lower)\n{indent}def rank_{i}(name):\n{indent}    return name.lower(), name\n{indent}print(json.dumps(sorted(names, key=rank_{i})))\n"
+                "{indent}@wraps(str)\n{indent}def rank_{i}(name):\n{indent}    return name\n{indent}print(json.dumps(sorted(names, key=rank_{i})))\n"
             ));
         }
         source

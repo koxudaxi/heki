@@ -18820,9 +18820,8 @@ impl<'a> TypeCtx<'a> {
         Some(format!("{}.{method}", obj.class))
     }
 
-    /// Resolve the decorator in the function that creates the key, then its enclosing
-    /// functions. An import or parameter in a factory can shadow the module's import
-    /// even when the intermediate function does not bind the name.
+    /// A decorator read as a local or a cell must resolve in a function. A factory's
+    /// import or parameter can shadow the module even across an intervening class.
     pub(crate) fn nested_decorator_symbol(
         &self,
         text: &str,
@@ -18837,15 +18836,11 @@ impl<'a> TypeCtx<'a> {
             |id, out| out.extend(self.ir().function(id).enclosing),
             |id| {
                 let f = self.ir().function(id);
-                if f.is_module_body {
-                    return Visit::Stop(self.module.decorator_symbol(text));
-                }
-                if f.is_class_body {
-                    return Visit::Expand;
-                }
-                let locals = scopes.entry(id).or_insert_with(|| self.local_names(f));
-                if locals.shadows(head) {
-                    return Visit::Stop(self.module.lookup(head, false, locals).object());
+                if !f.is_class_body && !f.is_module_body {
+                    let locals = scopes.entry(id).or_insert_with(|| self.local_names(f));
+                    if locals.shadows(head) {
+                        return Visit::Stop(self.module.lookup(head, false, locals).object());
+                    }
                 }
                 Visit::Expand
             },
