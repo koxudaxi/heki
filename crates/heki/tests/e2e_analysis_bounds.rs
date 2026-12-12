@@ -8214,10 +8214,18 @@ const SET_ORDER_HEAD: &str = "import json\nfrom pathlib import Path\n\n\ndef nam
 #[test]
 fn a_named_sort_key_is_decided_once_across_its_callers() {
     let source = |n: usize| {
-        let calls = vec!["len(name)"; n].join(", ");
-        let mut source = format!(
-            "import json\nimport sys\n\nif sys.platform == 'win32':\n    def rank(name):\n        return ({calls}, name)\nelse:\n    def rank(name):\n        return (name, {calls})\n"
-        );
+        // Each branch adds a value to the key walk. Repeating it in each caller would
+        // multiply the measured step count by the number of callers.
+        let mut source = String::from("import json\nimport sys\n");
+        for branch in ["if sys.platform == 'win32':", "else:"] {
+            let arms: Vec<_> = (0..n)
+                .map(|i| format!("(name, {i}) if len(name) == {i} else"))
+                .collect();
+            source.push_str(&format!(
+                "{branch}\n    def rank(name):\n        return {} (name, -1)\n",
+                arms.join(" ")
+            ));
+        }
         for i in 0..n {
             source.push_str(&format!(
                 "\ndef emit_{i}(names: set[str]) -> str:\n    return json.dumps(sorted(names, key=rank))\n"
@@ -8225,7 +8233,7 @@ fn a_named_sort_key_is_decided_once_across_its_callers() {
         }
         source
     };
-    assert_eq!(set_order_outputs("shared_named_key", 1_200, source), 0);
+    assert_eq!(set_order_outputs("shared_named_key", 512, source), 0);
 }
 
 /// One lambda of ten thousand calls ending with its parameter, the key of ten thousand sorts

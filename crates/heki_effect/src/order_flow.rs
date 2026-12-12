@@ -521,6 +521,7 @@ pub(crate) fn local_facts(
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
         local_keys: std::cell::RefCell::default(),
+        key_scope: std::cell::OnceCell::new(),
         ties: std::cell::RefCell::default(),
         work_calls: std::cell::OnceCell::new(),
         budget: &budget,
@@ -686,6 +687,8 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
+    /// Names visible to decorators of local sort keys, resolved once for the enclosing function.
+    key_scope: std::cell::OnceCell<crate::resolver::LocalNames>,
     /// A closure has a single definition known by its id, even for an unnamed lambda.
     local_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, KeyFacts>>,
     /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
@@ -960,11 +963,18 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             func_id: Some(id), ..
         }) = self.shape.inst(key).map(|i| &i.kind)
         {
-            return *self
-                .local_keys
-                .borrow_mut()
-                .entry(*id)
-                .or_insert_with(|| KeyFacts::of(self.cx.ir().function(*id), self.cx));
+            return *self.local_keys.borrow_mut().entry(*id).or_insert_with(|| {
+                let g = self.cx.ir().function(*id);
+                let keeps = g.decorators.iter().all(|d| {
+                    let locals = self.key_scope.get_or_init(|| self.cx.local_names(self.f));
+                    self.cx
+                        .module
+                        .nested_decorator_symbol(d, locals)
+                        .and_then(|symbol| crate::decorators::resolved_entry(d, &symbol))
+                        .is_some_and(|entry| entry.keeps_call)
+                });
+                KeyFacts::of(g, keeps)
+            });
         }
         let value = self.types.get(&key);
         let callee = self.cx.resolve_call(value);
@@ -2631,17 +2641,17 @@ struct KeyFacts {
 }
 
 impl KeyFacts {
-    fn of(g: &IrFunction, cx: &TypeCtx<'_>) -> Self {
-        if g.kind != heki_ir::FunctionKind::Sync
-            || !crate::decorators::all_keep(&g.decorators, cx.module, |d| d.keeps_call)
-        {
+    fn of(g: &IrFunction, keeps_call: bool) -> Self {
+        if g.kind != heki_ir::FunctionKind::Sync || !keeps_call {
             return Self::default();
         }
-        let elements = total_key(g, false);
+        let shape = FnShape::new(g);
+        let budget = Budget::of_function("EFF112 total key", g);
+        let elements = total_key(g, false, &shape, &budget);
         Self {
             elements,
-            items: elements || total_key(g, true),
-            entries: elements || name_key_function(g),
+            items: elements || total_key(g, true, &shape, &budget),
+            entries: elements || name_key_function(g, &shape),
         }
     }
 
@@ -2687,7 +2697,14 @@ impl SortKeys {
                     group
                         .functions
                         .iter()
-                        .map(|&id| KeyFacts::of(cx.ir().function(id), cx))
+                        .map(|&id| {
+                            let g = cx.ir().function(id);
+                            let keeps =
+                                crate::decorators::all_keep(&g.decorators, cx.module, |d| {
+                                    d.keeps_call
+                                });
+                            KeyFacts::of(g, keeps)
+                        })
                         .reduce(KeyFacts::common)
                         .unwrap_or_default()
                 })
@@ -2704,11 +2721,10 @@ impl SortKeys {
 /// the same place differ for two elements; values of different places tie only when a part of
 /// one equals another element at the other's place (`(alias[m], m)` and `(n, "")` for an element
 /// `""` aliased to `n`), a missed report.
-fn total_key(g: &IrFunction, items: bool) -> bool {
+fn total_key(g: &IrFunction, items: bool, shape: &FnShape<'_>, budget: &Budget) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
     };
-    let shape = FnShape::new(g);
     let whole = |v: VarId| {
         let root = shape.copy_root(v);
         root == p.var
@@ -2720,7 +2736,6 @@ fn total_key(g: &IrFunction, items: bool) -> bool {
     let Some(returned) = key_returns(g).collect::<Option<Vec<_>>>() else {
         return false;
     };
-    let budget = Budget::of_function("EFF112 total key", g);
     // A value with the phi defining it, if one does.
     let node = |v: VarId| {
         let root = shape.copy_root(v);
@@ -2732,7 +2747,7 @@ fn total_key(g: &IrFunction, items: bool) -> bool {
     };
     // A value that holds no element ends the walk; a phi goes on to its incoming values.
     let tie = reach(
-        &budget,
+        budget,
         returned.iter().map(|r| node(*r)),
         |(_, phi), next| {
             let incoming = phi
@@ -2758,11 +2773,10 @@ fn total_key(g: &IrFunction, items: bool) -> bool {
 
 /// Whether the function `g`, a sort's key, returns the name of its one parameter on every path
 /// (`lambda p: p.name`): a `return` without a value gives `None` for some elements.
-fn name_key_function(g: &IrFunction) -> bool {
+fn name_key_function(g: &IrFunction, shape: &FnShape<'_>) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
     };
-    let shape = FnShape::new(g);
     key_returns(g).all(|r| {
         r.is_some_and(|r| {
             matches!(

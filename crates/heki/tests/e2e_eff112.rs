@@ -2625,6 +2625,41 @@ def several(root: Path) -> str:
     );
 }
 
+/// A local import can keep the call, while a parameter can shadow the same module import.
+#[test]
+fn a_local_sort_key_uses_the_decorator_in_its_enclosing_scope() {
+    let p = Project::new("eff112_local_key_decorator");
+    let source = r#"import json
+from functools import wraps
+
+def local(names: set[str]) -> str:
+    from functools import wraps as keep
+    @keep(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+
+def inherited(names: set[str]) -> str:
+    @wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+
+def shadowed(names: set[str], wraps) -> str:
+    @wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/nested.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d("pkg/nested.py", 21, "shadowed", "shadowed->json.dumps")]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the

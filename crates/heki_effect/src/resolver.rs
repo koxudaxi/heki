@@ -2977,6 +2977,21 @@ impl ModuleDecls {
         }
     }
 
+    /// A decorator on a nested function is evaluated where that function is made.
+    /// A local binding can supply its own import or shadow a module import.
+    pub(crate) fn nested_decorator_symbol(
+        &self,
+        text: &str,
+        locals: &LocalNames,
+    ) -> Option<String> {
+        let (head, _) = decorator_parts(text);
+        if locals.shadows(head) {
+            self.lookup(head, false, locals).object()
+        } else {
+            self.decorator_symbol(text)
+        }
+    }
+
     /// The object the dotted name `text` reads at module scope ([`Self::lookup`]).
     /// `type_checking` also consults `if TYPE_CHECKING:` imports.
     pub(crate) fn resolve_dotted(&self, text: &str, type_checking: bool) -> Option<String> {
