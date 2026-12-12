@@ -9154,22 +9154,23 @@ impl ProjectDecls {
             return CopyMade::Hooked;
         }
         let mro = self.mro(class);
-        // The copy module dispatches on the exact type. A builtin subclass is
-        // reconstructed even when a copy of the builtin itself can return it.
-        let builtin_subclass = mro
-            .iter()
-            .skip(1)
-            .any(|c| CONCRETE_BUILTINS.contains(&c.as_str()));
+        // Exact dicts and lists have their own copy dispatch. Reconstructing a
+        // subclass fills the new object through a method that can publish it.
+        let fill = mro.iter().skip(1).find_map(|c| match c.as_str() {
+            "builtins.dict" => Some("__setitem__"),
+            "builtins.list" => Some("append"),
+            _ => None,
+        });
         // The catalog can also describe a base's copy hook as copying the
         // attributes to this depth (R3).
         let known_base = |c: &str| {
             HOOKLESS_BASES.contains(&c)
-                || builtin_subclass && CONCRETE_BUILTINS.contains(&c)
+                || fill.is_some() && matches!(c, "builtins.dict" | "builtins.list")
                 || kb
                     .lookup(&format!("{c}.{}", hooks[0]))
                     .is_some_and(|e| e.copy_sanitizer == Some(depth))
         };
-        let mut answer = if builtin_subclass {
+        let mut answer = if fill.is_some() {
             CopyMade::Instance
         } else {
             CopyMade::Attributes
@@ -9187,20 +9188,26 @@ impl ProjectDecls {
                 let b = self.canonical(b);
                 !self.is_project_class(&b) && !known_base(&b)
             });
-            // Reconstruction can call a project __new__ that returns a shared
-            // object. A hook installed after the class body can do the same.
-            let replaces_copy = builtin_subclass
-                && (d.members.contains("__new__")
+            // The copy module reads hooks such as __deepcopy__ directly from
+            // the instance, even when the class defines no such method.
+            let runs_code = fill.is_some_and(|insert| {
+                let rebuild = ["__new__", "__setattr__", insert];
+                self.stores_any_attr(&c, d)
+                    || rebuild.iter().any(|name| d.members.contains(*name))
                     || hooks
                         .iter()
                         .chain(&lookup_hooks)
-                        .chain(&["__new__"])
+                        .chain(&rebuild)
                         .any(|name| {
                             self.bound_after_body(std::slice::from_ref(&c), name, EVERY_STORE)
-                        }));
+                                || self.attr_store(&c, d, name).is_some()
+                                || self.attr_stored_elsewhere(&c, name)
+                                || self.attr_stored_untyped(name)
+                        })
+            });
             if hooked(d)
                 || lookup_hooks.iter().any(|h| d.members.contains(*h))
-                || replaces_copy
+                || runs_code
                 || d.custom_metaclass
                 || unknown_base
                 || c != class && self.copy_registered(&c)

@@ -1407,9 +1407,8 @@ def check_phi(condition):
     }
 }
 
-#[test]
-fn copying_a_builtin_subclass_can_allocate_a_new_instance() {
-    let p = Project::new("fresh_builtin_subclass_copies");
+fn check_builtin_copies(name: &str, source: &str, expected: &[&str]) {
+    let p = Project::new(name);
     p.write(
         "pyproject.toml",
         r#"[project]
@@ -1421,12 +1420,23 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "build"
 scopes = ["app.check_*"]
-forbid-writes = ["Node.flag", "Stack.flag", "Hooked.flag", "Shared.flag", "Patched.flag"]
+forbid-writes = ["Node.flag", "Stack.flag", "Hooked.flag", "Shared.flag"]
 fresh-objects = "allow"
 "#,
     )
-    .write(
-        "app.py",
+    .write("app.py", source);
+    let found = diagnostics(&p);
+    let names: Vec<_> = found
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, expected, "{found:#?}");
+}
+
+#[test]
+fn copying_a_builtin_subclass_can_allocate_a_new_instance() {
+    check_builtin_copies(
+        "fresh_builtin_subclass_copies",
         r#"import copy
 
 class Node(dict):
@@ -1447,11 +1457,6 @@ class Shared(dict):
         return shared
 
 shared = dict.__new__(Shared)
-
-class Patched(dict):
-    pass
-
-Patched.__copy__ = lambda self: self
 
 def set_flag(n: Node):
     n.flag = True
@@ -1476,25 +1481,66 @@ def check_deep_hook(old: Hooked):
 
 def check_new(old: Shared):
     copy.copy(old).flag = True
+"#,
+        &["check_memo", "check_hook", "check_deep_hook", "check_new"],
+    );
+}
 
-def check_patched(old: Patched):
+#[test]
+fn a_copy_hook_installed_after_the_class_body_or_on_the_instance_can_reuse_it() {
+    check_builtin_copies(
+        "fresh_builtin_copy_installed",
+        r#"import copy
+
+class Node(dict):
+    pass
+
+Node.__copy__ = lambda self: self
+
+def check_patched(old: Node):
     copy.copy(old).flag = True
 "#,
+        &["check_patched"],
     );
-    let found = diagnostics(&p);
-    let names: Vec<_> = found
-        .iter()
-        .map(|d| d["qualname"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "check_memo",
-            "check_hook",
-            "check_deep_hook",
-            "check_new",
-            "check_patched"
-        ],
-        "{found:#?}"
+    check_builtin_copies(
+        "fresh_builtin_copy_instance",
+        r#"import copy
+
+class Node(dict):
+    pass
+
+def check_instance(old: Node):
+    old.__deepcopy__ = lambda memo: old
+    copy.deepcopy(old).flag = True
+"#,
+        &["check_instance"],
+    );
+}
+
+#[test]
+fn filling_a_container_can_publish_the_copy() {
+    check_builtin_copies(
+        "fresh_builtin_copy_published",
+        r#"import copy
+
+published = []
+
+class Node(dict):
+    def __setitem__(self, key, value):
+        published.append(self)
+        super().__setitem__(key, value)
+
+class Stack(list):
+    def append(self, value):
+        published.append(self)
+        super().append(value)
+
+def check_map(old: Node):
+    copy.copy(old).flag = True
+
+def check_list(old: Stack):
+    copy.deepcopy(old).flag = True
+"#,
+        &["check_map", "check_list"],
     );
 }
