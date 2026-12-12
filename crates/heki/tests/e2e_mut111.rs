@@ -1424,6 +1424,67 @@ fn a_class_attribute_bound_on_some_paths_keeps_the_cached_property_after_it() {
     );
 }
 
+/// A later read of the same name contributes its related write, even though
+/// its stronger guarantee applies only to the other object.
+#[test]
+fn a_cached_read_names_a_writer_reaching_its_first_reported_span() {
+    let p = Project::new("mut111_writer_of_first_read");
+    p.write(
+        "app.py",
+        r#"import sys
+from functools import cached_property
+
+class Base:
+    @cached_property
+    def cached(self):
+        return self.value
+
+    def reset(self, v):
+        self.value = v
+
+class Maybe:
+    if sys.platform == "win32":
+        reset = None
+
+class Child(Maybe, Base):
+    pass
+
+class Other:
+    @cached_property
+    def cached(self):
+        return self.value
+
+    def update(self, v):
+        self.value = v
+
+def read(a: Child, b: Other):
+    return a.cached + b.cached
+"#,
+    );
+    let ds = diagnostics(&p, &["--select", "MUT111"]);
+    assert_eq!(ds.len(), 1, "{ds:#?}");
+    let d = &ds[0];
+    assert_eq!(d["line"], 28);
+    assert_eq!(d["column"], 12);
+    assert_eq!(d["target"], "Base.cached");
+    assert_eq!(d["certainty"], "heuristic");
+    assert!(d["message"].as_str().unwrap().contains("Base.reset"));
+    let related = d["related"].as_array().unwrap();
+    assert_eq!(related.len(), 2);
+    assert!(
+        related[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Base.reset")
+    );
+    assert!(
+        related[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Other.update")
+    );
+}
+
 /// A possible replacement of the writer keeps a warning, including when an earlier
 /// definition uses `super()`. A second available writer can establish the claim.
 #[test]

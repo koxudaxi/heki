@@ -469,11 +469,11 @@ impl<'a> CachedReads<'a> {
         sites: &std::cell::OnceCell<SitesByCaller<'s>>,
         out: &mut Vec<Diagnostic>,
     ) {
-        /// Per write, prefer the read's own class, then a proven writer on that class.
+        /// A write can reach several reads. Keep its rank and property for the first
+        /// read it reaches, even if a later read has a stronger guarantee.
         type Writes<'w> =
-            BTreeMap<(&'w Path, Span, &'w FuncKey), ((bool, bool), &'w StaleWrite<'w, 'w>)>;
-        let mut found: BTreeMap<(&FuncKey, &str), (Span, &ModuleUnit<'_>, Writes<'_>)> =
-            BTreeMap::new();
+            BTreeMap<(&'w Path, Span, &'w FuncKey), ((Span, bool, bool), &'w StaleWrite<'w, 'w>)>;
+        let mut found: BTreeMap<(&FuncKey, &str), (&ModuleUnit<'_>, Writes<'_>)> = BTreeMap::new();
         // Per reading function and property name, the reads whose every class runs an exact
         // stale write.
         let mut exact_reads: FxHashSet<(&FuncKey, &str, Span)> = FxHashSet::default();
@@ -486,27 +486,21 @@ impl<'a> CachedReads<'a> {
             if Self::exact_read(cx, read, &reaching) {
                 exact_reads.insert((&read.reader, read.site.attr.as_str(), read.site.span));
             }
-            let mut writes = Writes::new();
+            let (_, writes) = found
+                .entry((&read.reader, read.site.attr.as_str()))
+                .or_insert_with(|| (read.unit, Writes::new()));
             for (class, w, exact) in reaching {
-                let rank = (class != read.site.class_qualname, !exact);
+                let rank = (read.site.span, class != read.site.class_qualname, !exact);
                 let slot = writes
                     .entry((w.writer.path, w.span, &w.writer.key))
                     .or_insert((rank, w));
-                slot.0 = slot.0.min(rank);
-            }
-            let entry = found
-                .entry((&read.reader, read.site.attr.as_str()))
-                .or_insert_with(|| (read.site.span, read.unit, Writes::new()));
-            entry.0 = entry.0.min(read.site.span);
-            for (place, (rank, w)) in writes {
-                let slot = entry.2.entry(place).or_insert((rank, w));
-                slot.0 = slot.0.min(rank);
+                *slot = std::cmp::min_by_key(*slot, (rank, w), |(rank, _)| *rank);
             }
         }
-        for ((reader, attr), (span, unit, writes)) in found {
-            // The write named is one on the read's own class when there is one, an exact one
-            // first among those.
-            let &((_, uncertain), named) = writes
+        for ((reader, attr), (unit, writes)) in found {
+            // Among the writers reaching the reported read, prefer its own class,
+            // then a proven writer on that class.
+            let &((span, _, uncertain), named) = writes
                 .values()
                 .min_by_key(|(rank, _)| *rank)
                 .expect("a read is recorded only with a stale write");
