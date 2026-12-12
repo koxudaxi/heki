@@ -212,6 +212,20 @@ async def handler_popen_spawn_tn() -> subprocess.Popen:
     return subprocess.Popen(["true"])
 
 
+class RetryJob:
+    pass
+
+
+def sleep_for_retry(job) -> None:
+    if isinstance(job, RetryJob):
+        time.sleep(0.1)
+
+
+async def handler_constant_fails_isinstance_tn() -> None:
+    # MUST NOT report EFF101: a constant is never an instance of a plain project class
+    sleep_for_retry(3)
+
+
 # ==============================================================================
 # EFF102: a client allocated in the loop header runs once; in the body, per item
 # ==============================================================================

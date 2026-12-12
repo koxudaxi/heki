@@ -450,36 +450,32 @@ pub struct ThreadStart {
     pub state: Option<StateKey>,
 }
 
-/// The `start()` calls (no arguments, not awaited) of the function of `shape` on an object
-/// one of its calls making one thread object gives (`made`), through copies, or on one loaded
-/// from a state ([`ThreadStart::state`]), each at its instruction.
+/// The thread starts of the function of `shape` on the thread objects one of its calls making
+/// one gives (`made`), through copies, or on one loaded from a state ([`ThreadStart::state`]),
+/// each at its instruction: its `start()` calls (no arguments, not awaited), and its calls with
+/// project callees (`calls`, at their instructions) handed a made object it starts nowhere
+/// itself. A thread object starts once, so such a callee may be where its thread starts
+/// (`def _begin(self, t): t.start()`).
 pub fn object_starts(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
     types: &FxHashMap<VarId, Val>,
     made: &[VarId],
+    calls: &[(BlockId, usize)],
 ) -> Vec<(ThreadStart, (BlockId, usize))> {
     let mut out = Vec::new();
+    let mut started: FxHashSet<VarId> = FxHashSet::default();
     for bb in &shape.f.blocks {
         for (i, inst) in bb.insts.iter().enumerate() {
-            let InstKind::MethodCall {
-                recv,
-                method,
-                args,
-                kwargs,
-                is_awaited: false,
-                ..
-            } = &inst.kind
-            else {
+            let Some(recv) = started_object(&inst.kind) else {
                 continue;
             };
-            if method != heki_kb::THREAD_START || !args.is_empty() || !kwargs.is_empty() {
-                continue;
-            }
-            let state = if made.contains(&shape.copy_root(*recv)) {
+            let root = shape.copy_root(recv);
+            let state = if made.contains(&root) {
+                started.insert(root);
                 None
             } else {
-                let Some(state) = state_of(tcx, shape, types, *recv) else {
+                let Some(state) = state_of(tcx, shape, types, recv) else {
                     continue;
                 };
                 Some(state)
@@ -493,7 +489,37 @@ pub fn object_starts(
             ));
         }
     }
+    let handed = |v: &VarId| {
+        let root = shape.copy_root(*v);
+        made.contains(&root) && !started.contains(&root)
+    };
+    for &(b, i) in calls {
+        let inst = &shape.f.block(b).insts[i];
+        if inst.kind.operands().iter().any(handed) {
+            let start = ThreadStart {
+                span: inst.span,
+                state: None,
+            };
+            out.push((start, (b, i)));
+        }
+    }
     out
+}
+
+/// The receiver of a `start()` call of a thread object: no arguments, not awaited.
+fn started_object(kind: &InstKind) -> Option<VarId> {
+    let InstKind::MethodCall {
+        recv,
+        method,
+        args,
+        kwargs,
+        is_awaited: false,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    (method == heki_kb::THREAD_START && args.is_empty() && kwargs.is_empty()).then_some(*recv)
 }
 
 /// Whether a thread object loaded from `state` is one a call making one thread object keeps

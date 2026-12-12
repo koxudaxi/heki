@@ -64,7 +64,8 @@ does not separate from the rest, so it is not followed.
 A call whose arguments switch off the callee's branch with the blocking call is not followed
 into it: `load(name, cache=False)` does not reach the request under `if cache:`. The branches
 are the callee's tests of its parameters: truthiness, `is None`, `isinstance` with builtin,
-`io`, or `os.PathLike` classes, and `hasattr` (which a value's class decides for the methods of
+`io`, or `os.PathLike` classes or with project classes whose bases are project classes without
+a metaclass or builtin classes (no constant is an instance of one), and `hasattr` (which a value's class decides for the methods of
 the file protocol: `read`, `write`, `close`, ...), also of a parameter the callee rebinds on
 some paths (`if buf is None: buf = io.StringIO()`, then `if isinstance(buf, str): open(buf)`
 opens a file only for a path argument). The arguments that decide them are constants and the
