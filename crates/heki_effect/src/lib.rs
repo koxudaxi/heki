@@ -3629,7 +3629,7 @@ pub enum CallbackBinding {
         /// A single name or key can give back this lookup or a field stored
         /// below it. Several names or keys produce a new tuple.
         result: Option<ReturnStep>,
-        /// The terminal lookup for one element of a getter's result tuple.
+        /// The lookup supplying one element of a getter's result tuple.
         tuple: Option<GetterPosition>,
     },
 }
@@ -3639,6 +3639,8 @@ pub enum CallbackBinding {
 pub struct GetterPosition {
     pub index: u8,
     pub len: u8,
+    /// The dotted name continues through plain fields below the lookup's result.
+    pub stored_field: bool,
 }
 
 impl GetterPosition {
@@ -3646,6 +3648,7 @@ impl GetterPosition {
         (2..=readonly::MAX_ITEMS).contains(&len).then_some(Self {
             index: index as u8,
             len: len as u8,
+            stored_field: false,
         })
     }
 }

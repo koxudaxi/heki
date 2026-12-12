@@ -280,6 +280,10 @@ Suppose `root.child` is a property that returns a shared object. With `deep = tr
 `attrgetter("child.items")(root).append(1)` changes the list stored on that object.
 `MUT202` follows the stored field through the dotted lookup. A property that creates
 a new list for each call gives the caller a separate list.
+When a getter selects several fields, `MUT202` checks the one the caller uses.
+For example, `attrgetter("child.items", "child.fresh")(root)[0]` still reaches
+the shared list. If an `itemgetter` lookup returns a pair, a second index selects
+the member of that pair.
 
 ```toml
 # heki.toml

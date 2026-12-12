@@ -665,6 +665,18 @@ def fresh(root: Root):
 
 def computed(root: Root):
     attrgetter("child.dynamic.field")(root).append(1)
+
+def both_stored(root: Root):
+    attrgetter("child.field", "child.fresh.items")(root)[0].append(1)
+
+def both_fresh(root: Root):
+    attrgetter("child.field", "child.fresh.items")(root)[1].append(1)
+
+def both_nested(root: Root):
+    attrgetter("child.dynamic.field", "child.inner.items")(root)[-1].append(1)
+
+def both_computed(root: Root):
+    attrgetter("child.dynamic.field", "child.inner.items")(root)[0].append(1)
 "#,
     );
     p.write(
@@ -683,7 +695,11 @@ deep = true
     assert_eq!(code, 1, "{stdout}{stderr}");
     let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-    assert_eq!(sites, ["stored", "nested"], "{stdout}");
+    assert_eq!(
+        sites,
+        ["stored", "nested", "both_stored", "both_nested"],
+        "{stdout}"
+    );
     assert!(ds.iter().all(|d| d["target"] == "app.cached"), "{stdout}");
 
     p.write(
@@ -800,6 +816,69 @@ def fresh(row: Row, flag: bool):
     assert_eq!(ds.len(), 1, "{stdout}");
     assert_eq!(ds[0]["qualname"], "change", "{stdout}");
     assert_eq!(ds[0]["target"], "app.shared", "{stdout}");
+}
+
+/// Each itemgetter key can return a tuple of its own. Two such calls
+/// share a span, but their argument guards may select different returns.
+#[test]
+fn itemgetter_keeps_tuple_positions_returned_by_each_key() {
+    let p = Project::new("itemgetter-nested-tuples");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.readonly-returns]]
+name = "readonly"
+producers = ["app.protected_list"]
+deep = true
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from operator import itemgetter
+
+def protected_list() -> list:
+    return []
+
+class Row:
+    def __getitem__(self, key):
+        return protected_list(), []
+
+def multi(row: Row):
+    itemgetter("a", "b")(row)[0][0].append(1)
+
+def multi_fresh(row: Row):
+    itemgetter("a", "b")(row)[0][1].append(1)
+
+class ByKey:
+    def __getitem__(self, key):
+        if key:
+            return protected_list(), []
+        return [], []
+
+def last(row: ByKey):
+    itemgetter(False, True)(row)[-1][0].append(1)
+
+def unpack(row: ByKey):
+    _, (fresh, _) = itemgetter(True, False)(row)
+    fresh.append(1)
+
+def either(row: ByKey, flag: bool):
+    pair = itemgetter(False, True)(row)
+    inner = pair[0] if flag else pair[1]
+    inner[0].append(1)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT202", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(sites, ["multi", "last", "either"], "{stdout}");
+    assert!(
+        ds.iter().all(|d| d["target"] == "app.protected_list"),
+        "{stdout}"
+    );
 }
 
 /// The worker consumes its own options. A keyword forwarded to the
