@@ -1448,6 +1448,8 @@ class Installed(SourceMixin):
 
 
 class Constant(SourceMixin):
+    unused = Source.read
+
     def __init__(self, source: list[int]) -> None:
         self.source = source
 
@@ -1543,7 +1545,8 @@ class Item:
 /// instance runs it when its class installs it (on one path after its own `def`, `Switched`, it
 /// may run either), a base along its MRO does (`Inherited`), or a subclass does (`Loud` of
 /// `Quiet`), so the write of the attribute it reads is reported there. `Constant` finds its own
-/// `read`, a sibling's installed method never runs on it, and `Measured` installs one in
+/// `read`: a sibling's installed method never runs on it, nor the one it installs under another
+/// name (`unused`), which `self.read()` does not look up. `Measured` installs one in
 /// `staticmethod`, which binds no instance: it reads the attribute of the object the call
 /// passes.
 #[test]
@@ -1563,9 +1566,9 @@ fn self_reads_through_a_method_a_class_installs() {
         [
             "pkg/keys.py:14:9: MUT107 [warning, heuristic] `Item.rename` rebinds `self.source` outside initialization, and `Item.__hash__` reads it",
             "pkg/readers.py:24:9: MUT101 [warning, heuristic] `Installed.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
-            "pkg/readers.py:49:9: MUT101 [warning, heuristic] `Switched.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
-            "pkg/readers.py:65:9: MUT101 [error] `Inherited.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
-            "pkg/readers.py:80:9: MUT101 [warning, heuristic] `Quiet.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/readers.py:51:9: MUT101 [warning, heuristic] `Switched.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/readers.py:67:9: MUT101 [error] `Inherited.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/readers.py:82:9: MUT101 [warning, heuristic] `Quiet.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
         ],
         "{stdout}"
     );
