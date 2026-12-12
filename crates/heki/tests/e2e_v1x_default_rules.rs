@@ -315,14 +315,15 @@ fn mut107_reports_writes_after_initialization_and_keeps_every_filter() {
     // (also in another module, and against `Child.__hash__`, which `Child` instances use instead
     // of `Base.__hash__`),
     // writes of attributes `__hash__` reads through `self.key()` / its `self._compute()` cache
-    // helper / directly, a nested class, a write under a check that is not a `None` one, and
-    // a private method no initializer calls.
+    // helper / directly, a nested class, a write under a check that is not a `None` one, a
+    // private method no initializer calls, and a store of a key a `not in` guard found missing
+    // into `index`, whose length `__hash__` reads through `self.key()` (the new key changes it).
     // Not reported: initialization (`_load` called from `__init__`, `_configure_*`,
     // `__setstate__`, `__setstate` called from `__new__` on the instance it allocates), a
     // class attribute set by the implicit class method `__init_subclass__`, a disjoint
     // constant key (`meta["note"]`), lazy initialization (`is None` around a `with`, `not`,
     // `== None` through a copy, a falsy early return, `is not None` / `!= None` early
-    // returns, `None is`), memo dictionaries (`_cache`, the `not in` guard, `setdefault`),
+    // returns, `None is`), memo dictionaries by name (`_cache`),
     // resets of the hash's own cache (`self._h = None` / `self._hash = None`), a stored hash
     // a deserialization hook recomputes (`Node._deserialize`), the suppressed write, a class
     // whose `__hash__` is in a nested class only (`Outer`), and a class without `__hash__`.
@@ -334,6 +335,7 @@ fn mut107_reports_writes_after_initialization_and_keeps_every_filter() {
             d(s, 50, "MUT107", "Tagged.tag"),
             d(s, 91, "MUT107", "Tagged.recode"),
             d(s, 96, "MUT107", "Tagged.relabel"),
+            d(s, 103, "MUT107", "Tagged.lookup"),
             d(s, 113, "MUT107", "SubTagged.reset"),
             d(s, 130, "MUT107", "Cached.set_v"),
             d(s, 147, "MUT107", "Child.rename"),
@@ -352,6 +354,7 @@ fn mut107_reports_writes_after_initialization_and_keeps_every_filter() {
             "Tagged.tags->__hash__",
             "Tagged.code->__hash__",
             "Tagged.label->__hash__",
+            "Tagged.index->__hash__",
             "Tagged.name->__hash__",
             "Cached.v->__hash__",
             "Child.name->__hash__",

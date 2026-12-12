@@ -1683,11 +1683,10 @@ pub struct EffectSummary {
     /// function read (`MUT101`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_read_self_attrs: Option<Box<BTreeSet<String>>>,
-    /// Methods only: the function has a `try` or `with` block, which may catch the `KeyError`
-    /// of an item load in a `self` method or property it calls: their item reads
-    /// ([`Self::item_read_self_attrs`]) count as other reads of the caller.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub catches_self_reads: bool,
+    /// The `self` methods and properties called inside a `try` or `with` block. Their item
+    /// reads may find a key missing while the caller still returns a result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caught_self_calls: Option<Box<BTreeSet<FuncKey>>>,
     pub mutates_self_attrs: BTreeSet<AttrKeyPath>,
     /// `MUT113`: what the function changes in place of its instance's containers and how it
     /// iterates them and the objects its project calls return (`None` when it does none of
@@ -2970,14 +2969,11 @@ impl EffectSummary {
     /// ([`Self::lazily_read_self_attrs`]) or only as the value hashed
     /// ([`Self::hashed_whole_self_attrs`]) or only by item ([`Self::item_read_self_attrs`])
     /// when neither reads it otherwise.
-    /// `called`: `other` is the facts of a `self` call, not another definition of the name.
-    pub(crate) fn add_self_reads(&mut self, other: &EffectSummary, called: bool) {
+    /// `caught`: a handler around the call may catch a missing key.
+    pub(crate) fn add_self_reads(&mut self, other: &EffectSummary, caught: bool) {
         self.lazily_read_self_attrs = read_only_as(self, other, |s| &s.lazily_read_self_attrs);
         let hashed = read_only_as(self, other, hashed_whole);
         self.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
-        // A call that a `try` or `with` block of the caller may run: a `KeyError` it raises
-        // may be caught, so its item reads may have found a key missing.
-        let caught = called && self.catches_self_reads;
         let items = read_only_as(self, other, |s| {
             if caught && std::ptr::eq(s, other) {
                 return &NO_ATTRS;
@@ -4187,11 +4183,12 @@ impl FileSummary {
     }
 }
 
-/// A function's final facts: its summary and the facts kept beside it
-/// ([`OptInTables::fresh_returns`]). Early Cutoff compares all of them.
+/// Early Cutoff also compares what class families read before propagation. The join over
+/// all overrides may stay the same when the reads on one subclass change.
 #[derive(Clone)]
 struct FinalFacts {
     summary: Arc<EffectSummary>,
+    local: Arc<EffectSummary>,
     fresh_return: Option<fresh::FreshReturn>,
 }
 
@@ -4201,6 +4198,7 @@ impl FinalFacts {
         let tables = file.opt_in_tables.as_ref();
         Some(Self {
             summary: Arc::clone(file.functions.get(func)?),
+            local: Arc::clone(file.local_functions.get(func)?),
             fresh_return: tables
                 .and_then(|t| t.fresh_returns.resolved.get(func))
                 .cloned(),
@@ -4209,7 +4207,10 @@ impl FinalFacts {
 
     /// Location-insensitive equality ([`EffectSummary::same_facts`]).
     fn same_facts(&self, other: &Self) -> bool {
-        self.summary.same_facts(&other.summary) && self.fresh_return == other.fresh_return
+        self.summary.same_facts(&other.summary)
+            && self.fresh_return == other.fresh_return
+            && self.local.reads_self_attrs == other.local.reads_self_attrs
+            && self.local.item_read_self_attrs == other.local.item_read_self_attrs
     }
 
     /// [`Self::same_facts`] of what callers read ([`EffectSummary::same_facts_for_callers`]).
@@ -5357,8 +5358,8 @@ impl ProjectIndex {
         let mut changed: BTreeSet<FuncKey> = BTreeSet::new();
         // Same facts, but positions callers copy (call chains, write sites) moved.
         let mut moved: BTreeSet<FuncKey> = BTreeSet::new();
-        // Only facts no caller reads changed (the registration facts): the function's own
-        // record changed, its callers' did not.
+        // Registration facts and local reads used by class families can change while
+        // every fact a caller propagates stays the same.
         let mut own_only: BTreeSet<FuncKey> = BTreeSet::new();
         for func in &region {
             match (previous.get(func), self.final_facts(func)) {

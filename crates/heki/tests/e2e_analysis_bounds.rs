@@ -9034,6 +9034,30 @@ fn a_cached_property_read_in_many_subclasses_is_walked_once() {
     assert_eq!(rules, ["MUT101", "MUT111"], "{diags:#?}");
 }
 
+/// The same chain of item lookups is reached both with and without a handler.
+#[test]
+fn hash_read_paths_with_and_without_a_handler_grow_with_the_helpers() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT107\"]\n";
+    let diags = check_linear(400, |n| {
+        let mut code = String::from(
+            "class Key:\n    def __init__(self, fallback):\n        self.fallback = fallback\n        self.fields = {}\n\n    def __hash__(self):\n        if self.fallback:\n            try:\n                return self.first()\n            except KeyError:\n                return 0\n        return self.h0()\n\n    def first(self):\n        return self.h0()\n",
+        );
+        for i in 0..n {
+            code.push_str(&format!(
+                "\n    def h{i}(self):\n        return self.h{}()\n",
+                i + 1
+            ));
+        }
+        code.push_str(&format!(
+            "\n    def h{n}(self):\n        return self.fields['id']\n"
+        ));
+        code.push_str("\n    def fill(self, k):\n        self.fields.setdefault(k, 1)\n");
+        module_project(&format!("bounds_hash_handlers_{n}"), config, &code)
+    });
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0]["qualname"], "Key.fill");
+}
+
 /// A `@cached_property` reading an attribute through a chain of thousands of `self` helpers,
 /// each reading it on every path and calling the next: each helper's reads on every path come
 /// from its own callee's summary once, not again along the chain.

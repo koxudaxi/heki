@@ -9,7 +9,7 @@
 
 use crate::guarded::{self, AfterStarts};
 use crate::readonly::{ContainerKind, ReturnStep, Shared};
-use crate::resolver::{namespace_load, stores};
+use crate::resolver::{namespace_load, plain_call, stores};
 use crate::{CallSite, FuncKey, TypeCtx, Val, aliases_of, container_mutator, guards, self_aliases};
 use heki_ast::Span;
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use, Visit};
@@ -72,7 +72,7 @@ pub struct SelfAttrWrite {
 /// What `MUT101`'s exact claim reads of a write ([`SelfAttrWrite::kept`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptWrite {
-    /// The literal key of an item store or delete (`self.<attr>["k"] = v`), as
+    /// The literal key of an item store, delete, or `setdefault` call, as
     /// `EffectSummary::mutates_self_attrs` keys it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -186,17 +186,13 @@ impl SelfAttrWrite {
         self.fills_memo(attr) || self.lazy_init || self.in_lazy_init
     }
 
-    /// [`Self::fills_memo`] without the stores that may replace an item ([`Self::missing_by_get`]):
-    /// what was read of the memo before stays.
-    pub fn adds_to_memo(&self, attr: &str) -> bool {
-        self.memo_shaped && !self.missing_by_get || !self.rebinds && is_memo_name(attr)
-    }
-
-    /// Whether the write cannot change what a cached value read of `attr`: a memo fill
-    /// ([`Self::fills_memo`]), where a memo-shaped store counts only for a reader that reads
-    /// the attribute by item alone (`by_item`, `EffectSummary::item_read_self_attrs`). The store
-    /// adds a key an absence test found missing, which no successful item load of the reader
-    /// found, while a test of a key's presence, the length, `get`, or an iteration sees it.
+    /// Whether the write cannot change what a cached property's getter or a `__hash__`
+    /// computed from `attr`: a memo fill ([`Self::fills_memo`]), where a memo-shaped store that
+    /// replaces no item ([`Self::missing_by_get`]) counts only when the reader reads the
+    /// attribute by item alone ([`crate::EffectSummary::item_read_self_attrs`]). The store adds
+    /// a key an absence test found missing, which no successful item load of the reader found,
+    /// while a test of a key's presence, the length, `get`, an iteration, or a copy of the
+    /// items sees it.
     pub fn keeps_read_value(&self, attr: &str, by_item: bool) -> bool {
         self.memo_shaped && !self.missing_by_get && by_item || !self.rebinds && is_memo_name(attr)
     }
@@ -1107,6 +1103,17 @@ fn attr_write_ops<'f>(
     write_ops(shape, objects, &holders(shape, objects, containers))
 }
 
+pub(crate) fn setdefault_key<'f>(
+    shape: &FnShape<'f>,
+    method: &str,
+    args: &[VarId],
+    listed: bool,
+) -> Option<&'f str> {
+    args.first()
+        .filter(|_| listed && method == "setdefault")
+        .and_then(|k| shape.str_const(*k))
+}
+
 /// [`attr_write_ops`] with the holders ([`holders`]) found.
 fn write_ops<'f>(
     shape: &FnShape<'f>,
@@ -1252,17 +1259,22 @@ fn write_ops<'f>(
                     let op = (*obj, "__delitem__", false);
                     (held, None, Some(op), key_const.clone())
                 }),
-                InstKind::MethodCall { recv, method, .. } if container_mutator(method) => {
-                    alias.get(recv).map(|&held| {
-                        let op = (*recv, method.as_str(), true);
-                        (
-                            held,
-                            (method == "setdefault").then_some(false),
-                            Some(op),
-                            None,
-                        )
-                    })
-                }
+                InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    star_from,
+                    ..
+                } if container_mutator(method) => alias.get(recv).map(|&held| {
+                    let op = (*recv, method.as_str(), true);
+                    let key = setdefault_key(shape, method, args, star_from.is_none());
+                    (
+                        held,
+                        (method == "setdefault").then_some(false),
+                        Some(op),
+                        key.map(str::to_owned),
+                    )
+                }),
                 _ => None,
             };
             if let Some((held, missing, in_place, key)) = w {
@@ -1632,7 +1644,8 @@ impl LoopRemovals<'_, '_> {
 
     /// Whether the body of `lp` may compute one of `names` again or store one back after it
     /// removed it: it reads one on `self`, calls a method on `self`, stores one on `self`
-    /// (`self.name = v`, `setattr(self, attr, v)`), or adds an item to `self.__dict__`.
+    /// (`self.name = v`, `setattr(self, attr, v)`), or adds an item to `self.__dict__` under
+    /// one of them or under a key heki cannot name.
     fn body_may_restore(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> bool {
         let f = self.shape.f;
         let on_self = |obj: &VarId| self.self_vars.contains(obj);
@@ -1645,20 +1658,55 @@ impl LoopRemovals<'_, '_> {
                 self.dicts.contains(obj) && named(key_const.as_deref())
             }
             InstKind::MethodCall {
-                recv, method, args, ..
+                recv,
+                method,
+                args,
+                kwargs,
+                star_from,
+                ..
             } if self.dicts.contains(recv) => match method.as_str() {
-                "pop" | "popitem" | "clear" | "__delitem__" => false,
                 "setdefault" | "__setitem__" => {
                     named(args.first().and_then(|a| self.shape.str_const(*a)))
                 }
-                _ => container_mutator(method),
+                // `update` stores its keywords and the keys of its mapping and of each `**`
+                // mapping ([`stores::update_keys`]).
+                "update" => {
+                    let def = |v: VarId| self.shape.inst(v);
+                    let unpacked = kwargs.iter().filter(|(k, _)| k.is_none());
+                    let mappings = args.iter().chain(unpacked.map(|(_, v)| v));
+                    star_from.is_some()
+                        || (kwargs.iter())
+                            .any(|(k, _)| k.as_deref().is_some_and(|k| named(Some(k))))
+                        || mappings
+                            .map(|m| stores::update_keys(self.tcx, f, *m, &def, self.types))
+                            .any(|keys| match keys {
+                                stores::AttrName::OneOf(keys) => {
+                                    keys.iter().any(|k| named(Some(k)))
+                                }
+                                _ => true,
+                            })
+                }
+                // The namespace is a dict, whose only methods that store a key are those
+                // above: the others remove one (`pop`, `clear`) or read, and a method a dict
+                // lacks raises before it stores anything.
+                _ => false,
             },
             // `setattr(self, attr, v)` with the loop's item, or with one of the names.
             InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
                 on_self(&args[0]) && named(self.shape.str_const(args[1]))
             }
-            InstKind::MethodCall { .. } | InstKind::Call { .. } => {
+            kind @ (InstKind::MethodCall { .. } | InstKind::Call { .. }) => {
+                // Evaluating an argument can fill the cache again before a store under
+                // another key, as in `update(stamp=getattr(self, attr))`.
+                let reads = plain_call(
+                    kind,
+                    &["builtins.getattr", "builtins.hasattr", "builtins.object.__getattribute__"],
+                    |v| self.types.get(&v),
+                );
                 self.self_calls.contains(&inst.span)
+                    || reads.is_some_and(|(_, _, args)| {
+                        matches!(args, [obj, key, ..] if on_self(obj) && named(self.shape.str_const(*key)))
+                    })
             }
             _ => false,
         })
