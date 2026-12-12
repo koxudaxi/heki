@@ -103,6 +103,12 @@ In `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`, a thread
 `row.__getitem__("id")`. If this method changes the cached row, heki reports the change
 as heuristic. A process worker changes a copy.
 
+With several names or keys, `operator.attrgetter` and `operator.itemgetter` return a
+tuple. Indexing or unpacking that tuple selects the corresponding lookup. If
+`row.values` returns a cached list and `row.fresh` builds a new one, appending to
+`attrgetter("values", "fresh")(row)[0]` changes the cached list. Appending to
+the list at position 1 changes only the new list.
+
 ## What a report states
 
 An exact report states that the function changes in place, at the reported line, the list,

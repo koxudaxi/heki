@@ -17,10 +17,11 @@ use heki_effect::readonly::{
 use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
     CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass, ContractSharing,
-    DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR,
-    ProjectDecls, ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
-    TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
-    container_call_receiver, initializes_own_self, is_initializer, self_attr_writes,
+    DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey,
+    GetterPosition, ITEMS_ATTR, ProjectDecls, ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite,
+    Shared, SiteRole, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook,
+    WriteKind, attr_writes, container_call_receiver, initializes_own_self, is_initializer,
+    self_attr_writes,
 };
 use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -5310,8 +5311,19 @@ fn result_call<'i>(
     def: &dyn Fn(VarId) -> Option<&'i Inst>,
     sites: FnSites<'_, 'i>,
     inst: &'i Inst,
+    mut item: impl FnMut(&'i CallSite, GetterPosition),
 ) -> Option<CallParts<'i>> {
-    site_calls(def, sites, inst, false).find(|call| call.result_step().is_some())
+    site_calls(def, sites, inst, false)
+        .inspect(|call| {
+            if let Some(site) = call.site
+                && let Some(CallbackBinding::Getter {
+                    tuple: Some(at), ..
+                }) = site.handed_callable.map(|h| h.binding)
+            {
+                item(site, at);
+            }
+        })
+        .find(|call| call.result_step().is_some())
 }
 
 /// A getter of several attributes can call several methods at the same instruction.
@@ -5487,22 +5499,34 @@ struct Mut202Fn<'a> {
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
 }
 
-/// A tuple a project function returns, as one a value may be: the function's tuple positions, the
-/// position the value is at, and the call it returned from.
+/// A getter builds a tuple from distinct calls. Each subscript can bind the same
+/// project method to a different key at the same span.
 #[derive(Debug, Clone)]
-struct TupleOrigin<'a> {
+enum TupleOrigin<'a> {
+    Returned(ReturnedTuple<'a>),
+    Getter(&'a CallSite, GetterPosition),
+}
+
+impl PartialEq for TupleOrigin<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Returned(a), Self::Returned(b)) => {
+                std::ptr::eq(a.items, b.items) && a.at == b.at && a.call == b.call
+            }
+            (Self::Getter(a, _), Self::Getter(b, _)) => std::ptr::eq(*a, *b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ReturnedTuple<'a> {
     items: &'a ReturnedItems,
     at: ItemPath,
     call: std::rc::Rc<CallHop>,
     /// The call site and how it binds the callee: what the callee returns only under tests its
     /// arguments decide against is not read ([`ProtectedReturn::at_site`]).
     bound: Option<(&'a CallSite, &'a BoundCallee)>,
-}
-
-impl PartialEq for TupleOrigin<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.items, other.items) && self.at == other.at && self.call == other.call
-    }
 }
 
 /// What defines a value whose tuples [`Mut202Fn::tuple_facts`] decides.
@@ -5525,11 +5549,19 @@ impl<'a> TupleOrigins<'a> {
         self.of.is_empty() && !self.open
     }
 
+    /// A getter always builds a fresh tuple. When these are the only tuples,
+    /// any sharing of the whole value comes from a different input to the phi.
+    fn only_getters(&self) -> bool {
+        !self.open && self.of.iter().all(|o| matches!(o, TupleOrigin::Getter(..)))
+    }
+
     fn add(&mut self, origin: TupleOrigin<'a>) {
         if self.open || self.of.contains(&origin) {
             return;
         }
-        if origin.items.open || self.of.len() == readonly::MAX_ITEM_ENTRIES {
+        if matches!(&origin, TupleOrigin::Returned(o) if o.items.open)
+            || self.of.len() == readonly::MAX_ITEM_ENTRIES
+        {
             *self = Self {
                 of: Vec::new(),
                 open: true,
@@ -5545,10 +5577,12 @@ impl<'a> TupleOrigins<'a> {
             of: Vec::new(),
             open: self.open,
         };
-        for o in &self.of {
-            let at = o.items.position(o.at, index);
-            if let Some(at) = at.filter(|at| o.items.is_tuple(*at)) {
-                out.add(TupleOrigin { at, ..o.clone() });
+        for origin in &self.of {
+            if let TupleOrigin::Returned(o) = origin
+                && let Some(at) = o.items.position(o.at, index)
+                && o.items.is_tuple(at)
+            {
+                out.add(TupleOrigin::Returned(ReturnedTuple { at, ..o.clone() }));
             }
         }
         out
@@ -5771,7 +5805,7 @@ impl<'a> Mut202Fn<'a> {
     /// An instruction that is no call with a project callee gives nothing open.
     fn call_result(&self, inst: &'a Inst) -> MustResult<'a> {
         let shape = self.shape();
-        let callees = result_call(&|v| shape.inst(v), self.sites, inst)
+        let callees = result_call(&|v| shape.inst(v), self.sites, inst, |_, _| {})
             .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
@@ -5941,8 +5975,20 @@ impl<'a> Mut202Fn<'a> {
     where
         'a: 'i,
     {
+        self.call_with_positions(inst, |_, _| {})
+    }
+
+    /// Also visit the lookup that supplied each result tuple element.
+    fn call_with_positions<'i>(
+        &self,
+        inst: &'i Inst,
+        item: impl FnMut(&'i CallSite, GetterPosition),
+    ) -> Option<CallParts<'i>>
+    where
+        'a: 'i,
+    {
         // A project call as the summaries resolved it; any other call by the inferred values.
-        if let Some(call) = result_call(&|v| self.ix.shape.inst(v), self.sites, inst) {
+        if let Some(call) = result_call(&|v| self.ix.shape.inst(v), self.sites, inst, item) {
             return Some(call);
         }
         let call = CallInst::of(&inst.kind)?;
@@ -5960,18 +6006,26 @@ impl<'a> Mut202Fn<'a> {
     /// `returns_protected`), reached through the call at `span`.
     fn producer(&self, callee: &Callee, span: Span) -> Option<Ro> {
         match callee {
-            Callee::Project(keys, _) => keys.iter().find_map(|k| {
-                let fqn = k.fqn();
-                let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
-                let summary = self.cx.index.summary(k);
-                let (r, _) = readonly::call_result(summary, &fqn, declared);
-                let r = r?.at_site(self.bound_at(k, span))?;
-                Ro::returned(&self.call_hop(k, span), &r)
-            }),
+            Callee::Project(keys, _) => keys
+                .iter()
+                .find_map(|k| self.project_producer(k, span, None)),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
                 .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
             Callee::TooMany(_) | Callee::Unresolved => None,
         }
+    }
+
+    fn project_producer(
+        &self,
+        k: &FuncKey,
+        span: Span,
+        bound: Option<(&CallSite, &BoundCallee)>,
+    ) -> Option<Ro> {
+        let fqn = k.fqn();
+        let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
+        let (r, _) = readonly::call_result(self.cx.index.summary(k), &fqn, declared);
+        let r = r?.at_site(bound.or_else(|| self.bound_at(k, span)))?;
+        Ro::returned(&self.call_hop(k, span), &r)
     }
 
     /// The call site at `span` and how it binds the project function `callee`, when the
@@ -6007,12 +6061,12 @@ impl<'a> Mut202Fn<'a> {
             let (_, items) = readonly::call_result(self.cx.index.summary(k), &fqn, declared);
             if let Some(items) = items {
                 let call = std::rc::Rc::new(self.call_hop(k, span));
-                out.add(TupleOrigin {
+                out.add(TupleOrigin::Returned(ReturnedTuple {
                     items,
                     at: ItemPath::ROOT,
                     call,
                     bound: self.bound_at(k, span),
-                });
+                }));
             }
         }
         out
@@ -6096,7 +6150,7 @@ impl<'a> Mut202Fn<'a> {
     /// The tuples the value `inst` defines may be, given those of its operands (`of`).
     fn inst_tuples<'k>(
         &self,
-        inst: &Inst,
+        inst: &'a Inst,
         of: impl Fn(VarId) -> Option<&'k TupleOrigins<'a>>,
     ) -> Option<TupleOrigins<'a>>
     where
@@ -6116,10 +6170,16 @@ impl<'a> Mut202Fn<'a> {
                 (self.tcx.resolve_attr_load(self.types.get(obj), attr))
                     .map(|getter| self.returned_tuples(&getter, inst.span))
             }
-            InstKind::Call { .. } | InstKind::MethodCall { .. } => self
-                .call_of(inst)
-                .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
-                .map(|call| self.returned_tuples(&call.callee, inst.span)),
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                let mut tuples = TupleOrigins::default();
+                let call = self
+                    .call_with_positions(inst, |site, at| tuples.add(TupleOrigin::Getter(site, at)))
+                    .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))?;
+                if tuples.is_empty() {
+                    tuples = self.returned_tuples(&call.callee, inst.span);
+                }
+                Some(tuples)
+            }
             _ => None,
         }
     }
@@ -6132,9 +6192,20 @@ impl<'a> Mut202Fn<'a> {
             return None;
         }
         (tuples.of.iter())
-            .filter_map(|o| {
-                let fact = o.items.at(o.items.position(o.at, index)?)?;
-                Ro::returned(&o.call, &fact.at_site(o.bound)?)
+            .filter_map(|origin| match origin {
+                TupleOrigin::Returned(o) => {
+                    let fact = o.items.at(o.items.position(o.at, index)?)?;
+                    Ro::returned(&o.call, &fact.at_site(o.bound)?)
+                }
+                TupleOrigin::Getter(site, at) => {
+                    let position = readonly::resolve_index(index, Some(usize::from(at.len)))?;
+                    if position != usize::from(at.index) {
+                        return None;
+                    }
+                    site.project_callees().iter().find_map(|bc| {
+                        self.project_producer(&bc.callee, site.span, Some((site, bc)))
+                    })
+                }
             })
             .reduce(|a, b| a.join(&b))
     }
@@ -6161,14 +6232,18 @@ impl<'a> Mut202Fn<'a> {
                 };
                 // A value that may be a tuple: the tuple's position, and what the value is
                 // elsewhere as the read reaches it; unknown tuples hold nothing known.
-                let at = match &self.tuples {
+                let tuples = match &self.tuples {
                     Answer::Known(tuples) => match tuples.get(obj) {
-                        Some(t) => self.read_position(t, index),
+                        Some(t) => Some(t),
                         None => return derived(),
                     },
                     Answer::Open => None,
                 };
-                let other = derived().filter(|_| readonly::position_reads_other_values(step));
+                let at = tuples.and_then(|t| self.read_position(t, index));
+                let other = derived().filter(|_| {
+                    readonly::position_reads_other_values(step)
+                        || tuples.is_some_and(TupleOrigins::only_getters)
+                });
                 match (at, other) {
                     (Some(at), Some(other)) => Some(at.join(&other)),
                     (at, other) => at.or(other),

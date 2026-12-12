@@ -4905,6 +4905,26 @@ fn steps_stdlib_inherited_members() -> Vec<Step> {
 fn steps_getter_constants() -> Vec<Step> {
     const MODEL: &str = "class Node:\n    flag: bool\n    size: int\n";
     const ROW: &str = "class Row:\n    def __getitem__(self, key):\n        return key\n";
+    const PAIR: &str = "from operator import attrgetter\n\nPAIR = attrgetter('fresh', 'values')\n";
+    const PICK: &str = r#"from functools import cache
+from pkg.getter_pair import PAIR
+
+@cache
+def shared() -> list:
+    return []
+
+class Row:
+    @property
+    def values(self) -> list:
+        return shared()
+
+    @property
+    def fresh(self) -> list:
+        return []
+
+def update(row: Row):
+    PAIR(row)[0].append(1)
+"#;
     const WORKER: &str = "from concurrent.futures import ThreadPoolExecutor\nfrom functools import cache\nfrom operator import itemgetter\nfrom pkg.getter_row import Row\n\n@cache\ndef row() -> Row:\n    return Row()\n\ndef read(pool: ThreadPoolExecutor):\n    return pool.submit(itemgetter('a'), row())\n";
     const KEYS: &str = "from operator import attrgetter\n\nKEY = attrgetter(\"flag\")\n";
     const HOLDER: &str = r#"from functools import cached_property
@@ -5001,6 +5021,27 @@ class Holder:
             vec![save("pkg/getter_row.py", ROW)],
         )
         .reported("pkg/getter_worker.py", &[]),
+        Step::new(
+            "a caller changes the fresh member of a getter tuple",
+            vec![
+                Action::Create("pkg/getter_pair.py", PAIR.to_owned()),
+                Action::Create("pkg/getter_pick.py", PICK.to_owned()),
+            ],
+        )
+        .reported("pkg/getter_pick.py", &[]),
+        Step::new(
+            "the cached list moves to the position the caller changes",
+            vec![save(
+                "pkg/getter_pair.py",
+                &PAIR.replace("'fresh', 'values'", "'values', 'fresh'"),
+            )],
+        )
+        .present(&[("pkg/getter_pick.py", "MUT114")]),
+        Step::new(
+            "the getter selects the fresh list first again",
+            vec![save("pkg/getter_pair.py", PAIR)],
+        )
+        .reported("pkg/getter_pick.py", &[]),
     ]
 }
 

@@ -47,12 +47,13 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
     CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, Construction,
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
-    FileSummary, FuncKey, GuardSubject, HandedBy, HandedCallable, HandedOn, HandedState,
-    HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
-    MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
-    ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
-    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
-    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    FileSummary, FuncKey, GetterPosition, GuardSubject, HandedBy, HandedCallable, HandedOn,
+    HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven,
+    ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
+    OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner,
+    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
+    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
+    WriteKind,
 };
 use crate::{ClassOwner, PassedFunctions};
 use heki_ast::{Place, Span};
@@ -675,6 +676,7 @@ enum ImplicitMethod {
         callee: Callee,
         receiver: Option<GetterReceiver>,
         result: Option<ReturnStep>,
+        tuple: Option<GetterPosition>,
         is_awaited: bool,
         callback: Option<Box<GetterRun>>,
         /// A subscript always supplies a key, even when its value is unknown.
@@ -8393,6 +8395,7 @@ impl<'a> Extractor<'a> {
                     callee,
                     receiver,
                     result,
+                    tuple,
                     is_awaited,
                     callback,
                     key,
@@ -8402,6 +8405,7 @@ impl<'a> Extractor<'a> {
                         getter: Some(CallbackBinding::Getter {
                             on_argument: recv_var.is_some(),
                             result,
+                            tuple,
                         }),
                         at: self.pos,
                         callee,
@@ -8506,6 +8510,7 @@ impl<'a> Extractor<'a> {
             binding: CallbackBinding::Getter {
                 on_argument: receiver.is_some() || callback.per_item.is_some(),
                 result: None,
+                tuple: None,
             },
         });
         current.per_item = callback.per_item.map(Box::new);
@@ -12181,18 +12186,19 @@ impl<'a> Extractor<'a> {
             .cx
             .special_method_targets(&val, heki_ir::SpecialMethods::SUBSCRIPT)
         {
-            let mut run = |fact: heki_kb::ArgFact| {
+            let mut run = |fact: heki_kb::ArgFact, tuple| {
                 self.pending_methods.push(ImplicitMethod::Getter {
                     callee: callee.clone(),
                     receiver: receiver.clone(),
                     result,
+                    tuple,
                     is_awaited,
                     callback: callback.map(|c| Box::new(c.clone())),
                     key: Some(Box::new(fact)),
                 });
             };
             if let Some(keys) = keys {
-                for key in keys {
+                for (position, key) in keys.iter().enumerate() {
                     use heki_kb::LiteralValue;
                     let literal = match key {
                         LiteralValue::Bool(b) => ConstLiteral::Bool(*b),
@@ -12200,10 +12206,13 @@ impl<'a> Extractor<'a> {
                         LiteralValue::Float(f) => ConstLiteral::Float(f.to_string()),
                         LiteralValue::Str(s) => ConstLiteral::Str(s.clone()),
                     };
-                    run(guards::literal_fact(&literal).unwrap_or_default());
+                    run(
+                        guards::literal_fact(&literal).unwrap_or_default(),
+                        GetterPosition::of(position, keys.len()),
+                    );
                 }
             } else {
-                run(heki_kb::ArgFact::default());
+                run(heki_kb::ArgFact::default(), None);
             }
         }
         if let Some(symbol) = self.subscript_symbol(Some(&val)) {
@@ -12211,6 +12220,7 @@ impl<'a> Extractor<'a> {
                 callee: Callee::External(symbol),
                 receiver,
                 result,
+                tuple: None,
                 is_awaited,
                 callback: callback.map(|c| Box::new(c.clone())),
                 key: None,
@@ -12256,7 +12266,7 @@ impl<'a> Extractor<'a> {
             self.computed_read(&owner, ReadKind::GetAttr, span);
             return;
         };
-        for path in paths {
+        for (position, path) in paths.iter().enumerate() {
             let mut on = first.clone();
             let mut stored = true;
             let mut source = None;
@@ -12279,7 +12289,8 @@ impl<'a> Extractor<'a> {
                     } else {
                         on.receiver(None)
                     };
-                    let result = paths.len() == 1 && index + 1 == path.len();
+                    let terminal = index + 1 == path.len();
+                    let result = paths.len() == 1 && terminal;
                     // A later property can construct a fresh value. Only the last one
                     // can supply a result reached through plain fields.
                     source = (paths.len() == 1 && !result && callback.is_none())
@@ -12288,6 +12299,7 @@ impl<'a> Extractor<'a> {
                         callee,
                         receiver,
                         result: result.then_some(ReturnStep::ITSELF),
+                        tuple: GetterPosition::of(position, paths.len()).filter(|_| terminal),
                         is_awaited: is_awaited && result,
                         callback: callback.map(|c| Box::new(c.clone())),
                         key: None,
