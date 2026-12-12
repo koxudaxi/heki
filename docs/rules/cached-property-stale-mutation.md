@@ -189,7 +189,10 @@ It does not report:
   length, iterates, calls `get`, or catches the `KeyError` sees the new key, and the store is
   reported.
 - constant dictionary keys the property never reads. For example, a store under `"proxy"`
-  leaves `self.params["outtmpl"]` and `self.params.get("outtmpl")` unchanged.
+  leaves `self.params["outtmpl"]` and `self.params.get("outtmpl")` unchanged on a plain
+  dictionary. A subclass can override `get` or `__contains__` to read `"proxy"` when the
+  caller asks for `"outtmpl"`. When such a method can run, the different keys alone cannot
+  rule out a dependency. A report based on this possibility is heuristic.
 - writes after which every path invalidates the property (`del self.prop`,
   `self.__dict__.pop("prop", None)` or `vars(self).pop("prop", None)`, also with the key in a
   string constant as `MUT201` follows it, a `self` method that does, or a loop over a display
