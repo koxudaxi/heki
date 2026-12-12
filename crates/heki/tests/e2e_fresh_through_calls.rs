@@ -1464,9 +1464,6 @@ def set_flag(n: Node):
 def check_copy(old: Node):
     set_flag(copy.copy(old))
 
-def check_deep(old: Node):
-    set_flag(copy.deepcopy(old))
-
 def check_list(old: Stack):
     copy.copy(old).flag = True
 
@@ -1512,6 +1509,10 @@ class Node(dict):
 def check_instance(old: Node):
     old.__deepcopy__ = lambda memo: old
     copy.deepcopy(old).flag = True
+
+def check_shallow(old: Node):
+    old.__copy__ = lambda: old
+    copy.copy(old).flag = True
 "#,
         &["check_instance"],
     );
@@ -1539,8 +1540,33 @@ def check_map(old: Node):
     copy.copy(old).flag = True
 
 def check_list(old: Stack):
-    copy.deepcopy(old).flag = True
+    copy.copy(old).flag = True
 "#,
         &["check_map", "check_list"],
+    );
+    check_builtin_copies(
+        "fresh_builtin_copy_deep_element",
+        r#"import copy
+
+published = []
+
+class Stack(list):
+    pass
+
+class Item:
+    def __deepcopy__(self, memo):
+        published.append(memo[id(self.owner)])
+        return self
+
+def check_deep(old: Stack):
+    copy.deepcopy(old).flag = True
+
+items = Stack()
+item = Item()
+item.owner = items
+items.append(item)
+check_deep(items)
+"#,
+        &["check_deep"],
     );
 }

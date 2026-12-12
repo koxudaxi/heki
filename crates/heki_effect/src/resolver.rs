@@ -1466,7 +1466,7 @@ pub enum CopyMade {
     /// `copy.deepcopy` (a new object for an `object()` sentinel), for every class the value may
     /// be.
     Attributes,
-    /// A new instance of a builtin subclass. Rebuilding the builtin's contents
+    /// A new shallow copy of a builtin subclass. Rebuilding the builtin's contents
     /// gives no guarantee about the values of the subclass's fields.
     Instance,
     /// A copy hook along the class's own MRO, or a `copyreg` registration of the class, makes
@@ -9154,11 +9154,11 @@ impl ProjectDecls {
             return CopyMade::Hooked;
         }
         let mro = self.mro(class);
-        // Exact dicts and lists have their own copy dispatch. Reconstructing a
-        // subclass fills the new object through a method that can publish it.
-        let fill = mro.iter().skip(1).find_map(|c| match c.as_str() {
-            "builtins.dict" => Some("__setitem__"),
-            "builtins.list" => Some("append"),
+        // Deep copying an element can publish the new container through the memo.
+        // A shallow copy still fills it through a method that can publish it.
+        let fill = mro.iter().skip(1).find_map(|c| match (depth, c.as_str()) {
+            (CopyDepth::Shallow, "builtins.dict") => Some("__setitem__"),
+            (CopyDepth::Shallow, "builtins.list") => Some("append"),
             _ => None,
         });
         // The catalog can also describe a base's copy hook as copying the
@@ -9188,8 +9188,8 @@ impl ProjectDecls {
                 let b = self.canonical(b);
                 !self.is_project_class(&b) && !known_base(&b)
             });
-            // The copy module reads hooks such as __deepcopy__ directly from
-            // the instance, even when the class defines no such method.
+            // Shallow copying looks up __copy__ on the class. Pickle hooks
+            // such as __reduce_ex__ can also be installed on the instance.
             let runs_code = fill.is_some_and(|insert| {
                 let rebuild = ["__new__", "__setattr__", insert];
                 self.stores_any_attr(&c, d)
@@ -9200,9 +9200,10 @@ impl ProjectDecls {
                         .chain(&rebuild)
                         .any(|name| {
                             self.bound_after_body(std::slice::from_ref(&c), name, EVERY_STORE)
-                                || self.attr_store(&c, d, name).is_some()
-                                || self.attr_stored_elsewhere(&c, name)
-                                || self.attr_stored_untyped(name)
+                                || *name != "__copy__"
+                                    && (self.attr_store(&c, d, name).is_some()
+                                        || self.attr_stored_elsewhere(&c, name)
+                                        || self.attr_stored_untyped(name))
                         })
             });
             if hooked(d)
