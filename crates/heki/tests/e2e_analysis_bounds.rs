@@ -8236,6 +8236,30 @@ fn a_named_sort_key_is_decided_once_across_its_callers() {
     assert_eq!(set_order_outputs("shared_named_key", 512, source), 0);
 }
 
+/// Every decorator names an import in the outermost factory. All the keys in the
+/// innermost function share its order flow budget as they follow the enclosing scopes.
+#[test]
+fn many_sort_key_decorators_share_the_enclosing_scope_walk_budget() {
+    let source = |n: usize| {
+        let mut source =
+            String::from("import json\ndef factory():\n    from functools import wraps\n");
+        let mut indent = String::from("    ");
+        for i in 0..16 {
+            source.push_str(&format!("{indent}def nested_{i}():\n"));
+            indent.push_str("    ");
+        }
+        source.push_str(&format!("{indent}def emit(names: set[str]):\n"));
+        indent.push_str("    ");
+        for i in 0..n {
+            source.push_str(&format!(
+                "{indent}@wraps(str.lower)\n{indent}def rank_{i}(name):\n{indent}    return name.lower(), name\n{indent}print(json.dumps(sorted(names, key=rank_{i})))\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(set_order_outputs("nested_key_decorators", 256, source), 0);
+}
+
 /// One lambda of ten thousand calls ending with its parameter, the key of ten thousand sorts
 /// written: whether it tells every pair apart is decided once for the closure.
 #[test]

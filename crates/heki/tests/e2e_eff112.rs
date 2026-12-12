@@ -2719,6 +2719,59 @@ def local_parameter(names: set[str], wraps) -> str:
     );
 }
 
+/// A global decorator can keep the original function when the factory's parameter might
+/// replace it, or replace the function when the factory's import would keep it.
+#[test]
+fn a_global_sort_key_decorator_bypasses_factory_bindings() {
+    let p = Project::new("eff112_global_key_decorator");
+    let source = r#"import json
+from functools import wraps
+import functools as ft
+
+def factory(wraps, ft):
+    def emit(names: set[str]) -> str:
+        global wraps
+        @wraps(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    def middle():
+        global ft
+        def encode(names: set[str]) -> str:
+            @ft.wraps(str.lower)
+            def rank(name):
+                return name.lower(), name
+            return json.dumps(sorted(names, key=rank))
+        return encode
+    return emit, middle
+
+def replace(f):
+    return lambda key: str.lower
+
+def other():
+    from functools import wraps as replace
+    def emit(names: set[str]) -> str:
+        global replace
+        @replace(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    return emit
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/nested.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d(
+            "pkg/nested.py",
+            32,
+            "other.<locals>.emit",
+            "other.<locals>.emit->json.dumps"
+        )]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the

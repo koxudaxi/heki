@@ -18828,20 +18828,30 @@ impl<'a> TypeCtx<'a> {
         text: &str,
         parent: &IrFunction,
         scopes: &mut FxHashMap<FunctionId, LocalNames>,
+        budget: &Budget,
     ) -> Option<String> {
         let (head, _) = decorator_parts(text);
-        let mut scope = Some(parent.id);
-        while let Some(id) = scope {
-            let f = self.ir().function(id);
-            if !f.is_module_body && !f.is_class_body {
+        reach(
+            budget,
+            [parent.id],
+            |id, out| out.extend(self.ir().function(id).enclosing),
+            |id| {
+                let f = self.ir().function(id);
+                if f.is_module_body {
+                    return Visit::Stop(self.module.decorator_symbol(text));
+                }
+                if f.is_class_body {
+                    return Visit::Expand;
+                }
                 let locals = scopes.entry(id).or_insert_with(|| self.local_names(f));
                 if locals.shadows(head) {
-                    return self.module.lookup(head, false, locals).object();
+                    return Visit::Stop(self.module.lookup(head, false, locals).object());
                 }
-            }
-            scope = f.enclosing;
-        }
-        self.module.decorator_symbol(text)
+                Visit::Expand
+            },
+        )
+        .open_means(None)
+        .flatten()
     }
 
     /// The names the function `f` binds itself ([`LocalNames`]), which shadow the module's names
