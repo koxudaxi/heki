@@ -797,6 +797,13 @@ const LOCALE_SIBLING: &str = "from pkg.locale_mixin import LocaleMixin\nfrom pkg
 const LOCALE_TASK: &str = "from pkg.locale_views import DeleteView\n\n\nclass DeleteTask(DeleteView):\n    @property\n    def model(self):\n        return self.kwargs.get(\"model\")\n";
 const LOCALE_TASK_PLAIN: &str =
     "from pkg.locale_views import DeleteView\n\n\nclass DeleteTask(DeleteView):\n    pass\n";
+// A mixin's cached property calls `self.read()`, which a subclass in another module may install
+// from a class of the mixin's module (`read = Source.read`).
+const INSTALL_MIXIN: &str = "from functools import cached_property\n\n\nclass Source:\n    def read(self):\n        return self.source\n\n\nclass SourceMixin:\n    @cached_property\n    def size(self):\n        return len(self.read())\n";
+const INSTALL_VIEWS: &str = "from pkg.install_mixin import SourceMixin\n\n\nclass Reader(SourceMixin):\n    def __init__(self, source):\n        self.source = source\n\n    def read(self):\n        return []\n\n    def set_source(self, source):\n        self.source = source\n";
+const INSTALL_TASK: &str = "from pkg.install_mixin import Source\nfrom pkg.install_views import Reader\n\n\nclass Task(Reader):\n    read = Source.read\n";
+const INSTALL_TASK_PLAIN: &str =
+    "from pkg.install_views import Reader\n\n\nclass Task(Reader):\n    pass\n";
 
 // Lazy initialization (`MUT101`): a cached property reads a connection only through a mixin
 // helper in another module that initializes it lazily, so the lazy initialization of a
@@ -1861,6 +1868,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/locale_views.py", LOCALE_VIEWS),
         ("pkg/locale_sibling.py", LOCALE_SIBLING),
         ("pkg/locale_task.py", LOCALE_TASK_PLAIN),
+        ("pkg/install_mixin.py", INSTALL_MIXIN),
+        ("pkg/install_views.py", INSTALL_VIEWS),
+        ("pkg/install_task.py", INSTALL_TASK_PLAIN),
         ("pkg/labeled.py", LABELED),
         ("pkg/sheet.py", SHEET),
         ("pkg/grid.py", GRID),
@@ -9558,7 +9568,7 @@ fn steps_receiver_changes() -> Vec<Step> {
 /// A cached property of a mixin reads, on the instances running a writer, what the definitions
 /// their MRO finds read: a `model` property of a sibling view leaves `DeleteView`'s write
 /// silent, one of a subclass of `DeleteView` in another module makes it a report, and removing
-/// that property silences it again.
+/// that property silences it again. So does a method a subclass installs (`read = Source.read`).
 fn steps_self_reads_on_instances() -> Vec<Step> {
     vec![
         Step::new(
@@ -9571,6 +9581,16 @@ fn steps_self_reads_on_instances() -> Vec<Step> {
             vec![save("pkg/locale_task.py", LOCALE_TASK_PLAIN)],
         )
         .absent(&[("pkg/locale_views.py", "MUT101")]),
+        Step::new(
+            "a subclass of the writer's class in another module installs a method reading the attribute",
+            vec![save("pkg/install_task.py", INSTALL_TASK)],
+        )
+        .present(&[("pkg/install_views.py", "MUT101")]),
+        Step::new(
+            "the subclass installs nothing",
+            vec![save("pkg/install_task.py", INSTALL_TASK_PLAIN)],
+        )
+        .absent(&[("pkg/install_views.py", "MUT101")]),
     ]
 }
 
