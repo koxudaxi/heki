@@ -1410,7 +1410,7 @@ struct Boundary {
     /// callee would find ([`Self::refuses`]).
     bare: Option<Box<Self>>,
     /// What the bare contract finds searching from a node ([`Self::finds`]).
-    bare_finds: RefCell<FxHashMap<(FuncKey, Facts, Place), BareFound>>,
+    bare_finds: RefCell<FxHashMap<ReachNode, BareFound>>,
     /// The steps the searches with this contract may take together, as they walk: a node, each
     /// call site of it, and each project callee a site may call, followed or not (`None`: no
     /// limit). The bare contract's searches share one, in proportion to the project's call
@@ -1778,7 +1778,7 @@ impl Boundary {
         &self,
         cx: &CheckContext<'_>,
         (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'s>), &Self),
-        node: (FuncKey, Facts, Place),
+        node: ReachNode,
         span: Span,
     ) -> BareFound {
         if let Some(&found) = self.bare_finds.borrow().get(&node) {
@@ -2627,7 +2627,7 @@ fn hand_params(bc: &BoundCallee, of: impl Fn(u8) -> (u64, u64), held: &mut Param
 /// the call reaching it, and the functions an entry may name to refuse it
 /// ([`Boundary::counts`]: the callee when its body runs, the function iterating its result).
 struct Refused {
-    node: (FuncKey, Facts, Place),
+    node: ReachNode,
     span: Span,
     refusing: Vec<FuncKey>,
     /// With `mutates-params`, what the callee's parameters hold of the scope function's at the
@@ -2670,12 +2670,44 @@ impl BareFound {
 /// its facts, and the parent node with the hops from it.
 type Nodes = Vec<(FuncKey, Facts, Option<(usize, Vec<CallHop>)>)>;
 
+/// The parameter classes on a route through helpers that call members of their parameters.
+/// Keep the class and whether a construction rules out subclass overrides.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+struct Receivers(BTreeMap<u8, (String, bool)>);
+
+impl Receivers {
+    fn passed(&self, cx: &CheckContext<'_>, bc: &BoundCallee, budget: &Budget) -> Self {
+        let mut passed = Self::default();
+        let members = cx
+            .decls
+            .function_decl(&bc.callee)
+            .and_then(|d| d.calls_members.as_deref());
+        if let Some(members) = members
+            && budget.take(members.len())
+        {
+            let bound = |p: u8| bc.params.get(usize::from(p)).map(|origin| (p, origin));
+            for (p, origin) in members.iter().filter_map(|m| bound(m.param)) {
+                if let Some(class) = &origin.typed_instance {
+                    passed.0.insert(p, (class.clone(), origin.exact));
+                } else if let Some((q, None)) = origin.param
+                    && let Some(receiver) = self.0.get(&q)
+                {
+                    passed.0.insert(p, receiver.clone());
+                }
+            }
+        }
+        passed
+    }
+}
+
+type ReachNode = (FuncKey, Facts, Place, Receivers);
+
 /// The nodes of each function, kind of facts, and whether it runs in another process
 /// ([`Reach::node`]): the one binding no initializer's `self`, and the one binding some.
 #[derive(Default)]
 struct NodeIndex {
-    plain: FxHashMap<(FuncKey, Facts, Place), usize>,
-    initializing: FxHashMap<(FuncKey, Facts, Place), usize>,
+    plain: FxHashMap<ReachNode, usize>,
+    initializing: FxHashMap<ReachNode, usize>,
 }
 
 /// Where a node of the search runs relative to the thread of the scope the search starts from.
@@ -2792,11 +2824,11 @@ fn passed_objects<V>(objects: &PassedValues<V>, i: usize, obj_params: u64) -> Op
 
 /// A class ties writes to the caller. For an object of unknown class the same route must
 /// decide whether a write constructs it: another call may pass a typed input to the helper.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum PassedObject<'a> {
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PassedObject {
     Class {
-        name: &'a str,
-        via_protocol: Option<&'a str>,
+        name: Rc<str>,
+        via_protocol: Option<Rc<str>>,
         owns_containers: bool,
     },
     /// A known class outside the families the boundary checks.
@@ -2840,15 +2872,58 @@ enum Handed {
     OtherBy(Vec<CallHop>),
 }
 
+/// A site from the index or a call of a parameter's method that only this search resolves.
+#[derive(Clone)]
+enum ReachedSite<'a> {
+    Indexed(&'a CallSite),
+    Method(Rc<CallSite>),
+}
+
+impl<'a> ReachedSite<'a> {
+    fn site(&self) -> &CallSite {
+        match self {
+            Self::Indexed(site) => site,
+            Self::Method(site) => site,
+        }
+    }
+
+    fn delivery_to(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        callee: &FuncKey,
+        into: Facts,
+    ) -> Option<Delivery<'a>> {
+        match self {
+            Self::Indexed(site) => b.follows(cx, site, callee, into),
+            Self::Method(site) => {
+                // A method call at its own span never iterates another call's result.
+                let delivery = b.follows(cx, site, callee, into)?;
+                Some(Delivery {
+                    from: delivery.from,
+                    into: delivery.into,
+                    via: None,
+                })
+            }
+        }
+    }
+}
+
 /// A call the search followed: from node `from` to node `to`, at `site` of `from`'s function
 /// in `path`, running the callee's facts `delivery` (through its `via`, as in [`call_hops`]).
 struct Followed<'a> {
     from: usize,
     to: usize,
-    bc: &'a BoundCallee,
+    target: usize,
     path: &'a Path,
-    site: &'a CallSite,
+    call: ReachedSite<'a>,
     delivery: Delivery<'a>,
+}
+
+impl Followed<'_> {
+    fn bc(&self) -> &BoundCallee {
+        &self.call.site().project_callees()[self.target]
+    }
 }
 
 /// The hops of the route a walk along the followed calls `edges` first reached `state` by
@@ -2878,7 +2953,7 @@ fn route_of(
         let edge = &edges[e];
         let caller = &nodes[edge.from].0;
         let callee = &nodes[edge.to].0;
-        let at = (edge.path, edge.site.span);
+        let at = (edge.path, edge.call.site().span);
         chain.extend(call_hops(caller, at, edge.delivery.via, callee));
     }
     chain
@@ -3133,6 +3208,9 @@ struct Reach<'a> {
     initializing: Vec<Option<(usize, u64)>>,
     /// By node: where it runs relative to the scope's thread ([`Place`]).
     place: Vec<Place>,
+    /// A known receiver on one route never decides the call on another route.
+    receivers: Vec<Receivers>,
+    judged_members: FxHashSet<(usize, Span)>,
     /// Followed call edges.
     edges: Vec<Followed<'a>>,
     exec: BTreeMap<ExecEffectKind, Found>,
@@ -3162,7 +3240,7 @@ struct Reach<'a> {
     refused: Vec<Refused>,
     /// By entry of `refused`: the node calling the callee, and the callee as the call binds it
     /// ([`Self::into_refused`]).
-    refused_at: Vec<(usize, &'a BoundCallee)>,
+    refused_at: Vec<(usize, BoundCallee)>,
     /// Whether the search stopped where the budget of its contract's searches was spent
     /// ([`Boundary::search_budget`]).
     cut: bool,
@@ -3435,7 +3513,7 @@ enum Unjudged {
 impl<'a> Reach<'a> {
     /// Search from `start` over the call sites of `sites.0`; `sites.1` holds the reference
     /// sites, which count as calls of `forbid-calls` entries with `references = "calls"`.
-    fn search<'c>(
+    fn search<'c: 'a>(
         cx: &CheckContext<'c>,
         sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
         b: &Boundary,
@@ -3446,16 +3524,21 @@ impl<'a> Reach<'a> {
             .index
             .summary(start)
             .map_or(Facts::Body, EffectSummary::body_facts);
-        let start = (start.clone(), start_facts, Place::Caller);
+        let start = (
+            start.clone(),
+            start_facts,
+            Place::Caller,
+            Receivers::default(),
+        );
         Self::search_from(cx, sites, b, (start, start_span), root)
     }
 
     /// Search from the node `start` on, as [`Self::search`] does from a scope function.
-    fn search_from<'c>(
+    fn search_from<'c: 'a>(
         cx: &CheckContext<'c>,
         sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
         b: &Boundary,
-        ((start, start_facts, start_place), start_span): ((FuncKey, Facts, Place), Span),
+        ((start, start_facts, start_place, receivers), start_span): (ReachNode, Span),
         (root, module): (RootCode, Option<&'a ModuleCode<'a>>),
     ) -> Self {
         let (sites, references) = sites;
@@ -3463,6 +3546,8 @@ impl<'a> Reach<'a> {
             nodes: vec![(start.clone(), start_facts, None)],
             initializing: vec![None],
             place: vec![start_place],
+            receivers: vec![receivers.clone()],
+            judged_members: FxHashSet::default(),
             edges: Vec::new(),
             exec: BTreeMap::new(),
             writes: BTreeMap::new(),
@@ -3484,9 +3569,12 @@ impl<'a> Reach<'a> {
         };
         let mut index_of = NodeIndex::default();
         if matches!(reach.root, RootCode::Whole) {
-            index_of.plain.insert((start, start_facts, start_place), 0);
+            index_of
+                .plain
+                .insert((start, start_facts, start_place, receivers), 0);
         }
         // By node: whether it runs its function's body.
+        let receiver_steps = Budget::of_graph("eff_rules::Reach::parameter_methods", sites.len());
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
         while i < reach.nodes.len() {
@@ -3507,8 +3595,20 @@ impl<'a> Reach<'a> {
             let own = reach.own_sites(i, all, |m| &m.sites);
             // The node's steps: itself, its call sites, and each project callee they may call,
             // checked whether the search follows it or not.
-            let callees: usize = own.iter().map(|(_, s)| s.project_callees().len()).sum();
-            if !b.takes(1 + own.len() + callees) {
+            let methods = if runs_body && !reach.receivers[i].0.is_empty() {
+                reach.parameter_methods(cx, i, &func, &receiver_steps)
+            } else {
+                Vec::new()
+            };
+            let calls = own
+                .iter()
+                .map(|&(path, site)| (path, ReachedSite::Indexed(site)));
+            let callees: usize = calls
+                .clone()
+                .chain(methods.iter().cloned())
+                .map(|(_, s)| s.site().project_callees().len())
+                .sum();
+            if !b.takes(1 + own.len() + methods.len() + callees) {
                 reach.cut = true;
                 return reach;
             }
@@ -3520,7 +3620,8 @@ impl<'a> Reach<'a> {
                 reach.collect_external(cx, b, i, &func);
             }
             let named = reach.name_of(i, &func).clone();
-            for &(path, site) in own {
+            for (path, call) in calls.chain(methods) {
+                let site = call.site();
                 if reach.outside_root(i, site.span) {
                     continue;
                 }
@@ -3556,22 +3657,23 @@ impl<'a> Reach<'a> {
                         }
                     }
                     CallTarget::Project(callees) => {
-                        for bc in callees {
+                        for (target, bc) in callees.iter().enumerate() {
                             let place = reach.place[i].below(site);
-                            let Some(d) = b.follows(cx, site, &bc.callee, into) else {
-                                reach.note_refused(cx, b, (i, site), bc, (into, place));
+                            let receivers = reach.receivers[i].passed(cx, bc, &receiver_steps);
+                            let Some(d) = call.delivery_to(cx, b, &bc.callee, into) else {
+                                reach.note_refused(cx, b, (i, site), bc, (into, place, receivers));
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
-                            let node = (bc.callee.clone(), d.from, place);
+                            let node = (bc.callee.clone(), d.from, place, receivers);
                             let hops = call_hops(&named, (path, site.span), d.via, &bc.callee);
                             let j = reach.node(&mut index_of, node, initializing, (i, hops));
                             reach.edges.push(Followed {
                                 from: i,
                                 to: j,
-                                bc,
+                                target,
                                 path,
-                                site,
+                                call: call.clone(),
                                 delivery: d,
                             });
                         }
@@ -3639,6 +3741,37 @@ impl<'a> Reach<'a> {
         }
         reach.judge_keyed_writes(cx, b);
         reach
+    }
+
+    /// A method on a parameter is resolved at its call inside the helper. Following it at
+    /// the outer call would bypass any allowance on the route through the helper.
+    fn parameter_methods(
+        &mut self,
+        cx: &CheckContext<'a>,
+        i: usize,
+        func: &FuncKey,
+        steps: &Budget,
+    ) -> Vec<(&'a Path, ReachedSite<'a>)> {
+        let path = cx.index.file_of(func).expect("summarized");
+        let calls = cx.index.files[path].blind_calls_of(func);
+        let mut resolved = Vec::new();
+        for call in calls {
+            if !steps.take(1) {
+                break;
+            }
+            if let Ok(param) = u8::try_from(call.receiver_params.trailing_zeros())
+                && let Some((class, exact)) = self.receivers[i].0.get(&param)
+                && let Some(site) = call.parameter_method(cx.decls, cx.kb, func, (class, *exact))
+                && site
+                    .project_callees()
+                    .iter()
+                    .all(|bc| cx.index.summary(&bc.callee).is_some())
+            {
+                self.judged_members.insert((i, site.span));
+                resolved.push((path, ReachedSite::Method(Rc::new(site))));
+            }
+        }
+        resolved
     }
 
     /// Whether a fact of node `i` at `span` is outside the code the search starts from
@@ -3746,7 +3879,7 @@ impl<'a> Reach<'a> {
     fn node(
         &mut self,
         index: &mut NodeIndex,
-        node: (FuncKey, Facts, Place),
+        node: ReachNode,
         initializing: Option<(usize, u64)>,
         parent: (usize, Vec<CallHop>),
     ) -> usize {
@@ -3773,13 +3906,14 @@ impl<'a> Reach<'a> {
 
     fn push(
         &mut self,
-        (func, facts, place): (FuncKey, Facts, Place),
+        (func, facts, place, receivers): ReachNode,
         initializing: Option<(usize, u64)>,
         parent: (usize, Vec<CallHop>),
     ) -> usize {
         self.nodes.push((func, facts, Some(parent)));
         self.initializing.push(initializing);
         self.place.push(place);
+        self.receivers.push(receivers);
         self.nodes.len() - 1
     }
 
@@ -3974,7 +4108,7 @@ impl<'a> Reach<'a> {
         }
         let construction = |e: usize, p: u8| {
             let edge = &self.edges[e];
-            let call = (edge.site, edge.bc, &edge.delivery);
+            let call = (edge.call.site(), edge.bc(), &edge.delivery);
             cx.index.construction_at_call(call, p, own)
         };
         let hands_on = |e: usize, p: u8| match construction(e, p) {
@@ -4141,7 +4275,7 @@ impl<'a> Reach<'a> {
         let keys = self.passed_values(
             &wanted,
             Budget::unmetered("eff_rules::Reach::passed_keys"),
-            |edge, p| match edge.bc.passed_key(p) {
+            |edge, p| match edge.bc().passed_key(p) {
                 (None, EntryKey::Param(q)) => Passes::Param(q),
                 (key, _) => Passes::Values(vec![key]),
             },
@@ -4236,7 +4370,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         bodies: &[bool],
-    ) -> PassedValues<PassedObject<'a>> {
+    ) -> PassedValues<PassedObject> {
         let mut wanted: Vec<(usize, u8)> = Vec::new();
         for (i, (func, _, _)) in self.nodes.iter().enumerate() {
             let Some(s) = cx.index.summary(func).filter(|_| bodies[i]) else {
@@ -4260,10 +4394,10 @@ impl<'a> Reach<'a> {
         wanted.dedup();
         let construction = |edge: &Followed<'_>, p, own| {
             cx.index
-                .construction_at_call((edge.site, edge.bc, &edge.delivery), p, own)
+                .construction_at_call((edge.call.site(), edge.bc(), &edge.delivery), p, own)
         };
         let passes = |edge: &Followed<'a>, p: u8| {
-            let bc = edge.bc;
+            let bc = edge.bc();
             let origin = bc.params.get(usize::from(p));
             let callee = cx.index.summary(&bc.callee);
             // Implementations of a protocol declaring the attribute contribute writes.
@@ -4283,8 +4417,8 @@ impl<'a> Reach<'a> {
                             .any(|t| t.classes.contains(class));
                     let object = if relevant {
                         PassedObject::Class {
-                            name: class,
-                            via_protocol: protocol.filter(|&name| name != class),
+                            name: Rc::from(class.as_str()),
+                            via_protocol: protocol.filter(|&name| name != class).map(Rc::from),
                             owns_containers: b.allow_fresh
                                 && construction(edge, p, true) == Construction::Yes,
                         }
@@ -4314,10 +4448,10 @@ impl<'a> Reach<'a> {
             "eff_rules::Reach::passed_classes",
             self.nodes.len() + self.edges.len(),
         );
-        self.passed_values(&wanted, budget, passes, |edge, p, &value| {
+        self.passed_values(&wanted, budget, passes, |edge, p, value| {
             // A helper retaining the object ends its freshness, but preserves its class.
-            match value {
-                PassedObject::New { .. } => {
+            match value.clone() {
+                value @ PassedObject::New { .. } => {
                     matches!(construction(edge, p, false), Construction::Param { .. })
                         .then_some(value)
                 }
@@ -4333,7 +4467,7 @@ impl<'a> Reach<'a> {
                         Construction::Param { .. }
                     ),
                 }),
-                _ => Some(value),
+                value => Some(value),
             }
         })
     }
@@ -4408,10 +4542,10 @@ impl<'a> Reach<'a> {
         let mut down = |(j, p, id): (usize, u8, usize), out: &mut Vec<(usize, u8, usize)>| {
             for &e in &out_of[j] {
                 let edge = &self.edges[e];
-                if !budget.take(1 + edge.bc.params.len()) {
+                if !budget.take(1 + edge.bc().params.len()) {
                     return;
                 }
-                for r in 0..u8::try_from(edge.bc.params.len()).unwrap_or(u8::MAX) {
+                for r in 0..u8::try_from(edge.bc().params.len()).unwrap_or(u8::MAX) {
                     if handing.contains(&(edge.to, r))
                         && matches!(passes(edge, r), Passes::Param(q) if q == p)
                     {
@@ -4600,7 +4734,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'c>,
         b: &Boundary,
         (i, func): (usize, &FuncKey),
-        objects: &PassedValues<PassedObject<'_>>,
+        objects: &PassedValues<PassedObject>,
     ) {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
@@ -4624,8 +4758,8 @@ impl<'a> Reach<'a> {
                 unjudged.push(read(None));
                 continue;
             };
-            for &(object, state, length) in routes {
-                if object == Some(PassedObject::Other) {
+            for &(ref object, state, length) in routes {
+                if matches!(object, Some(PassedObject::Other)) {
                     continue;
                 }
                 let Some(PassedObject::Class {
@@ -4638,12 +4772,13 @@ impl<'a> Reach<'a> {
                     continue;
                 };
                 let site = TypedFieldReadSite {
-                    class_qualname: class.to_owned(),
+                    class_qualname: class.to_string(),
                     attr: a.name.clone(),
                     kind,
                     obj_params: a.obj_params,
                     span: a.span,
                     through_protocol: via_protocol
+                        .as_deref()
                         .is_some_and(|protocol| cx.decls.protocol_declares(protocol, &a.name)),
                     class_object: false,
                     implementer_class: false,
@@ -4733,12 +4868,12 @@ impl<'a> Reach<'a> {
         // for a binding to known functions or `None`; the others are unbound.
         let bindings: Vec<FxHashMap<u8, Option<u8>>> = (self.edges.iter())
             .map(|e| {
-                let decl = cx.decls.function_decl(&e.bc.callee);
+                let decl = cx.decls.function_decl(&e.bc().callee);
                 let first = decl
                     .and_then(|d| d.captured_params.as_deref())
                     .map(|c| c.first);
                 let first = first.map_or(usize::MAX, usize::from);
-                (e.bc.params.iter().enumerate().take(64))
+                (e.bc().params.iter().enumerate().take(64))
                     .filter_map(|(k, arg)| {
                         let caller = match arg.param {
                             Some((q, None)) => Some(q),
@@ -4816,7 +4951,10 @@ impl<'a> Reach<'a> {
             };
             unresolved_here = true;
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
-            if judged(call.params, bound) || judged(call.receiver_params, modules) {
+            if judged(call.params, bound)
+                || judged(call.receiver_params, modules)
+                || self.judged_members.contains(&(i, call.span))
+            {
                 continue;
             }
             if let Some(values) = values.as_deref()
@@ -4904,7 +5042,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'c>,
         b: &Boundary,
         (i, func): (usize, &FuncKey),
-        objects: &PassedValues<PassedObject<'_>>,
+        objects: &PassedValues<PassedObject>,
     ) {
         let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in self.facts(i, |m| &m.unresolved_writes, all, |w| w.span) {
@@ -4919,7 +5057,7 @@ impl<'a> Reach<'a> {
             };
             // The caller's indirect write covers the attribute, but only the local
             // site knows which entry of its container the helper changed.
-            for &(object, state, _) in routes {
+            for &(ref object, state, _) in routes {
                 match (object, &w.construction) {
                     (Some(PassedObject::Other), _) => continue,
                     (
@@ -4931,12 +5069,12 @@ impl<'a> Reach<'a> {
                         construction,
                     ) => {
                         if let (Some(entry), Unresolved::Receiver(attr)) = (&w.entry, &w.what)
-                            && !(owns_containers
+                            && !(*owns_containers
                                 && matches!(construction, Construction::Param { .. }))
                         {
                             let path = cx.index.file_of(func).expect("summarized");
                             let site = TypedFieldWriteSite {
-                                class_qualname: name.to_owned(),
+                                class_qualname: name.to_string(),
                                 attr: attr.clone(),
                                 kind: w.kind,
                                 place: heki_ast::Place::new(path, w.span),
@@ -4972,7 +5110,7 @@ impl<'a> Reach<'a> {
                     (
                         Some(PassedObject::New { owns_containers }),
                         Construction::Param { own, .. },
-                    ) if !own || owns_containers => continue,
+                    ) if !own || *owns_containers => continue,
                     _ => {}
                 }
                 let chain =
@@ -5180,7 +5318,7 @@ impl<'a> Reach<'a> {
         let mut into: Vec<Vec<(usize, &BoundCallee)>> = vec![Vec::new(); self.nodes.len()];
         let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
         for e in &self.edges {
-            into[e.to].push((e.from, e.bc));
+            into[e.to].push((e.from, e.bc()));
             out_of[e.from].push(e.to);
         }
         let readers = |i: usize, out: &mut Vec<usize>| out.extend(&out_of[i]);
@@ -5280,8 +5418,8 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         (i, site): (usize, &CallSite),
-        bc: &'a BoundCallee,
-        (into, place): (Facts, Place),
+        bc: &BoundCallee,
+        (into, place, receivers): (Facts, Place, Receivers),
     ) {
         let bare = b.bare.as_deref();
         if let Some(d) = bare.and_then(|bare| bare.follows(cx, site, &bc.callee, into)) {
@@ -5289,12 +5427,12 @@ impl<'a> Reach<'a> {
                 (cx.index.summary(&bc.callee)).is_some_and(|s| d.from == s.body_facts());
             let callee = runs_body.then(|| bc.callee.clone());
             self.refused.push(Refused {
-                node: (bc.callee.clone(), d.from, place),
+                node: (bc.callee.clone(), d.from, place, receivers),
                 span: site.span,
                 refusing: callee.into_iter().chain(d.via.cloned()).collect(),
                 passed: Vec::new(),
             });
-            self.refused_at.push((i, bc));
+            self.refused_at.push((i, bc.clone()));
         }
     }
 
@@ -5305,9 +5443,9 @@ impl<'a> Reach<'a> {
     fn into_refused(mut self, b: &Boundary, params: usize) -> Vec<Refused> {
         if b.mutates_params.is_some() && !self.refused.is_empty() {
             let found = self.param_holds(params, false);
-            for (r, &(i, bc)) in self.refused.iter_mut().zip(&self.refused_at) {
+            for (r, (i, bc)) in self.refused.iter_mut().zip(&self.refused_at) {
                 let mut passed = ParamHolds::new();
-                hand_params(bc, |p| holds_of(&found, i, p), &mut passed);
+                hand_params(bc, |p| holds_of(&found, *i, p), &mut passed);
                 r.passed = (passed.iter())
                     .map(|(k, (held, copied))| (*k, (held.0, copied.0)))
                     .collect();

@@ -7461,7 +7461,7 @@ unresolved = "report"
         Step::new(
             "the helper reads level on the parameter the scope passes a Knob",
             vec![
-                Action::Save("pkg/knob_model.py", two_classes),
+                save("pkg/knob_model.py", &two_classes),
                 Action::Save("pkg/glue.py", two_args),
                 Action::Save("pkg/knob_peek.py", peek("knob.level")),
             ],
@@ -7473,9 +7473,38 @@ unresolved = "report"
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
         Step::new(
+            "the helper calls a method that does not read the knob",
+            vec![
+                save("pkg/glue.py", glue),
+                save("pkg/knob_peek.py", &peek("knob.get()")),
+                save(
+                    "pkg/knob_model.py",
+                    &format!("{model}\n    def get(self):\n        return 0\n"),
+                ),
+            ],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the same method now reads the knob",
+            vec![save(
+                "pkg/knob_model.py",
+                &format!("{model}\n    def get(self):\n        return self.level\n"),
+            )],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the method stops reading the knob",
+            vec![save(
+                "pkg/knob_model.py",
+                &format!("{model}\n    def get(self):\n        return 0\n"),
+            )],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
             "a relay passes the other object under a boundary judging reads alone",
             vec![
                 Action::Configure(strict.to_owned()),
+                Action::Save("pkg/knob_model.py", two_classes),
                 Action::Save(
                     "pkg/knob_peek.py",
                     peek("knob.level").replace("knob, key", "knob"),

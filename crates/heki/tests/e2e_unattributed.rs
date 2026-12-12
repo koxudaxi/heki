@@ -1350,7 +1350,7 @@ fn a_helper_parameter_without_a_type_takes_the_classes_the_calls_pass() {
         forbids(("gate_drop", 1), "writes", "drop_it"),
         report(
             ("gate_call", 1),
-            "reaches a call heki cannot resolve (`reset` via `pkg.helpers.call_it`), so effect boundary `parse` cannot tell what it does there".to_owned(),
+            "writes `pkg.model.Parser.results` (by attribute via `pkg.helpers.call_it`), which effect boundary `parse` forbids".to_owned(),
         ),
         forbids(("gate_two_hops", 1), "writes", "passes_on"),
         forbids(("gate_two_hops", 1), "reads", "passes_on"),
@@ -1673,4 +1673,287 @@ def gate_other(n: Node):
         assert_eq!(*line, expected, "{messages:?}");
         assert!(msg.contains(&format!("via `m.{helper}`")), "{msg}");
     }
+}
+
+// A known and an unknown argument can reach the same helper, in either order.
+// One unresolved member must leave a different, known member judged.
+#[test]
+fn a_boundary_follows_only_the_method_of_the_receiver_passed_on_that_route() {
+    let p = Project::new("helper_method_receiver");
+    p.write("pkg/__init__.py", "");
+    let config = r#"[tool.heki.lint]
+select = ["EFF201"]
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.gates.gate_*"]
+forbid-writes = ["pkg.model.Parser.results"]
+unresolved = "report"
+fresh-objects = "allow"
+"#;
+    p.write(
+        "pkg/model.py",
+        r#"class Parser:
+    results: list[int] = []
+
+    def reset(self, key=None):
+        self.results = []
+
+    async def clear(self):
+        self.results = []
+
+    def consume(self):
+        self.results = []
+        yield 1
+
+    def requires(self, key):
+        self.results = []
+
+    def named(self, *, key):
+        self.results = []
+
+    @staticmethod
+    def static():
+        Parser.results = []
+
+    @classmethod
+    def class_reset(cls):
+        Parser.results = []
+
+class Other:
+    def reset(self):
+        pass
+
+class Parent:
+    def reset(self):
+        pass
+
+class Child(Parent):
+    def reset(self):
+        Parser.results = []
+
+class Shadow:
+    def __init__(self, f):
+        self.reset = f
+    def reset(self):
+        Parser.results = []
+"#,
+    );
+    p.write(
+        "pkg/helpers.py",
+        r#"def call_it(x):
+    x.reset()
+
+def forward(x):
+    call_it(x)
+
+def both(x):
+    x.reset()
+    x.missing()
+
+def uses_argument(x, *args, **kwargs):
+    x.reset(1)
+    x.reset(key=1)
+    x.reset(*args)
+    x.reset(**kwargs)
+
+def uses_awaitable(x):
+    x.clear()
+
+async def waits(x):
+    await x.clear()
+
+def gen(x):
+    x.consume()
+
+def required(x):
+    x.requires()
+
+def keyword(x):
+    x.named()
+
+def static(x):
+    x.static()
+
+def via_class(x):
+    x.class_reset()
+
+def replaced(x, y):
+    x = y
+    x.reset()
+
+def recursive(x):
+    recursive(x)
+    x.reset()
+
+kept = []
+
+def escape(x):
+    kept.append(x)
+    x.reset()
+"#,
+    );
+    let gates = r#"import copy
+from pkg import helpers
+from pkg.model import Child, Other, Parent, Parser, Shadow
+
+def gate_call(p: Parser):
+    helpers.call_it(p)
+
+def gate_forward(p: Parser):
+    helpers.forward(p)
+
+def gate_mixed(p: Parser, q):
+    helpers.call_it(p)
+    helpers.call_it(q)
+
+def gate_mixed_again(p: Parser, q):
+    helpers.call_it(q)
+    helpers.call_it(p)
+
+def gate_other(p: Other):
+    helpers.call_it(p)
+
+def gate_both(p: Parser):
+    helpers.both(p)
+
+def gate_arg(p: Parser):
+    helpers.uses_argument(p)
+
+def gate_unawaited(p: Parser):
+    helpers.uses_awaitable(p)
+
+async def gate_async(p: Parser):
+    await helpers.waits(p)
+
+def gate_gen(p: Parser):
+    helpers.gen(p)
+
+def gate_required(p: Parser):
+    helpers.required(p)
+
+def gate_keyword(p: Parser):
+    helpers.keyword(p)
+
+def gate_static(p: Parser):
+    helpers.static(p)
+
+def gate_class(p: Parser):
+    helpers.via_class(p)
+
+def gate_sub(p: Parent):
+    helpers.call_it(p)
+
+def gate_exact():
+    helpers.call_it(Parent())
+
+def gate_child():
+    helpers.call_it(Child())
+
+def gate_shadow(p: Shadow):
+    helpers.call_it(p)
+
+def gate_replaced(p: Parser, q):
+    helpers.replaced(p, q)
+
+def gate_new(p: Parser):
+    helpers.call_it(copy.deepcopy(p))
+
+def gate_escaped(p: Parser):
+    helpers.escape(copy.deepcopy(p))
+
+def gate_recursive(p: Parser):
+    helpers.recursive(p)
+"#;
+    p.write("pkg/gates.py", gates);
+    let reports = |settings: &str| {
+        p.write("pyproject.toml", settings);
+        let (code, out, err) = p.check(&["--output-format", "json"]);
+        assert_eq!(code, 1, "{out}{err}");
+        serde_json::from_str::<Vec<Value>>(&out).unwrap()
+    };
+    let found = reports(config);
+    let sites = |rows: &[Value]| -> Vec<(u64, String)> {
+        rows.iter()
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["target"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let line = |name: &str, offset: u64| {
+        let pattern = format!("def gate_{name}(");
+        gates.lines().position(|l| l.contains(&pattern)).unwrap() as u64 + 1 + offset
+    };
+    let write = |scope: &str, offset| {
+        (
+            line(scope, offset),
+            "gate:pkg.model.Parser.results".to_owned(),
+        )
+    };
+    let unknown = |scope: &str, offset| (line(scope, offset), "gate:unresolved-calls".to_owned());
+    let mut expected = vec![
+        write("call", 1),
+        write("forward", 1),
+        write("mixed", 1),
+        unknown("mixed", 2),
+        unknown("mixed_again", 1),
+        write("mixed_again", 2),
+        write("both", 1),
+        unknown("both", 1),
+        unknown("arg", 1),
+        write("async", 1),
+        unknown("required", 1),
+        unknown("keyword", 1),
+        write("static", 1),
+        write("class", 1),
+        write("sub", 1),
+        write("child", 1),
+        unknown("shadow", 1),
+        unknown("replaced", 1),
+        write("escaped", 1),
+        write("recursive", 1),
+    ];
+    expected.sort();
+    let mut actual = sites(&found);
+    actual.sort();
+    assert_eq!(actual, expected);
+    let unresolved = found
+        .iter()
+        .find(|d| d["qualname"] == "gate_both" && d["target"] == "gate:unresolved-calls")
+        .unwrap();
+    let calls = unresolved["unresolved_sites"].as_array().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["callee"], "missing");
+    let args = found.iter().find(|d| d["qualname"] == "gate_arg").unwrap();
+    let explicit = args["unresolved_sites"].as_array().unwrap();
+    assert_eq!(explicit.len(), 4);
+    assert!(explicit.iter().all(|site| site["callee"] == "reset"));
+    let forwarded = found
+        .iter()
+        .find(|d| d["qualname"] == "gate_forward")
+        .unwrap();
+    let chain = forwarded["related"].as_array().unwrap();
+    assert_eq!(chain.len(), 3);
+    assert_eq!(chain[2]["path"], "pkg/helpers.py");
+    assert_eq!(chain[2]["line"], 2);
+    assert_eq!(
+        chain[2]["message"],
+        "`call_it` calls `pkg.model.Parser.reset`"
+    );
+    let silent = reports(&config.replace("unresolved = \"report\"", ""));
+    let writes: Vec<_> = expected
+        .iter()
+        .filter(|(_, key)| !key.ends_with("unresolved-calls"))
+        .cloned()
+        .collect();
+    assert_eq!(sites(&silent), writes);
+    for allowed in ["pkg.helpers.call_it", "pkg.model.Parser.reset"] {
+        let permitted = reports(&format!("{config}allow-calls = [\"{allowed}\"]\n"));
+        assert!(!permitted.iter().any(|d| d["qualname"] == "gate_forward"));
+    }
+    let strict =
+        reports(&config.replace("fresh-objects = \"allow\"", "fresh-objects = \"report\""));
+    assert!(sites(&strict).contains(&write("new", 1)));
 }

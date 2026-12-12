@@ -2025,6 +2025,9 @@ impl IndexFacts {
                 .effect_boundaries
                 .iter()
                 .any(|b| b.unresolved.as_deref() == Some("report"));
+        // A scope can supply a method's receiver even when the boundary skips unknown calls.
+        opt_in.parameter_methods =
+            selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty();
         // `IMP201` and `IMP202` read the import facts of every file once a contract is declared.
         opt_in.imports |= crate::judges_imports(config, selection);
         // A `write-owners` or `read-owners` contract naming a lock reads the locks held at its

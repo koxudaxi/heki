@@ -1,8 +1,9 @@
 //! The calls heki is blind to (`OptInTables::blind_spots`): a call it resolves to no function,
 //! so nothing the callee does reaches the caller and no rule reports through it, and a call of a
 //! library function or class the ecosystem catalog has no entry for, which heki takes to have no
-//! effect (docs/scope.md, "When heki cannot tell"). Only `heki recommend` reads them, so they
-//! are extracted only with [`crate::OptInFacts::blind_spots`]. Which functions run on an event
+//! effect (docs/scope.md, "When heki cannot tell"). `heki recommend` and effect boundaries
+//! read them. A boundary that skips unknown calls still needs calls of parameter methods
+//! ([`crate::OptInFacts::parameter_methods`]). Which functions run on an event
 //! loop or below a loop is [`crate::ProjectIndex::blind_spot_reach`].
 
 use crate::FuncKey;
@@ -35,6 +36,10 @@ pub struct BlindCall {
     /// the call runs.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub receiver_params: u64,
+    /// A method called on one parameter without explicit arguments. When an effect boundary
+    /// supplies its class, a write through the receiver still depends on any earlier escapes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) member_receiver: Option<Box<crate::NewArg>>,
 }
 
 fn is_zero(mask: &u64) -> bool {

@@ -13010,6 +13010,81 @@ fn a_class_passed_down_a_long_chain_of_helpers_is_decided_in_linear_time() {
     assert_eq!(messages("loose"), [unknown("reads"), unknown("writes")]);
 }
 
+/// The method at the end of a chain is reached once on the route passing an instance.
+/// The same helper called without a known receiver remains unresolved.
+#[test]
+fn a_method_of_a_parameter_passed_through_helpers_is_resolved_in_linear_time() {
+    let reports = check_linear(1500, |n| {
+        let p = Project::new(&format!("bounds_helper_method_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["m.gate"]
+forbid-writes = ["m.Node.value"]
+unresolved = "report"
+"#,
+        );
+        let mut code = "class Node:\n    value = 0\n\n    def set(self):\n        self.value = 1\n\n\ndef h0(x):\n    x.set()\n".to_owned();
+        for k in 1..n {
+            code.push_str(&format!("\n\ndef h{k}(x):\n    h{}(x)\n", k - 1));
+        }
+        let end = n - 1;
+        code.push_str(&format!(
+            "\n\ndef gate(node: Node, other):\n    h{end}(node)\n    h{end}(other)\n"
+        ));
+        p.write("m.py", &code);
+        p
+    });
+    let reports: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .collect();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["target"], "top:m.Node.value");
+    assert_eq!(reports[1]["target"], "top:unresolved-calls");
+    assert_eq!(reports[0]["related"].as_array().unwrap().len(), 1501);
+}
+
+/// Past the budget a parameter's remaining calls stay unresolved, even when an earlier
+/// one on that receiver names every target.
+#[test]
+fn repeated_calls_of_a_passed_receiver_keep_unknown_sites_past_the_budget() {
+    let reports = check_past_budgets(4200, &["eff_rules::Reach::parameter_methods"], |n| {
+        let p = Project::new(&format!("bounds_repeated_helper_method_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["m.gate"]
+forbid-writes = ["m.Node.value"]
+unresolved = "report"
+"#,
+        );
+        let calls = "    x.set()\n".repeat(n);
+        let code = format!(
+            "class Node:\n    value = 0\n\n    def set(self):\n        self.value = 1\n\n\ndef use(x):\n{calls}\n\ndef gate(node: Node):\n    use(node)\n"
+        );
+        p.write("m.py", &code);
+        p
+    });
+    let targets: BTreeSet<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| d["target"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        targets,
+        BTreeSet::from(["top:m.Node.value", "top:unresolved-calls"])
+    );
+}
+
 /// A private class whose method stores its parameter, called at the end of a chain of `n`
 /// private functions each handing its own parameter on, the first passed a function that waits,
 /// and `n` attributes the method stores the same parameter in.

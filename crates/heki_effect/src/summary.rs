@@ -1501,6 +1501,8 @@ struct Extractor<'a> {
     typed_write_at: Vec<(Span, (BlockId, usize))>,
     /// `(call site, callee, parameter, query)`: arguments waiting for `ArgOrigin::new_object`.
     pending_args: Vec<(usize, usize, usize, usize)>,
+    /// An unresolved method may later bind the helper's parameter to its receiver.
+    pending_receivers: Vec<(usize, usize)>,
     /// The origins of a callee's parameters while a call binds them, kept from call to call:
     /// each bound callee takes a copy of its exact length, so no call allocates room it then
     /// gives back (`release_spare_capacity`).
@@ -1580,7 +1582,7 @@ struct Extractor<'a> {
     /// of its own ([`Self::as_handed`]), built on first use.
     followed_callables: OnceCell<FxHashSet<(Span, u8)>>,
     /// The calls heki is blind to (`OptInTables::blind_spots`), with
-    /// [`OptInFacts::blind_spots`].
+    /// [`OptInFacts::blind_spots`] or [`OptInFacts::parameter_methods`].
     blind: Vec<BlindCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
     imports: Vec<ImportSite>,
@@ -2034,6 +2036,7 @@ impl<'a> Extractor<'a> {
             pending_sites: Vec::new(),
             typed_write_at: Vec::new(),
             pending_args: Vec::new(),
+            pending_receivers: Vec::new(),
             param_origins: Vec::new(),
             pending_unresolved: Vec::new(),
             track: false,
@@ -5756,51 +5759,8 @@ impl<'a> Extractor<'a> {
         constructs: Option<String>,
     ) -> CallSite {
         CallSite {
-            caller: self.key.clone(),
-            target: CallTarget::Project(callees),
-            is_awaited: false,
-            span,
-            loop_depth,
-            recv_is_self: false,
-            drives_coroutine_manually: false,
-            constructs,
-            role: SiteRole::Call,
-            returned: None,
-            returned_flows: None,
-            flow: None,
-            guards: Vec::new(),
-            once_per: None,
-            forced: crate::MayGiven::default(),
-            once_loops: 0,
-            kept: Vec::new(),
-            kept_drops: Vec::new(),
-            caught_in_loops: 0,
-            runner: Runner::Caller,
-            offloads_to: OffloadsTo::Thread,
-            worker_unstarted: false,
-            binds_recv: false,
-            handed_callable: None,
-            handed_by: None,
-            per_item: None,
-            dispatch: None,
-            result_discarded: false,
-            result_held: false,
-            after: None,
-            is_base: false,
-            is_read: false,
-            into_wrapper: false,
-            queues: None,
-            state_tests: None,
-            locks: crate::LockHeld::None,
-            held_locks: None,
-            shield: crate::ShieldAt::Unshielded,
-            // Handing a function on does not run it: no must-fact goes through the reference.
-            complete: false,
-            unlocked: false,
-            on_every_return: OnEveryReturn::default(),
-            made_by: None,
-            module_member: None,
             cleanup: self.in_cleanup(self.pos.0, span),
+            ..CallSite::project(self.key.clone(), span, loop_depth, callees, constructs)
         }
     }
 
@@ -7062,6 +7022,9 @@ impl<'a> Extractor<'a> {
         for (mut site, q) in std::mem::take(&mut self.pending_unresolved) {
             site.construction = construction_of(&answers[q], site.kind.rebinds());
             self.summary.unresolved_write_sites.insert(site);
+        }
+        for (i, q) in std::mem::take(&mut self.pending_receivers) {
+            self.blind[i].member_receiver = Some(Box::new(answers[q].clone()));
         }
         for (si, ci, pi, q) in std::mem::take(&mut self.pending_args) {
             if let NewArg::New { .. } | NewArg::Param { .. } = &answers[q] {
@@ -9899,8 +9862,18 @@ impl<'a> Extractor<'a> {
         call: &Call<'_>,
     ) {
         let callee = self.callable_targets(callee, call);
-        if self.opt_in.blind_spots {
-            self.note_blind(bb, name, &callee, call);
+        let member = call.recv_var.filter(|recv| {
+            self.opt_in.parameter_methods
+                && matches!(callee, Callee::Unresolved)
+                && call.value.is_none()
+                && call.args.is_empty()
+                && call.kwargs.is_empty()
+                && call.star_from.is_none()
+                && call.held == HeldKeywords::NONE
+                && self.exact_param(*recv) != 0
+        });
+        if self.opt_in.blind_spots || member.is_some() {
+            self.note_blind(bb, name, &callee, call, member);
         }
         if self.opt_in.imports && matches!(callee, Callee::Unresolved | Callee::TooMany(_)) {
             self.maybe_import_by_name(bb, name, call);
@@ -9963,8 +9936,16 @@ impl<'a> Extractor<'a> {
     /// [`FileSummary::blind_calls`]: the call `call` (of `name`, as for [`Self::call_inst`]) in
     /// block `bb` when heki resolves it to no function, or to a library name the catalog has no
     /// entry for.
-    fn note_blind(&mut self, bb: BlockId, name: &str, callee: &Callee, call: &Call<'_>) {
+    fn note_blind(
+        &mut self,
+        bb: BlockId,
+        name: &str,
+        callee: &Callee,
+        call: &Call<'_>,
+        member: Option<VarId>,
+    ) {
         let subject = (call.value, call.recv_var);
+        let i = self.blind.len();
         self.note_blind_of(
             bb,
             name,
@@ -9973,6 +9954,16 @@ impl<'a> Extractor<'a> {
             (call.span, call.is_awaited),
             false,
         );
+        if let Some(recv) = member
+            && let Some(blind) = self.blind.get_mut(i)
+            && blind.receiver_params.is_power_of_two()
+        {
+            blind.member_receiver = Some(Box::default());
+            if self.track && self.trackable(recv) {
+                let query = self.rec.query(self.at(), recv);
+                self.pending_receivers.push((i, query));
+            }
+        }
     }
 
     /// [`Self::note_blind`] of a call of `subject` (the value called, or the receiver whose
@@ -10026,6 +10017,7 @@ impl<'a> Extractor<'a> {
             blind,
             params,
             receiver_params,
+            member_receiver: None,
         });
     }
 
@@ -13642,6 +13634,7 @@ impl<'c> Call<'c> {
 
 /// How a call binds the parameters of one callee ([`Extractor::bindings`]), as Python binds
 /// them.
+#[derive(Default)]
 struct Bindings<'c> {
     /// Each positional argument with its slot ([`Extractor::positional_slots`]): the parameter
     /// it binds, if any, is [`FunctionDecl::positional_param`].
@@ -14470,6 +14463,142 @@ fn or_bits(map: &mut FxHashMap<VarId, u64>, var: VarId, bits: u64) -> bool {
     let grown = *slot | bits != *slot;
     *slot |= bits;
     grown
+}
+
+impl BlindCall {
+    /// The project method a parameter calls without arguments, once the caller supplies
+    /// its class. Every implementation must bind the receiver and run as defined.
+    /// The call remains local to this route through the helper.
+    pub fn parameter_method(
+        &self,
+        project: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
+        caller: &FuncKey,
+        (class, exact): (&str, bool),
+    ) -> Option<CallSite> {
+        let (
+            Some(object),
+            Blind::Unresolved {
+                name: Some(method), ..
+            },
+        ) = (self.member_receiver.as_deref(), &self.blind)
+        else {
+            return None;
+        };
+        if !project.method_read_runs_no_code(class, method) {
+            return None;
+        }
+        let asker = resolver::Asker::of(project.module(&caller.module)?.test_module);
+        let excluded = crate::types::Excluded::NONE;
+        let (callee, complete) = if exact {
+            let callee = project.class_targets(class, method, kb);
+            let complete = project.exact_targets_complete(class, method, &callee, kb, asker);
+            (callee, complete)
+        } else {
+            let callee = project.method_targets(class, method, false, excluded, kb, asker);
+            let complete = project.instance_targets_complete(
+                (class, resolver::LookupOn::Instance),
+                method,
+                excluded,
+                &callee,
+                kb,
+                asker,
+            );
+            (callee, complete)
+        };
+        let (targets, binds) = callee.into_project()?;
+        let mut callees = Vec::new();
+        for callee in targets {
+            let decl = project.function_decl(&callee)?;
+            let bound = binds && !decl.is_staticmethod;
+            if !complete
+                || !decl.is_method
+                || !decl.called_as_defined
+                || decl.definitions_differ
+                || decl.offloaded_by.is_some()
+                || decl.named_params.saturating_sub(decl.positional_params) > 8
+                || Bindings::default().raises(decl, usize::from(bound))
+            {
+                return None;
+            }
+            let mut params = Vec::new();
+            if bound && !decl.is_classmethod && decl.positional_param(0).is_some() {
+                let param = u8::try_from(self.receiver_params.trailing_zeros()).ok()?;
+                params.push(ArgOrigin {
+                    param: Some((param, None)),
+                    may_params: self.receiver_params,
+                    new_object: object.clone(),
+                    ..ArgOrigin::default()
+                });
+            }
+            callees.push(BoundCallee { callee, params });
+        }
+        Some(CallSite {
+            is_awaited: self.is_awaited,
+            binds_recv: binds,
+            complete,
+            ..CallSite::project(caller.clone(), self.span, self.loop_depth, callees, None)
+        })
+    }
+}
+
+impl CallSite {
+    /// The site of a project call before the context in which it runs is known.
+    pub(crate) fn project(
+        caller: FuncKey,
+        span: Span,
+        loop_depth: u16,
+        callees: Vec<BoundCallee>,
+        constructs: Option<String>,
+    ) -> Self {
+        CallSite {
+            caller,
+            target: CallTarget::Project(callees),
+            is_awaited: false,
+            span,
+            loop_depth,
+            recv_is_self: false,
+            drives_coroutine_manually: false,
+            constructs,
+            role: SiteRole::Call,
+            returned: None,
+            returned_flows: None,
+            flow: None,
+            guards: Vec::new(),
+            once_per: None,
+            forced: crate::MayGiven::default(),
+            once_loops: 0,
+            kept: Vec::new(),
+            kept_drops: Vec::new(),
+            caught_in_loops: 0,
+            runner: Runner::Caller,
+            offloads_to: OffloadsTo::Thread,
+            worker_unstarted: false,
+            binds_recv: false,
+            handed_callable: None,
+            handed_by: None,
+            per_item: None,
+            dispatch: None,
+            result_discarded: false,
+            result_held: false,
+            after: None,
+            is_base: false,
+            is_read: false,
+            into_wrapper: false,
+            queues: None,
+            state_tests: None,
+            locks: crate::LockHeld::None,
+            held_locks: None,
+            shield: crate::ShieldAt::Unshielded,
+            // Handing a function on does not run it: no must-fact goes through the reference.
+            complete: false,
+            unlocked: false,
+            on_every_return: OnEveryReturn::default(),
+            made_by: None,
+            module_member: None,
+            cleanup: false,
+        }
+    }
 }
 
 /// What hands a callable to the callees of a call ([`Extractor::handed_callable`]).
