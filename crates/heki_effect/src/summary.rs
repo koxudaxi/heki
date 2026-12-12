@@ -1511,9 +1511,9 @@ struct Extractor<'a> {
     pending_unresolved: Vec<(UnresolvedWriteSite, usize)>,
     /// Whether the construction queries can be answered with anything but "no": the function
     /// allocates (a call returning a project-class instance, a copy), or it is a private helper
-    /// (its writes to its parameters are reported at callers that may hand it new objects), or
-    /// has parameters an effect boundary judges by what the calls reaching it hand them
-    /// ([`Contracts::judges_handed_objects`]).
+    /// (its writes to its parameters are reported at callers that may hand it new objects), or an
+    /// effect boundary judges the objects the calls into a function hand it
+    /// ([`Contracts::judges_handed_objects`]) and the function has parameters or allocates.
     track: bool,
     /// Variables that may hold what a call returns that may be a new object (a superset of the
     /// allocations `Recorder` learns while visiting), through copies and phis: only they and the
@@ -7011,6 +7011,7 @@ impl<'a> Extractor<'a> {
             &param_of,
             (&element_of, &reads_of),
             &handed_to,
+            &self.pending_args,
             &made,
             returns,
         );
@@ -7075,19 +7076,37 @@ impl<'a> Extractor<'a> {
     /// Only reached when an ownership contract is declared ([`Self::store_escapes`],
     /// [`Self::call_escapes`]).
     fn escape(&mut self, var: VarId, how: Escape) {
-        let params = self.may_params.get(&var).copied().unwrap_or(0);
-        let recorded = self.track && (params != 0 || self.may_hold_or_read_new(var));
-        let keeps_params = !matches!(how, Escape::Handed(..)) && params != 0;
-        if !recorded && !keeps_params {
-            return;
-        }
-        let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
-        if keeps_params {
-            self.summary
-                .keep_params(params, &MayGiven::given(known.clone()));
-        }
-        if recorded {
-            self.rec.escape(self.at(), var, how, known);
+        // A stored bound method keeps its receiver through __self__. Loading
+        // the method alone leaves the receiver local.
+        let bound = self.bound_method(var).and_then(|(recv, name)| {
+            let Callee::Project(targets, true) = self.method_callee(recv, &name) else {
+                return None;
+            };
+            targets
+                .iter()
+                .any(|key| {
+                    self.cx
+                        .project
+                        .function_decl(key)
+                        .is_some_and(|d| !d.is_staticmethod && !d.is_classmethod && !d.is_property)
+                })
+                .then_some(recv)
+        });
+        for var in std::iter::once(var).chain(bound) {
+            let params = self.may_params.get(&var).copied().unwrap_or(0);
+            let recorded = self.track && (params != 0 || self.may_hold_or_read_new(var));
+            let keeps_params = !matches!(how, Escape::Handed(..)) && params != 0;
+            if !recorded && !keeps_params {
+                continue;
+            }
+            let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
+            if keeps_params {
+                self.summary
+                    .keep_params(params, &MayGiven::given(known.clone()));
+            }
+            if recorded {
+                self.rec.escape(self.at(), var, how.clone(), known);
+            }
         }
     }
 
@@ -12489,9 +12508,49 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// A copy hook can hand back the original object. A deep copy can also
+    /// take its result from an entry the caller put in the memo.
+    fn copy_allocates(
+        &self,
+        depth: heki_kb::CopyDepth,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+    ) -> bool {
+        let keyword = |name| {
+            kwargs
+                .iter()
+                .find_map(|(k, v)| (k.as_deref() == Some(name)).then_some(*v))
+        };
+        if depth == heki_kb::CopyDepth::Deep
+            && (kwargs.iter().any(|(k, _)| k.is_none())
+                || args
+                    .get(1)
+                    .copied()
+                    .or_else(|| keyword("memo"))
+                    .is_some_and(|v| {
+                        self.constant(v) != Some(&ConstLiteral::None)
+                            && !matches!(self.shape.inst(v).map(|i| &i.kind),
+                            Some(InstKind::DictLiteral { entries, .. }) if entries.is_empty())
+                    }))
+        {
+            return false;
+        }
+        let original = args.first().copied().or_else(|| keyword("x"));
+        let Some(value) = original.and_then(|v| self.val(v)) else {
+            // A shallow copy of an untyped input can still be filled in locally.
+            // Nothing establishes that the objects it holds were copied too.
+            return original.is_some() && depth == heki_kb::CopyDepth::Shallow;
+        };
+        let classes = value.instance_classes();
+        !classes.is_empty()
+            && classes.iter().all(|class| {
+                self.cx.project.copy_of(class, depth, self.cx.kb) == resolver::CopyMade::Attributes
+            })
+    }
+
     /// The escapes and the allocation of a call of a symbol outside the project (`symbol`):
-    /// builtins that only inspect their arguments keep nothing, a copy keeps nothing of the
-    /// object it copies and returns a new one, anything else may keep what it is handed.
+    /// builtins that only inspect their arguments keep nothing. A plain copy
+    /// returns a new object. A copy hook can retain the original.
     fn external_escapes(
         &mut self,
         symbol: &str,
@@ -12537,6 +12596,11 @@ impl<'a> Extractor<'a> {
         // The new object it returns, whether the receiver is only read, and how many leading
         // positional arguments are only read.
         let (alloc, recv_read, args_read) = match symbol {
+            _ if let Some(depth) = resolver::copy_protocol_depth(symbol)
+                && !self.copy_allocates(depth, args, kwargs) =>
+            {
+                (None, true, 0)
+            }
             "copy.copy" | "dataclasses.replace" => (Some(NewKind::Copy), true, 1),
             "copy.deepcopy" => (Some(NewKind::Own), true, 1),
             _ if recv.is_some() && matches!(method, "copy" | "__copy__") => {

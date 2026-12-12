@@ -5915,6 +5915,7 @@ mod tests {
                     "copy.copy",
                     "copy.replace",
                     "dataclasses.replace",
+                    "pydantic.BaseModel.__copy__",
                     "typing.NamedTuple._replace",
                     "builtins.dict.copy",
                     "builtins.list.copy",

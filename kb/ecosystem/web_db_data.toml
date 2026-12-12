@@ -157,6 +157,12 @@ symbol = "pydantic.BaseModel.model_dump_json"
 return_type = "builtins.str"
 opaque_to_layer3 = true
 
+# `BaseModel.__copy__` creates an instance with a new field dictionary holding the same values.
+[[entries]]
+symbol = "pydantic.BaseModel.__copy__"
+copy_sanitizer = "shallow"
+opaque_to_layer3 = true
+
 # `copy.deepcopy` of a model runs `BaseModel.__deepcopy__`, which deep-copies the instance's
 # `__dict__` (its fields), its extra values, and its private attributes.
 [[entries]]

@@ -826,6 +826,35 @@ pub struct CondParts {
     pub returns: Vec<NewFrom>,
     /// Earlier stores of the object: each may keep it.
     pub keeps: Vec<Keep>,
+    /// Other parameters matter only where the caller passes the same object more than once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prior: Option<Box<Prior>>,
+}
+
+/// At a query on a parameter, the other parameters already kept, outright or under tests.
+/// At a call argument, the other positions that can hold this same object.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct Prior {
+    pub aliases: u64,
+    pub stored: u64,
+    pub tested: Vec<(u64, Keep)>,
+}
+
+impl Prior {
+    /// A conditional store. Past the same bound as a guarded fact, assume a store is possible.
+    pub(crate) fn store(&mut self, params: u64, keep: &Keep) {
+        let params = params & !self.stored;
+        if params == 0 {
+            return;
+        }
+        if let Some((held, _)) = self.tested.iter_mut().find(|(_, k)| k == keep) {
+            *held |= params;
+        } else if self.tested.len() < MAX_GIVEN_CHAINS {
+            self.tested.push((params, keep.clone()));
+        } else {
+            self.stored |= params;
+        }
+    }
 }
 
 /// A store that may keep an object ([`CondParts::keeps`]). `at` tells what the store's call binds
@@ -995,7 +1024,29 @@ impl NewCond {
         if returns.is_empty() && keeps.is_empty() {
             return Self(None);
         }
-        Self(Some(Box::new(CondParts { returns, keeps })))
+        Self(Some(Box::new(CondParts {
+            returns,
+            keeps,
+            prior: None,
+        })))
+    }
+
+    pub(crate) fn with_prior(mut self, prior: Prior) -> Self {
+        if prior.aliases | prior.stored != 0 || !prior.tested.is_empty() {
+            self.0.get_or_insert_with(Box::default).prior = Some(Box::new(prior));
+        }
+        self
+    }
+
+    pub(crate) fn prior(&self) -> Option<&Prior> {
+        self.0.as_ref()?.prior.as_deref()
+    }
+
+    pub(crate) fn share_with(&mut self, aliases: u64) {
+        if aliases != 0 {
+            let parts = self.0.get_or_insert_with(Box::default);
+            parts.prior.get_or_insert_with(Box::default).aliases |= aliases;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1039,9 +1090,9 @@ pub enum Construction {
         cond: NewCond,
         own: bool,
     },
-    /// The object is the summary owner's parameter `param`, kept by nobody before the write (when
-    /// `cond` holds; final summaries carry no condition): construction at a caller that hands it
-    /// a new object.
+    /// The object is the summary owner's parameter `param`, kept by nobody before the write
+    /// when `cond` holds. The final summary keeps earlier stores of other parameters for a
+    /// call handing the same object to more than one of them.
     Param {
         param: u8,
         own: bool,
@@ -3244,6 +3295,19 @@ pub struct BoundCallee {
 }
 
 impl BoundCallee {
+    /// Whether a tracked object may be bound to multiple parameters at this call.
+    pub fn passes_aliases(&self) -> bool {
+        self.params
+            .iter()
+            .take(64)
+            .any(|arg| match &arg.new_object {
+                NewArg::New { cond, .. } | NewArg::Param { cond, .. } => {
+                    cond.prior().is_some_and(|prior| prior.aliases != 0)
+                }
+                NewArg::Old => false,
+            })
+    }
+
     /// The caller parameters the objects bound to the callee parameters in `mask` may be (the
     /// mapping of `obj_params` across this call).
     pub fn caller_params_of(&self, mask: u64) -> u64 {
@@ -4929,8 +4993,9 @@ impl ProjectIndex {
         call: (&CallSite, &BoundCallee, &Delivery<'_>),
         param: u8,
         own: bool,
+        prior: &NewCond,
     ) -> Construction {
-        callgraph::construction_at_call(self, call, param, own)
+        callgraph::construction_at_call(self, call, param, own, prior)
     }
 
     /// Final summary of `func`, if known.

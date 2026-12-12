@@ -2354,3 +2354,92 @@ def gate_recursive(p: Parser):
         reports(&config.replace("fresh-objects = \"allow\"", "fresh-objects = \"report\""));
     assert!(sites(&strict).contains(&write("new", 1)));
 }
+
+#[test]
+fn an_untyped_receivers_container_stays_fresh_until_an_alias_is_kept() {
+    let p = Project::new("unattributed_parameter_alias");
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-writes = ['m.Parser.results["early"]', 'm.Parser.results["locked"]']
+unresolved = "report"
+"#;
+    let code = r#"class Parser:
+    def __init__(self):
+        self.results: dict[str, int] = {}
+
+class Other:
+    def __init__(self):
+        self.results: dict[str, int] = {}
+
+seen = []
+
+def update(x, y):
+    x.results["early"] = 1
+    seen.append(y)
+    x.results["locked"] = 1
+
+def later(x, y):
+    x.results["locked"] = 1
+    seen.append(y)
+
+def forward(a, b):
+    update(a, b)
+
+def maybe(x, y, publish):
+    if publish:
+        seen.append(y)
+    x.results["locked"] = 1
+
+def gate_guard_on():
+    p = Parser()
+    maybe(p, p, True)  # EFF201
+
+def gate_guard_off():
+    p = Parser()
+    maybe(p, p, False)
+
+def gate_alias():
+    p = Parser()
+    update(p, p)  # EFF201
+
+def gate_after():
+    p = Parser()
+    later(p, p)
+
+def gate_distinct():
+    update(Parser(), Parser())
+
+def gate_relay():
+    p = Parser()
+    forward(p, p)  # EFF201
+
+def gate_mixed():
+    update(Parser(), Parser())
+    p = Parser()
+    update(p, p)  # EFF201
+
+def gate_other():
+    update(Parser(), Parser())
+    p = Other()
+    update(p, p)
+"#;
+    p.write("pyproject.toml", config).write("m.py", code);
+    let messages = reported(&p, "m.py", &["EFF201"]);
+    let actual: Vec<_> = messages
+        .iter()
+        .map(|(line, code, message)| {
+            assert!(
+                message.contains(r#"writes `m.Parser.results["locked"]`"#),
+                "{message}"
+            );
+            (*line, code.clone())
+        })
+        .collect();
+    assert_eq!(actual, marked(code, &["EFF201"]), "{messages:?}");
+}

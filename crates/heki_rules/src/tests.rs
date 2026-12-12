@@ -4,8 +4,10 @@
 use super::*;
 use heki_ast::parse_module;
 use heki_effect::resolver::ModuleLayout;
-use heki_effect::{ModuleInput, analyze_project, module_name_for_path};
-use heki_env::{PythonVersion, ReadOnlyReturnRule, RuntimeProfile, WriteOwnerRule};
+use heki_effect::{ModuleInput, analyze_project, analyze_project_with, module_name_for_path};
+use heki_env::{
+    EffectBoundaryRule, PythonVersion, ReadOnlyReturnRule, RuntimeProfile, WriteOwnerRule,
+};
 use heki_ir::{ModuleIr, build_module_ir};
 use heki_semantic::{SemanticModel, analyze_module};
 use std::collections::BTreeSet;
@@ -39,6 +41,25 @@ fn build(rel: &str, src: &str) -> Built {
 }
 
 fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> Vec<Diagnostic> {
+    check_analyzed(files, config, select, false)
+}
+
+/// [`check_with`] with summaries that know the contracts of `config`, as `heki check` builds
+/// them: a write to an object no one kept yet can be construction (`fresh-objects`).
+fn check_with_contracts(
+    files: &[(&str, &str)],
+    config: &HekiConfig,
+    select: &[&str],
+) -> Vec<Diagnostic> {
+    check_analyzed(files, config, select, true)
+}
+
+fn check_analyzed(
+    files: &[(&str, &str)],
+    config: &HekiConfig,
+    select: &[&str],
+    with_contracts: bool,
+) -> Vec<Diagnostic> {
     let built: Vec<Built> = files.iter().map(|(r, s)| build(r, s)).collect();
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
     let units: Vec<ModuleUnit<'_>> = built
@@ -79,7 +100,8 @@ fn check_with(files: &[(&str, &str)], config: &HekiConfig, select: &[&str]) -> V
             ir: u.input.ir,
         })
         .collect();
-    let index = analyze_project(&inputs, &kb);
+    let contracts = with_contracts.then(|| summary_contracts(config, &kb).unwrap());
+    let index = analyze_project_with(&inputs, &kb, contracts.flatten());
     let selection = RuleSelection::resolve(&config.lint, &with_heuristic_rules(select)).unwrap();
     let soundness_kb = EffectiveSoundnessKb::load_builtin(PythonVersion::PY315).unwrap();
     let extras = CheckExtras {
@@ -188,10 +210,20 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     config.lint.relax_slowdown_in_tests = Some(false);
     config.lint.extend_select.push("MUT101".to_owned());
     config.lint.extend_select.push("EFF112".to_owned());
-    let diags = check_with(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
+    config.effect_boundaries.push(EffectBoundaryRule {
+        name: "fresh".into(),
+        scopes: vec!["tests.semantic.fixtures.build_*".into()],
+        forbid_writes: vec![
+            "FreshNode.flag".into(),
+            r#"FreshNode.entries["locked"]"#.into(),
+        ],
+        unresolved: Some("report".into()),
+        ..EffectBoundaryRule::default()
+    });
+    let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 19, "{tp:?}");
-    assert_eq!(tn.len(), 19, "{tn:?}");
+    assert_eq!(tp.len(), 23, "{tp:?}");
+    assert_eq!(tn.len(), 23, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(

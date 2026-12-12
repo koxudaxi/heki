@@ -513,3 +513,87 @@ def show_grouped_tp(names: set[str]) -> None:
 def show_wrapped_tn(names: set[str]) -> None:
     # MUST NOT report EFF112: wraps keeps the key that includes the name
     print(sorted(names, key=wrapped_rank))
+
+
+# ==============================================================================
+# EFF201: Effect boundary on writes
+# Scopes: build_* | Forbidden writes: FreshNode.flag, FreshNode.entries["locked"]
+# ==============================================================================
+class FreshNode:
+    def __init__(self) -> None:
+        self.flag = False
+        self.entries: dict[str, int] = {}
+
+    def set_value(self, value: object) -> None:
+        self.flag = value
+
+
+_kept_nodes: list[FreshNode] = []
+
+
+def build_fresh_node_tn() -> None:
+    # MUST NOT report EFF201: the method writes the object the call made, which nothing kept yet
+    FreshNode().set_value(True)
+
+
+def build_kept_node_tp() -> None:
+    node = FreshNode()
+    _kept_nodes.append(node)
+    # EXPECT: EFF201 (a list holds the object before the method writes it)
+    node.set_value(True)
+
+
+_callbacks: list[object] = []
+
+
+def build_before_publishing_tn() -> None:
+    node = FreshNode()
+    callback = node.set_value
+    # MUST NOT report EFF201: the method stays local until after the write
+    node.set_value(True)
+    _callbacks.append(callback)
+
+
+def build_after_publishing_tp() -> None:
+    node = FreshNode()
+    _callbacks.append(node.set_value)
+    # EXPECT: EFF201 (the callback holds the receiver when the write runs)
+    node.set_value(True)
+
+
+def _fill_entry(node, other) -> None:
+    _kept_nodes.append(other)
+    node.entries["locked"] = 1
+
+
+def build_shared_entry_tp() -> None:
+    node = FreshNode()
+    # EXPECT: EFF201 (the helper publishes the same instance before filling its entry)
+    _fill_entry(node, node)
+
+
+def build_private_entry_tn() -> None:
+    # MUST NOT report EFF201: only the other node is kept
+    _fill_entry(FreshNode(), FreshNode())
+
+
+def _publish_then_write(node: FreshNode, other: FreshNode) -> None:
+    _kept_nodes.append(other)
+    node.flag = True
+
+
+def _write_then_publish(node: FreshNode, other: FreshNode) -> None:
+    node.flag = True
+    _kept_nodes.append(other)
+
+
+def build_aliased_node_tp() -> None:
+    node = FreshNode()
+    # EXPECT: EFF201 (the same object passed twice is kept before the write)
+    _publish_then_write(node, node)
+
+
+def build_aliased_node_tn() -> None:
+    node = FreshNode()
+    # MUST NOT report EFF201: the other parameter is kept only after the write
+    _write_then_publish(node, node)
