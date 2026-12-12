@@ -2475,6 +2475,81 @@ fn a_key_named_by_a_function_of_the_module_is_read_like_a_lambda() {
     );
 }
 
+/// A key function the module defines twice (the branches of a platform test) is read only when
+/// every definition tells every pair apart, whichever order the definitions come in.
+const TWICE_KEYS: &str = r#"import json
+import sys
+
+if sys.platform == "win32":
+
+    def total_first(name):
+        return (len(name), name)
+
+else:
+
+    def total_first(name):
+        return name.lower()
+
+
+if sys.platform == "win32":
+
+    def total_last(name):
+        return name.lower()
+
+else:
+
+    def total_last(name):
+        return (len(name), name)
+
+
+if sys.platform == "win32":
+
+    def both_total(name):
+        return (len(name), name)
+
+else:
+
+    def both_total(name):
+        return (name.lower(), name)
+
+
+def by_total_first(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=total_first))
+
+
+def by_total_last(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=total_last))
+
+
+def by_both_total(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=both_total))
+"#;
+
+#[test]
+fn a_key_defined_twice_is_read_only_when_every_definition_tells_every_pair_apart() {
+    let p = Project::new("eff112_twice_keys");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/twice.py", TWICE_KEYS);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/twice.py",
+                38,
+                "by_total_first",
+                "by_total_first->json.dumps"
+            ),
+            d(
+                "pkg/twice.py",
+                42,
+                "by_total_last",
+                "by_total_last->json.dumps"
+            ),
+        ]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the

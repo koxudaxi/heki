@@ -928,10 +928,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         if self.external_callee((b, i as usize)) == Some("operator.itemgetter"))
                     && matches!(args.as_slice(), [a] if self.shape.int_const(*a) == Some(0))
             }
-            _ => self.key_function(root).is_some_and(|id| {
-                *(self.total_keys.borrow_mut().entry((id, items)))
-                    .or_insert_with(|| total_key(self.cx.ir().function(id), items))
-            }),
+            _ => {
+                let ids = self.key_function(root);
+                !ids.is_empty()
+                    && ids.iter().all(|&id| {
+                        *(self.total_keys.borrow_mut().entry((id, items)))
+                            .or_insert_with(|| total_key(self.cx.ir().function(id), items))
+                    })
+            }
         };
         let total = total || self.name_key(root) && (entries || self.lists_one_directory(arg));
         (!total).then(|| self.key_shown(root).unwrap_or_default())
@@ -953,24 +957,30 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     if self.external_callee((b, i as usize)) == Some("operator.attrgetter"))
                     && matches!(args.as_slice(), [a] if self.shape.str_const(*a) == Some("name"))
             }
-            _ => self.key_function(key).is_some_and(|id| {
-                *(self.name_keys.borrow_mut().entry(id))
-                    .or_insert_with(|| name_key_function(self.cx.ir().function(id)))
-            }),
+            _ => {
+                let ids = self.key_function(key);
+                !ids.is_empty()
+                    && ids.iter().all(|&id| {
+                        *(self.name_keys.borrow_mut().entry(id))
+                            .or_insert_with(|| name_key_function(self.cx.ir().function(id)))
+                    })
+            }
         }
     }
 
-    /// The function the key `key` runs, whose body heki reads: a lambda or a function defined in
-    /// the function, or one function of this module the key names (`key=sort_key`), when
-    /// nothing in the project binds the name to another object and calling it returns what its
-    /// body returns (a plain `def` no decorator replaces). A function of another module is not
-    /// read: its body is in another file.
-    fn key_function(&self, key: VarId) -> Option<heki_ir::FunctionId> {
+    /// The functions the key `key` may run, whose bodies heki reads (none: a key it does not
+    /// read): a lambda or a function defined in the function, or every definition of one function
+    /// of this module the key names (`key=sort_key`; the module may define it twice, on the two
+    /// branches of a platform test, and either may run), when nothing in the project binds the
+    /// name to another object and calling it returns what its body returns (a plain `def` no
+    /// decorator replaces). A function of another module is not read: its body is in another
+    /// file.
+    fn key_function(&self, key: VarId) -> Vec<heki_ir::FunctionId> {
         if let Some(InstKind::MakeClosure {
             func_id: Some(id), ..
         }) = self.shape.inst(key).map(|i| &i.kind)
         {
-            return Some(*id);
+            return vec![*id];
         }
         let value = self.types.get(&key);
         let callee = self.cx.resolve_call(value);
@@ -982,10 +992,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 .is_some_and(|d| d.called_as_defined && !d.is_async && !d.is_generator)
         {
             return (self.cx.ir().functions.iter())
-                .find(|g| func_qualname(g) == function.qualname)
-                .map(|g| g.id);
+                .filter(|g| func_qualname(g) == function.qualname)
+                .map(|g| g.id)
+                .collect();
         }
-        None
+        Vec::new()
     }
 
     /// Whether `v` holds the entries of one directory, whose names differ: a listing of a
