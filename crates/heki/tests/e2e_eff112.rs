@@ -2660,6 +2660,65 @@ def shadowed(names: set[str], wraps) -> str:
     );
 }
 
+/// A decorator can be imported or shadowed outside the function that sorts the names.
+#[test]
+fn a_sort_key_decorator_can_come_from_a_factory() {
+    let p = Project::new("eff112_factory_decorator");
+    let source = r#"import json
+from functools import wraps
+
+def shadow_in_factory(wraps):
+    def emit(names: set[str]) -> str:
+        @wraps(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    return emit
+
+def import_in_factory():
+    from functools import wraps as keep
+    def emit(names: set[str]) -> str:
+        @keep(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    return emit
+
+def local_import(names: set[str]) -> str:
+    import functools as ft
+    @ft.wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+
+def local_parameter(names: set[str], wraps) -> str:
+    @wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/nested.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![
+            d(
+                "pkg/nested.py",
+                9,
+                "shadow_in_factory.<locals>.emit",
+                "shadow_in_factory.<locals>.emit->json.dumps"
+            ),
+            d(
+                "pkg/nested.py",
+                32,
+                "local_parameter",
+                "local_parameter->json.dumps"
+            ),
+        ]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the

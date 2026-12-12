@@ -521,7 +521,6 @@ pub(crate) fn local_facts(
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
         local_keys: std::cell::RefCell::default(),
-        key_scope: std::cell::OnceCell::new(),
         ties: std::cell::RefCell::default(),
         work_calls: std::cell::OnceCell::new(),
         budget: &budget,
@@ -687,8 +686,6 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
-    /// Names visible to decorators of local sort keys, resolved once for the enclosing function.
-    key_scope: std::cell::OnceCell<crate::resolver::LocalNames>,
     /// A closure has a single definition known by its id, even for an unnamed lambda.
     local_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, KeyFacts>>,
     /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
@@ -966,10 +963,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             return *self.local_keys.borrow_mut().entry(*id).or_insert_with(|| {
                 let g = self.cx.ir().function(*id);
                 let keeps = g.decorators.iter().all(|d| {
-                    let locals = self.key_scope.get_or_init(|| self.cx.local_names(self.f));
                     self.cx
-                        .module
-                        .nested_decorator_symbol(d, locals)
+                        .nested_decorator_symbol(
+                            d,
+                            self.f,
+                            &mut self.cx.sort_keys.scopes.borrow_mut(),
+                        )
                         .and_then(|symbol| crate::decorators::resolved_entry(d, &symbol))
                         .is_some_and(|entry| entry.keeps_call)
                 });
@@ -2669,6 +2668,8 @@ impl KeyFacts {
 #[derive(Default)]
 pub(crate) struct SortKeys {
     by_name: std::cell::OnceCell<FxHashMap<String, Definitions>>,
+    /// Sibling closures share their enclosing functions' local imports and shadowing names.
+    scopes: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, crate::resolver::LocalNames>>,
 }
 
 #[derive(Default)]

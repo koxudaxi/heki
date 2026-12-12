@@ -2977,21 +2977,6 @@ impl ModuleDecls {
         }
     }
 
-    /// A decorator on a nested function is evaluated where that function is made.
-    /// A local binding can supply its own import or shadow a module import.
-    pub(crate) fn nested_decorator_symbol(
-        &self,
-        text: &str,
-        locals: &LocalNames,
-    ) -> Option<String> {
-        let (head, _) = decorator_parts(text);
-        if locals.shadows(head) {
-            self.lookup(head, false, locals).object()
-        } else {
-            self.decorator_symbol(text)
-        }
-    }
-
     /// The object the dotted name `text` reads at module scope ([`Self::lookup`]).
     /// `type_checking` also consults `if TYPE_CHECKING:` imports.
     pub(crate) fn resolve_dotted(&self, text: &str, type_checking: bool) -> Option<String> {
@@ -18833,6 +18818,30 @@ impl<'a> TypeCtx<'a> {
             scope = g.enclosing;
         }
         Some(format!("{}.{method}", obj.class))
+    }
+
+    /// Resolve the decorator in the function that creates the key, then its enclosing
+    /// functions. An import or parameter in a factory can shadow the module's import
+    /// even when the intermediate function does not bind the name.
+    pub(crate) fn nested_decorator_symbol(
+        &self,
+        text: &str,
+        parent: &IrFunction,
+        scopes: &mut FxHashMap<FunctionId, LocalNames>,
+    ) -> Option<String> {
+        let (head, _) = decorator_parts(text);
+        let mut scope = Some(parent.id);
+        while let Some(id) = scope {
+            let f = self.ir().function(id);
+            if !f.is_module_body && !f.is_class_body {
+                let locals = scopes.entry(id).or_insert_with(|| self.local_names(f));
+                if locals.shadows(head) {
+                    return self.module.lookup(head, false, locals).object();
+                }
+            }
+            scope = f.enclosing;
+        }
+        self.module.decorator_symbol(text)
     }
 
     /// The names the function `f` binds itself ([`LocalNames`]), which shadow the module's names
