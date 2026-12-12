@@ -47,7 +47,7 @@
 //! ([`Resolver`]).
 
 use crate::ownership::Slots;
-use crate::resolver::Callee;
+use crate::resolver::{Callee, func_qualname};
 use crate::types::{Args, Elem, Ty};
 use crate::{CallHop, EffectSummary, FuncKey, SharedChain, TypeCtx, Val};
 use heki_ast::{Place, Span};
@@ -687,10 +687,11 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
-    /// Whether a closure used as a sort's key tells every pair apart, by the closure and
-    /// whether the sort is of a mapping's items ([`total_lambda`]): decided once each.
+    /// Whether a function used as a sort's key tells every pair apart, by the function and
+    /// whether the sort is of a mapping's items ([`total_key`]): decided once each.
     total_keys: std::cell::RefCell<FxHashMap<(heki_ir::FunctionId, bool), bool>>,
-    /// Whether a closure returns the name of an entry ([`name_lambda`]): decided once each.
+    /// Whether a function returns the name of an entry ([`name_key_function`]): decided once
+    /// each.
     name_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, bool>>,
     /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
     /// the index of each.
@@ -899,11 +900,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// The key of `sorted(arg, key=...)`, `min`, `max`, or `arg.sort(key=...)` as a report names
     /// it (`""`: a key heki does not name) when it may give two elements the same key, whose
     /// order a stable sort keeps (`key=str.lower` ties `Foo` and `foo`). `None` when the key
-    /// tells every pair apart: no key, `key=None`, a lambda each of whose values is the element
-    /// or a tuple holding it (`lambda n: (n.lower(), n)`, [`total_lambda`]), or for the items of a
-    /// mapping (`d.items()`), its key (`lambda kv: kv[0]`, `operator.itemgetter(0)`), and for
-    /// the entries of one directory (`list(path.iterdir())`, or `entries`: the flow came by a
-    /// branch holding them, [`Node`]), their name.
+    /// tells every pair apart: no key, `key=None`, a function ([`Self::key_function`]) each of
+    /// whose values is the element or a tuple holding it (`lambda n: (n.lower(), n)`,
+    /// [`total_key`]), or for the items of a mapping (`d.items()`), its key (`lambda kv: kv[0]`,
+    /// `operator.itemgetter(0)`), and for the entries of one directory (`list(path.iterdir())`,
+    /// or `entries`: the flow came by a branch holding them, [`Node`]), their name.
     fn key_ties(
         &self,
         arg: VarId,
@@ -921,17 +922,16 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 literal: heki_ir::ConstLiteral::None,
                 ..
             }) => true,
-            Some(InstKind::MakeClosure {
-                func_id: Some(id), ..
-            }) => *(self.total_keys.borrow_mut().entry((*id, items)))
-                .or_insert_with(|| total_lambda(self.cx.ir().function(*id), items)),
             Some(InstKind::Call { args, .. }) => {
                 items
                     && matches!(self.shape.def(root), heki_ir::walk::Def::Inst(b, i)
                         if self.external_callee((b, i as usize)) == Some("operator.itemgetter"))
                     && matches!(args.as_slice(), [a] if self.shape.int_const(*a) == Some(0))
             }
-            _ => false,
+            _ => self.key_function(root).is_some_and(|id| {
+                *(self.total_keys.borrow_mut().entry((id, items)))
+                    .or_insert_with(|| total_key(self.cx.ir().function(id), items))
+            }),
         };
         let total = total || self.name_key(root) && (entries || self.lists_one_directory(arg));
         (!total).then(|| self.key_shown(root).unwrap_or_default())
@@ -944,21 +944,48 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         })
     }
 
-    /// Whether the key `key` is the name of an entry: `lambda p: p.name`,
-    /// `operator.attrgetter("name")`.
+    /// Whether the key `key` is the name of an entry: `lambda p: p.name`, a function returning it
+    /// ([`Self::key_function`]), `operator.attrgetter("name")`.
     fn name_key(&self, key: VarId) -> bool {
         match self.shape.inst(key).map(|i| &i.kind) {
-            Some(InstKind::MakeClosure {
-                func_id: Some(id), ..
-            }) => *(self.name_keys.borrow_mut().entry(*id))
-                .or_insert_with(|| name_lambda(self.cx.ir().function(*id))),
             Some(InstKind::Call { args, .. }) => {
                 matches!(self.shape.def(key), heki_ir::walk::Def::Inst(b, i)
                     if self.external_callee((b, i as usize)) == Some("operator.attrgetter"))
                     && matches!(args.as_slice(), [a] if self.shape.str_const(*a) == Some("name"))
             }
-            _ => false,
+            _ => self.key_function(key).is_some_and(|id| {
+                *(self.name_keys.borrow_mut().entry(id))
+                    .or_insert_with(|| name_key_function(self.cx.ir().function(id)))
+            }),
         }
+    }
+
+    /// The function the key `key` runs, whose body heki reads: a lambda or a function defined in
+    /// the function, or one function of this module the key names (`key=sort_key`), when
+    /// nothing in the project binds the name to another object and calling it returns what its
+    /// body returns (a plain `def` no decorator replaces). A function of another module is not
+    /// read: its body is in another file.
+    fn key_function(&self, key: VarId) -> Option<heki_ir::FunctionId> {
+        if let Some(InstKind::MakeClosure {
+            func_id: Some(id), ..
+        }) = self.shape.inst(key).map(|i| &i.kind)
+        {
+            return Some(*id);
+        }
+        let value = self.types.get(&key);
+        let callee = self.cx.resolve_call(value);
+        if let Callee::Project(keys, false) = &callee
+            && let [function] = keys.as_slice()
+            && function.module == self.cx.module.module_name
+            && self.cx.call_targets_complete(value, &callee)
+            && (self.cx.project.function_decl(function))
+                .is_some_and(|d| d.called_as_defined && !d.is_async && !d.is_generator)
+        {
+            return (self.cx.ir().functions.iter())
+                .find(|g| func_qualname(g) == function.qualname)
+                .map(|g| g.id);
+        }
+        None
     }
 
     /// Whether `v` holds the entries of one directory, whose names differ: a listing of a
@@ -2604,15 +2631,15 @@ pub fn is_builtin_exception(symbol: &str) -> bool {
     })
 }
 
-/// Whether the lambda `g`, a sort's key, tells every pair of elements apart: every value it
-/// can return holds its parameter, as the value itself or as an item of a tuple (not unpacked
+/// Whether the function `g`, a sort's key, tells every pair of elements apart: every value it
+/// can return holds its one parameter, as the value itself or as an item of a tuple (not unpacked
 /// with `*`: `(*a(n), *n)` ties) (`lambda n: (n.lower(), n)`, `lambda n: (alias[n], n) if n in alias else (n, "")`, the
 /// values of a conditional expression followed through its phi); for the items of a mapping
 /// (`items`), the key may stand for the parameter (`kv[0]`). Two values that hold the element at
 /// the same place differ for two elements; values of different places tie only when a part of
 /// one equals another element at the other's place (`(alias[m], m)` and `(n, "")` for an element
 /// `""` aliased to `n`), a missed report.
-fn total_lambda(g: &IrFunction, items: bool) -> bool {
+fn total_key(g: &IrFunction, items: bool) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
     };
@@ -2625,7 +2652,7 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
                     Some(InstKind::SubscriptLoad { obj, index, .. })
                         if shape.copy_root(*obj) == p.var && shape.int_const(*index) == Some(0))
     };
-    let Some(returned) = lambda_returns(g).collect::<Option<Vec<_>>>() else {
+    let Some(returned) = key_returns(g).collect::<Option<Vec<_>>>() else {
         return false;
     };
     let budget = Budget::of_function("EFF112 total key", g);
@@ -2664,24 +2691,28 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
     !returned.is_empty() && matches!(tie, Answer::Known(None))
 }
 
-/// Whether the closure `g` returns the name of its one parameter (`lambda p: p.name`).
-fn name_lambda(g: &IrFunction) -> bool {
+/// Whether the function `g`, a sort's key, returns the name of its one parameter on every path
+/// (`lambda p: p.name`): a `return` without a value gives `None` for some elements.
+fn name_key_function(g: &IrFunction) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
     };
     let shape = FnShape::new(g);
-    lambda_returns(g).flatten().all(|r| {
-        matches!(
-            shape.inst(shape.copy_root(r)).map(|i| &i.kind),
-            Some(InstKind::AttrLoad { obj, attr, .. })
-                if attr == "name" && shape.copy_root(*obj) == p.var
-        )
+    key_returns(g).all(|r| {
+        r.is_some_and(|r| {
+            matches!(
+                shape.inst(shape.copy_root(r)).map(|i| &i.kind),
+                Some(InstKind::AttrLoad { obj, attr, .. })
+                    if attr == "name" && shape.copy_root(*obj) == p.var
+            )
+        })
     })
 }
 
-/// What each `return` of the function `g` returns (a lambda, a sort's key, has one; a
-/// conditional expression in it adds blocks that do not return).
-fn lambda_returns(g: &IrFunction) -> impl Iterator<Item = Option<VarId>> + '_ {
+/// What each `return` of the function `g`, a sort's key, returns (`None`: a `return` without a
+/// value, or the end of a body). A lambda has one, and a conditional expression in it adds
+/// blocks that do not return.
+fn key_returns(g: &IrFunction) -> impl Iterator<Item = Option<VarId>> + '_ {
     (g.blocks.iter()).filter_map(|b| match b.terminator {
         Terminator::Return(r) => Some(r),
         _ => None,
