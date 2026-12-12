@@ -805,6 +805,21 @@ const INSTALL_TASK: &str = "from pkg.install_mixin import Source\nfrom pkg.insta
 const INSTALL_TASK_PLAIN: &str =
     "from pkg.install_views import Reader\n\n\nclass Task(Reader):\n    pass\n";
 
+// A class attribute earlier in the MRO (`MUT101`, `MUT111`): a mixin in another module binding a
+// cached property's name replaces the property on the instances of the classes it is mixed into.
+const SEARCH_BASE: &str = "from functools import cached_property\n\n\nclass BaseListing:\n    def __init__(self, query):\n        self.query = query\n\n    @cached_property\n    def is_searchable(self):\n        return bool(self.query)\n";
+const SEARCH_MIXIN: &str = "class PageListingMixin:\n    is_searchable = True\n";
+const SEARCH_MIXIN_PLAIN: &str = "class PageListingMixin:\n    pass\n";
+const SEARCH_VIEWS: &str = "from pkg.search_base import BaseListing\nfrom pkg.search_mixin import PageListingMixin\n\n\nclass PageIndex(PageListingMixin, BaseListing):\n    def set_query(self, query):\n        self.query = query\n";
+const SEARCH_READER: &str = "from pkg.search_views import PageIndex\n\n\ndef searchable(index: PageIndex) -> bool:\n    return index.is_searchable\n";
+
+// The classes a reader runs on (`MUT111`): a mixin's reader of a cached property that reaches
+// `self.kwargs` only through the `model` cached property of one subclass of the view.
+const FEATURE_VIEWS: &str = "from functools import cached_property\n\n\nclass PermissionChecked:\n    @cached_property\n    def permission_policy(self):\n        return getattr(self, \"model\", None) and str(self.model)\n\n\nclass EditView(PermissionChecked):\n    model = None\n\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n\n    def get_object(self):\n        self.kwargs[\"pk\"] = str(self.kwargs[\"pk\"])\n        return self.kwargs\n\n\nclass EditTask(EditView):\n    @cached_property\n    def model(self):\n        return type(self.get_object())\n";
+const FEATURE_MIXIN: &str = "class OptionalFeatures:\n    def get_available_actions(self):\n        return [\"publish\"] if self.permission_policy else []\n";
+const FEATURE_CLASSES: &str = "from pkg.feature_mixin import OptionalFeatures\nfrom pkg.feature_views import EditView\n\n\nclass SnippetEdit(OptionalFeatures, EditView):\n    pass\n";
+const FEATURE_CLASSES_TASK: &str = "from pkg.feature_mixin import OptionalFeatures\nfrom pkg.feature_views import EditTask, EditView\n\n\nclass SnippetEdit(OptionalFeatures, EditView):\n    pass\n\n\nclass TaskFeatures(OptionalFeatures, EditTask):\n    pass\n";
+
 // Lazy initialization (`MUT101`): a cached property reads a connection only through a mixin
 // helper in another module that initializes it lazily, so the lazy initialization of a
 // subclass in a third module cannot find it unset after; the helper stops initializing it.
@@ -1871,6 +1886,13 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/install_mixin.py", INSTALL_MIXIN),
         ("pkg/install_views.py", INSTALL_VIEWS),
         ("pkg/install_task.py", INSTALL_TASK_PLAIN),
+        ("pkg/search_base.py", SEARCH_BASE),
+        ("pkg/search_mixin.py", SEARCH_MIXIN_PLAIN),
+        ("pkg/search_views.py", SEARCH_VIEWS),
+        ("pkg/search_reader.py", SEARCH_READER),
+        ("pkg/feature_views.py", FEATURE_VIEWS),
+        ("pkg/feature_mixin.py", FEATURE_MIXIN),
+        ("pkg/feature_classes.py", FEATURE_CLASSES),
         ("pkg/labeled.py", LABELED),
         ("pkg/sheet.py", SHEET),
         ("pkg/grid.py", GRID),
@@ -9594,6 +9616,62 @@ fn steps_self_reads_on_instances() -> Vec<Step> {
     ]
 }
 
+/// A mixin in another module that binds a cached property's name replaces the property on the
+/// instances it is mixed into: the writer's `MUT101` and the reader's `MUT111` go away when it
+/// starts binding `is_searchable`, and come back when it stops.
+fn steps_replaced_cached_property() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a writer and a reader of a cached property no class replaces",
+            Vec::new(),
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "a mixin earlier in the MRO binds the property's name",
+            vec![save("pkg/search_mixin.py", SEARCH_MIXIN)],
+        )
+        .absent(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "the mixin stops binding it",
+            vec![save("pkg/search_mixin.py", SEARCH_MIXIN_PLAIN)],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+    ]
+}
+
+/// A mixin's reader of a cached property is reported only when a class running it reaches the
+/// write's attribute through the getter: another module mixing it into the subclass whose
+/// `model` property reads `self.kwargs` makes the report, and dropping that class removes it.
+fn steps_reader_classes() -> Vec<Step> {
+    vec![
+        Step::new(
+            "the mixin runs only on a view whose `model` is `None`",
+            Vec::new(),
+        )
+        .absent(&[("pkg/feature_mixin.py", "MUT111")])
+        .present(&[("pkg/feature_views.py", "MUT101")]),
+        Step::new(
+            "another module mixes it into the subclass with the `model` property",
+            vec![save("pkg/feature_classes.py", FEATURE_CLASSES_TASK)],
+        )
+        .present(&[("pkg/feature_mixin.py", "MUT111")]),
+        Step::new(
+            "that class goes away again",
+            vec![save("pkg/feature_classes.py", FEATURE_CLASSES)],
+        )
+        .absent(&[("pkg/feature_mixin.py", "MUT111")]),
+    ]
+}
+
 /// A class's family includes the methods it inherits: the inherited writer's report appears in
 /// the base class's file when a subclass in another module starts caching what it writes, and
 /// goes away when the subclass overrides the writer. A private writer of the base that a
@@ -15141,6 +15219,8 @@ sessions!(editing, Session::start, {
     captured_parameters: steps_captured_parameters,
     inherited_writers: steps_inherited_writers,
     self_reads_on_instances: steps_self_reads_on_instances,
+    replaced_cached_property: steps_replaced_cached_property,
+    reader_classes: steps_reader_classes,
     hash_writers: steps_hash_writers,
     mut111: steps_mut111,
     container_abcs: steps_container_abcs,

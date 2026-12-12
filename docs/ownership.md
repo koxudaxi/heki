@@ -355,6 +355,8 @@ A cached value that holds the attribute's object itself sees the changes made to
 
 `MUT111` counts a method only on the instances that run it. A method that a subclass replaces runs on the subclass's instances when the replacing method calls it through `super()`, which follows the MRO of the instance (a mixin's `super()` reaches the class after the mixin there), or through `super(Cls, obj)` naming its own class. `EFF117` compares two writers of an attribute on the same terms. Tier: unchanged.
 
+A class body earlier in the MRO that binds a name to a constant, a display, or a field specifier replaces the definitions after it: a mixin's `is_searchable = True` replaces the `@cached_property` of a later base, so `MUT101` does not check the methods running only on instances with the mixin against that property, and a property or method such a class attribute replaces adds nothing to what a cached property (`MUT101`) or a `__hash__` (`MUT107`) reads through `self`. A `def` earlier in the MRO replaces nothing here, as it may run the later definition through `super()`. `MUT111` reports a reader only for a write whose attribute the property reads on an instance of a class that runs the reader, through the definitions that class's MRO finds: a reader of a property that reaches the attribute only through a sibling subclass, or through a subclass that replaces the reader, is not reported. `EFF117` takes the same definitions as running. Tier: unchanged.
+
 ## 🔂 Single-use values used twice or not at all
 
 An iterator or a generator gives each item once. Reading it a second time sees nothing, and a generator that nobody iterates never runs its body.

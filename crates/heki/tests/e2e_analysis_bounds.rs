@@ -8914,6 +8914,75 @@ fn kept_value_changes(
     .collect()
 }
 
+/// `MUT111` selected with `MUT101`, whose stale writes the readers read after.
+const MUT111_CONFIG: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\"]\n";
+
+/// A class whose `@cached_property` reads an attribute through a chain of 50 `self` helpers, and
+/// `subclasses` subclasses of it, each with a method reading the property.
+fn subclasses_reading_one_cached_property(subclasses: usize) -> Project {
+    let mut lines = vec![
+        "from functools import cached_property".to_owned(),
+        String::new(),
+        String::new(),
+        "class Base:".to_owned(),
+        "    def __init__(self):".to_owned(),
+        "        self.data = []".to_owned(),
+        String::new(),
+        "    @cached_property".to_owned(),
+        "    def prop(self):".to_owned(),
+        "        return self._h0()".to_owned(),
+        String::new(),
+        "    def write(self, data):".to_owned(),
+        "        self.data = data".to_owned(),
+    ];
+    for i in 0..50 {
+        lines.push(String::new());
+        lines.push(format!("    def _h{i}(self):"));
+        lines.push(format!("        return self._h{}()", i + 1));
+    }
+    lines.extend([
+        String::new(),
+        "    def _h50(self):".to_owned(),
+        "        return len(self.data)".to_owned(),
+    ]);
+    for j in 0..subclasses {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class Sub{j}(Base):"),
+            format!("    def read{j}(self):"),
+            "        return self.prop".to_owned(),
+        ]);
+    }
+    module_project(
+        &format!("bounds_mut111_readers_{subclasses}"),
+        MUT111_CONFIG,
+        &(lines.join("\n") + "\n"),
+    )
+}
+
+/// The subclasses reading a cached property bind no name a `self` call in its getter names, so
+/// the getter's reads on each of them are one walk ([`subclasses_reading_one_cached_property`]):
+/// the walks over cached property reads take as many steps for a thousand subclasses as for ten.
+/// A chain and subclasses growing together would measure the overrides of each helper instead,
+/// which every call site asks about once.
+#[test]
+fn a_cached_property_read_in_many_subclasses_is_walked_once() {
+    let reads = ("MUT107 hash reads".to_owned(), None);
+    let (_, few) = check_counted(&subclasses_reading_one_cached_property(10));
+    let (diags, many) = check_counted(&subclasses_reading_one_cached_property(1_000));
+    assert_eq!(
+        few[&reads].taken, many[&reads].taken,
+        "the steps of the walks over cached property reads, at 10 and 1,000 subclasses"
+    );
+    let rules: Vec<&str> = (diags.iter())
+        .map(|d| d["rule_code"].as_str().unwrap())
+        .filter(|code| code.starts_with("MUT1"))
+        .collect();
+    assert_eq!(rules, ["MUT101", "MUT111"], "{diags:#?}");
+}
+
 /// A `@cached_property` reading an attribute through a chain of thousands of `self` helpers,
 /// each reading it on every path and calling the next: each helper's reads on every path come
 /// from its own callee's summary once, not again along the chain.

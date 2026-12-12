@@ -11,7 +11,7 @@
 //! the function reported; the functions calling it are not.
 
 use super::{StaleWrite, invalidates};
-use crate::{CheckContext, ModuleUnit};
+use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
 use heki_effect::Asker;
@@ -53,6 +53,11 @@ pub(crate) struct MethodsRun {
     /// runs the library's, which calls no project definition (`dict.clear` between `Mixin.clear`
     /// and `Base.clear` of `Child(Mixin, dict, Base)`).
     behind_library: FxHashSet<FuncKey>,
+    /// By name, how many of its definitions come before the first project class whose body
+    /// binds the name to a value ([`heki_effect::ClassDecl::binds_value`], `is_searchable = True`
+    /// in a mixin): reading the name on an instance finds that value, so it runs none of the
+    /// definitions after it.
+    replaced_after: FxHashMap<String, usize>,
 }
 
 impl MethodsRun {
@@ -60,6 +65,7 @@ impl MethodsRun {
         let mut defs: FxHashMap<String, Vec<FuncKey>> = FxHashMap::default();
         let mut chains_to_next = FxHashSet::default();
         let mut behind_library = FxHashSet::default();
+        let mut replaced_after: FxHashMap<String, usize> = FxHashMap::default();
         // The names a class outside the project defines after the last project definition.
         let mut barred: FxHashSet<String> = FxHashSet::default();
         for c in decls.mro_of(class) {
@@ -70,10 +76,10 @@ impl MethodsRun {
                 barred.extend(defined.cloned());
                 continue;
             }
-            let chains = decls.class_decl(&c).map(|d| &d.may_chain_to_next);
+            let decl = decls.class_decl(&c);
+            let chains = decl.map(|d| &d.may_chain_to_next);
             for key in decls.methods_of(&c) {
-                let own = key.qualname.rsplit_once('.').map_or("", |(_, own)| own);
-                if chains.is_some_and(|names| names.contains(own)) {
+                if chains.is_some_and(|names| names.contains(own_name(&key.qualname))) {
                     chains_to_next.insert(key.clone());
                 }
                 let name = mangling::member_name(&key.qualname).into_owned();
@@ -82,31 +88,39 @@ impl MethodsRun {
                 }
                 defs.entry(name).or_default().push(key);
             }
+            let bound = decl.into_iter().flat_map(|d| &d.body_attrs);
+            for name in bound.filter(|name| decl.is_some_and(|d| d.binds_value(name))) {
+                let before = defs.get(&**name).map_or(0, Vec::len);
+                replaced_after.entry(name.to_string()).or_insert(before);
+            }
         }
         Self {
             defs,
             chains_to_next,
             behind_library,
+            replaced_after,
         }
     }
 
-    /// The method an instance runs for `name`: the first definition along the MRO.
-    fn first(&self, name: &str) -> Option<&FuncKey> {
-        self.defs.get(name).and_then(|d| d.first())
+    /// The definitions of `name` an instance may run, in MRO order: those before a class body
+    /// that binds the name to a value.
+    fn reachable(&self, name: &str) -> &[FuncKey] {
+        let defs = self.defs.get(name).map_or(&[][..], Vec::as_slice);
+        let end = self.replaced_after.get(name).map_or(defs.len(), |&n| n);
+        &defs[..end]
     }
 
-    /// The definitions of the name of `method` along the MRO, when `method` is one of them.
-    fn defs_of(&self, method: &FuncKey) -> Option<&[FuncKey]> {
-        let defs = self
-            .defs
-            .get(mangling::member_name(&method.qualname).as_ref())?;
-        defs.contains(method).then_some(defs.as_slice())
+    /// The method an instance runs for `name`: the first definition along the MRO, unless a class
+    /// body before it binds the name to a value.
+    fn first(&self, name: &str) -> Option<&FuncKey> {
+        self.reachable(name).first()
     }
 
     /// Whether `method` is a definition along the MRO, whether an instance runs it or not (a
     /// function nested in a method is none).
     pub(crate) fn defines(&self, method: &FuncKey) -> bool {
-        self.defs_of(method).is_some()
+        let name = mangling::member_name(&method.qualname);
+        (self.defs.get(name.as_ref())).is_some_and(|defs| defs.contains(method))
     }
 
     /// The definitions an instance runs before `method`, when it runs `method`: none when
@@ -116,9 +130,10 @@ impl MethodsRun {
     /// ([`heki_effect::ClassDecl::may_chain_to_next`]) unless a library class defining the name
     /// comes between ([`Self::behind_library`]), or by naming it on `self`. `None` when an
     /// instance does not run it: a definition before it replaces it without calling the next
-    /// one, or it is no definition along the MRO.
+    /// one, a class body before it binds the name to a value ([`Self::reachable`]), or it is no
+    /// definition along the MRO.
     pub(crate) fn runs_after(&self, index: &ProjectIndex, method: &FuncKey) -> Option<&[FuncKey]> {
-        let defs = self.defs_of(method)?;
+        let defs = self.reachable(&mangling::member_name(&method.qualname));
         let at = defs.iter().position(|d| d == method)?;
         let calls_next = |pair: &[FuncKey]| {
             self.chains_to_next.contains(&pair[0]) && !self.behind_library.contains(&pair[1])
@@ -153,6 +168,11 @@ impl MethodsRun {
     }
 }
 
+/// The last part of a dotted name: a method's own name, a class's name without its module.
+fn own_name(dotted: &str) -> &str {
+    dotted.rsplit_once('.').map_or(dotted, |(_, own)| own)
+}
+
 /// The project classes (the writer's own and its project subclasses whose instances the code
 /// `asker` names may hold) an instance of which runs `writer` and can have the cached property
 /// `prop` left stale by it (see [`MethodsRun::runs_stale`]).
@@ -173,6 +193,66 @@ pub(super) fn classes_running(
         .flat_map(|class| std::iter::once(class.clone()).chain(decls.subclasses_of(&class, asker)))
         .filter(|c| MethodsRun::of(decls, kb, c).runs_stale(index, writer, prop))
         .collect()
+}
+
+/// The `self` attributes each cached property getter reads on the instances of exactly one class
+/// that runs a reader ([`super::reads_in`] along the class's MRO). Only the classes binding a name
+/// some `self` call or property read names decide what a walk finds, so one walk serves every
+/// class whose such classes agree (the leaf subclasses of one base, each defining other methods).
+struct ReadsOn<'r, 's> {
+    sites: &'r std::cell::OnceCell<SitesByCaller<'s>>,
+    /// The names of the project definitions `self` calls and property reads may run.
+    called: Option<FxHashSet<String>>,
+    by_class: FxHashMap<(&'r FuncKey, &'r str), usize>,
+    by_classes: FxHashMap<(&'r FuncKey, super::InstanceClasses), usize>,
+    walked: Vec<FxHashSet<&'s str>>,
+}
+
+impl<'r, 's> ReadsOn<'r, 's> {
+    fn new(sites: &'r std::cell::OnceCell<SitesByCaller<'s>>) -> Self {
+        Self {
+            sites,
+            called: None,
+            by_class: FxHashMap::default(),
+            by_classes: FxHashMap::default(),
+            walked: Vec::new(),
+        }
+    }
+
+    fn of(
+        &mut self,
+        cx: &CheckContext<'s>,
+        getter: &'r FuncKey,
+        class: &'r str,
+    ) -> &FxHashSet<&'s str> {
+        let at = match self.by_class.get(&(getter, class)) {
+            Some(&at) => at,
+            None => {
+                let sites = self.sites.get_or_init(|| crate::sites_by_caller(cx.index));
+                let called = self.called.get_or_insert_with(|| {
+                    let self_sites = sites.values().flatten().filter(|(_, s)| s.recv_is_self);
+                    (self_sites.flat_map(|(_, s)| s.project_callees()))
+                        .map(|bc| mangling::member_name(&bc.callee.qualname).into_owned())
+                        .collect()
+                });
+                let getter_name = mangling::member_name(&getter.qualname);
+                let classes = super::InstanceClasses::along(cx.decls, class)
+                    .binding(cx.decls, |name| {
+                        called.contains(name) || name == getter_name
+                    });
+                let walked = &mut self.walked;
+                let at = *(self.by_classes.entry((getter, classes))).or_insert_with_key(
+                    |(getter, classes)| {
+                        walked.push(super::reads_in(cx.index, cx.decls, sites, getter, classes));
+                        walked.len() - 1
+                    },
+                );
+                self.by_class.insert((getter, class), at);
+                at
+            }
+        };
+        &self.walked[at]
+    }
 }
 
 /// The reads of cached properties in the checked functions.
@@ -274,30 +354,51 @@ impl<'a> CachedReads<'a> {
         out
     }
 
+    /// The stale writes reaching `read`, each with the class of the read object it reaches on:
+    /// an instance of the class runs the getter and the write ([`MethodsRun::runs_stale`]), and
+    /// the getter reads the written attribute on an instance of that class, each `self` call
+    /// running the definition its MRO finds ([`ReadsOn`]). A definition of a class outside that
+    /// MRO (a sibling subclass, or a subclass replacing the reader) reads nothing for it.
+    fn reaching<'r, 'w, 's>(
+        &'r self,
+        cx: &CheckContext<'s>,
+        read: &'r CachedRead<'_>,
+        stale: &'r FxHashMap<&FuncKey, Vec<StaleWrite<'w, 'w>>>,
+        reads_on: &mut ReadsOn<'r, 's>,
+    ) -> Vec<(&'r str, &'r StaleWrite<'w, 'w>)> {
+        let mut out = Vec::new();
+        for (class, getter) in &read.props {
+            let lineage = &self.lineages[class];
+            let running: Vec<&StaleWrite<'_, '_>> = (stale.get(getter).into_iter().flatten())
+                .filter(|w| lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr))
+                .collect();
+            if running.is_empty() {
+                continue;
+            }
+            let reads = reads_on.of(cx, getter, class);
+            let read_on_reader = running.into_iter().filter(|w| reads.contains(w.attr));
+            out.extend(read_on_reader.map(|w| (class.as_str(), w)));
+        }
+        out
+    }
+
     /// `MUT111`'s exact claim about `read`: every class the read object may be (the read's class
     /// and each project subclass the reader's code may hold, R2) gets the property from a
-    /// `@cached_property` getter and runs a write of it whose `MUT101` report is exact. A read of
-    /// `self` may also read another object, so the classes a replacing subclass leaves out of
-    /// [`Self::object_classes`] count here, and the claim does not hold for them.
+    /// `@cached_property` getter and runs a write of it reaching the read ([`Self::reaching`])
+    /// whose `MUT101` report is exact. A read of `self` may also read another object, so the
+    /// classes a replacing subclass leaves out of [`Self::object_classes`] count here, and the
+    /// claim does not hold for them.
     fn exact_read(
-        &self,
         cx: &CheckContext<'_>,
         read: &CachedRead<'_>,
-        stale: &FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>>,
+        reaching: &[(&str, &StaleWrite<'_, '_>)],
     ) -> bool {
         let class = &read.site.class_qualname;
         let classes =
             std::iter::once(class.clone()).chain(cx.decls.subclasses_of(class, read.asker));
-        classes.into_iter().all(|c| {
-            let Some((_, getter)) = read.props.iter().find(|(pc, _)| *pc == c) else {
-                return false;
-            };
-            let lineage = &self.lineages[&c];
-            stale.get(getter).into_iter().flatten().any(|w| {
-                w.exact_for(read.asker)
-                    && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
-            })
-        })
+        classes
+            .into_iter()
+            .all(|c| (reaching.iter()).any(|(rc, w)| *rc == c && w.exact_for(read.asker)))
     }
 
     /// The classes defining the cached properties read.
@@ -317,10 +418,11 @@ impl<'a> CachedReads<'a> {
     /// own class when there is one, else the first; every write reaching one of its reads is a
     /// related location. Output folds the readers after the same writes
     /// ([`crate::fold_root_causes`]).
-    pub(super) fn report(
+    pub(super) fn report<'s>(
         &self,
-        cx: &CheckContext<'_>,
+        cx: &CheckContext<'s>,
         stale: &FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>>,
+        sites: &std::cell::OnceCell<SitesByCaller<'s>>,
         out: &mut Vec<Diagnostic>,
     ) {
         /// Per write (by place): whether it runs on no instance of the read's own class.
@@ -330,28 +432,22 @@ impl<'a> CachedReads<'a> {
         // Per reading function and property name, the reads whose every class runs an exact
         // stale write.
         let mut exact_reads: FxHashSet<(&FuncKey, &str, Span)> = FxHashSet::default();
+        let mut reads_on = ReadsOn::new(sites);
         for read in &self.reads {
-            if self.exact_read(cx, read, stale) {
+            let reaching = self.reaching(cx, read, stale, &mut reads_on);
+            if reaching.is_empty() {
+                continue;
+            }
+            if Self::exact_read(cx, read, &reaching) {
                 exact_reads.insert((&read.reader, read.site.attr.as_str(), read.site.span));
             }
             let mut writes = Writes::new();
-            for (class, getter) in &read.props {
-                let lineage = &self.lineages[class];
-                let foreign = *class != read.site.class_qualname;
-                let reaching = stale
-                    .get(getter)
-                    .into_iter()
-                    .flatten()
-                    .filter(|w| lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr));
-                for w in reaching {
-                    let slot = writes
-                        .entry((w.writer.path, w.span, &w.writer.key))
-                        .or_insert((foreign, w));
-                    slot.0 &= foreign;
-                }
-            }
-            if writes.is_empty() {
-                continue;
+            for (class, w) in reaching {
+                let foreign = class != read.site.class_qualname;
+                let slot = writes
+                    .entry((w.writer.path, w.span, &w.writer.key))
+                    .or_insert((foreign, w));
+                slot.0 &= foreign;
             }
             let entry = found
                 .entry((&read.reader, read.site.attr.as_str()))

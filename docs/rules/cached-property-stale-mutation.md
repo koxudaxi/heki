@@ -16,7 +16,14 @@ again.
 Checks for methods that rebind or mutate an attribute that a `@functools.cached_property`
 of the same class (or of a subclass) reads, without invalidating the cached value. A method the
 class inherits from a project base class and does not override runs on its instances too, so it
-is checked against the class's cached properties (reported in the base class).
+is checked against the class's cached properties (reported in the base class). The cached
+property is the first binding of its name along the instance's MRO: a class attribute of the same
+name earlier in it holding a constant, a display, or a field specifier (a mixin's
+`is_searchable = True`) replaces the property, so a method running only on instances of such
+classes is not checked against it, and a property or method that such a class attribute replaces
+adds nothing to what the cached property reads through `self`. A `def` of the same name earlier in
+the MRO does not count as replacing a method a `self` call runs: it may run that method through
+`super()`.
 A method of a module that is no test module is checked only against the cached properties of
 classes production code may build, and its tier counts only those classes: a subclass in a test
 module counts for the methods of test modules and for the reads of test code (`MUT111`) alone.

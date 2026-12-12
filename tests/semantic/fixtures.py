@@ -182,6 +182,31 @@ class OwnReadView(SourceMixin):
         self.source = source
 
 
+class SearchListing:
+    def __init__(self, query: str) -> None:
+        self.query = query
+
+    @cached_property
+    def is_searchable(self) -> bool:
+        return bool(self.query)
+
+
+class AlwaysSearchableMixin:
+    is_searchable = True
+
+
+class AlwaysSearchableListing(AlwaysSearchableMixin, SearchListing):
+    def set_query(self, query: str) -> None:
+        # MUST NOT report MUT101: the mixin's class attribute replaces the cached property
+        self.query = query
+
+
+class QueryListing(SearchListing):
+    def set_query(self, query: str) -> None:
+        # EXPECT: MUT101 (the instance runs the cached property, which reads the attribute)
+        self.query = query
+
+
 # ==============================================================================
 # MUT201: Declarative Write Ownership
 # Targets: Model.fields | Allowed writers: Store.*

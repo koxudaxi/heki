@@ -712,6 +712,21 @@ impl ClassDecl {
         self.members.contains("model_config") || self.members.contains("Config")
     }
 
+    /// Whether the class body binds `name` to any value (`ClassDecl::body_attrs`): reading the
+    /// name on an instance finds this binding before any of a class later along the MRO.
+    pub fn body_binds(&self, name: &str) -> bool {
+        self.body_attrs
+            .binary_search_by(|a| (**a).cmp(name))
+            .is_ok()
+    }
+
+    /// Whether the class body binds `name` only to values that run no code when an instance reads
+    /// them (a constant, a display, a field specifier: not in `ClassDecl::code_attrs`), such as a
+    /// mixin's `is_searchable = True`: no definition of a class later along the MRO runs for it.
+    pub fn binds_value(&self, name: &str) -> bool {
+        self.body_binds(name) && !self.code_attrs.contains(name)
+    }
+
     /// What the class's methods store in `attr` (`ClassDecl::attr_stores`).
     pub fn stored(&self, attr: &str) -> Option<&AttrStore> {
         let i = self
@@ -7609,11 +7624,7 @@ impl ProjectDecls {
             };
             // Only a binding of the class's own namespace (`ClassDecl::body_attrs`): neither an
             // annotation without a value nor a store on `self` gives the class the attribute.
-            if decl
-                .body_attrs
-                .binary_search_by(|a| (**a).cmp("model_config"))
-                .is_err()
-            {
+            if !decl.body_binds("model_config") {
                 continue;
             }
             return match pick(decl) {
@@ -10829,11 +10840,7 @@ impl ProjectDecls {
             let Some(decl) = self.class(c).filter(|d| !d.custom_metaclass) else {
                 return ClassBinding::Unknown;
             };
-            if decl
-                .body_attrs
-                .binary_search_by(|a| (**a).cmp(attr))
-                .is_err()
-            {
+            if !decl.body_binds(attr) {
                 continue;
             }
             let Some(named) = decl
