@@ -264,6 +264,117 @@ fn a_keyed_fill_is_exact_only_when_every_path_reads_its_key() {
 }
 
 #[test]
+fn untyped_lookups_keep_the_literal_key_for_heuristic_reads_unless_overridden() {
+    for (read, method) in [
+        (READ, "get(self, key, default=None)"),
+        (r#"return "k" in self.raw"#, "__contains__(self, key)"),
+    ] {
+        for (write, expected) in [
+            (r#"self.raw["other"] = "v""#, vec![]),
+            (r#"self.raw["k"] = "v""#, vec![report("MUT101", 15, false)]),
+            (WRITE, vec![report("MUT101", 15, false)]),
+        ] {
+            let source = holder(read, write, "return None", "")
+                .replace("raw: dict[str, str], flag: bool", "flag: bool, **raw");
+            let p = project("mut101_untyped_keywords", &source);
+            assert_eq!(tiers(&p), expected, "{source}");
+        }
+        let extra =
+            format!("\n\nclass Custom(dict):\n    def {method}:\n        return self['other']\n");
+        let source = holder(read, r#"self.raw["other"] = "v""#, "return None", &extra)
+            .replace("raw: dict[str, str]", "raw");
+        let p = project("mut101_untyped_override", &source);
+        assert_eq!(tiers(&p), vec![report("MUT101", 15, false)], "{source}");
+    }
+}
+
+#[test]
+fn defaultdict_keeps_key_filtering_for_inherited_lookups() {
+    for read in [READ, r#"return "k" in self.raw"#] {
+        for (write, expected) in [
+            (r#"self.raw["other"] = "v""#, vec![]),
+            (r#"self.raw["k"] = "v""#, vec![report("MUT101", 15, false)]),
+        ] {
+            let source = holder(read, write, "return None", "")
+                .replacen("import functools", "import functools, collections", 1)
+                .replacen("raw: dict[", "raw: collections.defaultdict[", 1);
+            let p = project("mut101_defaultdict_key", &source);
+            assert_eq!(tiers(&p), expected, "{source}");
+        }
+    }
+}
+
+/// The builtin lookup consults only "k". A possible override can return a constant
+/// without consulting any key, so neither establishes a read of "other".
+#[test]
+fn a_possible_lookup_override_does_not_establish_a_whole_dict_read() {
+    let write = r#"self.raw.setdefault("other", "v")"#;
+    for (read, method) in [
+        (READ, "get(self, key, default=None)"),
+        (r#"return "k" in self.raw"#, "__contains__(self, key)"),
+    ] {
+        let extra = format!("\n\nclass Custom(dict):\n    def {method}:\n        return True\n");
+        let p = project(
+            "mut101_uncertain_lookup",
+            &holder(read, write, "return None", &extra),
+        );
+        assert_eq!(tiers(&p), vec![report("MUT101", 15, false)], "{read}");
+    }
+}
+
+/// The dictionary can inherit the builtin lookup for one operation while a base
+/// redirects the other operation to a different entry.
+#[test]
+fn a_cached_lookup_depends_on_the_whole_dict_when_its_method_is_overridden() {
+    let get = r#"def get(self, key, default=None):
+        return self["other"]"#;
+    let contains = r#"def __contains__(self, key):
+        return self["other"] == 1"#;
+    for (method, read, stale) in [
+        (get, r#"self.raw.get("k")"#, true),
+        (get, r#""k" in self.raw"#, false),
+        (contains, r#""k" not in self.raw"#, true),
+        (contains, r#"self.raw.get("k")"#, false),
+    ] {
+        let source = format!(
+            r#"from functools import cached_property
+
+
+class Base(dict):
+    {method}
+
+
+class Raw(Base):
+    pass
+
+
+class Machine:
+    def __init__(self):
+        self.raw = Raw(other=0)
+
+    @cached_property
+    def x(self):
+        return {read}
+
+    def advance(self):
+        self.raw["other"] = 1
+
+
+def value(m: Machine):
+    return m.x
+"#
+        );
+        let p = project("mut101_dict_lookup", &source);
+        let expected = if stale {
+            vec![report("MUT101", 22, false), report("MUT111", 26, false)]
+        } else {
+            vec![]
+        };
+        assert_eq!(tiers(&p), expected, "{source}");
+    }
+}
+
+#[test]
 fn every_implementation_stripped_an_override_does_not_read() {
     let extra = "\n\nclass Other(Holder):\n    def hook(self) -> str:\n        return \"other\"\n";
     let p = project(

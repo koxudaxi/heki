@@ -1661,7 +1661,7 @@ struct Extractor<'a> {
     /// ([`Self::self_container_changes`]).
     self_changes: Vec<SelfChange>,
     /// [`Extractor::builtin_method_runs`]'s answers.
-    builtin_methods: FxHashMap<(String, String, bool), bool>,
+    builtin_methods: RefCell<FxHashMap<(String, String, BuiltinUse), bool>>,
     /// [`Contracts::references`]: the references handing a target on are extracted.
     references: bool,
     /// The walks of [`Self::reference_sites`] passed their budget: the function hands on
@@ -1703,6 +1703,14 @@ struct Extractor<'a> {
     /// Whether the function is a lambda passed to a parameter whose functions a scope of an
     /// effect boundary selects ([`Extracted::forwards_to`]).
     forwarding: bool,
+}
+
+/// A literal lookup also needs to establish that the receiver is a dictionary.
+/// For a known container the caller has already checked the class.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BuiltinUse {
+    DictLookup,
+    KnownContainer { by_name: bool },
 }
 
 /// A key of a container as [`Extractor::key_present`] compares keys: the same variable through
@@ -2160,7 +2168,7 @@ impl<'a> Extractor<'a> {
             returned_calls: Vec::new(),
             key_facts: OnceCell::new(),
             self_changes: Vec::new(),
-            builtin_methods: FxHashMap::default(),
+            builtin_methods: RefCell::default(),
             references: opt_in.suggestions
                 || opt_in.task_scopes
                 || contracts.is_some_and(|c| c.references()),
@@ -8667,30 +8675,57 @@ impl<'a> Extractor<'a> {
         )
     }
 
-    /// The container and literal key consulted by an item load or a presence test.
-    /// A lookup with a default can return even when the key is absent.
-    fn literal_lookup(&self, kind: &'a InstKind) -> Option<(VarId, &'a str)> {
-        match kind {
+    /// The container of a literal lookup and the key to track, if any.
+    /// An override may read any key or none, so it establishes neither a keyed read
+    /// nor a read of the container as a whole.
+    fn literal_lookup(
+        &self,
+        kind: &'a InstKind,
+        filter_only: bool,
+    ) -> Option<(VarId, Option<&'a str>)> {
+        let (obj, key, method) = match kind {
             InstKind::SubscriptLoad {
                 obj,
                 key_const: Some(k),
                 ..
-            } => Some((*obj, k)),
+            } => return Some((*obj, Some(k))),
             InstKind::Compare {
                 op: CompareOpKind::In | CompareOpKind::NotIn,
                 lhs,
                 rhs,
                 ..
-            } => Some((*rhs, self.shape.str_const(*lhs)?)),
+            } => (*rhs, self.shape.str_const(*lhs)?, "__contains__"),
             InstKind::MethodCall {
                 recv,
                 method,
                 args,
                 star_from: None,
                 ..
-            } if method == "get" => Some((*recv, self.shape.str_const(*args.first()?)?)),
-            _ => None,
-        }
+            } if method == "get" => (*recv, self.shape.str_const(*args.first()?)?, "get"),
+            _ => return None,
+        };
+        let builtin = |c: &str| {
+            // defaultdict inherits both get and membership from dict. Preserve
+            // the key for filtering without upgrading a library read to exact.
+            let usage = if filter_only && c == "collections.defaultdict" {
+                BuiltinUse::KnownContainer {
+                    by_name: method == "get",
+                }
+            } else {
+                BuiltinUse::DictLookup
+            };
+            self.builtin_method_runs(c.to_owned(), method, usage)
+        };
+        let keyed = match self.types.get(&obj) {
+            Some(value) => {
+                let classes = value.instance_classes();
+                !classes.is_empty() && classes.iter().all(|c| builtin(c))
+            }
+            // An untyped field can hold **kwargs. Keep the literal key for heuristic
+            // filtering when no dict override is known, without certifying a read.
+            None => filter_only && builtin("builtins.dict"),
+        };
+        Some((obj, keyed.then_some(key)))
     }
 
     fn record_self_read(&mut self, dst: VarId, attr: &str) {
@@ -8698,9 +8733,9 @@ impl<'a> Extractor<'a> {
         let keys: Vec<Option<String>> = uses
             .iter()
             .map(|u| {
-                self.literal_lookup(u)
+                self.literal_lookup(u, true)
                     .filter(|(obj, _)| *obj == dst)
-                    .map(|(_, k)| k.to_owned())
+                    .and_then(|(_, k)| k.map(str::to_owned))
             })
             .collect();
         if !keys.is_empty() && keys.iter().all(Option::is_some) {
@@ -9765,18 +9800,26 @@ impl<'a> Extractor<'a> {
         (star_from != Some(0)).then_some((*first, rest))
     }
 
-    /// [`ProjectDecls::method_not_overridden`], asked once per function for each class, method,
-    /// and lookup.
-    fn builtin_method_runs(&mut self, class: String, method: &str, by_name: bool) -> bool {
-        let key = (class, method.to_owned(), by_name);
-        if let Some(&known) = self.builtin_methods.get(&key) {
+    /// Decide once per function, class, method and use. Even with the MRO cached,
+    /// checking for a dictionary base scans the chain of bases.
+    fn builtin_method_runs(&self, class: String, method: &str, usage: BuiltinUse) -> bool {
+        let key = (class, method.to_owned(), usage);
+        if let Some(&known) = self.builtin_methods.borrow().get(&key) {
             return known;
         }
-        let runs = self
-            .cx
-            .project
-            .method_not_overridden(&key.0, method, by_name);
-        self.builtin_methods.insert(key, runs);
+        let project = self.cx.project;
+        let runs = match usage {
+            // Only a named lookup of get runs the receiver's __getattribute__ hook.
+            BuiltinUse::DictLookup => {
+                project.is_typed_dict(&key.0)
+                    || project.derives_from(&key.0, "builtins.dict")
+                        && project.method_not_overridden(&key.0, method, method == "get")
+            }
+            BuiltinUse::KnownContainer { by_name } => {
+                project.method_not_overridden(&key.0, method, by_name)
+            }
+        };
+        self.builtin_methods.borrow_mut().insert(key, runs);
         runs
     }
 
@@ -9793,7 +9836,7 @@ impl<'a> Extractor<'a> {
         };
         classes.into_iter().all(|class| {
             BUILTIN_CONTAINERS.contains(&class.as_str())
-                && self.builtin_method_runs(class, method, by_name)
+                && self.builtin_method_runs(class, method, BuiltinUse::KnownContainer { by_name })
         })
     }
 
@@ -12417,7 +12460,7 @@ impl<'a> Extractor<'a> {
         let mut items: FxHashMap<VarId, Vec<(&'a str, Position)>> = FxHashMap::default();
         for bb in &f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
-                if let Some((obj, k)) = self.literal_lookup(&inst.kind) {
+                if let Some((obj, Some(k))) = self.literal_lookup(&inst.kind, false) {
                     items.entry(obj).or_default().push((k, (bb.id, i)));
                 }
             }
@@ -12432,13 +12475,14 @@ impl<'a> Extractor<'a> {
                     continue;
                 }
                 let uses = self.uses.get(dst).map(Vec::as_slice).unwrap_or(&[]);
-                let keyed = !uses.is_empty()
+                let lookups_only = !uses.is_empty()
                     && !self.flow_uses().contains(dst)
-                    && uses
-                        .iter()
-                        .all(|u| self.literal_lookup(u).is_some_and(|(obj, _)| obj == *dst));
+                    && uses.iter().all(|u| {
+                        self.literal_lookup(u, false)
+                            .is_some_and(|(obj, _)| obj == *dst)
+                    });
                 let points = out.entry(attr.as_str()).or_default();
-                if keyed {
+                if lookups_only {
                     for (k, at) in items.get(dst).into_iter().flatten() {
                         points.keyed.entry(k).or_default().push(*at);
                     }

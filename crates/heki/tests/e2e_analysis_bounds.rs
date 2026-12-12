@@ -9100,6 +9100,81 @@ fn kept_value_changes(
     .collect()
 }
 
+/// A getter repeats a lookup as often as there are subclasses overriding it.
+/// Resolving each call separately would copy every overriding class name each time.
+#[test]
+fn repeated_dict_lookups_check_the_overrides_once() {
+    let found = check_linear(1_024, |n| {
+        let mut source = String::from("from functools import cached_property\n\n");
+        for i in 0..n {
+            source.push_str(&format!(
+                "class Sub{i}(dict):\n    def get(self, key, default=None):\n        return 42\n\n"
+            ));
+        }
+        source.push_str(
+            r#"class Holder:
+    def __init__(self, raw: dict[str, int]):
+        self.raw = raw
+
+    @cached_property
+    def value(self):
+"#,
+        );
+        source.push_str(&"        self.raw.get(\"id\")\n".repeat(n - 1));
+        source.push_str(
+            r#"        return self.raw.get("id")
+
+    def advance(self):
+        self.raw.setdefault("other", 1)
+"#,
+        );
+        module_project(&format!("bounds_dict_lookups_{n}"), MUT101_CONFIG, &source)
+    });
+    let changes: Vec<_> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT101")
+        .map(|d| d["certainty"].as_str().unwrap())
+        .collect();
+    assert_eq!(changes, ["heuristic"]);
+}
+
+/// The getter calls the inherited get as often as there are classes between its
+/// receiver and dict. Each call would scan the entire MRO to find dict again.
+#[test]
+fn repeated_dict_lookups_through_a_deep_hierarchy_check_the_base_once() {
+    let changes = kept_value_changes("bounds_deep_dict_lookups", 512, &[], |n| {
+        let mut source =
+            String::from("from functools import cached_property\n\nclass C0(dict): pass\n");
+        for i in 1..n {
+            source.push_str(&format!("class C{i}(C{}): pass\n", i - 1));
+        }
+        source.push_str(&format!(
+            r#"
+class Holder:
+    def __init__(self, raw: C{}):
+        self.raw = raw
+
+    @cached_property
+    def value(self):
+"#,
+            n - 1
+        ));
+        source.push_str(&"        self.raw.get(\"id\")\n".repeat(n - 1));
+        source.push_str(
+            r#"        return self.raw.get("id")
+
+    def change_id(self):
+        self.raw["id"] = 1
+
+    def change_other(self):
+        self.raw["other"] = 1
+"#,
+        );
+        source
+    });
+    assert_eq!(changes, ["Holder.change_id"]);
+}
+
 /// `MUT111` selected with `MUT101`, whose stale writes the readers read after.
 const MUT111_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\"]\n";
