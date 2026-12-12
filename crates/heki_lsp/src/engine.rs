@@ -2421,16 +2421,16 @@ impl Workspace {
     /// Re-analyze the `queued` files and, in turn, every file those re-analyses affect, until
     /// none is left. `source_of` reads a file (an open document's text, else the disk); a file
     /// it cannot read stays a module heki knows nothing about, and a file it finds gone leaves
-    /// the project (`None` in the result for both). Returns the latest outcome of every file
-    /// re-analyzed.
+    /// the project. Both give `None` in the result unless a decoding error has a report.
+    /// Returns the latest outcome of every file re-analyzed or checked again.
     ///
     /// The files in the queue and those whose summaries read what their re-analyses changed are
     /// re-summarized, without judging the rules over the whole index or checking a file. The
-    /// state is then judged once. When no file is left, every file re-analyzed is checked
-    /// against the final state, side by side, and so is every other file whose results may
-    /// change ([`EditOutcome::rechecked`]) or whose reports from the judgment changed: their
-    /// summaries stay. So each outcome is that of the file against the state after the
-    /// re-analyses, and a refresh costs one judgment however many files it re-analyzes.
+    /// state is then judged once. The other files whose results may change
+    /// ([`EditOutcome::rechecked`]) or whose reports from the judgment changed are read for
+    /// checking. A lost source among them starts another round with the files it affects.
+    /// Once all sources are accounted for, the files are checked side by side against the
+    /// final state.
     ///
     /// It ends: re-analyzing a file whose inputs did not change since its last re-analysis
     /// changes nothing and affects no file, and each file's inputs change finitely often.
@@ -2464,16 +2464,48 @@ impl Workspace {
         let mut speculated: FxHashMap<PathBuf, Option<Speculated>> = FxHashMap::default();
         let mut wave = threads;
         let restart = most.min(2);
-        while let Some(path) = queue.pop_first() {
+        // Keep the result of a failed read. Reading again can see another file.
+        let mut failed = BTreeMap::new();
+        let mut invalidated = BTreeSet::new();
+        loop {
+            if queue.is_empty() {
+                rechecked.extend(self.judge_changes(&[], texts));
+                rechecked.extend(self.note_import_reports(false));
+                self.judge_shared(&[], texts);
+                for path in std::mem::take(&mut rechecked) {
+                    if out.contains_key(&path) {
+                        continue;
+                    }
+                    match source_of(&path) {
+                        Source::Text(text) => {
+                            out.insert(path.clone(), Some(EditOutcome::default()));
+                            self.stale.remove(&path);
+                            unchecked.insert(path, text);
+                        }
+                        source => {
+                            // Removing the old summary can change other files' answers.
+                            reached.insert(path.clone());
+                            queue.insert(path.clone());
+                            failed.insert(path, source);
+                        }
+                    }
+                }
+            }
+            let Some(path) = queue.pop_first() else { break };
             if reached.len() > files_limit {
                 self.refresh_exceeded = true;
                 return out;
             }
+            // Losing a file can queue it again when it used to report an
+            // import cycle. Keep its read failure until the next refresh.
+            if invalidated.contains(&path) {
+                continue;
+            }
             // What a wave holds counts the files left of the waves before it.
-            if !speculated.contains_key(&path) {
+            if failed.is_empty() && !speculated.contains_key(&path) {
                 let room = wave.saturating_sub(speculated.len() + 1);
                 let next: Vec<&PathBuf> = (queue.iter())
-                    .filter(|p| !speculated.contains_key(*p))
+                    .filter(|p| !speculated.contains_key(*p) && !invalidated.contains(*p))
                     .take(room)
                     .collect();
                 if !next.is_empty() {
@@ -2484,7 +2516,13 @@ impl Workspace {
             // A file the wave tried and could not parse is not tried again in it.
             let in_wave = speculated.remove(&path);
             unchecked.remove(&path);
-            let outcome = match source_of(&path) {
+            let source = if let Some(source) = failed.remove(&path) {
+                invalidated.insert(path.clone());
+                source
+            } else {
+                source_of(&path)
+            };
+            let outcome = match source {
                 Source::Text(text) => {
                     let in_wave = in_wave.flatten().filter(|s| s.parsed.source == text);
                     let (mut outcome, update) = self.refresh(&path, &text, in_wave, texts);
@@ -2530,24 +2568,6 @@ impl Workspace {
                 }
             };
             out.insert(path, outcome);
-        }
-        // The round's one judgment. A file the round re-analyzed takes its reports from it
-        // when it is checked. The others whose reports changed are checked again, and so
-        // are the files `note_import_reports` gives when the targets of the imports moved:
-        // a judgment changes no summary.
-        rechecked.extend(self.judge_changes(&[], texts));
-        rechecked.extend(self.note_import_reports(false));
-        self.judge_shared(&[], texts);
-        // The files to check again that the round did not re-analyze, with their texts.
-        for path in rechecked {
-            if unchecked.contains_key(&path) || out.contains_key(&path) {
-                continue;
-            }
-            if let Source::Text(text) = source_of(&path) {
-                out.insert(path.clone(), Some(EditOutcome::default()));
-                self.stale.remove(&path);
-                unchecked.insert(path, text);
-            }
         }
         // A file checked again that does not parse (it stays a module heki knows nothing
         // about) has its syntax error for a report, as when a re-analysis finds it so.
@@ -3139,6 +3159,113 @@ mod tests {
                 assert!(ws.check_reads(&user(&folder)).is_some());
             }
         }
+    }
+
+    /// Only the check of helpers has unrecorded reads. Adding an unrelated
+    /// declaration reaches it at the end of the round, before any client event
+    /// announces that helpers disappeared or became unreadable.
+    #[test]
+    fn a_rechecked_file_that_cannot_be_read_loses_its_old_facts() {
+        use std::io::ErrorKind::{InvalidData, NotFound, PermissionDenied};
+
+        for failure in [NotFound, InvalidData, PermissionDenied] {
+            let folder = unknown_reads_project(&format!("rechecked_missing_{failure:?}"));
+            folder.write("pkg/helpers.py", UNKNOWN_HELPERS_DECLARING);
+            let helpers = folder.path("pkg/helpers.py");
+            let user = folder.path("pkg/user.py");
+            let kept = Kept {
+                summary_reads: &|_| true,
+                check_reads: &|path, ws| {
+                    if path == helpers {
+                        None
+                    } else {
+                        ws.check_reads.keys_of(path)
+                    }
+                },
+                planted: &|_| Vec::new(),
+            };
+            let mut ws = restored(&folder, folder.load(), &kept);
+            let before = ws.diagnose(&user, UNKNOWN_USER, &RunTexts::new(&Source::read_text));
+            assert!(before.iter().any(|d| d.rule_code == "EFF101"), "{before:?}");
+
+            folder.write(
+                "pkg/unrelated.py",
+                "def alone():\n    pass\n\n\ndef added():\n    pass\n",
+            );
+            if failure == NotFound {
+                std::fs::remove_file(&helpers).unwrap();
+            } else if failure == InvalidData {
+                std::fs::write(&helpers, b"\xff\xfe").unwrap();
+            }
+            // A transient denial must count even if a second read would succeed.
+            let denied = std::cell::Cell::new(failure == PermissionDenied);
+            let source = |path: &Path| {
+                if path == helpers && denied.replace(false) {
+                    Source::Unreadable(PermissionDenied.into())
+                } else {
+                    Source::read(path)
+                }
+            };
+            let texts = RunTexts::new(&Source::read_text);
+            let out = ws.refresh_all([folder.path("pkg/unrelated.py")], &source, &texts);
+            let outcome = out.get(&helpers).expect("helpers has a new outcome");
+            if failure == InvalidData {
+                let found = &outcome.as_ref().unwrap().diagnostics;
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(found[0].rule_code, "invalid-syntax");
+            } else {
+                assert!(outcome.is_none());
+            }
+            if failure == NotFound {
+                assert!(ws.summary(&helpers).is_none());
+            } else {
+                let summary = ws.summary(&helpers).unwrap();
+                assert!(summary.decls.unread && summary.functions.is_empty());
+            }
+            let after = &out[&user].as_ref().unwrap().diagnostics;
+            assert!(!after.iter().any(|d| d.rule_code == "EFF101"), "{after:?}");
+        }
+    }
+
+    /// Losing the reporting file breaks the cycle and queues its former
+    /// reporter again. A second read would see the old file this time.
+    #[test]
+    fn a_requeued_import_reporter_keeps_the_failed_read_for_the_round() {
+        let folder = Folder::new(
+            "cycle_reporting_file_lost",
+            &[
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\n",
+                ),
+                ("a.py", "import b\n"),
+                ("b.py", "import a\n"),
+                ("c.py", "value = 1\n"),
+            ],
+        );
+        let mut ws = folder.load();
+        assert_eq!(
+            ws.import_report_files.len(),
+            1,
+            "{:?}",
+            ws.import_report_files
+        );
+        let reporter = ws.import_report_files[0].clone();
+        folder.write("c.py", "import a\n");
+        let denied = std::cell::Cell::new(true);
+        let source = |path: &Path| {
+            if path == reporter && denied.replace(false) {
+                Source::Unreadable(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Source::read(path)
+            }
+        };
+        let texts = RunTexts::new(&Source::read_text);
+        let out = ws.refresh_all([folder.path("c.py")], &source, &texts);
+        assert!(!denied.get());
+        assert!(out[&reporter].is_none());
+        assert!(ws.summary(&reporter).unwrap().decls.unread);
+        assert!(ws.import_report_files.is_empty());
     }
 
     /// A workspace restored from what a load holds, with every read recorded, and refreshed

@@ -137,13 +137,14 @@ summaries in memory. It runs the analyses one at a time, in the order of the edi
 which analysis happens to start first: of documents opened together, each is analyzed with the
 ones opened before it already indexed. The other files an edit affects are analyzed side by side
 where none of them changes what the others read, and their results are taken in a fixed order,
-so they are the results of analyzing them one at a time. The rules over the whole project (the
-owner contracts, for example) are judged once after those analyses, not once per file, and the
-affected files are then checked against the result. The diagnostics of each analysis are
-published after those of the analyses before it, so the editor receives them in the same order
-whatever the number of threads. When the editor closes the server's input or goes away
-without ending the session, the server exits at once (exit code 1), also with an analysis still
-running.
+so they are the results of analyzing them one at a time. The server judges the rules over the
+whole project (the owner contracts, for example) once per round of analyses. If it finds a file
+missing or unreadable when checking it again, it drops the file's old definitions and updates
+its callers in the same refresh. A decoding error has a report of its own.
+
+The server publishes diagnostics in analysis order whatever the number of threads. When the
+editor closes the server's input or goes away without ending the session, the server exits at
+once (exit code 1), even with an analysis still running.
 
 | Event | Re-analyzed |
 | ----- | ----------- |
