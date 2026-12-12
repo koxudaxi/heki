@@ -379,18 +379,21 @@ fn json_lists_every_removed_entry() {
     let scopes = "effect-boundaries.scopes";
     let writers = "write-owners.allowed-writers";
     let inline = "lint.inline-suppressions.allow.scopes";
+    // The table of `shop:*` in `scopes` checks the class bodies, which the colon form left out.
+    let mut module_star = entry(
+        scopes,
+        "shop:*",
+        &[
+            "{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }",
+            "shop.<module>.<locals>.*",
+        ],
+        3,
+    );
+    module_star["differs"] = "also checks the class bodies, which the colon form left out: `{ modules = [\"shop\"], names = [\"C\"], exclude = [\"shop.C.?*\"] }` in the table's `exclude` leaves out the body of a class `C` and keeps its methods".into();
     assert_eq!(
         error["error"]["entries"],
         serde_json::json!([
-            entry(
-                scopes,
-                "shop:*",
-                &[
-                    "{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }",
-                    "shop.<module>.<locals>.*"
-                ],
-                3
-            ),
+            module_star,
             entry(scopes, "shop.*:<module>", &["shop.*.<module>"], 3),
             entry(
                 "write-owners.targets",
@@ -611,16 +614,25 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
 fn every_function_but_the_module_body_is_a_scope_table() {
     let p = shop("pattern_meaning_all_but_body");
     // A glob module part names several modules: `<module>` leaves out the body of each. The
-    // module part `shop.*` named the modules below `shop`, without it, as `shop.?*` does.
-    for (old, table, expected) in [
+    // module part `shop.*` named the modules below `shop`, without it, as `shop.?*` does. In
+    // `scopes` the table checks the class bodies, which no colon form did, and the help says so
+    // with the table that leaves one out again.
+    let class_body = |module: &str, of: &str| {
+        format!(
+            " (not the same: also checks the class bodies, which the colon form left out: `{{ modules = [\"{module}\"], names = [\"C\"], exclude = [\"{module}.C.?*\"] }}` in the table's `exclude` leaves out the body of a class `C` and keeps its methods{of})"
+        )
+    };
+    for (old, table, differs, expected) in [
         (
             "shop.core:[!<]*",
             "{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }",
+            class_body("shop.core", ""),
             vec![env("shop/core/__init__.py", 7, "sub.<locals>.inner")],
         ),
         (
             "shop.*:[!<]*",
             "{ modules = [\"shop.?*\"], exclude = [\"<module>\"] }",
+            class_body("M", ", where `M` is the module of `C`"),
             vec![env("shop/core/__init__.py", 7, "sub.<locals>.inner")],
         ),
     ] {
@@ -633,14 +645,15 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         );
         assert!(
             lines.contains(&format!(
-                "  = help: `module:[!<]*` is written `{{ modules = [\"module\"], exclude = [\"module.<module>\"] }}` (1): heki.toml:6 `{old}` -> `{table}`"
+                "  = help: `module:[!<]*` is written `{{ modules = [\"module\"], exclude = [\"module.<module>\"] }}` (1): heki.toml:6 `{old}` -> `{table}`{differs}"
             ).as_str()),
             "{stderr}"
         );
         // The table selects the functions of the modules, not their bodies.
         assert_eq!(run(&p, &boundary(table)).1, expected, "{table}");
     }
-    // `allow-calls` takes function tables too, so the form is written as one there.
+    // `allow-calls` takes function tables too, so the form is written as one there. A class body
+    // the table allows was in no scope, so it is the same there.
     let callees = format!(
         "{}allow-calls = [\"shop.core:[!<]*\"]\n",
         boundary("\"shop.*\"")
@@ -648,9 +661,9 @@ fn every_function_but_the_module_body_is_a_scope_table() {
     let (code, stderr, _) = check_config(&p, &callees, "concise");
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.contains(
+        stderr.lines().any(|l| l.ends_with(
             "heki.toml:8 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`"
-        ),
+        )),
         "{stderr}"
     );
     // Where no function table is taken (the scopes of an inline-suppression allow table), the
@@ -763,7 +776,7 @@ fn migration_project(name: &str) -> Project {
     )
     .write(
         "pkg/jobs.py",
-        "import time\n\n\ndef run():\n    time.sleep(1)\n\n\nclass Job:\n    def run(self):\n        time.sleep(1)\n\n\ndef _helper():\n    time.sleep(1)\n\n\nclass _Priv:\n    def go(self):\n        time.sleep(1)\n\n\nPAUSE = time.sleep(1)\n",
+        "import time\n\n\ndef run():\n    time.sleep(1)\n\n\nclass Job:\n    def run(self):\n        time.sleep(1)\n\n\ndef _helper():\n    time.sleep(1)\n\n\nclass _Priv:\n    def go(self):\n        time.sleep(1)\n\n\nPAUSE = time.sleep(1)\n\n\nclass Paced:\n    time.sleep(1)\n\n    def wait(self):\n        time.sleep(1)\n",
     )
     .write("pkg/deep/__init__.py", "")
     .write("pkg/deep/more.py", "import time\n\n\ndef run():\n    time.sleep(1)\n")
@@ -894,9 +907,17 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
                 "pkg/jobs.py:10 Job.run",
                 "pkg/jobs.py:14 _helper",
                 "pkg/jobs.py:19 _Priv.go",
+                "pkg/jobs.py:29 Paced.wait",
             ],
-            None,
-            false,
+            Some(&[
+                "pkg/jobs.py:5 run",
+                "pkg/jobs.py:10 Job.run",
+                "pkg/jobs.py:14 _helper",
+                "pkg/jobs.py:19 _Priv.go",
+                "pkg/jobs.py:26 Paced",
+                "pkg/jobs.py:29 Paced.wait",
+            ]),
+            true,
         ),
         // scopes pkg.*:name
         (
@@ -923,10 +944,22 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
                 "pkg/jobs.py:10 Job.run",
                 "pkg/jobs.py:14 _helper",
                 "pkg/jobs.py:19 _Priv.go",
+                "pkg/jobs.py:29 Paced.wait",
                 "pkg/other.py:7 other_cb",
             ],
-            None,
-            false,
+            Some(&[
+                "pkg/deep/more.py:5 run",
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/hooks.py:13 <module>.<locals>.<lambda>",
+                "pkg/jobs.py:5 run",
+                "pkg/jobs.py:10 Job.run",
+                "pkg/jobs.py:14 _helper",
+                "pkg/jobs.py:19 _Priv.go",
+                "pkg/jobs.py:26 Paced",
+                "pkg/jobs.py:29 Paced.wait",
+                "pkg/other.py:7 other_cb",
+            ]),
+            true,
         ),
         // scopes pkg.*:[!<]*
         (
@@ -940,10 +973,21 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
                 "pkg/jobs.py:10 Job.run",
                 "pkg/jobs.py:14 _helper",
                 "pkg/jobs.py:19 _Priv.go",
+                "pkg/jobs.py:29 Paced.wait",
                 "pkg/other.py:7 other_cb",
             ],
-            None,
-            false,
+            Some(&[
+                "pkg/deep/more.py:5 run",
+                "pkg/hooks.py:9 strict_cb",
+                "pkg/jobs.py:5 run",
+                "pkg/jobs.py:10 Job.run",
+                "pkg/jobs.py:14 _helper",
+                "pkg/jobs.py:19 _Priv.go",
+                "pkg/jobs.py:26 Paced",
+                "pkg/jobs.py:29 Paced.wait",
+                "pkg/other.py:7 other_cb",
+            ]),
+            true,
         ),
         // scopes passed-to
         (
@@ -961,7 +1005,9 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             ]),
             true,
         ),
-        // scopes module:* with a lambda in its body
+        // scopes module:* with a lambda in its body. The module has no class, and the error says
+        // what the table does with class bodies all the same: the configuration is read before
+        // the code.
         (
             sleeps("\"pkg.hooks:*\""),
             "pkg.hooks:*",
@@ -974,7 +1020,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
                 "pkg/hooks.py:13 <module>.<locals>.<lambda>",
             ],
             None,
-            false,
+            true,
         ),
         // forbid-calls module:*
         (
@@ -1260,6 +1306,33 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             None,
             false,
         ),
+        // forbid-reads pkg.*:*, every name of the modules below `app`. One report per name now:
+        // `reads_load` reads the module object `mod` its import binds and `LOAD` in it.
+        (
+            reads("\"app.*:*\""),
+            "app.*:*",
+            &["app.*"],
+            &["app/reader.py:11 reads_load"],
+            Some(&[
+                "app/reader.py:7 reads_limit",
+                "app/reader.py:11 reads_load",
+                "app/reader.py:11 reads_load",
+            ]),
+            true,
+        ),
+        // forbid-reads pkg{,.*}:*, with `app` itself
+        (
+            reads("\"app{,.*}:*\""),
+            "app{,.*}:*",
+            &["app.*"],
+            &["app/reader.py:7 reads_limit", "app/reader.py:11 reads_load"],
+            Some(&[
+                "app/reader.py:7 reads_limit",
+                "app/reader.py:11 reads_load",
+                "app/reader.py:11 reads_load",
+            ]),
+            false,
+        ),
         // imports module:*
         (
             imports("\"pkg.api:*\""),
@@ -1302,6 +1375,81 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             rows_of(&p, &rewritten),
             new.unwrap_or(old),
             "{entry} -> {instead:?}"
+        );
+    }
+}
+
+/// A name of the namespaces of the modules a glob names stays as written where no dotted name
+/// names the same: one name in each module below a package (`app.*:LOAD`), and every name of the
+/// modules a glob of their own name matches (`app.su*:*`: `app.sub` and the modules below it,
+/// not `app`).
+#[test]
+fn a_glob_module_name_with_no_dotted_spelling_stays() {
+    let p = migration_project("pattern_meaning_glob_module_names");
+    let reads = |entry: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [\"{entry}\"]\n"
+        )
+    };
+    assert_eq!(
+        rows_of(&p, &reads("app.*:LOAD")),
+        ["app/reader.py:11 reads_load"]
+    );
+    assert_eq!(
+        rows_of(&p, &reads("app.su*:*")),
+        ["app/reader.py:11 reads_load", "app/reader.py:11 reads_load"]
+    );
+}
+
+/// The table the help of `module:*` and `module:[!<]*` in `scopes` names leaves the body of one
+/// class out of the table that replaces them, and its methods in: the scopes the colon form
+/// selected, which left every class body out.
+#[test]
+fn a_class_body_stays_out_of_a_scope_with_its_table_in_exclude() {
+    let p = migration_project("pattern_meaning_class_body");
+    let sleeps = |scopes: &str| {
+        format!(
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid = [\"sleep\"]\n"
+        )
+    };
+    let paced =
+        "{ modules = [\"pkg.jobs\"], names = [\"Paced\"], exclude = [\"pkg.jobs.Paced.?*\"] }";
+    let jobs: &[&str] = &[
+        "pkg/jobs.py:5 run",
+        "pkg/jobs.py:10 Job.run",
+        "pkg/jobs.py:14 _helper",
+        "pkg/jobs.py:19 _Priv.go",
+        "pkg/jobs.py:29 Paced.wait",
+    ];
+    let below = [
+        &["pkg/deep/more.py:5 run", "pkg/hooks.py:9 strict_cb"],
+        jobs,
+        &["pkg/other.py:7 other_cb"],
+    ]
+    .concat();
+    for (old, scopes, rows) in [
+        (
+            "\"pkg.jobs:*\"",
+            format!(
+                "{{ modules = [\"pkg.jobs\"], exclude = [\"pkg.jobs.<module>\", {paced}] }}, \"pkg.jobs.<module>.<locals>.*\""
+            ),
+            jobs,
+        ),
+        (
+            "\"pkg.*:[!<]*\"",
+            format!("{{ modules = [\"pkg.?*\"], exclude = [\"<module>\", {paced}] }}"),
+            &below[..],
+        ),
+    ] {
+        // The rows of v0.28.0 under the colon form.
+        assert_eq!(rows_of(&p, &sleeps(&scopes)), rows, "{scopes}");
+        let (code, _, stdout) = check_config(&p, &sleeps(old), "json");
+        assert_eq!(code, 2, "{stdout}");
+        let error: Value = serde_json::from_str(&stdout).unwrap();
+        let differs = error["error"]["entries"][0]["differs"].as_str().unwrap();
+        assert!(
+            differs.starts_with("also checks the class bodies"),
+            "{differs}"
         );
     }
 }

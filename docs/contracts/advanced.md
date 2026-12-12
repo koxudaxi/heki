@@ -86,7 +86,8 @@ These three settings change what a contract reports more than their names sugges
   `pkg.api_helpers.api_reset`.
 - A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
   in every key and inside the tables, except a name of the namespaces of the modules a glob names
-  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet. The
+  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet
+  (`pkg.*:*` has one, `pkg.*`: every name of `pkg` and of the modules below it). The
   error names each entry with what selects the same code now, reading the module part and the name
   apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
   name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
