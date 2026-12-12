@@ -16714,6 +16714,8 @@ pub struct TypeCtx<'a> {
     /// The module's functions whose variables nested functions capture, by qualname, as indices
     /// into the module's functions ([`Self::captures`]); built on first use.
     captured: std::sync::OnceLock<FxHashMap<String, Vec<usize>>>,
+    /// The module's sort key definitions and what distinguishes their results, on first use.
+    pub(crate) sort_keys: crate::order_flow::SortKeys,
     /// The module's bindings for the path facts, built on first use.
     bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
     /// [`ProjectDecls::function_taken`] by class and name, asked once per module (the module's
@@ -16870,6 +16872,7 @@ impl<'a> TypeCtx<'a> {
             import_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
+            sort_keys: crate::order_flow::SortKeys::default(),
             bindings: std::cell::OnceCell::new(),
             taken: RefCell::default(),
             store_reads: None,

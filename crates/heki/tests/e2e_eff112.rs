@@ -2550,6 +2550,81 @@ fn a_key_defined_twice_is_read_only_when_every_definition_tells_every_pair_apart
     );
 }
 
+/// A decorator can replace one definition with a key that ties, even when both
+/// undecorated bodies include the whole name.
+#[test]
+fn a_replacement_on_either_definition_can_leave_ties() {
+    let p = Project::new("eff112_replaced_key");
+    let source = r#"import json
+import sys
+
+def replace(fn):
+    return lambda name: name.lower()
+
+if sys.platform == "win32":
+    @replace
+    def first(name):
+        return len(name), name
+
+    def last(name):
+        return len(name), name
+else:
+    def first(name):
+        return len(name), name
+
+    @replace
+    def last(name):
+        return len(name), name
+
+def by_first(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=first))
+
+def by_last(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=last))
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/replaced.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![
+            d("pkg/replaced.py", 23, "by_first", "by_first->json.dumps"),
+            d("pkg/replaced.py", 26, "by_last", "by_last->json.dumps"),
+        ]
+    );
+}
+
+/// Either key distinguishes the entries of one directory. Two subdirectories may
+/// contain files of the same name, which the second key cannot tell apart.
+#[test]
+fn each_definition_can_distinguish_entries_in_its_own_way() {
+    let p = Project::new("eff112_entry_keys");
+    let source = r#"import json
+from pathlib import Path
+import sys
+
+if sys.platform == "win32":
+    def rank(path):
+        return path.name, path
+else:
+    def rank(path):
+        return path.name
+
+def one(root: Path) -> str:
+    return json.dumps([str(p) for p in sorted(root.iterdir(), key=rank)])
+
+def several(root: Path) -> str:
+    return json.dumps([str(p) for p in sorted(root.rglob("*.json"), key=rank)])
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/listing.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d("pkg/listing.py", 16, "several", "several->json.dumps")]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the

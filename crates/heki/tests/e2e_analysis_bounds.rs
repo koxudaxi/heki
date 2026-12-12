@@ -8209,6 +8209,25 @@ fn set_order_outputs(name: &str, n: usize, source: impl Fn(usize) -> String) -> 
 
 const SET_ORDER_HEAD: &str = "import json\nfrom pathlib import Path\n\n\ndef names(table: dict[str, int]) -> set[str]:\n    return set(table)\n\n\n";
 
+/// Many callers use a named key with two definitions. Both bodies and the number of
+/// callers grow, so scanning the module or reading the bodies per sort is quadratic.
+#[test]
+fn a_named_sort_key_is_decided_once_across_its_callers() {
+    let source = |n: usize| {
+        let calls = vec!["len(name)"; n].join(", ");
+        let mut source = format!(
+            "import json\nimport sys\n\nif sys.platform == 'win32':\n    def rank(name):\n        return ({calls}, name)\nelse:\n    def rank(name):\n        return (name, {calls})\n"
+        );
+        for i in 0..n {
+            source.push_str(&format!(
+                "\ndef emit_{i}(names: set[str]) -> str:\n    return json.dumps(sorted(names, key=rank))\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(set_order_outputs("shared_named_key", 1_200, source), 0);
+}
+
 /// One lambda of ten thousand calls ending with its parameter, the key of ten thousand sorts
 /// written: whether it tells every pair apart is decided once for the closure.
 #[test]
