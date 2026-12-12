@@ -3386,6 +3386,9 @@ pub struct CallSite {
     pub loop_depth: u16,
     /// Receiver is the calling method's `self` (`self.helper()`, `super().m()`, `self.prop`).
     pub recv_is_self: bool,
+    /// A lookup through `super()` starts after the class defining the caller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recv_is_super: bool,
     /// The returned coroutine is driven by hand (`.send(None)` or a `run_sync` driver).
     pub drives_coroutine_manually: bool,
     /// Fqn of the project class the call constructs (`Model(...)`, `cls(...)` in a class
@@ -3446,8 +3449,8 @@ pub struct CallSite {
     /// their first parameter (a static method's binding aside), as the resolution of the call
     /// says (`Callee::Project`).
     pub binds_recv: bool,
-    /// The positional argument a library API runs here (`None` for a keyword like
-    /// `sorted(xs, key=f)`) and how it calls the site's callees.
+    /// How a getter or a callable passed to a library API invokes the site's
+    /// callees. A keyword callback such as `sorted(xs, key=f)` has no position.
     pub handed_callable: Option<HandedCallable>,
     /// For a callable a project callee runs through the parameter it binds (`Runner::Helper`):
     /// that callee as the call binds it, read with its facts of its own calls of the parameter
@@ -3607,21 +3610,26 @@ impl ShieldAt {
     }
 }
 
-/// How a callable handed to a library API reaches a site's callees. A worker
+/// How a callable reaches a site's callees. A worker
 /// passes its trailing arguments to the callable. A getter uses the one argument
 /// as the receiver of its first lookup and supplies any key itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedCallable {
-    pub position: u8,
+    /// The callable's position in the API call, or `None` when the getter itself is called.
+    pub position: Option<u8>,
     pub binding: CallbackBinding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallbackBinding {
     Direct,
-    Getter,
-    /// A later component of a dotted name reads the preceding component's result.
-    NestedGetter,
+    Getter {
+        /// A later component of a dotted name runs on the preceding result.
+        on_argument: bool,
+        /// A single lookup or the last component of a single dotted name gives
+        /// the getter's result. Several names or keys produce a new tuple.
+        result: bool,
+    },
 }
 
 /// How an API runs a callable it is handed ([`CallSite::runner`]).

@@ -37,9 +37,25 @@ through `super()` without invalidating the property themselves. `super()` follow
 instance: in a mixin it reaches the class that the subclass's MRO puts after the mixin, and
 `super(Cls, obj)` naming the method's own class reaches the same definition. A method of a
 sibling class, or one that a subclass replaces without calling it, does not count for that
-subclass's instances. A class body earlier in the MRO that binds the name to a constant, a
-display, or a field specifier (a mixin's `is_searchable = True`) replaces the definitions after
-it, so an instance of a class with it runs none of them. The cached property reads the written
+subclass's instances.
+
+A class attribute earlier in the MRO (a mixin's `is_searchable = True`) replaces later
+definitions when the class body binds the name to a constant, a display, or a dataclass
+field with a literal default on every path that finishes normally. A dataclass can remove a
+field that has no default. A binding on just one side of an `if`, or under `if TYPE_CHECKING:`,
+leaves the cached property in scope for this check.
+
+If a mixin sets the cached property's name on one arm and the name of a property it reads
+on the other, the two getters cannot run together when both lookups go through that mixin.
+A subclass can install the cached getter before the mixin. A lookup through `super()`
+starts after the class containing the call.
+
+A conditional binding of the writer's name can hide that writer, even in the class that
+defines it. If no other writer on the instance establishes the claim, the report is heuristic.
+This also applies when the analysis runs out of steps to decide which paths bind the name.
+An assignment in a branch known never to run leaves the writer available.
+
+The cached property reads the written
 attribute on an instance of a class that runs the reader, through the definitions that class's
 MRO finds: a reader is not reported for a property that reaches the attribute only through a
 sibling subclass, or through a subclass that replaces the reader.

@@ -1781,12 +1781,19 @@ class Subclass(Pinned, Lease):
 "#;
 
 /// A class attribute earlier along the MRO replaces the base's `release`, which then runs on no
-/// instance of the subclass. Without the mixin it does.
+/// instance of the subclass. With no mixin or a conditional binding it can still run.
 #[test]
 fn a_base_method_a_class_attribute_replaces_meets_no_write_of_that_subclass() {
     let p = Project::new("eff117_value_replaced_methods");
     p.write("pkg/__init__.py", "")
         .write("pkg/pinned.py", PINNED)
+        .write(
+            "pkg/conditional.py",
+            &PINNED.replace(
+                "    release = None",
+                "    if threading.active_count() > 1:\n        release = None",
+            ),
+        )
         .write(
             "pkg/locked.py",
             &PINNED.replace("class Subclass(Pinned, Lease)", "class Subclass(Lease)"),
@@ -1794,12 +1801,20 @@ fn a_base_method_a_class_attribute_replaces_meets_no_write_of_that_subclass() {
     let diags = diagnostics(&p, SELECT);
     assert_eq!(
         found(&diags),
-        vec![d(
-            "pkg/locked.py",
-            18,
-            "Lease.release",
-            "self.held->self._lock"
-        )],
+        vec![
+            d(
+                "pkg/conditional.py",
+                18,
+                "Lease.release",
+                "self.held->self._lock"
+            ),
+            d(
+                "pkg/locked.py",
+                18,
+                "Lease.release",
+                "self.held->self._lock"
+            ),
+        ],
         "{diags:#?}"
     );
 }

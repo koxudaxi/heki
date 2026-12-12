@@ -5296,6 +5296,21 @@ pub(crate) fn site_call<'i>(
     site_calls(def, sites, inst, worker).next()
 }
 
+/// Only the lookup producing the whole result can give the call its origin.
+/// The mutation check still sees each lookup that runs.
+fn result_call<'i>(
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    sites: FnSites<'_, 'i>,
+    inst: &'i Inst,
+) -> Option<CallParts<'i>> {
+    site_calls(def, sites, inst, false).find(|call| {
+        !matches!(
+            call.site.and_then(|s| s.handed_callable).map(|h| h.binding),
+            Some(CallbackBinding::Getter { result: false, .. })
+        )
+    })
+}
+
 /// A getter of several attributes can call several methods at the same instruction.
 fn site_calls<'s, 'i: 's>(
     def: &'s dyn Fn(VarId) -> Option<&'i Inst>,
@@ -5323,12 +5338,12 @@ fn site_calls<'s, 'i: 's>(
             if wraps_call_at_own_span(def, inst, &call) {
                 return None;
             }
-            if worker {
+            if worker || site.handed_callable.is_some() {
                 let handed = site.handed_callable?;
-                let k = usize::from(handed.position);
                 call.kwargs = &[];
                 match handed.binding {
                     CallbackBinding::Direct => {
+                        let k = usize::from(handed.position?);
                         let callable = *call.args.get(k)?;
                         call.recv = match def(callable).map(|i| &i.kind) {
                             Some(InstKind::AttrLoad { obj, attr, .. }) if site.binds_recv => {
@@ -5338,14 +5353,18 @@ fn site_calls<'s, 'i: 's>(
                         };
                         call.args = &call.args[k + 1..];
                     }
-                    CallbackBinding::Getter => {
+                    CallbackBinding::Getter { on_argument, .. } => {
                         // The getter supplies the key. Only the receiver is a variable
                         // of the caller, even when a member holds the getter.
-                        let method = last_name(&site.project_callees()[0].callee.qualname);
-                        call.recv = Some((*call.args.get(k + 1)?, method));
+                        call.recv = if on_argument {
+                            let method = last_name(&site.project_callees()[0].callee.qualname);
+                            let k = handed.position.map_or(0, |i| usize::from(i) + 1);
+                            Some((*call.args.get(k)?, method))
+                        } else {
+                            None
+                        };
                         call.args = &[];
                     }
-                    CallbackBinding::NestedGetter => return None,
                 }
             }
             let callee = Callee::Project(
@@ -5749,7 +5768,7 @@ impl<'a> Mut202Fn<'a> {
     /// An instruction that is no call with a project callee gives nothing open.
     fn call_result(&self, inst: &'a Inst) -> MustResult<'a> {
         let shape = self.shape();
-        let callees = site_call(&|v| shape.inst(v), self.sites, inst, false)
+        let callees = result_call(&|v| shape.inst(v), self.sites, inst)
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
         let complete = callees.is_empty()
@@ -5919,7 +5938,7 @@ impl<'a> Mut202Fn<'a> {
         'a: 'i,
     {
         // A project call as the summaries resolved it; any other call by the inferred values.
-        if let Some(call) = site_call(&|v| self.ix.shape.inst(v), self.sites, inst, false) {
+        if let Some(call) = result_call(&|v| self.ix.shape.inst(v), self.sites, inst) {
             return Some(call);
         }
         let call = CallInst::of(&inst.kind)?;
@@ -6454,10 +6473,8 @@ impl<'a> Mut202Fn<'a> {
         // through an offloading API that calls it on a worker thread. A worker in another
         // process changes a copy.
         let def = |v| self.ix.shape.inst(v);
-        if let Some(call) = site_call(&def, self.sites, inst, false) {
-            return self.call_violation(inst, &call);
-        }
-        site_calls(&def, self.sites, inst, true)
+        site_calls(&def, self.sites, inst, false)
+            .chain(site_calls(&def, self.sites, inst, true))
             .filter(|call| !call.site.is_some_and(CallSite::passes_copies))
             .find_map(|call| self.call_violation(inst, &call))
     }
@@ -6758,8 +6775,8 @@ impl InstanceClasses {
 /// function it defines or installs under a name (`read = Source.read`, [`Binders`]). A definition
 /// of a class outside them (a sibling of the receiver) never runs there, and the summary of `prop`
 /// joins its reads too. One walk serves every instance. Nothing when `prop` is along the
-/// receiver's MRO and a class before it binds its name to a value, which the subclasses find
-/// first too.
+/// receiver's MRO and a class before it binds its name to a value, unless a subclass
+/// can reinstall the getter ahead of that class.
 fn reads_in<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -6769,20 +6786,32 @@ fn reads_in<'s, 'k>(
 ) -> FxHashSet<&'s str> {
     let InstanceClasses { mro, below } = classes;
     let binders = Binders::new(decls, mro.iter().chain(below));
-    let along = (binders.classes_of(prop)).any(|(class, _)| mro.iter().any(|m| *m == *class));
-    if along && binders.runs(decls, mro, |_| false, &[prop]).is_empty() {
+    let mut origins = binders
+        .classes_of(prop)
+        .filter(|(class, _)| binders.asked.contains(class.as_ref()));
+    let origin = origins.next();
+    if origin.is_some()
+        && binders
+            .runs(decls, mro, |c| below.contains(c), &[prop], None)
+            .is_empty()
+    {
         return FxHashSet::default();
     }
+    // A subclass can reinstall the getter before the mixin, even under the same name.
+    let required = origin
+        .as_ref()
+        .filter(|_| origins.next().is_none())
+        .and_then(|(class, name)| {
+            mro.iter()
+                .position(|m| *m == **class)
+                .map(|at| (at, name.as_ref()))
+        });
     let mut reads = FxHashSet::default();
     self_reads_through(
         index,
         sites,
         prop,
-        |site| {
-            let callees: Vec<&FuncKey> =
-                site.project_callees().iter().map(|bc| &bc.callee).collect();
-            binders.runs(decls, mro, |c| below.contains(c), &callees)
-        },
+        |site| binders.called(decls, classes, site, required),
         |local, _| reads.extend(local.reads_self_attrs.iter().map(|r| r.attr.as_str())),
     );
     reads
@@ -6849,6 +6878,40 @@ impl Binders {
         shared
     }
 
+    /// A lookup through `super()` skips the caller's class and all earlier classes.
+    /// A caller in a subclass outside this MRO has no known starting position here.
+    fn called<'k>(
+        &self,
+        decls: &ProjectDecls,
+        classes: &InstanceClasses,
+        site: &'k CallSite,
+        mut required: Option<(usize, &str)>,
+    ) -> Vec<&'k FuncKey> {
+        let callees: Vec<&FuncKey> = site.project_callees().iter().map(|bc| &bc.callee).collect();
+        let mut mro = classes.mro.as_slice();
+        if site.recv_is_super {
+            let owner = method_class(&site.caller);
+            let Some(at) = mro.iter().position(|c| Some(c) == owner.as_ref()) else {
+                return callees
+                    .into_iter()
+                    .filter(|key| {
+                        self.classes_of(key)
+                            .any(|(c, _)| self.asked.contains(c.as_ref()))
+                    })
+                    .collect();
+            };
+            mro = &mro[at + 1..];
+            required = required.and_then(|(i, name)| Some((i.checked_sub(at + 1)?, name)));
+        }
+        self.runs(
+            decls,
+            mro,
+            |c| classes.below.contains(c),
+            &callees,
+            required,
+        )
+    }
+
     /// The callees an instance whose MRO is `mro` runs, for each name the call may look up
     /// ([`Self::called_names`]): those the first class along the MRO binding one under the name
     /// binds, which binds more than one when its body binds the name differently on different
@@ -6862,6 +6925,7 @@ impl Binders {
         mro: &[String],
         in_below: impl Fn(&str) -> bool,
         callees: &[&'k FuncKey],
+        required: Option<(usize, &str)>,
     ) -> Vec<&'k FuncKey> {
         let mut out: Vec<&'k FuncKey> = Vec::new();
         for name in self.called_names(callees) {
@@ -6874,8 +6938,13 @@ impl Binders {
                 })
                 .collect();
             let first = at.iter().flatten().min().copied().filter(|&first| {
-                !(mro[..first].iter())
-                    .any(|c| decls.class_decl(c).is_some_and(|d| d.binds_value(&name)))
+                !mro[..first].iter().enumerate().any(|(i, c)| {
+                    decls.class_decl(c).is_some_and(|d| {
+                        d.binds_value(&name)
+                            || required
+                                .is_some_and(|(at, prop)| i < at && d.replaces_one_of(prop, &name))
+                    })
+                })
             });
             let found = (callees.iter().zip(&at))
                 .filter(|(_, at)| at.is_some() && **at == first)
@@ -6944,20 +7013,14 @@ fn self_reads_on<'s, 'k>(
     method: &'k FuncKey,
     receiver: &str,
 ) -> FxHashMap<&'s str, HashReads<'s>> {
-    let mro: Vec<String> = std::iter::once(receiver.to_owned())
-        .chain(decls.ancestors_of(receiver))
-        .collect();
-    let binders = Binders::new(decls, mro.iter());
+    let classes = InstanceClasses::along(decls, receiver);
+    let binders = Binders::new(decls, classes.mro.iter());
     let mut reads: FxHashMap<&str, HashReads<'_>> = FxHashMap::default();
     self_reads_through(
         index,
         sites,
         method,
-        |site| {
-            let callees: Vec<&FuncKey> =
-                site.project_callees().iter().map(|bc| &bc.callee).collect();
-            binders.runs(decls, &mro, |_| false, &callees)
-        },
+        |site| binders.called(decls, &classes, site, None),
         |local, caught| {
             for r in &local.reads_self_attrs {
                 let read = reads.entry(r.attr.as_str()).or_default();

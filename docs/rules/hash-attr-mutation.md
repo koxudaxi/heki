@@ -16,11 +16,13 @@ Checks methods that rebind or mutate an attribute that the `__hash__` of their i
 `hash(self.key)` where the `@property` `key` reads `self.name`), when the class, one of its
 subclasses, or a base-class method it inherits without overriding changes the attribute after
 initialization. A method of a module that is no test module is not reported for the `__hash__`
-of a subclass in a test module, which production code never builds. Each `self` call in the hash runs the definition the writer's class finds along
-its MRO, not an override in another subclass. A class attribute earlier along that MRO holding a
-constant, a display, or a field specifier (a mixin's `key = "shared"`) replaces the method or
-property after it, and the hash reads nothing through it. A property that also defines a setter or deleter
-is not followed. The rule is opt-in: it runs when `select` or `extend-select` names it.
+of a subclass in a test module, which production code never builds. Each `self` call in the hash
+runs the definition the writer's class finds along its MRO. A class attribute earlier in the MRO
+(a mixin's `key = "shared"`) replaces a later method or property only if the class body binds
+the name to a constant, a display, or a dataclass field with a literal default on every path
+that finishes normally. A dataclass can remove a field with no default.
+The hash reads nothing through a method or property replaced this way. The rule skips a property
+that also defines a setter or deleter. This opt-in rule runs when `select` or `extend-select` names it.
 
 The rule reports the write itself, once per method and attribute. It does not report:
 

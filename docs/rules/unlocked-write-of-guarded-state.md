@@ -167,9 +167,11 @@ Its premises:
   not by storing one constant in one place. A method of a base class and one of a subclass that
   assign or delete the attribute meet only where an instance of the subclass, or of a project
   subclass of it, runs both: a method the subclass replaces without calling it through `super()`
-  does not run on its instances, nor does one that a class attribute earlier along its MRO
-  replaces with a constant, a display, or a field specifier (a mixin's `release = None`). Two that change in place a container the instance does not make
-  meet on the container.
+  does not run on its instances. A class attribute earlier in the MRO (a mixin's `release = None`)
+  replaces a later method only if the class body binds the name to a constant, a display, or a
+  dataclass field with a literal default on every path that finishes normally. A dataclass can
+  remove a field with no default. Two methods that change a container in place meet on the
+  container if the instance does not make it.
   Open: two instances of the class are not told apart, and the methods of a base class and its
   subclasses write the same attribute.
 - **Guarded**: the other writer holds the lock at its write. Open: a timed `acquire()` that

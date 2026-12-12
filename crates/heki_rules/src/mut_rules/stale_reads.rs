@@ -58,6 +58,9 @@ pub(crate) struct MethodsRun {
     /// in a mixin): reading the name on an instance finds that value, so it runs none of the
     /// definitions after it.
     replaced_after: FxHashMap<String, usize>,
+    /// A possible replacement lets a later method run on some paths only. Its writes
+    /// cannot establish that the instance runs the writer.
+    uncertain_after: FxHashMap<String, usize>,
 }
 
 impl MethodsRun {
@@ -65,33 +68,61 @@ impl MethodsRun {
         let mut defs: FxHashMap<String, Vec<FuncKey>> = FxHashMap::default();
         let mut chains_to_next = FxHashSet::default();
         let mut behind_library = FxHashSet::default();
-        let mut replaced_after: FxHashMap<String, usize> = FxHashMap::default();
+        let mut replaced_after = FxHashMap::default();
+        let mut uncertain_after = FxHashMap::default();
+        // A wide base may contribute thousands of attributes to every subclass.
+        // Only a name with a method in this MRO needs a cut in the chain.
+        let mut classes = Vec::new();
+        for c in decls.mro_of(class) {
+            let methods = decls.methods_of(&c);
+            for key in &methods {
+                defs.entry(mangling::member_name(&key.qualname).into_owned())
+                    .or_default();
+            }
+            classes.push((c, methods));
+        }
         // The names a class outside the project defines after the last project definition.
         let mut barred: FxHashSet<String> = FxHashSet::default();
-        for c in decls.mro_of(class) {
-            if !decls.is_project_class(&c) {
-                let defined = defs
-                    .keys()
-                    .filter(|name| decls.external_declares(&c, name, kb));
-                barred.extend(defined.cloned());
+        for (c, methods) in classes {
+            let Some(decl) = decls.class_decl(&c) else {
+                let defined = defs.iter().filter(|(name, keys)| {
+                    !keys.is_empty() && decls.external_declares(&c, name, kb)
+                });
+                barred.extend(defined.map(|(name, _)| name.clone()));
                 continue;
+            };
+            let mut record = |name: &str, before| {
+                let cut = if decl.binds_value(name) {
+                    &mut replaced_after
+                } else {
+                    &mut uncertain_after
+                };
+                cut.entry(name.to_owned()).or_insert(before);
+            };
+            if decl.possible_replacements.len() < defs.len() {
+                for name in &decl.possible_replacements {
+                    if let Some(keys) = defs.get(name.as_ref()) {
+                        record(name, keys.len());
+                    }
+                }
+            } else {
+                for (name, keys) in &defs {
+                    if decl.may_replace_method(name) {
+                        record(name, keys.len());
+                    }
+                }
             }
-            let decl = decls.class_decl(&c);
-            let chains = decl.map(|d| &d.may_chain_to_next);
-            for key in decls.methods_of(&c) {
-                if chains.is_some_and(|names| names.contains(own_name(&key.qualname))) {
+            for key in methods {
+                if decl.may_chain_to_next.contains(own_name(&key.qualname)) {
                     chains_to_next.insert(key.clone());
                 }
-                let name = mangling::member_name(&key.qualname).into_owned();
-                if barred.remove(&name) {
+                let name = mangling::member_name(&key.qualname);
+                if barred.remove(name.as_ref()) {
                     behind_library.insert(key.clone());
                 }
-                defs.entry(name).or_default().push(key);
-            }
-            let bound = decl.into_iter().flat_map(|d| &d.body_attrs);
-            for name in bound.filter(|name| decl.is_some_and(|d| d.binds_value(name))) {
-                let before = defs.get(&**name).map_or(0, Vec::len);
-                replaced_after.entry(name.to_string()).or_insert(before);
+                defs.get_mut(name.as_ref())
+                    .expect("method in the MRO")
+                    .push(key);
             }
         }
         Self {
@@ -99,7 +130,17 @@ impl MethodsRun {
             chains_to_next,
             behind_library,
             replaced_after,
+            uncertain_after,
         }
+    }
+
+    /// Called for a reachable writer. A value on just one path of an earlier class body
+    /// can still hide it, even between two definitions linked by a call through `super()`.
+    fn unshadowed(&self, writer: &FuncKey) -> bool {
+        let name = mangling::member_name(&writer.qualname);
+        self.uncertain_after
+            .get(name.as_ref())
+            .is_none_or(|&before| self.defs[name.as_ref()][..before].contains(writer))
     }
 
     /// The definitions of `name` an instance may run, in MRO order: those before a class body
@@ -365,7 +406,7 @@ impl<'a> CachedReads<'a> {
         read: &'r CachedRead<'_>,
         stale: &'r FxHashMap<&FuncKey, Vec<StaleWrite<'w, 'w>>>,
         reads_on: &mut ReadsOn<'r, 's>,
-    ) -> Vec<(&'r str, &'r StaleWrite<'w, 'w>)> {
+    ) -> Vec<(&'r str, &'r StaleWrite<'w, 'w>, bool)> {
         let mut out = Vec::new();
         for (class, getter) in &read.props {
             let lineage = &self.lineages[class];
@@ -377,7 +418,10 @@ impl<'a> CachedReads<'a> {
             }
             let reads = reads_on.of(cx, getter, class);
             let read_on_reader = running.into_iter().filter(|w| reads.contains(w.attr));
-            out.extend(read_on_reader.map(|w| (class.as_str(), w)));
+            out.extend(read_on_reader.map(|w| {
+                let exact = w.exact_for(read.asker) && lineage.unshadowed(&w.writer.key);
+                (class.as_str(), w, exact)
+            }));
         }
         out
     }
@@ -391,14 +435,14 @@ impl<'a> CachedReads<'a> {
     fn exact_read(
         cx: &CheckContext<'_>,
         read: &CachedRead<'_>,
-        reaching: &[(&str, &StaleWrite<'_, '_>)],
+        reaching: &[(&str, &StaleWrite<'_, '_>, bool)],
     ) -> bool {
         let class = &read.site.class_qualname;
         let classes =
             std::iter::once(class.clone()).chain(cx.decls.subclasses_of(class, read.asker));
         classes
             .into_iter()
-            .all(|c| (reaching.iter()).any(|(rc, w)| *rc == c && w.exact_for(read.asker)))
+            .all(|c| (reaching.iter()).any(|(rc, _, exact)| *rc == c && *exact))
     }
 
     /// The classes defining the cached properties read.
@@ -425,10 +469,11 @@ impl<'a> CachedReads<'a> {
         sites: &std::cell::OnceCell<SitesByCaller<'s>>,
         out: &mut Vec<Diagnostic>,
     ) {
-        /// Per write (by place): whether it runs on no instance of the read's own class.
-        type Writes<'w> = BTreeMap<(&'w Path, Span, &'w FuncKey), (bool, &'w StaleWrite<'w, 'w>)>;
-        let mut found: BTreeMap<(&FuncKey, &str), (Span, &ModuleUnit<'_>, Writes<'_>)> =
-            BTreeMap::new();
+        /// A write can reach several reads. Keep its rank and property for the first
+        /// read it reaches, even if a later read has a stronger guarantee.
+        type Writes<'w> =
+            BTreeMap<(&'w Path, Span, &'w FuncKey), ((Span, bool, bool), &'w StaleWrite<'w, 'w>)>;
+        let mut found: BTreeMap<(&FuncKey, &str), (&ModuleUnit<'_>, Writes<'_>)> = BTreeMap::new();
         // Per reading function and property name, the reads whose every class runs an exact
         // stale write.
         let mut exact_reads: FxHashSet<(&FuncKey, &str, Span)> = FxHashSet::default();
@@ -441,31 +486,25 @@ impl<'a> CachedReads<'a> {
             if Self::exact_read(cx, read, &reaching) {
                 exact_reads.insert((&read.reader, read.site.attr.as_str(), read.site.span));
             }
-            let mut writes = Writes::new();
-            for (class, w) in reaching {
-                let foreign = class != read.site.class_qualname;
+            let (_, writes) = found
+                .entry((&read.reader, read.site.attr.as_str()))
+                .or_insert_with(|| (read.unit, Writes::new()));
+            for (class, w, exact) in reaching {
+                let rank = (read.site.span, class != read.site.class_qualname, !exact);
                 let slot = writes
                     .entry((w.writer.path, w.span, &w.writer.key))
-                    .or_insert((foreign, w));
-                slot.0 &= foreign;
-            }
-            let entry = found
-                .entry((&read.reader, read.site.attr.as_str()))
-                .or_insert_with(|| (read.site.span, read.unit, Writes::new()));
-            entry.0 = entry.0.min(read.site.span);
-            for (place, (foreign, w)) in writes {
-                entry.2.entry(place).or_insert((foreign, w)).0 &= foreign;
+                    .or_insert((rank, w));
+                *slot = std::cmp::min_by_key(*slot, (rank, w), |(rank, _)| *rank);
             }
         }
-        for ((reader, attr), (span, unit, writes)) in found {
-            // The write named is one on the read's own class when there is one, an exact one
-            // first among those.
-            let asker = Asker::of(unit.input.test_module);
-            let &(_, named) = writes
+        for ((reader, attr), (unit, writes)) in found {
+            // Among the writers reaching the reported read, prefer its own class,
+            // then a proven writer on that class.
+            let &((span, _, uncertain), named) = writes
                 .values()
-                .min_by_key(|(foreign, w)| (*foreign, !w.exact_for(asker)))
+                .min_by_key(|(rank, _)| *rank)
                 .expect("a read is recorded only with a stale write");
-            let exact = named.exact_for(asker) && exact_reads.contains(&(reader, attr, span));
+            let exact = !uncertain && exact_reads.contains(&(reader, attr, span));
             let writer = &named.writer.key.qualname;
             let class_qualname = cx
                 .index

@@ -184,6 +184,7 @@ fn bind_pickled_copies(site: &mut CallSite) {
         return;
     }
     site.recv_is_self = false;
+    site.recv_is_super = false;
     site.returned = None;
     site.returned_flows = None;
     for bc in site.project_callees_mut().into_iter().flatten() {
@@ -673,6 +674,7 @@ enum ImplicitMethod {
     Getter {
         callee: Callee,
         receiver: Option<GetterReceiver>,
+        result: bool,
         is_awaited: bool,
         callback: Option<Box<GetterRun>>,
         /// A subscript always supplies a key, even when its value is unknown.
@@ -682,6 +684,8 @@ enum ImplicitMethod {
 
 /// A call an operation runs ([`Extractor::implicit_calls_at`]).
 struct ImplicitCall {
+    /// How a direct getter binds its operand and returns the lookup.
+    getter: Option<CallbackBinding>,
     at: (BlockId, usize),
     callee: Callee,
     is_awaited: bool,
@@ -5694,7 +5698,7 @@ impl<'a> Extractor<'a> {
             self.sites
                 .iter()
                 .filter(|site| !site.project_callees().is_empty())
-                .filter_map(|site| Some((site.span, site.handed_callable?.position)))
+                .filter_map(|site| Some((site.span, site.handed_callable?.position?)))
                 .collect()
         });
         let followed = at.is_some_and(|(span, position)| {
@@ -8380,12 +8384,17 @@ impl<'a> Extractor<'a> {
                 ImplicitMethod::Getter {
                     callee,
                     receiver,
+                    result,
                     is_awaited,
                     callback,
                     key,
                 } => {
                     let (recv, recv_var) = self.getter_receiver(bb, receiver);
                     calls.push(ImplicitCall {
+                        getter: Some(CallbackBinding::Getter {
+                            on_argument: recv_var.is_some(),
+                            result,
+                        }),
                         at: self.pos,
                         callee,
                         is_awaited,
@@ -8403,6 +8412,7 @@ impl<'a> Extractor<'a> {
                     };
                     for callee in self.cx.special_method_targets(val, s.methods) {
                         calls.push(ImplicitCall {
+                            getter: None,
                             at: self.pos,
                             callee,
                             is_awaited: false,
@@ -8464,8 +8474,17 @@ impl<'a> Extractor<'a> {
                 span: c.span,
             };
             let made = self.call(c.at.0, &c.callee, &call);
-            if let (Some((site, _)), Some(callback)) = (made, c.callback) {
-                Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
+            match (made, c.callback, c.getter) {
+                (Some((site, _)), Some(callback), _) => {
+                    Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
+                }
+                (Some((site, _)), None, Some(binding)) => {
+                    self.sites[site].handed_callable = Some(HandedCallable {
+                        position: None,
+                        binding,
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -8475,11 +8494,10 @@ impl<'a> Extractor<'a> {
             return;
         };
         current.handed_callable = callback.position.map(|position| HandedCallable {
-            position,
-            binding: if receiver.is_some() || callback.per_item.is_some() {
-                CallbackBinding::Getter
-            } else {
-                CallbackBinding::NestedGetter
+            position: Some(position),
+            binding: CallbackBinding::Getter {
+                on_argument: receiver.is_some() || callback.per_item.is_some(),
+                result: false,
             },
         });
         current.per_item = callback.per_item.map(Box::new);
@@ -10678,6 +10696,7 @@ impl<'a> Extractor<'a> {
                         span: call.span,
                         loop_depth,
                         recv_is_self: call.recv_is_self,
+                        recv_is_super: false,
                         drives_coroutine_manually: false,
                         constructs: Some(class),
                         role: SiteRole::Call,
@@ -11081,6 +11100,9 @@ impl<'a> Extractor<'a> {
                 }
                 self.sites.push(CallSite {
                     recv_is_self: call.recv_is_self,
+                    recv_is_super: call
+                        .recv_var
+                        .is_some_and(|v| matches!(self.val(v), Some(Val::Super(_)))),
                     // A builtin calling the callees per item uses what they return.
                     result_discarded: call.recv_is_self
                         && call.per_item.is_none()
@@ -11664,7 +11686,7 @@ impl<'a> Extractor<'a> {
         let handed_site = &mut self.sites[site];
         handed_site.runner = runner;
         handed_site.handed_callable = position.map(|position| HandedCallable {
-            position,
+            position: Some(position),
             binding: CallbackBinding::Direct,
         });
         handed_site.per_item = per_item;
@@ -12077,6 +12099,7 @@ impl<'a> Extractor<'a> {
         span: Span,
         callback: Option<&GetterRun>,
         is_awaited: bool,
+        result: bool,
     ) {
         let receiver = on.receiver(None);
         let (var, val) = match on {
@@ -12107,6 +12130,7 @@ impl<'a> Extractor<'a> {
                 self.pending_methods.push(ImplicitMethod::Getter {
                     callee: callee.clone(),
                     receiver: receiver.clone(),
+                    result,
                     is_awaited,
                     callback: callback.map(|c| Box::new(c.clone())),
                     key: Some(Box::new(fact)),
@@ -12131,6 +12155,7 @@ impl<'a> Extractor<'a> {
             self.pending_methods.push(ImplicitMethod::Getter {
                 callee: Callee::External(symbol),
                 receiver,
+                result,
                 is_awaited,
                 callback: callback.map(|c| Box::new(c.clone())),
                 key: None,
@@ -12151,8 +12176,7 @@ impl<'a> Extractor<'a> {
     ) {
         // Only a single subscript supplies the awaited result. Its key can go
         // unknown without changing which coroutine the caller awaits.
-        let await_item =
-            is_awaited && matches!(getter, Some(Getter::Items(keys)) if keys.len() == 1);
+        let single_item = matches!(getter, Some(Getter::Items(keys)) if keys.len() == 1);
         // A getter held by a global can be called many times. Past the shared limit the
         // read has an unknown name or key, just as for a getter made with a computed one.
         let getter = getter.filter(|g| {
@@ -12161,7 +12185,14 @@ impl<'a> Extractor<'a> {
                 .take(g.steps())
         });
         if class == Getter::ITEMS {
-            self.getter_subscripts(getter, first, span, callback, await_item);
+            self.getter_subscripts(
+                getter,
+                first,
+                span,
+                callback,
+                is_awaited && single_item,
+                single_item,
+            );
             return;
         }
         let Some(Getter::Attrs(paths)) = getter else {
@@ -12191,10 +12222,12 @@ impl<'a> Extractor<'a> {
                     } else {
                         on.receiver(None)
                     };
+                    let result = paths.len() == 1 && index + 1 == path.len();
                     self.pending_methods.push(ImplicitMethod::Getter {
                         callee,
                         receiver,
-                        is_awaited: is_awaited && paths.len() == 1 && index + 1 == path.len(),
+                        result,
+                        is_awaited: is_awaited && result,
                         callback: callback.map(|c| Box::new(c.clone())),
                         key: None,
                     });
@@ -12443,6 +12476,7 @@ impl<'a> Extractor<'a> {
             span,
             loop_depth: self.shape.loop_depth(bb),
             recv_is_self: false,
+            recv_is_super: false,
             drives_coroutine_manually: false,
             constructs: None,
             role: SiteRole::Call,
@@ -13229,7 +13263,10 @@ impl<'a> Extractor<'a> {
         let classes = value.instance_classes();
         !classes.is_empty()
             && classes.iter().all(|class| {
-                self.cx.project.copy_of(class, depth, self.cx.kb) == resolver::CopyMade::Attributes
+                matches!(
+                    self.cx.project.copy_of(class, depth, self.cx.kb),
+                    resolver::CopyMade::Attributes | resolver::CopyMade::Instance
+                )
             })
     }
 
@@ -14622,6 +14659,7 @@ fn role_site(
         span,
         loop_depth: depth,
         recv_is_self: site.recv_is_self,
+        recv_is_super: site.recv_is_super,
         drives_coroutine_manually: drives,
         constructs: None,
         role,
@@ -15329,6 +15367,7 @@ impl CallSite {
             span,
             loop_depth,
             recv_is_self: false,
+            recv_is_super: false,
             drives_coroutine_manually: false,
             constructs,
             role: SiteRole::Call,

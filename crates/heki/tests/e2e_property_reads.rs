@@ -599,6 +599,19 @@ class Singleton(SharedKey, Keyed):
 class Named(Keyed):
     def rename(self, name):
         self.name = name
+
+
+class MaybeSharedKey:
+    import os
+    if os.environ.get("SHARED"):
+        key = "shared"
+    elif os.environ.get("PRIVATE"):
+        key = "private"
+
+
+class Conditional(MaybeSharedKey, Keyed):
+    def rename(self, name):
+        self.name = name
 "#;
 
 #[test]
@@ -610,7 +623,17 @@ fn a_hash_reads_nothing_through_a_property_a_class_attribute_replaces() {
     let s = "pkg/keys.py";
     assert_eq!(
         found(&diags),
-        vec![d(s, 27, "MUT107", "Named.rename", "Keyed.name->__hash__")],
+        vec![
+            d(s, 27, "MUT107", "Named.rename", "Keyed.name->__hash__"),
+            // Both bindings can be skipped, so the hash can still read the property.
+            d(
+                s,
+                40,
+                "MUT107",
+                "Conditional.rename",
+                "Keyed.name->__hash__"
+            ),
+        ],
         "{diags:#?}"
     );
 }

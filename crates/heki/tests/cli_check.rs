@@ -119,7 +119,7 @@ fn semantic_fixtures_gate_json() {
     let fixtures = std::fs::read_to_string(repo_root().join("tests/semantic/fixtures.py")).unwrap();
     p.write("tests/semantic/fixtures.py", &fixtures).write(
         "heki.toml",
-        "[lint]\nrelax-async-in-tests = false\nrelax-slowdown-in-tests = false\nextend-select = [\"MUT101\", \"MUT107\", \"EFF112\"]\n\n[[write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"Store.*\"]\n\n[[effect-boundaries]]\nname = \"fresh\"\nscopes = [\"tests.semantic.fixtures.build_*\"]\nforbid-writes = [\"FreshNode.flag\", 'FreshNode.entries[\"locked\"]']\nunresolved = \"report\"\n\n[[effect-boundaries]]\nname = \"lookups\"\nscopes = [\"tests.semantic.fixtures.lookup_*\"]\nforbid = [\"blocking\"]\n",
+        "[lint]\nrelax-async-in-tests = false\nrelax-slowdown-in-tests = false\nextend-select = [\"MUT101\", \"MUT107\", \"MUT111\", \"EFF112\"]\n\n[[write-owners]]\nname = \"store\"\ntargets = [\"Model.fields\"]\nallowed-writers = [\"Store.*\"]\n\n[[effect-boundaries]]\nname = \"fresh\"\nscopes = [\"tests.semantic.fixtures.build_*\"]\nforbid-writes = [\"FreshNode.flag\", 'FreshNode.entries[\"locked\"]']\nunresolved = \"report\"\n\n[[effect-boundaries]]\nname = \"lookups\"\nscopes = [\"tests.semantic.fixtures.lookup_*\"]\nforbid = [\"blocking\"]\n",
     );
     let (code, stdout, _) = p.heki(&["--output-format", "json"]);
     assert_eq!(code, 1);

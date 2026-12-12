@@ -1954,8 +1954,11 @@ impl Resolver<'_> {
             return answer;
         };
         let prior = self.prior(before, Some((site, bc)));
-        let aliases = cond.prior().map_or(0, |p| p.aliases);
-        if prior.stored & aliases != 0 || prior.tested.iter().any(|(mask, _)| mask & aliases != 0) {
+        // A relay can pass one parameter twice. A guarded store through either
+        // argument then follows that parameter itself until a caller decides the guard.
+        let aliases =
+            cond.prior().map_or(0, |p| p.aliases) | 1u64.checked_shl(u32::from(param)).unwrap_or(0);
+        if prior.stored & aliases != 0 {
             return Construction::No;
         }
         if forward && let Construction::Param { cond: next, .. } = &mut answer {
@@ -1965,6 +1968,8 @@ impl Resolver<'_> {
                 stores.store(bound_params(params, bc), &keep);
             }
             *next = NewCond::default().with_prior(stores);
+        } else if prior.tested.iter().any(|(mask, _)| mask & aliases != 0) {
+            return Construction::No;
         }
         answer
     }

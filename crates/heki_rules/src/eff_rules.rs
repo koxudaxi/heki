@@ -2962,9 +2962,9 @@ type ParameterRoutes = FxHashMap<(usize, u8, bool, NewCond), Handed>;
 /// makes to the object bound there (`Construction::Param`, [`Reach::param_routes`]).
 #[derive(Debug, Clone)]
 enum Handed {
-    /// Every one hands it a new object that nothing kept before the call: the writes construct
-    /// it.
-    New,
+    /// No checked route witnesses a write outside construction. A route left open at the
+    /// earlier-store limit cannot witness one either.
+    NoWitness,
     /// The route to the node through its parents hands it another object.
     Other,
     /// Another route does. Share the predecessors so different writes do not keep copies
@@ -4085,7 +4085,7 @@ impl<'a> Reach<'a> {
         let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites);
         for w in self.facts(i, |m| &m.field_writes, all, |w| w.place.span) {
             let route = match self.handed(i, &w.construction) {
-                Some(Handed::New) => continue,
+                Some(Handed::NoWitness) => continue,
                 Some(Handed::OtherBy(from, state)) => Some((Rc::clone(from), *state)),
                 Some(Handed::Other) | None => None,
             };
@@ -4251,11 +4251,9 @@ impl<'a> Reach<'a> {
                 parent.insert(state, None);
                 return;
             }
-            // Retained sets can change on every trip around a call cycle. Past the budget,
-            // the first incoming call cannot prove this object is still under construction.
+            // Retained sets can change on every trip around a call cycle. An unchecked
+            // route supplies no witness, even when it is the node's first incoming call.
             if id != 0 && !extra.take(1 + into[j].len()) {
-                from.insert(state, RouteStep::Passed(into[j][0]));
-                parent.insert(state, None);
                 return;
             }
             for (position, &e) in into[j].iter().enumerate() {
@@ -4315,7 +4313,7 @@ impl<'a> Reach<'a> {
             .zip(start)
             .map(|(write, state)| {
                 let handed = if !from.contains_key(&state) {
-                    Handed::New
+                    Handed::NoWitness
                 } else if on_parent_route.contains(&state) {
                     Handed::Other
                 } else {
@@ -5366,7 +5364,7 @@ impl<'a> Reach<'a> {
         let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in self.facts(i, |m| &m.unresolved_writes, all, |w| w.span) {
             if let Some(p) = w.name_param
-                && !matches!(self.handed(i, &w.construction), Some(Handed::New))
+                && !matches!(self.handed(i, &w.construction), Some(Handed::NoWitness))
             {
                 self.keyed_names.push((i, p, w.clone()));
             }
@@ -5385,7 +5383,7 @@ impl<'a> Reach<'a> {
         chain: Option<Chain<'_, 'a>>,
     ) {
         let route = match self.handed(i, &w.construction) {
-            Some(Handed::New) => return,
+            Some(Handed::NoWitness) => return,
             Some(Handed::OtherBy(from, state)) => Some((Rc::clone(from), *state)),
             Some(Handed::Other) | None => None,
         };

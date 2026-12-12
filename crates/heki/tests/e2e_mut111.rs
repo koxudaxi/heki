@@ -1295,6 +1295,675 @@ fn a_class_attribute_earlier_in_the_mro_replaces_a_cached_property() {
     );
 }
 
+/// Mixins binding `size`, the name of a base's cached property, on one path of their body, under
+/// `if TYPE_CHECKING:`, before a `del`, on both sides of an `if` or of a `try`, and always, and a
+/// subclass of the base after each, writing what the property reads and reading it.
+const CONDITIONAL_MIXINS: &str = r#"import os
+from functools import cached_property
+from typing import TYPE_CHECKING
+
+ENABLED = os.environ.get("ENABLED") == "1"
+
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.items)
+
+
+class OneBranch:
+    if ENABLED:
+        size = 0
+
+
+class TypeChecked:
+    if TYPE_CHECKING:
+        size = 0
+
+
+class Deleted:
+    size = 0
+    del size
+
+
+class BothBranches:
+    if ENABLED:
+        size = 0
+    else:
+        size = 1
+
+
+class EitherHandler:
+    try:
+        import json
+        size = 0
+    except ImportError:
+        size = 1
+
+
+class Always:
+    size = 0
+
+
+class OneBranchThing(OneBranch, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class TypeCheckedThing(TypeChecked, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class DeletedThing(Deleted, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class BothBranchesThing(BothBranches, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class EitherHandlerThing(EitherHandler, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class AlwaysThing(Always, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+"#;
+
+/// Only a value the class body binds on every path that finishes it replaces the cached property
+/// after it along the MRO. A binding on one path (`ENABLED` false binds nothing), one under
+/// `if TYPE_CHECKING:` (never run), or one a `del` removes leaves the instance running the
+/// property, so the subclass's write and read keep their reports. Both sides of an `if`, both
+/// of a `try` and its handler, or a binding on the one path replace it.
+#[test]
+fn a_class_attribute_bound_on_some_paths_keeps_the_cached_property_after_it() {
+    let p = Project::new("mut111_conditional_class_attribute");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/things.py", CONDITIONAL_MIXINS);
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/things.py:53:9: MUT101 [warning, heuristic] `OneBranchThing.reset` rebinds `self.items`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/things.py:56:16: MUT111 [warning, heuristic] `OneBranchThing.show` reads `size`, which `OneBranchThing.reset` can leave stale",
+            "pkg/things.py:61:9: MUT101 [warning, heuristic] `TypeCheckedThing.reset` rebinds `self.items`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/things.py:64:16: MUT111 [warning, heuristic] `TypeCheckedThing.show` reads `size`, which `TypeCheckedThing.reset` can leave stale",
+            "pkg/things.py:69:9: MUT101 [warning, heuristic] `DeletedThing.reset` rebinds `self.items`, read by `@cached_property` `size`, without invalidating it",
+            "pkg/things.py:72:16: MUT111 [warning, heuristic] `DeletedThing.show` reads `size`, which `DeletedThing.reset` can leave stale",
+        ],
+        "{stdout}"
+    );
+}
+
+/// A later read of the same name contributes its related write, even though
+/// its stronger guarantee applies only to the other object.
+#[test]
+fn a_cached_read_names_a_writer_reaching_its_first_reported_span() {
+    let p = Project::new("mut111_writer_of_first_read");
+    p.write(
+        "app.py",
+        r#"import sys
+from functools import cached_property
+
+class Base:
+    @cached_property
+    def cached(self):
+        return self.value
+
+    def reset(self, v):
+        self.value = v
+
+class Maybe:
+    if sys.platform == "win32":
+        reset = None
+
+class Child(Maybe, Base):
+    pass
+
+class Other:
+    @cached_property
+    def cached(self):
+        return self.value
+
+    def update(self, v):
+        self.value = v
+
+def read(a: Child, b: Other):
+    return a.cached + b.cached
+"#,
+    );
+    let ds = diagnostics(&p, &["--select", "MUT111"]);
+    assert_eq!(ds.len(), 1, "{ds:#?}");
+    let d = &ds[0];
+    assert_eq!(d["line"], 28);
+    assert_eq!(d["column"], 12);
+    assert_eq!(d["target"], "Base.cached");
+    assert_eq!(d["certainty"], "heuristic");
+    assert!(d["message"].as_str().unwrap().contains("Base.reset"));
+    let related = d["related"].as_array().unwrap();
+    assert_eq!(related.len(), 2);
+    assert!(
+        related[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Base.reset")
+    );
+    assert!(
+        related[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Other.update")
+    );
+}
+
+/// A possible replacement of the writer keeps a warning, including when an earlier
+/// definition uses `super()`. A second available writer can establish the claim.
+#[test]
+fn an_exact_cached_read_requires_a_writer_the_instance_can_run() {
+    let p = Project::new("mut111_conditional_writer");
+    let source = r#"import sys
+from functools import cached_property
+from typing import TYPE_CHECKING
+
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.items)
+
+    def reset(self, items):
+        self.items = items
+
+
+class Maybe:
+    if sys.version_info.major == 3:
+        reset = None
+
+
+class Hook:
+    def reset(self, items):
+        super().reset(items)
+
+
+class Direct(Base):
+    def show(self):
+        return self.size
+
+
+class Hidden(Maybe, Base):
+    def show(self):
+        return self.size
+
+
+class Chained(Hook, Maybe, Base):
+    def show(self):
+        return self.size
+
+
+class Another(Maybe, Base):
+    def replace(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Through(Hook, Base):
+    def show(self):
+        return self.size
+
+
+class Constructed:
+    if sys.version_info.major == 3:
+        reset = object()
+
+
+class Assigned:
+    if sys.version_info.major == 3:
+        reset = len
+
+
+class Descriptor:
+    if sys.version_info.major == 3:
+        reset = property(lambda self: None)
+
+
+class Deletion:
+    if sys.version_info.major == 3:
+        reset = None
+        if sys.version_info.major == 0:
+            del reset
+
+
+class WithObject(Constructed, Base):
+    def show(self):
+        return self.size
+
+
+class WithBuiltin(Assigned, Base):
+    def show(self):
+        return self.size
+
+
+class WithDescriptor(Descriptor, Base):
+    def show(self):
+        return self.size
+
+
+class WithDeletion(Deletion, Base):
+    def show(self):
+        return self.size
+
+
+class Child(Base):
+    def replace(self, items):
+        self.items = items
+
+    if sys.version_info.major == 3:
+        replace = None
+    else:
+        reset = None
+
+    def show(self):
+        return self.size
+
+
+class Dead(Base):
+    if False:
+        reset = None
+
+    def show(self):
+        return self.size
+
+
+class Static(Base):
+    if TYPE_CHECKING:
+        reset = None
+
+    def show(self):
+        return self.size
+
+
+class Blocked(Base):
+    reset = None
+
+    def show(self):
+        return self.size
+
+
+class Snapshot(Base):
+    can_add = False
+    can_edit = False
+    can_delete = False
+    max_items = 100
+    if sys.version_info.major == 3:
+        reset = None
+
+    def show(self):
+        return self.size
+"#;
+    p.write("m.py", source);
+    let ds = diagnostics(&p, &["--select", "MUT111"]);
+    let readers: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        readers,
+        [
+            ("Direct.show", "exact"),
+            ("Hidden.show", "heuristic"),
+            ("Chained.show", "heuristic"),
+            ("Another.show", "exact"),
+            ("Through.show", "exact"),
+            ("WithObject.show", "heuristic"),
+            ("WithBuiltin.show", "heuristic"),
+            ("WithDescriptor.show", "heuristic"),
+            ("WithDeletion.show", "heuristic"),
+            ("Child.show", "heuristic"),
+            ("Dead.show", "exact"),
+            ("Static.show", "exact"),
+            // More class attributes than methods still leave reset conditional.
+            ("Snapshot.show", "heuristic"),
+        ],
+        "{ds:#?}"
+    );
+    assert!(
+        ds[3]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Another.replace"),
+        "{ds:#?}"
+    );
+}
+
+/// Two stores that a path query ran out of budget to check cannot prove the absence
+/// of a replacement. The original writer can support only a heuristic report.
+#[test]
+fn a_writer_after_the_class_path_budget_is_uncertain() {
+    let p = Project::new("mut111_writer_past_budget");
+    let mut module = String::from(
+        r#"import os
+from functools import cached_property
+
+FLAG = os.environ.get("FLAG")
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.items)
+
+    def reset(self, items):
+        self.items = items
+
+class Mixin:
+"#,
+    );
+    for name in (0..512)
+        .map(|i| format!("attr{i}"))
+        .chain(["reset".to_owned()])
+    {
+        module.push_str(&format!(
+            "    if FLAG:\n        {name} = 0\n    else:\n        {name} = 1\n"
+        ));
+    }
+    module.push_str("\nclass Thing(Mixin, Base):\n    def show(self):\n        return self.size\n");
+    p.write("m.py", &module);
+    let ds = diagnostics(&p, &["--select", "MUT111"]);
+    assert_eq!(ds.len(), 1, "{ds:#?}");
+    assert_eq!(ds[0]["qualname"], "Thing.show");
+    assert_eq!(ds[0]["certainty"], "heuristic");
+}
+
+/// A cached property and an intervening property must both run for a read to
+/// reach the writer. Two replacements on the same arm can both be absent.
+#[test]
+fn a_mixin_can_cut_the_getters_chain_on_either_arm() {
+    let p = Project::new("mut111_alternative_replacements");
+    let source = r#"import os
+from functools import cached_property
+
+FLAG = os.environ.get("FLAG")
+
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.key)
+
+    @property
+    def key(self):
+        return self.items
+
+
+class Split:
+    if FLAG:
+        size = 0
+    else:
+        key = "fixed"
+
+
+class OtherOrder:
+    if FLAG:
+        key = "fixed"
+    else:
+        size = 0
+
+
+class Together:
+    if FLAG:
+        key = "fixed"
+        size = 0
+
+
+class First(Split, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Second(OtherOrder, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Third(Together, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Nearer(Split, Base):
+    @property
+    def key(self):
+        return self.items
+
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+"#;
+    p.write("m.py", source);
+    let ds = diagnostics(&p, &["--select", "MUT101,MUT111"]);
+    let functions: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        functions,
+        ["Third.reset", "Third.show", "Nearer.reset", "Nearer.show"],
+        "{ds:#?}"
+    );
+}
+
+/// A `super()` lookup bypasses an earlier mixin. A dataclass can discard a field
+/// declaration and a subclass can reinstall a getter before the mixin.
+#[test]
+fn only_a_binding_on_the_lookup_path_can_cut_a_getter_chain() {
+    let p = Project::new("mut111_getter_lookup");
+    p.write(
+        "chain.py",
+        r#"import os
+from dataclasses import dataclass, field
+from functools import cached_property
+
+FLAG = os.environ.get("FLAG")
+
+
+class Parent:
+    def __init__(self, items):
+        self.items = items
+
+    @property
+    def key(self):
+        return self.items
+
+
+class Base(Parent):
+    @cached_property
+    def size(self):
+        return len(self.key)
+
+
+class Beyond(Parent):
+    @cached_property
+    def size(self):
+        return len(super().key)
+
+
+class Split:
+    if FLAG:
+        size = 0
+    else:
+        key = "fixed"
+
+
+@dataclass(init=False)
+class Removed:
+    if FLAG:
+        size: int = field(init=False)
+    else:
+        key = "fixed"
+
+
+@dataclass(init=False)
+class Kept:
+    if FLAG:
+        size: int = field(init=False, default=0)
+    else:
+        key = "fixed"
+
+
+class First(Split, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Child(Split, Beyond):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Gone(Removed, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Bound(Kept, Base):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Fixed:
+    key = "fixed"
+
+
+class Later(Beyond, Fixed, Parent):
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Outer(Parent):
+    @cached_property
+    def size(self):
+        return len(self.term)
+
+    @property
+    def term(self):
+        return "fixed"
+
+    def reset(self, items):
+        self.items = items
+
+    def show(self):
+        return self.size
+
+
+class Inner(Outer):
+    @property
+    def term(self):
+        return super().key
+"#,
+    );
+    let functions = || {
+        diagnostics(&p, &["--select", "MUT101,MUT111"])
+            .into_iter()
+            .map(|d| d["qualname"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        functions(),
+        [
+            "Child.reset",
+            "Child.show",
+            "Gone.reset",
+            "Gone.show",
+            "Outer.reset",
+            "Outer.show"
+        ]
+    );
+    p.write(
+        "back.py",
+        "from chain import First, Base\n\n\nclass Restored(First):\n    size = Base.size\n",
+    );
+    assert_eq!(
+        functions(),
+        [
+            "First.reset",
+            "First.show",
+            "Child.reset",
+            "Child.show",
+            "Gone.reset",
+            "Gone.show",
+            "Outer.reset",
+            "Outer.show"
+        ]
+    );
+}
+
 /// A mixin's reader of a cached property whose getter reaches `self.kwargs` only through the
 /// `model` cached property of one subclass of the view (`EditTask`). The view names
 /// `model = None`.

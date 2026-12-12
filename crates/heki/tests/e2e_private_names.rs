@@ -496,6 +496,7 @@ class Lazy:
 /// `__grow` is another member, so `MUT101` is exact and the reads through both are `MUT111`;
 /// `Replaced` defines `_Doc__grow` itself, so its instances never run the stale write: the read
 /// of a `Replaced` is not reported, and the read of a `Doc`, which may be one, stays heuristic.
+/// `Maybe` can bind a different method under the mangled name, so its read stays heuristic too.
 #[test]
 fn a_private_writer_leaves_its_cached_property_stale() {
     let p = Project::new("private_names_stale_writer");
@@ -539,6 +540,18 @@ def show_kept(doc: Kept) -> int:
 
 def show_replaced(doc: Replaced) -> int:
     return doc.total
+
+
+class Maybe(Doc):
+    def skip(self) -> None:
+        pass
+
+    if __name__.startswith("pkg."):
+        _Doc__grow = skip
+
+
+def show_maybe(doc: Maybe) -> int:
+    return doc.total
 "#,
     );
     let (code, stdout, stderr) = p.check(&[
@@ -568,6 +581,7 @@ def show_replaced(doc: Replaced) -> int:
             (13, "MUT101", "Doc.__grow", "exact"),
             (30, "MUT111", "show", "heuristic"),
             (34, "MUT111", "show_kept", "exact"),
+            (50, "MUT111", "show_maybe", "heuristic"),
         ]
     );
 }

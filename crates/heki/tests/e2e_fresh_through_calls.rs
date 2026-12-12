@@ -1246,6 +1246,12 @@ def keep_then_mark(first: Node, second: Node):
 def relay_guard(a: Node, b: Node, publish):
     a.guarded(b, publish)
 
+def relay_alias(a: Node, publish):
+    a.guarded(a, publish)
+
+def outer(publish, node: Node):
+    relay_alias(node, publish)
+
 def several(a: Node, b: Node, c, d, e, f, g):
     if c:
         kept.append(b)
@@ -1321,6 +1327,21 @@ def check_guard_relay():
     n = Node()
     relay_guard(n, n, False)
 
+def check_relay_off():
+    relay_alias(Node(), False)
+
+def check_relay_on():
+    relay_alias(Node(), True)
+
+def check_outer_off():
+    outer(False, Node())
+
+def check_outer_on():
+    outer(True, Node())
+
+def check_outer_unknown(publish):
+    outer(publish, Node())
+
 def check_several():
     n = Node()
     several(n, n, False, False, False, False, True)
@@ -1347,6 +1368,9 @@ def check_phi(condition):
             "check_relay",
             "check_forward",
             "check_mixed",
+            "check_relay_on",
+            "check_outer_on",
+            "check_outer_unknown",
             "check_several",
             "check_phi",
         ],
@@ -1376,7 +1400,173 @@ def check_phi(condition):
         "check_inspected",
         "check_separate",
         "check_guard_relay",
+        "check_relay_off",
+        "check_outer_off",
     ] {
         assert!(strict.iter().any(|d| d["qualname"] == name), "{name}");
     }
+}
+
+fn check_builtin_copies(name: &str, source: &str, expected: &[&str]) {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "build"
+scopes = ["app.check_*"]
+forbid-writes = ["Node.flag", "Stack.flag", "Hooked.flag", "Shared.flag"]
+fresh-objects = "allow"
+"#,
+    )
+    .write("app.py", source);
+    let found = diagnostics(&p);
+    let names: Vec<_> = found
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, expected, "{found:#?}");
+}
+
+#[test]
+fn copying_a_builtin_subclass_can_allocate_a_new_instance() {
+    check_builtin_copies(
+        "fresh_builtin_subclass_copies",
+        r#"import copy
+
+class Node(dict):
+    pass
+
+class Stack(list):
+    pass
+
+class Hooked(dict):
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+class Shared(dict):
+    def __new__(cls):
+        return shared
+
+shared = dict.__new__(Shared)
+
+def set_flag(n: Node):
+    n.flag = True
+
+def check_copy(old: Node):
+    set_flag(copy.copy(old))
+
+def check_list(old: Stack):
+    copy.copy(old).flag = True
+
+def check_memo(old: Node):
+    set_flag(copy.deepcopy(old, {id(old): old}))
+
+def check_hook(old: Hooked):
+    copy.copy(old).flag = True
+
+def check_deep_hook(old: Hooked):
+    copy.deepcopy(old).flag = True
+
+def check_new(old: Shared):
+    copy.copy(old).flag = True
+"#,
+        &["check_memo", "check_hook", "check_deep_hook", "check_new"],
+    );
+}
+
+#[test]
+fn a_copy_hook_installed_after_the_class_body_or_on_the_instance_can_reuse_it() {
+    check_builtin_copies(
+        "fresh_builtin_copy_installed",
+        r#"import copy
+
+class Node(dict):
+    pass
+
+Node.__copy__ = lambda self: self
+
+def check_patched(old: Node):
+    copy.copy(old).flag = True
+"#,
+        &["check_patched"],
+    );
+    check_builtin_copies(
+        "fresh_builtin_copy_instance",
+        r#"import copy
+
+class Node(dict):
+    pass
+
+def check_instance(old: Node):
+    old.__deepcopy__ = lambda memo: old
+    copy.deepcopy(old).flag = True
+
+def check_shallow(old: Node):
+    old.__copy__ = lambda: old
+    copy.copy(old).flag = True
+"#,
+        &["check_instance"],
+    );
+}
+
+#[test]
+fn filling_a_container_can_publish_the_copy() {
+    check_builtin_copies(
+        "fresh_builtin_copy_published",
+        r#"import copy
+
+published = []
+
+class Node(dict):
+    def __setitem__(self, key, value):
+        published.append(self)
+        super().__setitem__(key, value)
+
+class Stack(list):
+    def append(self, value):
+        published.append(self)
+        super().append(value)
+
+def check_map(old: Node):
+    copy.copy(old).flag = True
+
+def check_list(old: Stack):
+    copy.copy(old).flag = True
+"#,
+        &["check_map", "check_list"],
+    );
+    check_builtin_copies(
+        "fresh_builtin_copy_deep_element",
+        r#"import copy
+
+published = []
+
+class Stack(list):
+    pass
+
+class Item:
+    def __deepcopy__(self, memo):
+        published.append(memo[id(self.owner)])
+        return self
+
+def check_deep(old: Stack):
+    copy.deepcopy(old).flag = True
+
+items = Stack()
+item = Item()
+item.owner = items
+items.append(item)
+check_deep(items)
+"#,
+        &["check_deep"],
+    );
 }
