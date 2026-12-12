@@ -419,9 +419,13 @@ fn writes_heki_cannot_tie_to_a_class_construct_an_object_handed_new() {
         &format!("{CONFIG}unresolved = \"report\"\n"),
     );
     let found = reports(&diagnostics(&p));
-    let untyped: Vec<(String, u64)> = (found.iter())
-        .filter(|(_, _, m)| m.contains("unknown class"))
-        .map(|(q, l, _)| (q.clone(), *l))
+    // The input has a class. Only its proven write counts, even after a call on a copy.
+    let inputs: Vec<(String, u64)> = (found.iter())
+        .filter(|(_, _, m)| m.contains("via `pkg.model.set_any`"))
+        .map(|(q, l, m)| {
+            assert!(m.contains("writes `Node.flag`"), "{found:#?}");
+            (q.clone(), *l)
+        })
         .collect();
     let mut expected = vec![
         (
@@ -438,7 +442,144 @@ fn writes_heki_cannot_tie_to_a_class_construct_an_object_handed_new() {
         ),
     ];
     expected.sort();
-    assert_eq!(untyped, expected, "{found:#?}");
+    assert_eq!(inputs, expected, "{found:#?}");
+}
+
+const UNTYPED_HELPERS: &str = r#"
+
+def relay(obj):
+    set_any(obj)
+
+
+def remember_and_relay(obj):
+    KEPT.append(obj)
+    set_any(obj)
+
+
+def change_items(obj):
+    obj.items.append(1)
+
+
+def set_both(obj):
+    obj.flag = True
+    setattr(obj, next(iter(vars(obj))), True)
+"#;
+
+const UNTYPED_PASSES: &str = r#"import copy
+
+from pkg.model import Node, change_items, relay, remember_and_relay, set_any, set_both
+
+
+def copy_only(x):
+    set_both(copy.deepcopy(x))
+
+
+def input_only(x):
+    set_any(x)
+
+
+def copy_then_input(x):
+    set_any(copy.deepcopy(x))
+    set_any(x)
+
+
+def copy_then_typed(x, node: Node):
+    set_any(copy.deepcopy(x))
+    set_any(node)
+
+
+def typed_then_copy(x, node: Node):
+    set_any(node)
+    set_any(copy.deepcopy(x))
+
+
+def relayed(x, node: Node):
+    relay(copy.deepcopy(x))
+    relay(node)
+
+
+def remembered(x, node: Node):
+    remember_and_relay(copy.deepcopy(x))
+    remember_and_relay(node)
+
+
+def shallow(x):
+    change_items(copy.copy(x))
+
+
+def deep(x):
+    change_items(copy.deepcopy(x))
+
+
+def both_names(node: Node, x):
+    set_both(copy.deepcopy(x))
+    set_both(node)
+    set_both(x)
+"#;
+
+#[test]
+fn a_helper_constructs_a_copy_only_on_the_route_that_hands_it_the_copy() {
+    let config = format!("{CONFIG}unresolved = \"report\"\n");
+    let p = project("fresh_untyped_routes", &config);
+    p.write("pkg/model.py", &format!("{MODEL}{UNTYPED_HELPERS}"));
+    p.write("pkg/passes.py", UNTYPED_PASSES);
+    let writes = || {
+        let mut writes: Vec<_> = reports(&diagnostics(&p))
+            .into_iter()
+            .filter_map(|(_, line, message)| {
+                let (_, write) = message.split_once(" writes ")?;
+                Some((line, write.split_once(" (").unwrap().0.to_owned()))
+            })
+            .collect();
+        writes.sort();
+        writes
+    };
+    let at = |scope: &str, offset: u64, write: &str| {
+        let def = format!("def {scope}(");
+        let line = UNTYPED_PASSES
+            .lines()
+            .position(|l| l.starts_with(&def))
+            .unwrap() as u64
+            + 1;
+        (line + offset, write.to_owned())
+    };
+    let node = "`Node.flag`";
+    let flag = "`flag` on an object of unknown class";
+    let items = "`items` on an object of unknown class";
+    let dynamic = "an attribute named at run time on an object of unknown class";
+    let mut expected = vec![
+        at("input_only", 1, flag),
+        at("copy_then_input", 2, flag),
+        at("copy_then_typed", 2, node),
+        at("typed_then_copy", 1, node),
+        at("relayed", 2, node),
+        // Keeping the copy before passing it on ends its construction.
+        at("remembered", 1, flag),
+        at("remembered", 2, node),
+        // Only a deep copy has a list of its own.
+        at("shallow", 1, items),
+        // A computed name can hit the typed input too. Only the third call writes
+        // the known name on an object of unknown class.
+        at("both_names", 2, node),
+        at("both_names", 2, dynamic),
+        at("both_names", 3, flag),
+    ];
+    expected.sort();
+    assert_eq!(writes(), expected);
+    p.write(
+        "pyproject.toml",
+        &format!("{config}fresh-objects = \"report\"\n"),
+    );
+    let strict = writes();
+    for want in [
+        at("copy_only", 1, flag),
+        at("copy_only", 1, dynamic),
+        at("copy_then_typed", 1, flag),
+        at("typed_then_copy", 2, flag),
+        at("deep", 1, items),
+    ] {
+        assert!(strict.contains(&want), "{want:?} in {strict:#?}");
+    }
 }
 
 #[test]

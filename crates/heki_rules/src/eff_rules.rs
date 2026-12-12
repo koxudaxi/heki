@@ -2783,6 +2783,14 @@ fn passed_objects<V>(objects: &PassedValues<V>, i: usize, obj_params: u64) -> Op
     Some(objects.get(i, param)).filter(|passed| !passed.is_empty())
 }
 
+/// A class ties writes to the caller. For an object of unknown class the same route must
+/// decide whether a write constructs it: another call may pass a typed input to the helper.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PassedObject<'a> {
+    Class(&'a str),
+    New { owns_containers: bool },
+}
+
 /// What a followed call passes to a parameter of its callee ([`Reach::passed_values`]).
 enum Passes<V> {
     /// Values of its own (`None`: one heki cannot tell).
@@ -3906,6 +3914,10 @@ impl<'a> Reach<'a> {
                 &s.unresolved_write_sites,
                 |w| w.span,
             );
+            // A receiver passed to an untyped parameter has its own route for each class and
+            // kind of new object (`passed_classes`). A route for the whole node can mix them.
+            let unresolved = unresolved
+                .filter(|w| w.obj_params == 0 || !matches!(w.what, Unresolved::Receiver(_)));
             let typed = typed.map(|w| &w.construction);
             for construction in typed.chain(unresolved.map(|w| &w.construction)) {
                 if let Construction::Param { param, own, .. } = construction {
@@ -4111,12 +4123,15 @@ impl<'a> Reach<'a> {
         let wanted: Vec<(usize, u8)> = (self.keyed_writes.iter().map(|(i, p, _)| (*i, *p)))
             .chain(self.keyed_names.iter().map(|(i, p, _)| (*i, *p)))
             .collect();
-        let keys = self.passed_values(&wanted, "eff_rules::Reach::passed_keys", |bc, p| {
-            match bc.passed_key(p) {
+        let keys = self.passed_values(
+            &wanted,
+            "eff_rules::Reach::passed_keys",
+            |edge, p| match edge.bc.passed_key(p) {
                 (None, EntryKey::Param(q)) => Passes::Param(q),
                 (key, _) => Passes::Values(vec![key]),
-            }
-        });
+            },
+            |_, _, _| true,
+        );
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
             for &(ref key, state) in keys.get(i, p) {
                 let chain = |nodes: &Nodes, edges: &[Followed<'a>]| keys.route(nodes, edges, state);
@@ -4206,7 +4221,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         bodies: &[bool],
-    ) -> PassedValues<&'a str> {
+    ) -> PassedValues<PassedObject<'a>> {
         let mut wanted: Vec<(usize, u8)> = Vec::new();
         for (i, (func, _, _)) in self.nodes.iter().enumerate() {
             let Some(s) = cx.index.summary(func).filter(|_| bodies[i]) else {
@@ -4228,24 +4243,46 @@ impl<'a> Reach<'a> {
         }
         wanted.sort_unstable();
         wanted.dedup();
-        self.passed_values(&wanted, "eff_rules::Reach::passed_classes", |bc, p| {
+        let construction = |edge: &Followed<'_>, p, own| {
+            cx.index
+                .construction_at_call((edge.site, edge.bc, &edge.delivery), p, own)
+        };
+        let passes = |edge: &Followed<'a>, p: u8| {
+            let bc = edge.bc;
             let origin = bc.params.get(usize::from(p));
             let callee = cx.index.summary(&bc.callee);
-            let classes: Vec<Option<&'a str>> = (origin.zip(callee).into_iter())
+            let classes: Vec<_> = (origin.zip(callee).into_iter())
                 .flat_map(|(o, s)| s.untyped_param_classes(p, o))
-                .map(|class| Some(class.as_str()))
+                .map(|class| Some(PassedObject::Class(class.as_str())))
                 .collect();
             match origin.and_then(|o| o.param.as_ref()) {
-                Some(&(q, None)) if classes.is_empty() => Passes::Param(q),
-                _ if classes.is_empty() => Passes::Values(vec![None]),
-                _ => Passes::Values(classes),
+                _ if !classes.is_empty() => Passes::Values(classes),
+                Some(&(q, None)) => Passes::Param(q),
+                _ => {
+                    let new = b.allow_fresh && construction(edge, p, false) == Construction::Yes;
+                    Passes::Values(vec![new.then(|| PassedObject::New {
+                        owns_containers: construction(edge, p, true) == Construction::Yes,
+                    })])
+                }
             }
-        })
+        };
+        // A helper that keeps its parameter before handing it on ends its freshness. It
+        // still hands on an object of the same class.
+        self.passed_values(
+            &wanted,
+            "eff_rules::Reach::passed_classes",
+            passes,
+            |edge, p, value| {
+                matches!(value, PassedObject::Class(_))
+                    || matches!(construction(edge, p, false), Construction::Param { .. })
+            },
+        )
     }
 
     /// The values the followed calls pass to parameter `p` of node `j`, for each `(j, p)` of
     /// `wanted`, as `passes` tells them by call and callee parameter: values of its own, or the
-    /// caller's parameter, which the calls into the caller pass in turn. `None` stands for a
+    /// caller's parameter, which the calls into the caller pass in turn. A value a call does
+    /// not preserve becomes unknown at that call. `None` stands for a
     /// value heki cannot tell, also what a parameter of the scope function holds. Each comes
     /// with the hops of a followed route from the scope function passing it on to `j`, one of
     /// the fewest calls handing it on. `owner` spends the walks' budget.
@@ -4253,7 +4290,8 @@ impl<'a> Reach<'a> {
         &self,
         wanted: &[(usize, u8)],
         owner: &'static str,
-        passes: impl Fn(&'a BoundCallee, u8) -> Passes<V>,
+        passes: impl Fn(&Followed<'a>, u8) -> Passes<V>,
+        preserves: impl Fn(&Followed<'a>, u8, &V) -> bool,
     ) -> PassedValues<V> {
         let mut into: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
         let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
@@ -4267,7 +4305,7 @@ impl<'a> Reach<'a> {
         let mut handing: FxHashSet<(usize, u8)> = FxHashSet::default();
         let handed_up = |(j, p): (usize, u8), out: &mut Vec<(usize, u8)>| {
             for &e in &into[j] {
-                if let Passes::Param(q) = passes(self.edges[e].bc, p) {
+                if let Passes::Param(q) = passes(&self.edges[e], p) {
                     out.push((self.edges[e].from, q));
                 }
             }
@@ -4290,7 +4328,7 @@ impl<'a> Reach<'a> {
                 from.entry((j, p, 0)).or_insert(RouteStep::ScopeParam);
             }
             for &e in &into[j] {
-                let Passes::Values(passed) = passes(self.edges[e].bc, p) else {
+                let Passes::Values(passed) = passes(&self.edges[e], p) else {
                     continue;
                 };
                 for value in passed {
@@ -4311,10 +4349,14 @@ impl<'a> Reach<'a> {
             for &e in &out_of[j] {
                 let edge = &self.edges[e];
                 for r in 0..u8::try_from(edge.bc.params.len()).unwrap_or(u8::MAX) {
-                    let state = (edge.to, r, id);
                     if handing.contains(&(edge.to, r))
-                        && matches!(passes(edge.bc, r), Passes::Param(q) if q == p)
+                        && matches!(passes(edge, r), Passes::Param(q) if q == p)
                     {
+                        let next = match &values[id] {
+                            Some(value) if !preserves(edge, r, value) => 0,
+                            _ => id,
+                        };
+                        let state = (edge.to, r, next);
                         from.entry(state)
                             .or_insert(RouteStep::HandedOn((j, p, id), e));
                         out.push(state);
@@ -4468,45 +4510,46 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'c>,
         b: &Boundary,
         (i, func): (usize, &FuncKey),
-        objects: &PassedValues<&str>,
+        objects: &PassedValues<PassedObject<'_>>,
     ) {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
         let mut typed: Vec<(TypedFieldReadSite, RouteState)> = Vec::new();
         let all = summary.iter().flat_map(|s| &s.unresolved_access_sites);
         for a in self.facts(i, |m| &m.unresolved_accesses, all, |a| a.span) {
-            if let Access::Read(kind) = a.access {
-                let entries = b.reads_on_unknown(&a.name);
-                let read = |route| UnjudgedRead {
-                    name: Some(&a.name),
-                    class: None,
-                    entries: entries.clone(),
-                    kind,
-                    span: a.span,
-                    obj_params: a.obj_params,
-                    route,
-                };
-                let Some(routes) = passed_objects(objects, i, a.obj_params) else {
-                    unjudged.push(read(None));
+            let Access::Read(kind) = a.access else {
+                continue;
+            };
+            let entries = b.reads_on_unknown(&a.name);
+            let read = |route| UnjudgedRead {
+                name: Some(&a.name),
+                class: None,
+                entries: entries.clone(),
+                kind,
+                span: a.span,
+                obj_params: a.obj_params,
+                route,
+            };
+            let Some(routes) = passed_objects(objects, i, a.obj_params) else {
+                unjudged.push(read(None));
+                continue;
+            };
+            for &(object, state) in routes {
+                let Some(PassedObject::Class(class)) = object else {
+                    unjudged.push(read(Some(state)));
                     continue;
                 };
-                for &(class, state) in routes {
-                    let Some(class) = class else {
-                        unjudged.push(read(Some(state)));
-                        continue;
-                    };
-                    let site = TypedFieldReadSite {
-                        class_qualname: (*class).to_owned(),
-                        attr: a.name.clone(),
-                        kind,
-                        obj_params: a.obj_params,
-                        span: a.span,
-                        through_protocol: false,
-                        class_object: false,
-                        implementer_class: false,
-                    };
-                    typed.push((site, state));
-                }
+                let site = TypedFieldReadSite {
+                    class_qualname: class.to_owned(),
+                    attr: a.name.clone(),
+                    kind,
+                    obj_params: a.obj_params,
+                    span: a.span,
+                    through_protocol: false,
+                    class_object: false,
+                    implementer_class: false,
+                };
+                typed.push((site, state));
             }
         }
         for (site, state) in typed {
@@ -4760,7 +4803,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'c>,
         b: &Boundary,
         (i, func): (usize, &FuncKey),
-        objects: &PassedValues<&str>,
+        objects: &PassedValues<PassedObject<'_>>,
     ) {
         let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in self.facts(i, |m| &m.unresolved_writes, all, |w| w.span) {
@@ -4775,10 +4818,18 @@ impl<'a> Reach<'a> {
             };
             // Each call passing an object of a class hands its caller the write of that class
             // (`IndirectHelper`), which `collect_writes` judges there.
-            for &(_, state) in routes.iter().filter(|(class, _)| class.is_none()) {
+            for &(object, state) in routes {
+                match (object, &w.construction) {
+                    (Some(PassedObject::Class(_)), _) => continue,
+                    (
+                        Some(PassedObject::New { owns_containers }),
+                        Construction::Param { own, .. },
+                    ) if !own || owns_containers => continue,
+                    _ => {}
+                }
                 let chain =
                     |nodes: &Nodes, edges: &[Followed<'a>]| objects.route(nodes, edges, state);
-                self.judge_unjudged_write(cx, i, func, w, b, Some(&chain));
+                self.record_unjudged_write(cx, i, func, w, b, chain);
             }
         }
     }
@@ -4813,6 +4864,24 @@ impl<'a> Reach<'a> {
             Some(Handed::OtherBy(route)) => Some(route.clone()),
             Some(Handed::Other) | None => None,
         };
+        self.record_unjudged_write(cx, i, func, w, b, |nodes, edges| {
+            route
+                .or_else(|| chain.map(|chain| chain(nodes, edges)))
+                .unwrap_or_else(|| chain_to(nodes, i))
+        });
+    }
+
+    /// A receiver's route already accounts for the freshness of the object. Another write
+    /// on the same parameter under a computed name can take a different route.
+    fn record_unjudged_write<'c>(
+        &mut self,
+        cx: &CheckContext<'c>,
+        i: usize,
+        func: &FuncKey,
+        w: &UnresolvedWriteSite,
+        b: &Boundary,
+        chain: impl FnOnce(&Nodes, &[Followed<'a>]) -> Vec<CallHop>,
+    ) {
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
         }
@@ -4865,12 +4934,7 @@ impl<'a> Reach<'a> {
             &mut self.unjudged,
             unjudged,
             (func.fqn(), w.span),
-            || {
-                let chain = route
-                    .or_else(|| chain.map(|chain| chain(nodes, edges)))
-                    .unwrap_or_else(|| chain_to(nodes, i));
-                (chain, w.span, w.kind.describe())
-            },
+            || (chain(nodes, edges), w.span, w.kind.describe()),
             listed,
         );
     }

@@ -7400,6 +7400,10 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
     let other = table("from pkg.knob_other import g0 as f9\n");
     let peek = |body: &str| format!("def peek(knob, key):\n    return {body}\n");
     let glue = "from pkg.knob_model import Knob\nfrom pkg.knob_peek import peek\nfrom pkg.knob_table import TABLE\n\n\ndef run(knob, kind):\n    TABLE[kind](knob)\n\n\ndef look(knob: Knob, key: str):\n    return peek(knob, key)\n";
+    let two_classes = format!("{model}\n\nclass DialKnob:\n    level = 0\n");
+    let two_args = glue
+        .replace("import Knob", "import DialKnob, Knob")
+        .replace("key: str", "key: DialKnob");
     vec![
         Step::new(
             "a table of ten allowed callees, and a helper reading nothing",
@@ -7435,6 +7439,20 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
         Step::new(
             "the helper reads nothing again",
             vec![save("pkg/knob_peek.py", &peek("None"))],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper reads level on the parameter the scope passes a Knob",
+            vec![
+                Action::Save("pkg/knob_model.py", two_classes),
+                Action::Save("pkg/glue.py", two_args),
+                Action::Save("pkg/knob_peek.py", peek("knob.level")),
+            ],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the helper changes to read level on the other argument",
+            vec![Action::Save("pkg/knob_peek.py", peek("key.level"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
     ]

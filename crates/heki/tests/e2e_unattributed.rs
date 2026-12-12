@@ -1367,4 +1367,19 @@ fn a_helper_parameter_without_a_type_takes_the_classes_the_calls_pass() {
     ];
     expected.sort();
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
+
+    // A call that a call owner records on the same receiver is still no attribute read.
+    let owners = r#"
+[[tool.heki.call-owners]]
+name = "reset"
+targets = ["pkg.model.Parser.reset"]
+allowed-callers = ["pkg.model.*"]
+unresolved = "report"
+"#;
+    let both = PASSED_BOUNDARY.replace(r#"["EFF201"]"#, r#"["EFF201", "MUT207"]"#);
+    p.write("pyproject.toml", &format!("{both}{owners}"));
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
+    let calls = reported(&p, "pkg/helpers.py", &["MUT207"]);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].2.contains("`call_it` calls `reset`"), "{calls:?}");
 }
