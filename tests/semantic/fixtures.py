@@ -6,7 +6,10 @@ for Milestones M4-M6.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
+from operator import attrgetter, itemgetter
 import subprocess
 import sys
 import time
@@ -283,6 +286,36 @@ class HashedLookup(HashedFields):
         self._fields.setdefault("id", 1)
 
 
+class HashedCounts:
+    def __init__(self) -> None:
+        self.counts = Counter()
+
+    def __hash__(self) -> int:
+        return hash(itemgetter("id")(self.counts))
+
+    def fill(self) -> None:
+        # EXPECT: MUT107 (a missing key gave zero, and the insert changes its count)
+        self.counts.setdefault("id", 1)
+
+
+class HashedEntry(HashedFields):
+    def key(self) -> int:
+        return itemgetter("id")(self._fields)
+
+    def fill(self) -> None:
+        # MUST NOT report MUT107: the successful dict lookup found its key
+        self._fields.setdefault("other", 1)
+
+
+class HashedEntryAndSize(HashedFields):
+    def key(self) -> int:
+        return itemgetter("id")(self._fields) + len(getattr(self, "_fields"))
+
+    def fill(self) -> None:
+        # EXPECT: MUT107 (the inserted key can change the length)
+        self._fields.setdefault("other", 1)
+
+
 # ==============================================================================
 # MUT201: Declarative Write Ownership
 # Targets: Model.fields | Allowed writers: Store.*
@@ -324,6 +357,27 @@ def caller_corrupts_shared_cache() -> None:
     schema = get_shared_schema("user")
     # EXPECT: MUT114 (mutates shared cached return value)
     schema["fields"].append("corrupted")
+
+
+class _CountingRow:
+    def __getitem__(self, key: str) -> str:
+        self.last = key
+        return key
+
+
+@lru_cache(maxsize=32)
+def _shared_row() -> _CountingRow:
+    return _CountingRow()
+
+
+def worker_shared_row_tp(pool: ThreadPoolExecutor) -> None:
+    # EXPECT: MUT114 (the thread records the key on the shared row)
+    pool.submit(itemgetter("key"), _shared_row())
+
+
+def worker_fresh_row_tn(pool: ThreadPoolExecutor) -> None:
+    # MUST NOT report MUT114: the thread records the key on a new row
+    pool.submit(itemgetter("key"), _CountingRow())
 
 
 # ==============================================================================
@@ -536,6 +590,28 @@ def record_after_close_per_item_tp(names: list[str]) -> None:
         _record_after_close(name)
 
 
+class _DatabaseRow:
+    def __getitem__(self, path: str):
+        import sqlite3
+
+        return sqlite3.connect(path)
+
+
+async def worker_per_row_tp(rows: list[_DatabaseRow]) -> None:
+    import anyio
+
+    for row in rows:
+        # EXPECT: EFF102 (the worker takes the limiter and opens a connection per item)
+        await anyio.to_thread.run_sync(itemgetter(":memory:"), row, limiter=None)
+
+
+async def worker_one_row_tn(row: _DatabaseRow) -> None:
+    import anyio
+
+    # MUST NOT report EFF102: the worker opens one connection
+    await anyio.to_thread.run_sync(itemgetter(":memory:"), row, limiter=None)
+
+
 # ==============================================================================
 # EFF112: a sort key with a definition for each platform
 # ==============================================================================
@@ -672,3 +748,53 @@ def build_aliased_node_tn() -> None:
     node = FreshNode()
     # MUST NOT report EFF201: the other parameter is kept only after the write
     _write_then_publish(node, node)
+
+
+# ==============================================================================
+# EFF201: A blocking subscript waits on the thread running the getter
+# ==============================================================================
+class Lookup:
+    def __getitem__(self, name: str) -> int:
+        time.sleep(0.1)
+        return 1
+
+
+def lookup_here_tp(rows: list[Lookup]) -> list[int]:
+    # EXPECT: EFF201 (each lookup waits on the calling thread)
+    return list(map(itemgetter("key"), rows))
+
+
+def lookup_elsewhere_tn(rows: list[Lookup], pool: ThreadPoolExecutor) -> list[int]:
+    # MUST NOT report EFF201: each lookup waits on a worker
+    return list(pool.map(itemgetter("key"), rows))
+
+
+# ==============================================================================
+# EFF102: a cached property behind a dotted getter
+# ==============================================================================
+class ClientHolder:
+    @cached_property
+    def client(self):
+        import sqlite3
+
+        return sqlite3.connect(":memory:")
+
+
+class StoredClient:
+    holder: ClientHolder
+
+
+class NewClient:
+    @property
+    def holder(self) -> ClientHolder:
+        return ClientHolder()
+
+
+def stored_clients_tn(rows: list[StoredClient]):
+    # MUST NOT report EFF102: the holder on each item already exists
+    return list(map(attrgetter("holder.client"), rows))
+
+
+def new_clients_tp(rows: list[NewClient]):
+    # EXPECT: EFF102 (each read of holder creates another object)
+    return list(map(attrgetter("holder.client"), rows))

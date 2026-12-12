@@ -17,12 +17,15 @@
 
 use crate::readonly::{ContainerFamily, ContainerKind};
 use crate::resolver::{MethodOwner, ProjectDecls, Symbol, Val};
+use crate::types::Getter;
 use heki_kb::{EffectiveEcosystemKb, InvokedValue};
 
 /// Library classes whose instances are callables (a library call handed one may call project
 /// code through it, and calling one may too).
 const CALLABLE_CLASSES: &[&str] = &[
     "functools.partial",
+    Getter::ATTRS,
+    Getter::ITEMS,
     "builtins.function",
     "builtins.method",
     "builtins.builtin_function_or_method",
@@ -228,6 +231,8 @@ fn lookup_compares_items(
 pub(crate) struct Handed<'v> {
     /// Its inferred value.
     pub val: Option<&'v Val>,
+    /// The constant keys or paths a getter object holds, when established.
+    pub getter: Option<&'v Getter>,
     /// Built in the calling function as a builtin value of its exact class: a constant, a
     /// display, a string, a comparison's result, a generator expression (its body is the
     /// function's own scope, followed through its own call site).
@@ -286,6 +291,22 @@ pub(crate) fn runs_project_code(
         && replaced_in_project(project, kb, r, method)
     {
         return true;
+    }
+    if let Some(class) = Getter::class_called(symbol) {
+        // The catalog describes dispatch on the argument. A held key can itself run
+        // __index__, __hash__ or __eq__, and each dotted step has a new receiver.
+        match (class, recv.and_then(|h| h.getter)) {
+            (Getter::ITEMS, Some(Getter::Items(_))) => {
+                if positional
+                    .first()
+                    .is_some_and(|h| lookup_compares_items(project, kb, h))
+                {
+                    return true;
+                }
+            }
+            (Getter::ATTRS, Some(Getter::Attrs(paths))) if paths.iter().all(|p| p.len() == 1) => {}
+            _ => return true,
+        }
     }
     let runs = |h: &Handed<'_>, names: &dyn Fn(&InvokedValue) -> bool| {
         entry
@@ -642,9 +663,7 @@ pub fn items_run_no_project_code(
 ) -> bool {
     let h = Handed {
         val,
-        built: false,
-        elems: None,
-        followed: false,
+        ..Handed::default()
     };
     !names.iter().any(|name| items_of_class(project, &h, name))
 }

@@ -33,6 +33,9 @@ impl SpecialMethods {
         Self::on(value, &["__len__"])
     }
 
+    /// What a subscript looks up on the class of the value subscripted.
+    pub const SUBSCRIPT: &'static [&'static str] = SUBSCRIPTED;
+
     fn on(value: VarId, methods: &'static [&'static str]) -> Self {
         Self {
             value,

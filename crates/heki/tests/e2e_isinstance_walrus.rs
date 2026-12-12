@@ -826,6 +826,49 @@ fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown()
     );
 }
 
+/// A failed test rules out the declared class under every alias. The second
+/// step of a dotted getter must not recover the property from that declaration.
+#[test]
+fn a_dotted_getter_respects_an_excluded_receiver_class() {
+    let p = Project::new("getter_excluded_receiver");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/status.py",
+            r#"from operator import attrgetter
+import time
+
+class Service:
+    @property
+    def status(self):
+        time.sleep(1)
+        return "ready"
+
+class Client:
+    service: Service
+
+status = attrgetter("service.status")
+
+async def known(client: Client):
+    alias = client
+    if isinstance(client, Client):
+        return status(alias)
+
+async def fallback(client: Client):
+    alias = client
+    if isinstance(client, Client):
+        return
+    return status(alias)
+"#,
+        );
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["qualname"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(found, ["known"]);
+}
+
 const SUBCLASS_SERVICES: &str = r#"import time
 
 import requests

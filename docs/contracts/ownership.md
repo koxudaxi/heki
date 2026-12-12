@@ -346,7 +346,9 @@ unresolved = "report"
 ```
 
 The read side of `write-owners`. A read is `ref.children`, a read through a local alias,
-`getattr(ref, "children")`, `hasattr(ref, "children")`, or `ref.__dict__["children"]`, also
+`getattr(ref, "children")`, `hasattr(ref, "children")`, `ref.__dict__["children"]`, or a call
+of an `operator.attrgetter` object made with constant names (`attrgetter("children")(ref)`, a
+module constant holding one, `sorted(refs, key=attrgetter("children"))`), also
 through a class object, which reads the class attribute (`Reference.children`, `cls.children`, a value typed
 `type[Reference]`).
 

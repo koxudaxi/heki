@@ -1361,7 +1361,8 @@ pub struct DeepCopySite {
 pub enum ReadKind {
     /// `obj.attr`.
     DirectAttr,
-    /// `getattr(obj, "attr"[, default])` / `object.__getattribute__(obj, "attr")`.
+    /// `getattr(obj, "attr"[, default])` / `object.__getattribute__(obj, "attr")` /
+    /// `operator.attrgetter("attr")(obj)`.
     GetAttr,
     /// `hasattr(obj, "attr")`, which evaluates the attribute.
     HasAttr,
@@ -1678,9 +1679,8 @@ pub struct EffectSummary {
     /// Methods only: the `self` attributes every read of which, in the function and in the
     /// `self` methods and properties it calls, is an item load (`self.<attr>[k]`, any key):
     /// no test of a key's presence, length, iteration, `get`, or other use of the container.
-    /// A read that succeeded found its key present, so storing a key that an absence test
-    /// found missing ([`cache_flow::SelfAttrWrite::memo_shaped`]) changes nothing such a
-    /// function read (`MUT101`).
+    /// For a mapping where every successful read found its key present, storing
+    /// a missing key leaves these reads unchanged ([`cache_flow::SelfAttrWrite::keeps_read_value`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_read_self_attrs: Option<Box<BTreeSet<String>>>,
     /// The `self` methods and properties called inside a `try` or `with` block. Their item
@@ -3446,11 +3446,9 @@ pub struct CallSite {
     /// their first parameter (a static method's binding aside), as the resolution of the call
     /// says (`Callee::Project`).
     pub binds_recv: bool,
-    /// For a callable a library API runs (`Runner::Worker`, `Runner::SyncFacade`,
-    /// `Runner::PerItem`): its position among the call's arguments (`None` for a keyword:
-    /// `sorted(xs, key=f)`). Run on a worker, the callees take the positional arguments after
-    /// it; through a sync facade or per item, none of the call's.
-    pub handed_callable: Option<u8>,
+    /// The positional argument a library API runs here (`None` for a keyword like
+    /// `sorted(xs, key=f)`) and how it calls the site's callees.
+    pub handed_callable: Option<HandedCallable>,
     /// For a callable a project callee runs through the parameter it binds (`Runner::Helper`):
     /// that callee as the call binds it, read with its facts of its own calls of the parameter
     /// ([`ProjectIndex::handed_call`]).
@@ -3609,6 +3607,23 @@ impl ShieldAt {
     }
 }
 
+/// How a callable handed to a library API reaches a site's callees. A worker
+/// passes its trailing arguments to the callable. A getter uses the one argument
+/// as the receiver of its first lookup and supplies any key itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedCallable {
+    pub position: u8,
+    pub binding: CallbackBinding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallbackBinding {
+    Direct,
+    Getter,
+    /// A later component of a dotted name reads the preceding component's result.
+    NestedGetter,
+}
+
 /// How an API runs a callable it is handed ([`CallSite::runner`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Runner {
@@ -3634,6 +3649,17 @@ pub enum Runner {
     /// through [`CallSite::handed_by`]; how often it calls it is not modeled. A callee run on a
     /// worker runs it there (`Runner::Worker`).
     Helper,
+}
+
+impl Runner {
+    /// Execution effects that stay on the thread running the call.
+    fn hides(self, e: ExecEffectKind) -> bool {
+        match self {
+            Runner::Caller | Runner::PerItem | Runner::Helper => false,
+            Runner::Worker => e.blocks() || e == ExecEffectKind::Checkpoint,
+            Runner::SyncFacade => e == ExecEffectKind::BlockingDb,
+        }
+    }
 }
 
 /// The project callee that runs the callable of a site through its parameter `param`
@@ -3734,14 +3760,7 @@ impl CallSite {
     /// worker thread does not block the caller's thread, and a checkpoint reached on another
     /// thread or under a shield (or a scope that may shield) does not cancel the caller.
     pub fn hides(&self, e: ExecEffectKind) -> bool {
-        if e == ExecEffectKind::Checkpoint {
-            return self.runner == Runner::Worker || !self.shield.is_unshielded();
-        }
-        match self.runner {
-            Runner::Caller | Runner::PerItem | Runner::Helper => false,
-            Runner::Worker => e.blocks(),
-            Runner::SyncFacade => e == ExecEffectKind::BlockingDb,
-        }
+        self.runner.hides(e) || (e == ExecEffectKind::Checkpoint && !self.shield.is_unshielded())
     }
 }
 
