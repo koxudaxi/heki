@@ -454,6 +454,26 @@ def caller_corrupts_shared_cache() -> None:
     schema["fields"].append("corrupted")
 
 
+class _Schemas:
+    @property
+    def shared(self) -> dict[str, list[str]]:
+        return get_shared_schema("user")
+
+    @property
+    def fresh(self) -> dict[str, list[str]]:
+        return {}
+
+
+def getter_shared_schema_tp(schemas: _Schemas) -> None:
+    # EXPECT: MUT114 (the first property gives the cached dictionary)
+    attrgetter("shared", "fresh")(schemas)[0].clear()
+
+
+def getter_fresh_schema_tn(schemas: _Schemas) -> None:
+    # MUST NOT report MUT114: the second property builds a new dictionary
+    attrgetter("shared", "fresh")(schemas)[1].clear()
+
+
 class _CountingRow:
     def __getitem__(self, key: str) -> str:
         self.last = key

@@ -695,6 +695,113 @@ deep = true
     assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
+/// A tuple position gets only its own final lookup, including the key passed
+/// to that call when several positions run the same method.
+#[test]
+fn getter_tuple_positions_keep_their_own_origin() {
+    let p = Project::new("getter-tuple-positions");
+    p.write(
+        "app.py",
+        r#"from functools import cache
+from operator import attrgetter, itemgetter
+
+@cache
+def shared() -> list:
+    return []
+
+class Row:
+    @property
+    def values(self) -> list:
+        return shared()
+
+    @property
+    def fresh(self) -> list:
+        return []
+
+    def __getitem__(self, key):
+        if key:
+            return shared()
+        return []
+
+class Root:
+    @property
+    def row(self) -> Row:
+        return Row()
+
+def select_shared(row: Row):
+    attrgetter("values", "fresh")(row)[0].append(1)
+
+def select_local(row: Row):
+    attrgetter("values", "fresh")(row)[1].append(1)
+
+def unpack(root: Root):
+    _, values = attrgetter("row.fresh", "row.values")(root)
+    values.append(1)
+
+def by_key(row: Row):
+    itemgetter(False, True)(row)[-1].append(1)
+
+def fresh_key(row: Row):
+    itemgetter(True, False)(row)[-1].append(1)
+
+def pair():
+    return shared(), []
+
+def mixed(row: Row, flag: bool):
+    items = pair() if flag else attrgetter("values", "fresh")(row)
+    items[1].append(1)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(sites, ["select_shared", "unpack", "by_key"], "{stdout}");
+    assert!(ds.iter().all(|d| d["target"] == "app.shared"), "{stdout}");
+}
+
+/// Unpacking a value that can be a getter tuple still reaches the items of
+/// a cached list on another branch.
+#[test]
+fn unpacking_a_getter_tuple_keeps_a_cached_list_on_another_branch() {
+    let p = Project::new("getter-tuple-branch");
+    p.write(
+        "app.py",
+        r#"from functools import cache
+from operator import attrgetter
+
+@cache
+def shared():
+    return [[], []]
+
+class Row:
+    @property
+    def a(self):
+        return []
+
+    @property
+    def b(self):
+        return []
+
+def change(row: Row, flag: bool):
+    pair = shared() if flag else attrgetter("a", "b")(row)
+    x, y = pair
+    x.append(1)
+
+def fresh(row: Row, flag: bool):
+    pair = [[], []] if flag else attrgetter("a", "b")(row)
+    x, y = pair
+    x.append(1)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(ds.len(), 1, "{stdout}");
+    assert_eq!(ds[0]["qualname"], "change", "{stdout}");
+    assert_eq!(ds[0]["target"], "app.shared", "{stdout}");
+}
+
 /// The worker consumes its own options. A keyword forwarded to the
 /// unary getter would prevent the lookup from running.
 #[test]

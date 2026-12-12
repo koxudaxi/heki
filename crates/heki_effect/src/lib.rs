@@ -3629,7 +3629,25 @@ pub enum CallbackBinding {
         /// A single name or key can give back this lookup or a field stored
         /// below it. Several names or keys produce a new tuple.
         result: Option<ReturnStep>,
+        /// The terminal lookup for one element of a getter's result tuple.
+        tuple: Option<GetterPosition>,
     },
+}
+
+/// Positions count every requested name or key, even those without a project call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetterPosition {
+    pub index: u8,
+    pub len: u8,
+}
+
+impl GetterPosition {
+    fn of(index: usize, len: usize) -> Option<Self> {
+        (2..=readonly::MAX_ITEMS).contains(&len).then_some(Self {
+            index: index as u8,
+            len: len as u8,
+        })
+    }
 }
 
 /// How an API runs a callable it is handed ([`CallSite::runner`]).
