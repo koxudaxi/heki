@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from functools import cached_property, lru_cache
 import subprocess
+import sys
 import time
 
 
@@ -458,3 +459,33 @@ def record_after_close_per_item_tp(names: list[str]) -> None:
     for name in names:
         # EXPECT: EFF102 (each call closes the kept connection first, so each connects again)
         _record_after_close(name)
+
+
+# ==============================================================================
+# EFF112: a sort key with a definition for each platform
+# ==============================================================================
+if sys.platform == "win32":
+
+    def rank(name: str):
+        return len(name), name
+
+    def stable_rank(name: str):
+        return len(name), name
+
+else:
+
+    def rank(name: str):
+        return name.lower()
+
+    def stable_rank(name: str):
+        return name.lower(), name
+
+
+def show_names_tp(names: set[str]) -> None:
+    # EXPECT: EFF112 (the second definition of rank ties "Foo" and "foo")
+    print(sorted(names, key=rank))
+
+
+def show_names_tn(names: set[str]) -> None:
+    # MUST NOT report EFF112: both definitions of stable_rank include the name
+    print(sorted(names, key=stable_rank))
