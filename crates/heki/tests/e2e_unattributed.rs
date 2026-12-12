@@ -1215,10 +1215,11 @@ def make() -> object:
 
 /// Helpers that do not type their parameter: each read or write of it is one of the classes the
 /// calls pass, or of unknown class where a call passes an object heki cannot type.
-const PASSED_HELPERS: &str = r#"from pkg.model import make
+const PASSED_HELPERS: &str = r#"from external import default_parser
+from pkg.model import make
 
 
-def read_it(x):
+def read_it(x=default_parser):
     return x.results
 
 
@@ -1299,6 +1300,10 @@ def gate_rebinds(p: Parser):
 def gate_shadowed(p: Parser):
     p = make()
     return read_it(p)
+
+
+def gate_default():
+    return read_it()
 "#;
 
 #[test]
@@ -1364,6 +1369,7 @@ fn a_helper_parameter_without_a_type_takes_the_classes_the_calls_pass() {
         unknown(("gate_mixed", 4), "reads", "read_it"),
         unknown(("gate_rebinds", 1), "reads", "rebinds"),
         unknown(("gate_shadowed", 2), "reads", "read_it"),
+        unknown(("gate_default", 1), "reads", "read_it"),
     ];
     expected.sort();
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
@@ -1561,6 +1567,18 @@ def gate_other(p: Parser):
         &p,
         &format!("{both}\nallow-writes = ['m.Parser.results[\"locked\"]']"),
         &[(33, field), (39, field), (45, field)],
+    );
+    // The entry allowance covers the stores. Only the helpers that also
+    // change the field or an unknown key need a call allowance.
+    check_helper_entries(
+        &p,
+        &format!(
+            r#"{both}
+allow-writes = ['m.Parser.results["locked"]']
+allow-calls = ["m.both", "m.dynamic"]
+unused-allowances = "error""#
+        ),
+        &[],
     );
     check_helper_entries(
         &p,

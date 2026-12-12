@@ -4559,7 +4559,7 @@ impl<'a> Reach<'a> {
                 Some(&(q, None)) => Passes::Param(q),
                 _ => {
                     let new = b.allow_fresh && construction(edge, p, false) == Construction::Yes;
-                    Passes::Values(vec![new.then(|| PassedObject::New {
+                    Passes::Values(vec![new.then_some(PassedObject::New {
                         owns_containers: owns,
                     })])
                 }
