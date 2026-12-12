@@ -1347,6 +1347,7 @@ forbid-reads = ["app.Model.size"]
     p.write(
         "app.py",
         r#"from operator import attrgetter, itemgetter
+import operator
 import time
 
 class Model:
@@ -1390,6 +1391,32 @@ async def check_dotted(x: Wrap):
 async def check_item(node: Model):
     return await itemgetter("one")(node)
 
+async def check_dynamic(node: Model, key: str):
+    return await itemgetter(key)(node)
+
+async def check_aliased(node: Model, key: str):
+    get = operator.itemgetter(key)
+    alias = get
+    return await alias(node)
+
+async def check_dynamic_tuple(node: Model, key: str):
+    return await itemgetter(key, "two")(node)
+
+async def check_unpacked(node: Model, keys: tuple):
+    return await itemgetter(*keys)(node)
+
+def pair(key: str) -> itemgetter:
+    return itemgetter(key, "two")
+
+async def check_factory(node: Model, key: str):
+    return await pair(key)(node)
+
+async def check_unknown_arity(node: Model, get: itemgetter):
+    return await get(node)
+
+async def check_unawaited(node: Model, key: str):
+    return itemgetter(key)(node)
+
 async def check_omitted(node: Model):
     return attrgetter("slow")(node)
 
@@ -1420,6 +1447,8 @@ async def check_other_tuple(node: Model):
             ("check_single", "g:sleep"),
             ("check_dotted", "g:sleep"),
             ("check_item", "g:sleep"),
+            ("check_dynamic", "g:sleep"),
+            ("check_aliased", "g:sleep"),
         ],
         "{stdout}"
     );
