@@ -1579,6 +1579,8 @@ struct LoopRemovals<'a, 's> {
     dicts: &'a FxHashSet<VarId>,
     /// The spans of the calls with a `self` receiver.
     self_calls: &'a FxHashSet<Span>,
+    /// Count the scan once per instruction examined across the function's loops.
+    body_steps: std::cell::OnceCell<Budget>,
 }
 
 impl LoopRemovals<'_, '_> {
@@ -1678,7 +1680,14 @@ impl LoopRemovals<'_, '_> {
         let f = self.shape.f;
         let on_self = |obj: &VarId| self.self_vars.contains(obj);
         let named = |name: Option<&str>| name.is_none_or(|n| names.iter().any(|m| m == n));
-        (lp.body.iter().flat_map(|b| &f.block(*b).insts)).any(|inst| match &inst.kind {
+        let steps = self
+            .body_steps
+            .get_or_init(|| Budget::unmetered("cache_flow::LoopRemovals::body_may_restore"));
+        let body = lp.body.iter().flat_map(|b| &f.block(*b).insts);
+        let mut body = body.inspect(|_| {
+            steps.take(1);
+        });
+        body.any(|inst| match &inst.kind {
             InstKind::AttrLoad { obj, attr, .. } | InstKind::AttrStore { obj, attr, .. } => {
                 on_self(obj) && names.contains(attr)
             }
@@ -1794,6 +1803,7 @@ fn flow_blocks(
         types,
         self_vars: &self_vars,
         dicts: &dicts,
+        body_steps: std::cell::OnceCell::new(),
         self_calls: &self_calls,
     }
     .by_exit(&key_name);

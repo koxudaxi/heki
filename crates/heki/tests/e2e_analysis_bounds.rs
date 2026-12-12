@@ -133,15 +133,13 @@ type StepsByOwner = BTreeMap<(String, Option<String>), Steps>;
 /// `heki check --output-format json --walk-steps` of the project: its diagnostics and the steps
 /// of its walks.
 fn check_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
+    check_counted_with(p, &EVERY_RULE)
+}
+
+fn check_counted_with(p: &Project, rules: &[&str]) -> (Vec<Value>, StepsByOwner) {
     let path = p.dir.join(".walk-steps.json");
     let steps = ["--walk-steps", path.to_str().unwrap(), "."];
-    let args = [
-        &["check"][..],
-        &EVERY_RULE,
-        &["--output-format", "json"],
-        &steps,
-    ]
-    .concat();
+    let args = [&["check"][..], rules, &["--output-format", "json"], &steps].concat();
     let out = run(p, &args, &[0, 1]);
     (serde_json::from_slice(&out).unwrap(), walk_steps(&path))
 }
@@ -17059,32 +17057,56 @@ fn inline_suppression_scopes_take_linear_time() {
     );
 }
 
-/// A loop over constant names whose body removes the entry of its item thousands of times
-/// scans its body once and proves the removal once: the check takes about as long as the same
-/// loop removing a constant key, which no loop analysis reads.
+/// All pops of the loop item share one body scan. A constant key
+/// bypasses the scan and leaves the cached property stale.
 #[test]
 fn removals_of_one_loop_share_its_scan() {
-    let timed = |name: &str, key: &str| {
-        let pops = format!("            self.__dict__.pop({key}, None)\n").repeat(5_000);
-        let p = Project::new(name);
-        p.write("pyproject.toml", "[project]\nname = \"t\"\n").write(
-            "m.py",
+    const POPS: usize = 5_000;
+    let shape = |n, key: &str| {
+        let pops = format!("            self.__dict__.pop({key}, None)\n").repeat(n);
+        module_project(
+            &format!("bounds_loop_removals_{n}"),
+            MUT101_CONFIG,
             &format!(
-                "from functools import cached_property\n\n\nclass M:\n    def __init__(self):\n        self.state = 0\n\n    @cached_property\n    def running(self):\n        return self.state == 1\n\n    def set_state(self, s):\n        self.state = s\n        for attr in (\"running\",):\n{pops}\n\ndef poll(m: M):\n    return m.running\n"
+                r#"from functools import cached_property
+
+class M:
+    def __init__(self):
+        self.state = 0
+
+    @cached_property
+    def running(self):
+        return self.state == 1
+
+    def set_state(self, s):
+        self.state = s
+        for attr in ("running",):
+{pops}
+
+def poll(m: M):
+    return m.running
+"#
             ),
-        );
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.heki(&["check", "--select", "MUT101", "--output-format", "json"]);
-        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-        (diags.len(), started.elapsed())
+        )
     };
-    let (kept, constant) = timed("bounds_loop_removals_constant", "\"other\"");
-    let (cleared, by_item) = timed("bounds_loop_removals_by_item", "attr");
-    assert_eq!((kept, cleared), (1, 0));
-    assert!(
-        by_item < constant * 3 + std::time::Duration::from_secs(1),
-        "{constant:?} {by_item:?}"
+    let owner = (
+        "cache_flow::LoopRemovals::body_may_restore".to_owned(),
+        None,
     );
+    let count = |p: &Project| {
+        let (reports, steps) = check_counted_with(p, &["--select", "MUT101"]);
+        assert!(reports.is_empty(), "{reports:?}");
+        (steps[&owner].taken, steps)
+    };
+    // The scan visits at least one instruction per pop, above the growth check's threshold.
+    let visits = past_budgets(POPS, &[], |n| shape(n, "attr"), count);
+    assert!(visits >= POPS as u64, "{visits} visits for {POPS} pops");
+
+    let (reports, steps) = check_counted_with(&shape(POPS, "\"other\""), &["--select", "MUT101"]);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0]["rule_code"], "MUT101");
+    assert_eq!(reports[0]["qualname"], "M.set_state");
+    assert!(steps.get(&owner).is_none_or(|s| s.taken == 0));
 }
 
 /// Repeating a string by name grows the input by the number of arguments plus
