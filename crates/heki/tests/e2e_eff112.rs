@@ -2719,6 +2719,47 @@ def local_parameter(names: set[str], wraps) -> str:
     );
 }
 
+/// A method closes over its factory. The intervening class binds both names
+/// differently, but neither binding is visible inside the method.
+#[test]
+fn a_sort_key_decorator_skips_the_enclosing_class_namespace() {
+    let p = Project::new("eff112_key_factory_class");
+    p.write(
+        "keys.py",
+        r#"import json
+
+def factory(replace):
+    from functools import wraps as keep
+    class Printer:
+        keep = replace
+        from functools import wraps as replace
+
+        def render(self, names: set[str]):
+            @keep(str.lower)
+            def rank(name):
+                return name.lower(), name
+            return json.dumps(sorted(names, key=rank))
+
+        def render_replaced(self, names: set[str]):
+            @replace(str.lower)
+            def rank(name):
+                return name.lower(), name
+            return json.dumps(sorted(names, key=rank))
+    return Printer
+"#,
+    );
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d(
+            "keys.py",
+            19,
+            "factory.<locals>.Printer.render_replaced",
+            "factory.<locals>.Printer.render_replaced->json.dumps"
+        )]
+    );
+}
+
 /// The module reads its own import directly. The decorator preserves both keys,
 /// so only the second sort can tie distinct elements.
 #[test]
