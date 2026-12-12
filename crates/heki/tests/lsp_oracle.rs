@@ -9822,8 +9822,13 @@ fn steps_receiver_changes() -> Vec<Step> {
 fn steps_self_reads_on_instances() -> Vec<Step> {
     vec![
         Step::new(
-            "a subclass of the writer's class in another module defines the property read",
+            "a subclass in another module reads a different key in its property",
             vec![save("pkg/locale_task.py", LOCALE_TASK)],
+        )
+        .absent(&[("pkg/locale_views.py", "MUT101")]),
+        Step::new(
+            "the property starts reading the key the writer changes",
+            vec![Action::Save("pkg/locale_task.py", LOCALE_TASK.replace("\"model\"", "\"pk\""))],
         )
         .present(&[("pkg/locale_views.py", "MUT101")]),
         Step::new(
@@ -9970,6 +9975,72 @@ fn steps_inherited_writers() -> Vec<Step> {
         )
         .absent(&[("pkg/blob_loader.py", "MUT101")]),
     ]
+}
+
+/// The joined reads of the hash include the length in both versions. On the writer's
+/// instances only its own item load and the base's first term matter.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_the_hash_changes_its_own_reads() {
+    let base = r#"class Base:
+    def __init__(self):
+        self.fields = {0: 1}
+
+    def key(self):
+        return len(self.fields)
+
+    def __hash__(self):
+        return hash((self.fields[0], self.key()))
+"#;
+    let writer = r#"from pkg.base import Base
+
+
+class Writer(Base):
+    def key(self):
+        return self.fields[0]
+
+    def add(self, k):
+        if k not in self.fields:
+            self.fields[k] = 2
+"#;
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/base.py", base.to_owned()),
+        ("pkg/writer.py", writer.to_owned()),
+    ];
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT107\"]\n";
+    let s = Session::start_with("lsp_oracle_local_hash_reads", config, files, false);
+    let changed = |term: &str| Action::Save("pkg/base.py", base.replace("self.fields[0]", term));
+    let caught = base.replace(
+        "return hash((self.fields[0], self.key()))",
+        "try:\n            return hash(self.key())\n        except KeyError:\n            return 0",
+    );
+    let writes = &[("pkg/writer.py", "MUT107")];
+    run_steps(
+        s,
+        &[
+            Step::new("the hash reads only present items", Vec::new()).absent(writes),
+            Step::new(
+                "the hash tests membership",
+                vec![changed("1 in self.fields")],
+            )
+            .present(writes),
+            Step::new(
+                "the hash reads only items again",
+                vec![save("pkg/base.py", base)],
+            )
+            .absent(writes),
+            Step::new(
+                "a handler in the base catches a missing item in the override",
+                vec![Action::Save("pkg/base.py", caught)],
+            )
+            .present(writes),
+            Step::new(
+                "the call is outside the handler again",
+                vec![save("pkg/base.py", base)],
+            )
+            .absent(writes),
+        ],
+    );
 }
 
 /// `MUT107`: what a hash and an initializer in other modules decide for a writer in a subclass:

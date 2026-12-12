@@ -384,13 +384,9 @@ fn stale_writes<'m, 'a>(
                     |(fi, (flow, points))| {
                         // Filter 2: memo / cache dictionaries, and stores of keys found
                         // missing where the getter reads the attribute by item alone.
-                        let by_item = ps
-                            .item_read_self_attrs
-                            .as_deref()
-                            .is_some_and(|items| items.contains(attr));
                         let mut own: Vec<&SelfAttrWrite> = flow
                             .writes_of(attr)
-                            .filter(|w| !w.keeps_read_value(attr, by_item))
+                            .filter(|w| !w.keeps_read_value(attr, reads_by_item(ps, attr)))
                             .collect();
                         // Computing the cached value initialized the attribute (the property reads
                         // it only where it is initialized lazily), so a lazy initialization cannot
@@ -6531,12 +6527,12 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 .iter()
                 .map(|a| a.attr.as_str())
                 .collect();
-            let mut reads: BTreeMap<&str, Vec<&Option<String>>> = BTreeMap::new();
-            for r in &hs.reads_self_attrs {
-                if !cache.contains(r.attr.as_str()) {
-                    reads.entry(&r.attr).or_default().push(&r.const_key);
-                }
-            }
+            let reads: BTreeSet<&str> = hs
+                .reads_self_attrs
+                .iter()
+                .map(|r| r.attr.as_str())
+                .filter(|a| !cache.contains(a))
+                .collect();
             // `__init_subclass__` / `__class_getitem__` are implicit class methods: they set
             // class attributes, not those of an instance.
             // Only checked methods are reported.
@@ -6556,15 +6552,12 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                         && !hashes_otherwise(cx.decls, m, h)
                 })
                 .filter_map(|(m, checked)| Some((m, checked, local_summary(cx.index, m)?)));
-            // What the hash reads on the instances of each writer's class, decided once per
-            // class.
-            // What the hash reads on the instances of each writer's class, decided once per
-            // class.
-            let mut reads_on: FxHashMap<String, FxHashSet<&str>> = FxHashMap::default();
+            // The helper definitions a hash runs can differ between sibling classes.
+            let mut reads_on = FxHashMap::default();
             for (m, Checked { unit, f }, local) in writers {
                 let shape = FnShape::new(f);
                 let receiver = receiver_class(cx.decls, m, h);
-                for (attr, read_keys) in &reads {
+                for attr in &reads {
                     let writes: Vec<&AttrKeyPath> = local
                         .mutates_self_attrs
                         .iter()
@@ -6579,26 +6572,26 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     // Filter 4: stored hashes (`self._hash`, which a deserialization hook
                     // recomputes), disjoint constant keys. The write is a plain store, and
                     // the hash reads the attribute on the writer's instances.
-                    if !read_on_receiver.contains(*attr)
-                        || cx.decls.attr_write_runs_code(&receiver, attr)
-                        || is_stored_hash(attr)
-                        || disjoint_keys(
-                            read_keys.iter().copied(),
-                            writes.iter().map(|w| &w.const_key),
-                        )
-                    {
+                    let Some(by_item) = read_on_receiver
+                        .get(*attr)
+                        .and_then(|read| read.only_items_at(&writes))
+                    else {
+                        continue;
+                    };
+                    if cx.decls.attr_write_runs_code(&receiver, attr) || is_stored_hash(attr) {
                         continue;
                     }
-                    // Filters 2 and 3: lazy initialization, memo dictionaries. Filter 6: an
-                    // in-place change of a value the hash hands whole to `hash()` changes only
-                    // the value's own hash, which its own class answers for.
+                    // Filters 2 and 3: lazy initialization, memo dictionaries and stores of
+                    // keys found missing where the hash reads the attribute by item alone.
+                    // Filter 6: an in-place change of a value the hash hands whole to `hash()`
+                    // changes only the value's own hash, which its own class answers for.
                     let hashed_whole = hs
                         .hashed_whole_self_attrs
                         .as_deref()
                         .is_some_and(|h| h.contains(*attr));
                     let first = self_attr_writes(&shape).into_iter().find(|(a, w)| {
                         *a == *attr
-                            && !w.adds_to_memo(attr)
+                            && !w.keeps_read_value(attr, by_item)
                             && !w.lazy_init
                             && (w.rebinds || !hashed_whole)
                     });
@@ -6749,10 +6742,19 @@ fn reads_in<'s, 'k>(
     if along && binders.runs(decls, mro, |_| false, &[prop]).is_empty() {
         return FxHashSet::default();
     }
-    self_reads_through(index, sites, prop, |site, out| {
-        let callees: Vec<&FuncKey> = site.project_callees().iter().map(|bc| &bc.callee).collect();
-        out.extend(binders.runs(decls, mro, |c| below.contains(c), &callees));
-    })
+    let mut reads = FxHashSet::default();
+    self_reads_through(
+        index,
+        sites,
+        prop,
+        |site| {
+            let callees: Vec<&FuncKey> =
+                site.project_callees().iter().map(|bc| &bc.callee).collect();
+            binders.runs(decls, mro, |c| below.contains(c), &callees)
+        },
+        |local, _| reads.extend(local.reads_self_attrs.iter().map(|r| r.attr.as_str())),
+    );
+    reads
 }
 
 /// The classes whose bodies give their instances each function as a method, by the function's
@@ -6869,6 +6871,36 @@ fn method_class(method: &FuncKey) -> Option<String> {
     ))
 }
 
+fn reads_by_item(reader: &EffectSummary, attr: &str) -> bool {
+    reader
+        .item_read_self_attrs
+        .as_deref()
+        .is_some_and(|a| a.contains(attr))
+}
+
+#[derive(Default)]
+struct HashReads<'s> {
+    items: Vec<&'s Option<String>>,
+    /// A caller can handle a missing key, or the lookup can return without it.
+    other: Vec<&'s Option<String>>,
+}
+
+impl HashReads<'_> {
+    /// A caught lookup of another key cannot observe this insertion. Return `None`
+    /// when all reads name keys the writer leaves alone.
+    fn only_items_at(&self, writes: &[&AttrKeyPath]) -> Option<bool> {
+        let overlaps = |keys: &[&Option<String>]| {
+            !keys.is_empty()
+                && !disjoint_keys(keys.iter().copied(), writes.iter().map(|w| &w.const_key))
+        };
+        if overlaps(&self.other) {
+            Some(false)
+        } else {
+            overlaps(&self.items).then_some(true)
+        }
+    }
+}
+
 /// The `self` attributes `method` reads when it runs on an instance of `receiver`: its own
 /// reads, and those of the `self` methods and properties it calls, each call running the
 /// definition `receiver`'s MRO finds ([`Binders::runs`]). The summary of `method` joins
@@ -6880,49 +6912,73 @@ fn self_reads_on<'s, 'k>(
     sites: &SitesByCaller<'k>,
     method: &'k FuncKey,
     receiver: &str,
-) -> FxHashSet<&'s str> {
+) -> FxHashMap<&'s str, HashReads<'s>> {
     let mro: Vec<String> = std::iter::once(receiver.to_owned())
         .chain(decls.ancestors_of(receiver))
         .collect();
     let binders = Binders::new(decls, mro.iter());
-    self_reads_through(index, sites, method, |site, out| {
-        let callees: Vec<&FuncKey> = site.project_callees().iter().map(|bc| &bc.callee).collect();
-        out.extend(binders.runs(decls, &mro, |_| false, &callees));
-    })
+    let mut reads: FxHashMap<&str, HashReads<'_>> = FxHashMap::default();
+    self_reads_through(
+        index,
+        sites,
+        method,
+        |site| {
+            let callees: Vec<&FuncKey> =
+                site.project_callees().iter().map(|bc| &bc.callee).collect();
+            binders.runs(decls, &mro, |_| false, &callees)
+        },
+        |local, caught| {
+            for r in &local.reads_self_attrs {
+                let read = reads.entry(r.attr.as_str()).or_default();
+                if caught || !reads_by_item(local, &r.attr) {
+                    read.other.push(&r.const_key);
+                } else {
+                    read.items.push(&r.const_key);
+                }
+            }
+        },
+    );
+    reads
 }
 
 /// The `self` attributes `method` reads itself and through the `self` calls it makes, each call
-/// site running the definitions `runs` gives it. Each method is visited once. The walk is over
+/// site running the definitions `runs` gives it. Each method is visited once per answer to
+/// whether a handler on the way to it could catch a missing key. The walk is over
 /// the project index, so its budget is unmetered (`heki check` and the language server visit the
 /// same methods).
 fn self_reads_through<'s, 'k>(
     index: &'s ProjectIndex,
     sites: &SitesByCaller<'k>,
     method: &'k FuncKey,
-    runs: impl Fn(&'k CallSite, &mut Vec<&'k FuncKey>),
-) -> FxHashSet<&'s str> {
-    let next = |k: &'k FuncKey, out: &mut Vec<&'k FuncKey>| {
-        let self_calls = sites.get(k).into_iter().flatten();
-        for (_, site) in self_calls.filter(|(_, s)| s.recv_is_self) {
-            runs(site, out);
-        }
-    };
-    let mut reads = FxHashSet::default();
-    let visit = |k: &'k FuncKey| {
-        let local = index
+    runs: impl Fn(&'k CallSite) -> Vec<&'k FuncKey>,
+    mut read: impl FnMut(&'s EffectSummary, bool),
+) {
+    let local = |k: &'k FuncKey| {
+        index
             .file_of(k)
             .and_then(|p| index.files.get(p))
-            .and_then(|f| f.local_functions.get(k));
-        reads.extend(
-            local
-                .into_iter()
-                .flat_map(|l| l.reads_self_attrs.iter().map(|r| r.attr.as_str())),
-        );
+            .and_then(|f| f.local_functions.get(k))
+    };
+    let next = |(k, caught): (&'k FuncKey, bool), out: &mut Vec<(&'k FuncKey, bool)>| {
+        let handlers = local(k).and_then(|s| s.caught_self_calls.as_deref());
+        let self_calls = sites.get(k).into_iter().flatten();
+        for (_, site) in self_calls.filter(|(_, s)| s.recv_is_self) {
+            out.extend(runs(site).into_iter().map(|target| {
+                (
+                    target,
+                    caught || handlers.is_some_and(|calls| calls.contains(target)),
+                )
+            }));
+        }
+    };
+    let visit = |(k, caught)| {
+        if let Some(summary) = local(k) {
+            read(summary, caught);
+        }
         Visit::<()>::Expand
     };
     let budget = Budget::unmetered("MUT107 hash reads");
-    reach(&budget, [method], next, visit).open_means(None);
-    reads
+    reach(&budget, [(method, false)], next, visit).open_means(None);
 }
 
 /// Dunder methods Python makes class methods without a decorator.

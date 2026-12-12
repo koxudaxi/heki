@@ -917,7 +917,11 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         into.holds_task_scope = task_scopes::HoldsScope::None;
     }
     into.add_self_reads(&other, false);
-    into.catches_self_reads |= other.catches_self_reads;
+    if let Some(caught) = &other.caught_self_calls {
+        into.caught_self_calls
+            .get_or_insert_default()
+            .extend(caught.iter().cloned());
+    }
     for (attr, classes) in other.self_attrs_held_by_constructions {
         (into
             .self_attrs_held_by_constructions
@@ -4430,7 +4434,6 @@ impl<'a> Extractor<'a> {
             self.summary.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
         }
         if f.owner_class_qualname.is_some() {
-            self.summary.catches_self_reads = f.blocks.iter().any(|b| b.exc_target.is_some());
             let items = self.item_read_self_attrs();
             self.summary.item_read_self_attrs = (!items.is_empty()).then(|| Box::new(items));
         }
@@ -8418,17 +8421,40 @@ impl<'a> Extractor<'a> {
         )
     }
 
+    /// The container and literal key consulted by an item load or a presence test.
+    /// A lookup with a default can return even when the key is absent.
+    fn literal_lookup(&self, kind: &'a InstKind) -> Option<(VarId, &'a str)> {
+        match kind {
+            InstKind::SubscriptLoad {
+                obj,
+                key_const: Some(k),
+                ..
+            } => Some((*obj, k)),
+            InstKind::Compare {
+                op: CompareOpKind::In | CompareOpKind::NotIn,
+                lhs,
+                rhs,
+                ..
+            } => Some((*rhs, self.shape.str_const(*lhs)?)),
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                star_from: None,
+                ..
+            } if method == "get" => Some((*recv, self.shape.str_const(*args.first()?)?)),
+            _ => None,
+        }
+    }
+
     fn record_self_read(&mut self, dst: VarId, attr: &str) {
         let uses = self.uses.get(&dst).map(Vec::as_slice).unwrap_or(&[]);
         let keys: Vec<Option<String>> = uses
             .iter()
-            .map(|u| match u {
-                InstKind::SubscriptLoad {
-                    obj,
-                    key_const: Some(k),
-                    ..
-                } if *obj == dst => Some(k.clone()),
-                _ => None,
+            .map(|u| {
+                self.literal_lookup(u)
+                    .filter(|(obj, _)| *obj == dst)
+                    .map(|(_, k)| k.to_owned())
             })
             .collect();
         if !keys.is_empty() && keys.iter().all(Option::is_some) {
@@ -9765,7 +9791,8 @@ impl<'a> Extractor<'a> {
             }
             _ => (None, EntryKey::Written),
         };
-        self.container_mut(recv, method, true, None, item_key, span);
+        let const_key = cache_flow::setdefault_key(self.shape, method, args, listed);
+        self.container_mut(recv, method, true, const_key, item_key, span);
     }
 
     /// Whether code in block `bb` at `span` is cleanup code: in an `except` handler (the block
@@ -10739,6 +10766,12 @@ impl<'a> Extractor<'a> {
                     }
                 }
                 let site = self.site(bb, CallTarget::Project(callees), call.is_awaited, call.span);
+                if call.recv_is_self && self.f.block(bb).exc_target.is_some() {
+                    self.summary
+                        .caught_self_calls
+                        .get_or_insert_default()
+                        .extend(site.project_callees().iter().map(|bc| bc.callee.clone()));
+                }
                 let mut dispatch = self.dispatch(call, site.project_callees());
                 if let Some(recv) = call.recv.as_ref().filter(|r| r.may_params != 0)
                     && self.contracts.is_some_and(|c| c.own_receiver_calls())
@@ -11682,25 +11715,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// The points that read each `self` attribute, for [`KeptFacts::must_read_self_attrs`]:
-    /// per attribute, the loads whose value is read as a whole, and per constant key the item
-    /// loads of a value every use of which is such an item load (the keys `reads_self_attrs`
-    /// records).
+    /// per attribute, the loads whose value is read as a whole, and per constant key the
+    /// lookups of a value used only for such lookups (as [`Self::record_self_read`]).
     fn self_read_points(&self) -> BTreeMap<&'a str, SelfReadPoints<'a>> {
         let f = self.f;
-        // The constant-key item loads of each value.
         let mut items: FxHashMap<VarId, Vec<(&'a str, Position)>> = FxHashMap::default();
         for bb in &f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
-                if let InstKind::SubscriptLoad {
-                    obj,
-                    key_const: Some(k),
-                    ..
-                } = &inst.kind
-                {
-                    items
-                        .entry(*obj)
-                        .or_default()
-                        .push((k.as_str(), (bb.id, i)));
+                if let Some((obj, k)) = self.literal_lookup(&inst.kind) {
+                    items.entry(obj).or_default().push((k, (bb.id, i)));
                 }
             }
         }
@@ -11716,9 +11739,9 @@ impl<'a> Extractor<'a> {
                 let uses = self.uses.get(dst).map(Vec::as_slice).unwrap_or(&[]);
                 let keyed = !uses.is_empty()
                     && !self.flow_uses().contains(dst)
-                    && uses.iter().all(|u| {
-                        matches!(u, InstKind::SubscriptLoad { obj, key_const: Some(_), .. } if obj == dst)
-                    });
+                    && uses
+                        .iter()
+                        .all(|u| self.literal_lookup(u).is_some_and(|(obj, _)| obj == *dst));
                 let points = out.entry(attr.as_str()).or_default();
                 if keyed {
                     for (k, at) in items.get(dst).into_iter().flatten() {

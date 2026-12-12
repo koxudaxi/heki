@@ -1001,11 +1001,39 @@ class Restored:
             self.__dict__.pop(attr, None)
         self.state = state
 
+    def keyword_again(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update(is_running=False)
+        self.state = state
+
+    def unpacked_again(self, state, values):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            vars(self).update(**values)
+        self.state = state
+
+    def display_again(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update({attr: False})
+        self.state = state
+
+    def other_keys(self, state):
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update(stamp=1)
+            self.__dict__.update({"stamp": 2})
+            vars(self).update(stamp=3, ticks=0)
+        self.state = state
+
 
 def poll(r: Restored):
     return r.is_running
 "#;
 
+/// `update` in the loop stores the entry again under a keyword, a `**` mapping, or a display keyed
+/// by the item, and leaves it cleared when its keywords and display keys name other entries.
 #[test]
 fn a_loop_that_stores_a_removed_entry_again_keeps_it() {
     let p = Project::new("mut101_loop_restores");
@@ -1022,9 +1050,129 @@ fn a_loop_that_stores_a_removed_entry_again_keeps_it() {
             ("Restored.setattr_again", 28),
             ("Restored.default_again", 35),
             ("Restored.update_again", 41),
+            ("Restored.keyword_again", 63),
+            ("Restored.unpacked_again", 69),
+            ("Restored.display_again", 75),
         ],
         "{diags:#?}"
     );
+}
+
+/// A removal loop leaves the entry empty only if neither evaluating an argument nor
+/// applying the update puts the entry back. Each class has just one writer and reader.
+#[test]
+fn a_namespace_update_after_a_removal_may_cache_a_value_again() {
+    let p = Project::new("mut111_update_arguments");
+    let mut expected = Vec::new();
+    for (name, update, stale) in [
+        (
+            "read",
+            "self.__dict__.update(stamp=getattr(self, attr))",
+            true,
+        ),
+        (
+            "check",
+            "vars(self).update(stamp=hasattr(self, attr))",
+            true,
+        ),
+        (
+            "direct",
+            "vars(self).update(stamp=object.__getattribute__(self, attr))",
+            true,
+        ),
+        (
+            "other",
+            "vars(self).update(stamp=getattr(self, 'state'))",
+            false,
+        ),
+        ("keys", "vars(self).update({'xy': 1}.keys())", true),
+        ("strings", "vars(self).update(tuple({'xy': 1}))", true),
+        ("rebuilt", "vars(self).update(dict({'xy': 1}.keys()))", true),
+        ("items", "vars(self).update({'xy': 1}.items())", false),
+        ("copy", "vars(self).update({'xy': 1}.copy())", false),
+        (
+            "pairs",
+            "vars(self).update((k, 1) for k in {'xy': 1}.keys())",
+            false,
+        ),
+        (
+            "wrapped",
+            "vars(self).update(dict({'xy': 1}.items()))",
+            false,
+        ),
+        (
+            "built",
+            "vars(self).update(dict((k, 1) for k in ('stamp',)))",
+            false,
+        ),
+        (
+            "unchanged",
+            "vars(self).update(list((k, 1) for k in ('stamp',)))",
+            false,
+        ),
+        (
+            "appended",
+            "rows = list((k, None) for k in ('stamp',))\nrows.append((attr, False))\nself.__dict__.update(rows)",
+            true,
+        ),
+        (
+            "sorted_rows",
+            "rows = sorted((k, None) for k in ('stamp',))\nrows.append((attr, False))\nvars(self).update(tuple(rows))",
+            true,
+        ),
+        (
+            "aliased",
+            "rows = dict((k, 1) for k in ('stamp',))\nalias = rows\nalias[attr] = False\nvars(self).update(rows)",
+            true,
+        ),
+    ] {
+        let update = update.replace('\n', "\n            ");
+        let path = format!("{name}.py");
+        p.write(
+            &path,
+            &format!(
+                r#"from functools import cached_property
+
+
+class Machine:
+    def __init__(self):
+        self.state = 0
+
+    @cached_property
+    def x(self):
+        return self.state == 1
+
+    def advance(self):
+        for attr in ("x",):
+            self.__dict__.pop(attr, None)
+            {update}
+        self.state = 1
+
+
+def value(m: Machine):
+    return m.x
+"#
+            ),
+        );
+        if stale {
+            expected.push((path.clone(), "MUT101", "Machine.advance"));
+            expected.push((path, "MUT111", "value"));
+        }
+    }
+    let diags = diagnostics(&p, &["--select", "MUT101,MUT111"]);
+    let mut got: Vec<_> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    got.sort();
+    expected.sort();
+    assert_eq!(got, expected);
 }
 
 /// A listing whose cached properties reach `is_searchable`, which a mixin earlier in the MRO

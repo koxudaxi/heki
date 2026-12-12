@@ -299,6 +299,320 @@ class Others:
     assert_eq!(reports(&p, "MUT111"), vec![at("app.py", 82, "Absence.use")]);
 }
 
+/// `MUT107` skips a store of a key found missing only for a `__hash__` that reads the dict by item
+/// alone, as `MUT101` does for a getter: a hash over its items, its length, or its keys sees the
+/// new key.
+#[test]
+fn a_store_of_a_key_found_missing_leaves_a_hash_reading_items_alone() {
+    let p = project("hash_fill_only", "");
+    p.write(
+        "app.py",
+        r#"class ById:
+    def __init__(self) -> None:
+        self._fields: dict[str, int] = {}
+
+    def __hash__(self) -> int:
+        return hash(self._fields["id"])
+
+    def add(self, key: str, value: int) -> None:
+        if key not in self._fields:
+            self._fields[key] = value
+
+
+class ByHelper:
+    def __init__(self) -> None:
+        self._fields: dict[str, int] = {}
+
+    def ident(self) -> int:
+        return self._fields["id"]
+
+    def __hash__(self) -> int:
+        return hash(self.ident())
+
+    def add(self, key: str, value: int) -> None:
+        self._fields.setdefault(key, value)
+
+
+class Tags:
+    def __init__(self) -> None:
+        self._items: dict[str, int] = {}
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._items.items()))
+
+    def add(self, key: str, value: int) -> None:
+        if key not in self._items:
+            self._items[key] = value
+
+
+class Sized:
+    def __init__(self) -> None:
+        self._items: dict[str, int] = {}
+
+    def __hash__(self) -> int:
+        return len(self._items)
+
+    def add(self, key: str, value: int) -> None:
+        self._items.setdefault(key, value)
+
+
+class Keys:
+    def __init__(self) -> None:
+        self._items: dict[str, int] = {}
+
+    def __hash__(self) -> int:
+        return hash(tuple(k for k in self._items))
+
+    def add(self, keys: list[str]) -> None:
+        for k in [k for k in keys if k not in self._items]:
+            self._items[k] = 0
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT107"),
+        vec![
+            at("app.py", 36, "Tags.add"),
+            at("app.py", 47, "Sized.add"),
+            at("app.py", 59, "Keys.add"),
+        ]
+    );
+}
+
+/// Two subclasses share a hash but read the dictionary differently. The length can
+/// change on insertion, and a caught lookup can have used a fallback.
+#[test]
+fn a_missing_key_affects_the_hash_of_each_writers_own_class() {
+    let p = project("hash_receiver", "");
+    p.write(
+        "app.py",
+        r#"class Base:
+    def __init__(self) -> None:
+        self.fields: dict[str, int] = {"id": 1}
+
+    def __hash__(self) -> int:
+        return hash(self.key())
+
+    def key(self) -> int:
+        return self.fields["id"]
+
+class ByItem(Base):
+    def key(self) -> int:
+        return self.fields["id"]
+
+    def add(self, k: str) -> None:
+        if k not in self.fields:
+            self.fields[k] = 1
+
+class BySize(Base):
+    def key(self) -> int:
+        return len(self.fields)
+
+    def add(self, k: str) -> None:
+        if k not in self.fields:
+            self.fields[k] = 1
+
+class Mixed(Base):
+    def key(self) -> int:
+        return self.fields["id"] + len(self.fields)
+
+    def add(self, k: str) -> None:
+        if k not in self.fields:
+            self.fields[k] = 1
+
+class Caught(Base):
+    def __hash__(self) -> int:
+        try:
+            return hash(self.key())
+        except KeyError:
+            return 0
+
+    def add(self, k: str) -> None:
+        if k not in self.fields:
+            self.fields[k] = 1
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT107"),
+        vec![
+            at("app.py", 25, "BySize.add"),
+            at("app.py", 33, "Mixed.add"),
+            at("app.py", 44, "Caught.add"),
+        ]
+    );
+}
+
+/// A handler covers the lookups below its call, including a lookup through another
+/// method. An unrelated handler in the caller or in a sibling call cannot catch it.
+#[test]
+fn a_hash_can_catch_a_missing_key_only_on_the_path_to_the_lookup() {
+    let p = project("hash_handlers", "");
+    p.write(
+        "app.py",
+        r#"class Base:
+    def __init__(self):
+        self.fields = {"id": 1}
+        self.suffixes = {}
+
+    def key(self):
+        return self.fields["id"]
+
+    def suffix(self):
+        return self.suffixes["suffix"]
+
+    def read(self):
+        return self.key()
+
+    def __hash__(self):
+        try:
+            suffix = self.suffix()
+        except KeyError:
+            suffix = 0
+        return hash((suffix, self.read()))
+
+    def fill(self, k):
+        self.fields.setdefault(k, 1)
+        self.suffixes.setdefault(k, 2)
+
+
+class WithFallback(Base):
+    def __hash__(self):
+        try:
+            return self.read()
+        except KeyError:
+            return 0
+
+    def fill(self, k):
+        self.fields.setdefault(k, 1)
+
+
+class OtherHandler(Base):
+    def __hash__(self):
+        try:
+            suffix = self.extra
+        except AttributeError:
+            suffix = 0
+        return hash((suffix, self.key()))
+
+    def fill(self, k):
+        self.fields.setdefault(k, 1)
+
+
+class Conditional(Base):
+    if __debug__:
+        def __hash__(self):
+            return self.read()
+    else:
+        def __hash__(self):
+            try:
+                return self.read()
+            except KeyError:
+                return 0
+
+    def fill(self, k):
+        self.fields.setdefault(k, 1)
+
+
+class SharedDict(Base):
+    def suffix(self):
+        return self.fields["suffix"]
+
+    def fill(self):
+        self.fields.setdefault("id", 1)
+
+    def add_suffix(self):
+        self.fields.setdefault("suffix", 1)
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT107"),
+        vec![
+            at("app.py", 24, "Base.fill"),
+            at("app.py", 35, "WithFallback.fill"),
+            at("app.py", 62, "Conditional.fill"),
+            at("app.py", 73, "SharedDict.add_suffix"),
+        ]
+    );
+}
+
+/// Each override reads only the key its writer's instances consult. A sibling's
+/// length query cannot make a store under a different key affect those hashes.
+#[test]
+fn a_hash_compares_the_keys_its_writers_class_reads_and_writes() {
+    let p = project("hash_lookup_keys", "");
+    p.write(
+        "app.py",
+        r#"class Base:
+    def __init__(self):
+        self.fields = {}
+
+    def key(self):
+        return len(self.fields)
+
+    def __hash__(self):
+        return hash(self.key())
+
+
+class Lookup(Base):
+    def key(self):
+        return self.fields.get("id", 0)
+
+    def fill(self):
+        if "color" not in self.fields:
+            self.fields["color"] = 1
+
+    def add_id(self):
+        if "id" not in self.fields:
+            self.fields["id"] = 1
+
+
+class Tests(Base):
+    def key(self):
+        return "id" in self.fields or "key" not in self.fields
+
+    def fill(self):
+        self.fields.setdefault("color", 1)
+
+    def add_key(self):
+        self.fields.setdefault("key", 1)
+
+
+class Fallback(Base):
+    def key(self):
+        try:
+            return self.fields["id"]
+        except KeyError:
+            return 0
+
+    def fill(self):
+        if "color" not in self.fields:
+            self.fields["color"] = 1
+
+    def other(self):
+        self.fields.setdefault("color", 1)
+
+    def add_id(self):
+        self.fields.setdefault("id", 1)
+
+
+class Sibling(Base):
+    def key(self):
+        return len(self.fields)
+
+    def fill(self):
+        self.fields.setdefault("color", 1)
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT107"),
+        vec![
+            at("app.py", 22, "Lookup.add_id"),
+            at("app.py", 33, "Tests.add_key"),
+            at("app.py", 51, "Fallback.add_id"),
+            at("app.py", 59, "Sibling.fill"),
+        ]
+    );
+}
+
 #[test]
 fn a_none_or_falsy_get_test_finds_no_key_missing() {
     let p = project("memo_get_tests", "");

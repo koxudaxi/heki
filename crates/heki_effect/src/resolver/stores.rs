@@ -2235,6 +2235,9 @@ enum Items {
     /// The keys of a mapping that holds no keys but these (a `TypedDict`,
     /// `ProjectDecls::typed_dict_keys`): each names itself ([`AttrName::OneOf`]).
     Named(Vec<String>),
+    /// The same keys as a mapping, yielded by an iterable such as `d.keys()`. A loop
+    /// takes the keys themselves, but `dict.update` unpacks each as a pair.
+    KeySequence(Box<Items>),
     /// `(key, value)` pairs whose keys are the boxed items: the pairs of such a mapping
     /// (`Keys`, `Named`), or pairs a generator makes of string constants
     /// (`Constants`: `((key, src.__dict__[key]) for key in RECORDS)`).
@@ -2281,7 +2284,10 @@ impl<'i> Iterated<'_, 'i> {
         if let InstKind::IterNext { iter, .. } = self.def(item)?.kind
             && let InstKind::MakeIter { iterable, .. } = self.def(iter)?.kind
         {
-            return self.items(iterable);
+            return self.items(iterable).map(|items| match items {
+                Items::KeySequence(keys) => *keys,
+                other => other,
+            });
         }
         None
     }
@@ -2347,11 +2353,10 @@ impl<'i> Iterated<'_, 'i> {
         let wrapped = |wrappers: &[Wrapper], inner: Items| {
             (wrappers.iter().rev()).try_fold(inner, |items, w| w.apply(items))
         };
+        let unchanged = |v| self.holds_its_items(v, WRAPPERS) || self.taken_once(v);
         let mut wrappers: Vec<Wrapper> = Vec::new();
-        let mut chain: Vec<VarId> = Vec::new();
         let mut cur = iterable;
         for _ in 0..=Self::MAX_WRAPPERS {
-            chain.push(cur);
             // A parameter has no defining instruction; its annotation types it.
             if let Some(keys) = self.declared_keys(cur) {
                 return wrapped(&wrappers, Items::Named(keys));
@@ -2389,9 +2394,7 @@ impl<'i> Iterated<'_, 'i> {
                 // values.clear()`): each of them is only iterated or wrapped, or taken once
                 // (`ns.update({"a": f})`).
                 InstKind::DictLiteral { dst, entries } => {
-                    let unchanged =
-                        |v: VarId| self.holds_its_items(v, WRAPPERS) || self.taken_once(v);
-                    if !unchanged(*dst) || !chain.iter().all(|v| unchanged(*v)) {
+                    if !unchanged(*dst) {
                         return None;
                     }
                     let keys = entries.iter().map(|e| match e {
@@ -2416,6 +2419,7 @@ impl<'i> Iterated<'_, 'i> {
                     }
                 },
                 InstKind::MethodCall {
+                    dst,
                     recv,
                     method,
                     args,
@@ -2424,17 +2428,23 @@ impl<'i> Iterated<'_, 'i> {
                     ..
                 } if args.is_empty() && kwargs.is_empty() => {
                     wrappers.push(match method.as_str() {
-                        "keys" | "copy" => Wrapper::Keys,
+                        "keys" => Wrapper::Same,
+                        "copy" if unchanged(*dst) => Wrapper::Copy,
                         "items" => Wrapper::Pairs,
                         _ => return None,
                     });
                     cur = *recv;
                 }
                 kind => {
-                    let (wrapper, _, args) =
+                    let (wrapper, dst, args) =
                         super::plain_call(kind, WRAPPERS, |v| self.types.get(&v))?;
                     // Each wrapper takes one iterable: `list()` iterates nothing.
                     let [arg] = args else { return None };
+                    // Even with constant keys, a materialized list or dict may gain
+                    // entries between its construction and the use of its contents.
+                    if wrapper != "builtins.tuple" && !unchanged(dst) {
+                        return None;
+                    }
                     wrappers.push(match wrapper {
                         "builtins.dict" => Wrapper::Dict,
                         _ => Wrapper::Same,
@@ -2600,14 +2610,13 @@ enum Yielded {
 /// What a call around an iterable gives a loop over its result ([`Iterated::items`]).
 #[derive(Debug, Clone, Copy)]
 enum Wrapper {
-    /// `ns.keys()`, `ns.copy()`: the keys of a namespace, of a mapping of fields, or of a
-    /// `TypedDict`.
-    Keys,
+    /// `ns.copy()`: a mapping with the same keys.
+    Copy,
     /// `ns.items()`: its pairs.
     Pairs,
     /// `dict(...)` of such a mapping or its pairs: its keys.
     Dict,
-    /// `list`, `tuple`, `sorted`: the same items.
+    /// `keys`, `list`, `tuple`, `sorted`, or a generator: the same items in an iterable.
     Same,
     /// A generator of `(key, value)` pairs keyed by each item: string constants, or the keys of
     /// a mapping.
@@ -2617,12 +2626,19 @@ enum Wrapper {
 impl Wrapper {
     fn apply(self, inner: Items) -> Option<Items> {
         match (self, inner) {
-            (Self::Keys | Self::Dict, keys @ (Items::Keys(_) | Items::Named(_))) => Some(keys),
+            (Self::Copy | Self::Dict, keys @ (Items::Keys(_) | Items::Named(_))) => Some(keys),
             (Self::Pairs, keys @ (Items::Keys(_) | Items::Named(_))) => {
                 Some(Items::Pairs(Box::new(keys)))
             }
-            (Self::Dict, Items::Pairs(keys)) => Some(*keys),
+            (Self::Dict, Items::Pairs(keys)) => Some(match *keys {
+                Items::Constants(names) => Items::Named(names),
+                other => other,
+            }),
+            (Self::Same, keys @ (Items::Keys(_) | Items::Named(_))) => {
+                Some(Items::KeySequence(Box::new(keys)))
+            }
             (Self::Same, items) => Some(items),
+            (Self::Keyed, Items::KeySequence(keys)) => Some(Items::Pairs(keys)),
             (Self::Keyed, keys @ (Items::Constants(_) | Items::Keys(_) | Items::Named(_))) => {
                 Some(Items::Pairs(Box::new(keys)))
             }
@@ -2692,7 +2708,9 @@ pub(crate) fn key_name<'i>(
     match items {
         Some(Items::Constants(names) | Items::Named(names)) => AttrName::OneOf(names),
         Some(Items::Keys(classes)) => AttrName::KeyOf(classes),
-        Some(Items::Pairs(_) | Items::Fields(_)) | None => built_name(f, key, def, &constant),
+        Some(Items::Pairs(_) | Items::Fields(_) | Items::KeySequence(_)) | None => {
+            built_name(f, key, def, &constant)
+        }
     }
 }
 

@@ -239,6 +239,31 @@ fn reads_on_every_path_stripped_the_read_is_on_one_branch() {
 }
 
 #[test]
+fn a_keyed_fill_is_exact_only_when_every_path_reads_its_key() {
+    let write = r#"self.raw.setdefault("k", "v")"#;
+    for (read, exact) in [
+        (READ, true),
+        (r#"return "k" in self.raw"#, true),
+        (
+            r#"return self.raw.get("k") if self.flag else self.raw.get("id")"#,
+            false,
+        ),
+        (
+            r#"return "k" in self.raw if self.flag else "id" not in self.raw"#,
+            false,
+        ),
+    ] {
+        let p = project("mut101_keyed_fill", &holder(read, write, "return None", ""));
+        assert_eq!(tiers(&p), vec![report("MUT101", 15, exact)], "{read}");
+    }
+    let p = project(
+        "mut101_other_key",
+        &holder(r#"return self.raw.get("id")"#, write, "return None", ""),
+    );
+    assert!(tiers(&p).is_empty());
+}
+
+#[test]
 fn every_implementation_stripped_an_override_does_not_read() {
     let extra = "\n\nclass Other(Holder):\n    def hook(self) -> str:\n        return \"other\"\n";
     let p = project(
@@ -1380,8 +1405,9 @@ def delete_enabled(view: DeleteView) -> bool:
 /// A mixin's cached property reads `self.model` (as `getattr(self, "model", None)`, as an
 /// attribute, and through `self.get_model()`). It reads the attribute a writer changes only on
 /// the instances that run a definition reading it: an `EditTask` (a subclass of `EditView` in
-/// another module) runs `EditView.get_object` and its own `model`, so `EditView`'s write is
-/// reported and so is a reader of an `EditView`. `DeleteView` names `model = None` and
+/// another module) runs `EditView.get_object` and its own `model`. When that getter reads
+/// `pk`, `EditView`'s write is reported and so is a reader of an `EditView`.
+/// `DeleteView` names `model = None` and
 /// `PlainView` stores `self.model`, so neither runs the `model` of `EditTask`, a class outside
 /// their MRO and their subclasses.
 #[test]
@@ -1393,6 +1419,9 @@ fn self_reads_of_a_cached_property_follow_the_writers_instances() {
         .write("pkg/views.py", LOCALE_VIEWS)
         .write("pkg/tasks.py", LOCALE_TASKS)
         .write("pkg/readers.py", LOCALE_READERS);
+    // The task reads only `model`, while the view writes `pk`.
+    assert!(tiers(&p).is_empty());
+    p.write("pkg/tasks.py", &LOCALE_TASKS.replace("\"model\"", "\"pk\""));
     let (code, stdout, stderr) =
         p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
     // `Project::check` runs with `--fail-on warning`.

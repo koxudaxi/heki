@@ -113,6 +113,34 @@ class RemovalLoops:
         # MUST NOT report MUT101: the loop clears the entry and nothing stores it again
         self.state = state
 
+    def reset_and_update(self, state: str) -> None:
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update(is_running=False)
+        # EXPECT: MUT101 (`update` stores the entry again under its keyword)
+        self.state = state
+
+    def reset_and_stamp(self, state: str) -> None:
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update(stamp=1)
+        # MUST NOT report MUT101: `update` stores only another entry, so the loop still clears it
+        self.state = state
+
+    def reset_and_read(self, state: str) -> None:
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update(stamp=getattr(self, attr))
+        # EXPECT: MUT101 (reading the property for the update fills its cache again)
+        self.state = state
+
+    def reset_and_copy(self, state: str) -> None:
+        for attr in ("is_running",):
+            self.__dict__.pop(attr, None)
+            self.__dict__.update({"stamp": self.state}.items())
+        # MUST NOT report MUT101: the pairs store only the stamp
+        self.state = state
+
 
 class ModelMixin:
     @cached_property
@@ -206,6 +234,53 @@ class QueryListing(SearchListing):
     def set_query(self, query: str) -> None:
         # EXPECT: MUT101 (the instance runs the cached property, which reads the attribute)
         self.query = query
+
+
+# ==============================================================================
+# MUT107: an attribute `__hash__` reads changed outside initialization
+# ==============================================================================
+class HashedFields:
+    def __init__(self) -> None:
+        self._fields: dict[str, int] = {}
+
+    def __hash__(self) -> int:
+        return hash(self.key())
+
+    def key(self) -> int:
+        return self._fields["id"]
+
+
+class HashedById(HashedFields):
+    def key(self) -> int:
+        return self._fields["id"]
+
+    def add(self, key: str, value: int) -> None:
+        if key not in self._fields:
+            # MUST NOT report MUT107: the inherited hash reads by item through this class's key
+            self._fields[key] = value
+
+
+class HashedItems(HashedFields):
+    def key(self) -> int:
+        return len(self._fields)
+
+    def add(self, key: str, value: int) -> None:
+        if key not in self._fields:
+            # EXPECT: MUT107 (the inherited hash reads the length through this class's key)
+            self._fields[key] = value
+
+
+class HashedLookup(HashedFields):
+    def key(self) -> int:
+        return self._fields.get("id", 0)
+
+    def add_color(self) -> None:
+        # MUST NOT report MUT107: only a different key contributes to the hash
+        self._fields.setdefault("color", 1)
+
+    def add_id(self) -> None:
+        # EXPECT: MUT107 (the hash can use the default before the key is added)
+        self._fields.setdefault("id", 1)
 
 
 # ==============================================================================

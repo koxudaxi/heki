@@ -2181,6 +2181,17 @@ class Base:
     def every(self) -> str:
         return self.raw.get("k", "")
 
+    def dynamic(self, key: str) -> str:
+        return self.raw.get(key, "")
+
+    def present(self) -> bool:
+        return "k" in self.raw
+
+    def different_keys(self) -> bool:
+        if self.flag:
+            return "k" in self.raw
+        return "other" in self.raw
+
     @cached_property
     def some(self) -> str:
         if self.flag:
@@ -2339,14 +2350,17 @@ fn reads_on_every_path_are_the_loads_and_self_calls_every_normal_return_passes()
     };
     let whole = |a: &str| (a.to_owned(), None);
     let keyed = |a: &str, k: &str| (a.to_owned(), Some(k.to_owned()));
-    assert_eq!(must("Base.every"), set(&[whole("raw")]));
+    assert_eq!(must("Base.every"), set(&[keyed("raw", "k")]));
+    assert_eq!(must("Base.dynamic"), set(&[whole("raw")]));
+    assert_eq!(must("Base.present"), set(&[keyed("raw", "k")]));
+    assert_eq!(must("Base.different_keys"), set(&[whole("flag")]));
     assert_eq!(must("Base.some"), set(&[whole("flag")]));
     // Key "a" is read on both paths, "b" on one.
     assert_eq!(
         must("Base.keyed"),
         set(&[whole("flag"), keyed("params", "a")])
     );
-    assert_eq!(must("Base.through_helper"), set(&[whole("raw")]));
+    assert_eq!(must("Base.through_helper"), set(&[keyed("raw", "k")]));
     assert_eq!(must("Base.helper_on_one_branch"), set(&[whole("flag")]));
     // A cached property may hand out what an earlier read computed: its own reads do not
     // count, only the read of the property.
@@ -2364,9 +2378,9 @@ fn reads_on_every_path_are_the_loads_and_self_calls_every_normal_return_passes()
     assert_eq!(must("Loop.p"), set(&[whole("a")]));
     // An abstract method never runs: what its overrides read counts.
     assert_eq!(must("Abstract.p"), set(&[whole("a")]));
-    // A property read is a `self` call of its getter: `Plain.key` reads `raw` on every path;
-    // `Overridden.key` does not, so `Viewed.p`'s read of `key` establishes nothing.
-    assert_eq!(must("Plain.p"), set(&[whole("key"), whole("raw")]));
+    // Plain.key consults the same key on every path. Overridden.key never reads
+    // the dictionary, so Viewed.p can only count the property read itself.
+    assert_eq!(must("Plain.p"), set(&[whole("key"), keyed("raw", "k")]));
     assert_eq!(must("Viewed.p"), set(&[whole("key")]));
     // Both definitions of a name defined twice read `a`; only one reads `b`.
     assert_eq!(must("Twice.get"), set(&[whole("a")]));

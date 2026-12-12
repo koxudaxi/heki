@@ -2569,7 +2569,11 @@ fn transfer(
                 t.holds_params = 0;
             }
         }
-        t.add_self_reads(facts, true);
+        let caught = local
+            .caught_self_calls
+            .as_deref()
+            .is_some_and(|calls| calls.contains(&bc.callee));
+        t.add_self_reads(facts, caught);
         t.mutates_self_attrs
             .extend(facts.mutates_self_attrs.iter().cloned());
         t.invalidates_cached
