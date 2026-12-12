@@ -5252,6 +5252,14 @@ pub(crate) struct CallParts<'i> {
 }
 
 impl CallParts<'_> {
+    /// A getter can read a stored field of a lookup's result or discard it entirely.
+    fn result_step(&self) -> Option<ReturnStep> {
+        match self.site.and_then(|s| s.handed_callable).map(|h| h.binding) {
+            Some(CallbackBinding::Getter { result, .. }) => result,
+            _ => Some(ReturnStep::ITSELF),
+        }
+    }
+
     /// `(callee, its summary, parameter position, argument)` for each argument the call binds
     /// to a project callee the index summarizes ([`bind_arguments`]).
     pub(crate) fn bound_arguments<'s, 'c>(
@@ -5296,19 +5304,14 @@ pub(crate) fn site_call<'i>(
     site_calls(def, sites, inst, worker).next()
 }
 
-/// Only the lookup producing the whole result can give the call its origin.
+/// Only a lookup supplying the result can give the call its origin.
 /// The mutation check still sees each lookup that runs.
 fn result_call<'i>(
     def: &dyn Fn(VarId) -> Option<&'i Inst>,
     sites: FnSites<'_, 'i>,
     inst: &'i Inst,
 ) -> Option<CallParts<'i>> {
-    site_calls(def, sites, inst, false).find(|call| {
-        !matches!(
-            call.site.and_then(|s| s.handed_callable).map(|h| h.binding),
-            Some(CallbackBinding::Getter { result: false, .. })
-        )
-    })
+    site_calls(def, sites, inst, false).find(|call| call.result_step().is_some())
 }
 
 /// A getter of several attributes can call several methods at the same instruction.
@@ -5769,6 +5772,7 @@ impl<'a> Mut202Fn<'a> {
     fn call_result(&self, inst: &'a Inst) -> MustResult<'a> {
         let shape = self.shape();
         let callees = result_call(&|v| shape.inst(v), self.sites, inst)
+            .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
         let complete = callees.is_empty()
@@ -6114,6 +6118,7 @@ impl<'a> Mut202Fn<'a> {
             }
             InstKind::Call { .. } | InstKind::MethodCall { .. } => self
                 .call_of(inst)
+                .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
                 .map(|call| self.returned_tuples(&call.callee, inst.span)),
             _ => None,
         }
@@ -6198,6 +6203,11 @@ impl<'a> Mut202Fn<'a> {
             }
             _ => {
                 let call = self.call_of(inst)?;
+                if call.result_step() == Some(ReturnStep::ELEMENT) {
+                    return self
+                        .producer(&call.callee, inst.span)?
+                        .derive(ReturnStep::ELEMENT);
+                }
                 if let Some(r) = self.producer(&call.callee, inst.span) {
                     return Some(r);
                 }

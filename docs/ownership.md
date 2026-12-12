@@ -271,6 +271,11 @@ An exact `MUT114` report is an error, so it fails the run. A heuristic one fails
 
 For a value that is shared without a cache, name its producers in a `readonly-returns` contract, with `deep = true` to cover what is below the result. `MUT202` reports a change of what a producer returned, directly or through the functions that return it. Tier: heuristic, contract ([`MUT202`](rules/readonly-return-mutation.md)).
 
+Suppose `root.child` is a property that returns a shared object. With `deep = true`,
+`attrgetter("child.items")(root).append(1)` changes the list stored on that object.
+`MUT202` follows the stored field through the dotted lookup. A property that creates
+a new list for each call gives the caller a separate list.
+
 ```toml
 # heki.toml
 [[readonly-returns]]
