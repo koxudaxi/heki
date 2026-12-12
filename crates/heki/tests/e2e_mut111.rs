@@ -1404,3 +1404,49 @@ fn a_getter_reads_through_a_method_a_base_installs_under_another_name() {
         "{stdout}"
     );
 }
+
+/// A class installs one method under two names, and a subclass binds the other name to a value.
+const TWO_NAMES_HOLDERS: &str = r#"from functools import cached_property
+
+from pkg.helpers import Source
+
+
+class Holder:
+    a = Source.read
+    read = Source.read
+
+    def __init__(self, source: list[int]) -> None:
+        self.source = source
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.read())
+
+
+class Sub(Holder):
+    a = None
+
+    def set_source(self, source: list[int]) -> None:
+        self.source = source
+"#;
+
+/// A class attribute replaces a definition only under the name it binds: `Sub` binds `a`, and
+/// `self.read()` still runs `Source.read`, which `Holder` installs under both names, so the
+/// write in `Sub` is reported.
+#[test]
+fn a_class_attribute_replaces_an_installed_method_only_under_its_own_name() {
+    let p = Project::new("mut101_installed_under_two_names");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/helpers.py", INSTALLING_HELPERS)
+        .write("pkg/holders.py", TWO_NAMES_HOLDERS);
+    let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/holders.py:22:9: MUT101 [error] `Sub.set_source` rebinds `self.source`, read by `@cached_property` `size`, without invalidating it",
+        ],
+        "{stdout}"
+    );
+}
