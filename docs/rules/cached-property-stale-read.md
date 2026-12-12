@@ -55,6 +55,12 @@ defines it. If no other writer on the instance establishes the claim, the report
 This also applies when the analysis runs out of steps to decide which paths bind the name.
 An assignment in a branch known never to run leaves the writer available.
 
+An unconditional method definition can replace an earlier assignment in the same class.
+After `reset = None` followed by an undecorated `def reset(self)`, the method is available.
+Two definitions of the same method can give the earlier writer and its replacement
+the same name. A report that depends on that writer stays heuristic. A conditional
+definition or a decorator that can replace the method also leaves this uncertain.
+
 The cached property reads the written
 attribute on an instance of a class that runs the reader, through the definitions that class's
 MRO finds: a reader is not reported for a property that reaches the attribute only through a

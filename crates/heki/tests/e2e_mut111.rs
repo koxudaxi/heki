@@ -1674,6 +1674,78 @@ class Snapshot(Base):
     );
 }
 
+#[test]
+fn a_writer_can_overwrite_an_earlier_class_binding() {
+    let p = Project::new("mut111_restored_writer");
+    let write = "def reset(self, items): self.items = items";
+    let condition = "if sys.version_info.major == 3:";
+    let shadow = "final = lambda f: None\nreset = None";
+    for (body, tier) in [
+        (format!("reset = None\n{write}"), "exact"),
+        (
+            format!("reset = None\ndel reset\n{write}").replace("reset", "__reset"),
+            "exact",
+        ),
+        (
+            format!("reset = None\n{condition}\n    {write}"),
+            "heuristic",
+        ),
+        (
+            format!("{condition}\n    reset = None\n    {write}"),
+            "heuristic",
+        ),
+        (
+            format!("reset = None\n{write}\n{condition}\n    reset = None"),
+            "heuristic",
+        ),
+        (
+            format!("reset = None\ndef reset(self, items): pass\n{condition}\n    {write}"),
+            "heuristic",
+        ),
+        (
+            format!("reset = None\n{write}\ndef reset(self, items): pass"),
+            "heuristic",
+        ),
+        (
+            format!("{write}\ndef reset(self, items): pass"),
+            "heuristic",
+        ),
+        (format!("reset = None\n@hide\n{write}"), "heuristic"),
+        (format!("{shadow}\n{write}"), "exact"),
+        (format!("{shadow}\n@final\n{write}"), "heuristic"),
+    ] {
+        let body = body.replace('\n', "\n    ");
+        let source = format!(
+            r#"import sys
+from functools import cached_property
+from typing import final
+
+def hide(method):
+    return None
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.items)
+
+    {body}
+
+class Direct(Base):
+    def show(self):
+        return self.size
+"#
+        );
+        p.write("m.py", &source);
+        let ds = diagnostics(&p, &["--select", "MUT111"]);
+        assert_eq!(ds.len(), 1, "{source}\n{ds:#?}");
+        assert_eq!(ds[0]["qualname"], "Direct.show");
+        assert_eq!(ds[0]["certainty"], tier, "{source}\n{ds:#?}");
+    }
+}
+
 /// Two stores that a path query ran out of budget to check cannot prove the absence
 /// of a replacement. The original writer can support only a heuristic report.
 #[test]

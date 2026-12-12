@@ -13388,7 +13388,10 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     let mut kinds_known = f.a1_hazards.is_empty();
     let ix = FnIndex::new(f, &input.ir.constants);
     let shape = &ix.shape;
-    let mut possible_replacements = BTreeSet::new();
+    // Keep names even after a method overwrites the assignment. A later
+    // conditional definition of the same name can make the writer uncertain.
+    let mut possible_replacements = BTreeMap::new();
+    let mut first_method = FxHashMap::default();
     let mut discarded_fields = BTreeSet::new();
     let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
     let insts = f
@@ -13404,7 +13407,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         } = &inst.kind
             && ix.decided().is_live(block)
         {
-            possible_replacements.insert(name.as_str());
+            possible_replacements.insert(name.as_str(), true);
         }
         let Some(name) = inst
             .kind
@@ -13462,12 +13465,27 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
                     func_id: Some(id), ..
                 }) => {
                     let function = input.ir.function(*id);
-                    !function.is_class_body && function.span == inst.span
+                    (!function.is_class_body && function.span == inst.span).then_some(function)
                 }
-                _ => false,
+                _ => None,
             };
-            if !method && ix.decided().is_live(block) {
-                possible_replacements.insert(name);
+            if let Some(method) = method {
+                // A method summary is keyed by name. Two live definitions may
+                // give it facts from a writer hidden by the later definition.
+                if ix.decided().is_live(block)
+                    && *first_method.entry(name).or_insert(method.span) != method.span
+                {
+                    possible_replacements.insert(name, true);
+                } else if let Some(replaced) = possible_replacements.get_mut(name) {
+                    // Only the entry block precedes all branches. A local
+                    // handler could let the class finish without the binding.
+                    // The class can shadow a decorator the module imports.
+                    *replaced = block != BlockId(0)
+                        || f.block(block).exc_target.is_some()
+                        || !method.decorators.is_empty();
+                }
+            } else if ix.decided().is_live(block) {
+                possible_replacements.insert(name, true);
             }
             if plain {
                 points.entry(name).or_default().push((block, at));
@@ -13498,7 +13516,11 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     BodyNames {
         code_attrs,
         bound,
-        possible_replacements: possible_replacements.into_iter().map(Box::from).collect(),
+        possible_replacements: possible_replacements
+            .into_iter()
+            .filter(|(_, replaced)| *replaced)
+            .map(|(name, _)| Box::from(name))
+            .collect(),
         values,
         value_kinds,
     }
