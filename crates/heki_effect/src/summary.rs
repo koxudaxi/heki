@@ -2071,8 +2071,8 @@ impl<'a> Extractor<'a> {
             forwarding: false,
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
-        let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
-        ex.track = ex.ownership && (ex.may_construct() || handed);
+        let handed = contracts.is_some_and(|c| c.judges_handed_objects());
+        ex.track = ex.ownership && ex.may_construct(handed);
         ex.build_same_objects();
         ex.build_may_params();
         ex.build_fresh();
@@ -7185,7 +7185,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`Self::track`], and [`Self::maybe_new`] when it is set.
-    fn may_construct(&mut self) -> bool {
+    fn may_construct(&mut self, handed: bool) -> bool {
         self.build_unpacked_displays();
         let mut seeds: FxHashSet<VarId> = FxHashSet::default();
         for i in self.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -7213,14 +7213,18 @@ impl<'a> Extractor<'a> {
         let synthetic = name.rsplit('.').next().is_some_and(|n| n.starts_with('<'));
         let private = crate::callgraph::is_private_name(name) || synthetic && name != "<module>";
         self.maybe_new = seeds;
-        private || !self.maybe_new.is_empty() && self.constructs_something()
+        private
+            || handed && !self.f.params.is_empty()
+            || !self.maybe_new.is_empty() && self.constructs_something(handed)
     }
 
     /// Whether a public function can construct what its contracts see: an object that may be
     /// new is written (an attribute, `setattr`, a container one of its attributes holds),
-    /// handed to a private helper (whose writes are reported here), or returned (a factory).
-    fn constructs_something(&self) -> bool {
-        let private = |name: &str| crate::callgraph::is_private_name(name);
+    /// handed to a helper whose writes are reported here, or returned (a factory). When a
+    /// boundary follows public helpers, even a function with no parameters can hand a new
+    /// object to one of them.
+    fn constructs_something(&self, handed: bool) -> bool {
+        let helper = |name: &str| handed || crate::callgraph::is_private_name(name);
         let mutated = |var: &VarId| {
             self.uses.get(var).into_iter().flatten().any(|u| match u {
                 InstKind::MethodCall { recv, method, .. } => {
@@ -7249,7 +7253,7 @@ impl<'a> Extractor<'a> {
                     InstKind::MethodCall {
                         recv, method, args, ..
                     } => {
-                        private(method)
+                        helper(method)
                             && (self.may_be_new(*recv) || args.iter().any(|a| self.may_be_new(*a)))
                     }
                     InstKind::Call {
@@ -7259,7 +7263,7 @@ impl<'a> Extractor<'a> {
                         ..
                     } => {
                         let last = callee.rsplit('.').next().unwrap_or(callee);
-                        (private(last) || last == "setattr")
+                        (helper(last) || last == "setattr")
                             && args
                                 .iter()
                                 .chain(kwargs.iter().map(|(_, v)| v))
@@ -8954,7 +8958,7 @@ impl<'a> Extractor<'a> {
     /// an object of an enclosing function, reached from a closure cell): the object counts as a
     /// parameter only when it is one on every path.
     fn unresolved(&mut self, what: Unresolved, obj: Option<VarId>, kind: WriteKind, span: Span) {
-        self.unresolved_named(what, obj, (kind, span), None);
+        self.unresolved_named(what, obj, (kind, span), None, None);
     }
 
     /// [`Self::unresolved`] of a computed name that is the parameter `name_param`.
@@ -8964,6 +8968,7 @@ impl<'a> Extractor<'a> {
         obj: Option<VarId>,
         (kind, span): (WriteKind, Span),
         name_param: Option<u8>,
+        entry: Option<(Option<String>, EntryKey)>,
     ) {
         if !self.ownership {
             return;
@@ -8981,6 +8986,7 @@ impl<'a> Extractor<'a> {
             construction: Construction::No,
             protocol,
             name_param,
+            entry: entry.map(Box::new),
         };
         if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
             let query = self.rec.query(self.at(), obj);
@@ -9030,10 +9036,16 @@ impl<'a> Extractor<'a> {
             } else {
                 Unresolved::Existing(class.clone())
             };
-            self.unresolved_named(what, owner.var, (kind, span), name_param);
+            self.unresolved_named(what, owner.var, (kind, span), name_param, None);
         }
         if owner.typed_classes.is_empty() && owner.unknown_class {
-            self.unresolved_named(Unresolved::Anything, owner.var, (kind, span), name_param);
+            self.unresolved_named(
+                Unresolved::Anything,
+                owner.var,
+                (kind, span),
+                name_param,
+                None,
+            );
         }
     }
 
@@ -9611,7 +9623,14 @@ impl<'a> Extractor<'a> {
                     self.typed_site(class, &held.attr, key, kind, span, Written::default());
                 }
                 AttrHolder::Untyped => {
-                    self.unresolved(Unresolved::Receiver(held.attr), obj, kind, span);
+                    let entry = (key.0.is_some() || key.1 != EntryKey::Written).then_some(key);
+                    self.unresolved_named(
+                        Unresolved::Receiver(held.attr),
+                        obj,
+                        (kind, span),
+                        None,
+                        entry,
+                    );
                 }
                 AttrHolder::AnyModule => {
                     let what = Unresolved::AnyModule(Some(held.attr));
@@ -9654,15 +9673,18 @@ impl<'a> Extractor<'a> {
     /// items of an instance, a parameter, which a caller may hand either, or a container outside
     /// the project (`sys.modules["pkg.api"] = m`).
     fn keys_entries(&self, var: VarId) -> bool {
-        let class_attr = || {
-            (self.held_container(var))
-                .is_some_and(|(h, _)| h.entry.is_none() && matches!(h.holder, AttrHolder::Class(_)))
+        let held_attr = || {
+            (self.held_container(var)).is_some_and(|(h, _)| {
+                h.entry.is_none()
+                    && (matches!(h.holder, AttrHolder::Class(_))
+                        || self.ownership && matches!(h.holder, AttrHolder::Untyped))
+            })
         };
         self.obj_attr_alias.contains_key(&var)
             || self.items_of(var).is_some()
             || self.ownership && matches!(self.param_alias.get(&var), Some((_, None)))
             || self.outside_holder(var).is_some()
-            || class_attr()
+            || held_attr()
     }
 
     fn subscript_write(

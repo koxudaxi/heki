@@ -235,8 +235,11 @@ of strings names each of them. A store or deletion through a project class objec
 With `unresolved = "report"`, heki follows the argument passed to an unannotated helper
 parameter, even through other helpers. If a scope passes a `Parser` to
 `def read_it(x): return x.results`, the helper reads `Parser.results`. If the helper writes
-`x.results`, heki reports the write once at the call that passes the `Parser`. A call passing
-an object of unknown class can still get a separate report. With `fresh-objects = "allow"`,
+`x.results`, heki reports the write once at the call that passes the `Parser`. A store to
+`x.results["locked"]` writes the entry `Parser.results["locked"]`. A call passing an object
+of unknown class can still get a separate report. If the combinations of classes and calls
+exceed the work limit for the scope, heki treats the class as unknown. With
+`fresh-objects = "allow"`,
 heki checks each call separately. If the helper writes to a new copy and then to the original
 in separate calls, only the call passing the original gets a report for that write. A shallow
 copy still shares its containers with the original.

@@ -7404,6 +7404,23 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
     let two_args = glue
         .replace("import Knob", "import DialKnob, Knob")
         .replace("key: str", "key: DialKnob");
+    let strict = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "caller"
+scopes = ["pkg.glue"]
+forbid-reads = ["pkg.knob_model.Knob.level"]
+unresolved = "report"
+"#;
+    let relay = |arg: &str| {
+        format!(
+            "from pkg.knob_model import DialKnob, Knob\nfrom pkg.knob_peek import peek\n\ndef relay():\n    n = Knob()\n    o = DialKnob()\n    return peek({arg})\n"
+        )
+    };
     vec![
         Step::new(
             "a table of ten allowed callees, and a helper reading nothing",
@@ -7453,6 +7470,32 @@ fn steps_boundary_reads_and_callees() -> Vec<Step> {
         Step::new(
             "only the helper changes to read level on the other argument",
             vec![Action::Save("pkg/knob_peek.py", peek("key.level"))],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "a relay passes the other object under a boundary judging reads alone",
+            vec![
+                Action::Configure(strict.to_owned()),
+                Action::Save(
+                    "pkg/knob_peek.py",
+                    peek("knob.level").replace("knob, key", "knob"),
+                ),
+                Action::Create("pkg/knob_relay.py", relay("o")),
+                save(
+                    "pkg/glue.py",
+                    "from pkg.knob_relay import relay\n\ndef look():\n    return relay()\n",
+                ),
+            ],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the argument at the middle call changes to a Knob",
+            vec![Action::Save("pkg/knob_relay.py", relay("n"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the same call passes the other object again",
+            vec![Action::Save("pkg/knob_relay.py", relay("o"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
     ]

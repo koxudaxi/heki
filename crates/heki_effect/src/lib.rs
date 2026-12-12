@@ -1138,6 +1138,10 @@ pub struct UnresolvedWriteSite {
     /// Whether the write constructs the object it writes (`fresh-objects`; a parameter is left
     /// to the callers, `Construction::No`).
     pub construction: Construction,
+    /// The item written below an untyped receiver's attribute. An effect boundary can tie
+    /// the receiver to a class at a call. Its indirect write names the attribute alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Box<(Option<String>, EntryKey)>>,
     /// The project protocol the object is typed with although its class is unknown
     /// ([`UnresolvedAccessSite::protocol`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1383,3 +1383,294 @@ unresolved = "report"
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].2.contains("`call_it` calls `reset`"), "{calls:?}");
 }
+
+/// Only the helper knows the key, and only its caller knows whose attribute it changes.
+#[test]
+fn an_untyped_receivers_entry_is_judged_on_the_route_that_passes_it() {
+    let p = Project::new("unattributed_entry");
+    let config = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-writes = ['m.Parser.results["locked"]']
+unresolved = "report"
+"#;
+    p.write("pyproject.toml", config);
+    p.write(
+        "m.py",
+        r#"class Parser:
+    results: dict[str, int]
+
+class Other:
+    results: dict[str, int]
+
+def update(x):
+    x.results["locked"] = 1
+
+def allowed(x):
+    x.results["other"] = 1
+
+def dynamic(x, k):
+    x.results[k] = 1
+
+def rebind(x):
+    x.results = {}
+
+def relay(x):
+    update(x)
+
+def gate_input(p: Parser):
+    update(p)
+
+def gate_other(p: Parser, q: Other):
+    allowed(p)
+    update(q)
+    rebind(p)
+
+def gate_dynamic(p: Parser):
+    dynamic(p, "locked")
+
+def gate_unknown(p: Parser, k):
+    dynamic(p, k)
+
+def gate_fresh():
+    relay(Parser())
+
+def gate_relay(p: Parser):
+    relay(p)
+"#,
+    );
+    let expected = [
+        (23, "gate_input", "update"),
+        (31, "gate_dynamic", "dynamic"),
+        (40, "gate_relay", "relay"),
+    ];
+    let messages = reported(&p, "m.py", &["EFF201"]);
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    for (line, scope, helper) in expected {
+        let text = format!(
+            "`{scope}` writes `m.Parser.results[\"locked\"]` (in place via `m.{helper}`), which effect boundary `gate` forbids"
+        );
+        assert!(
+            messages.contains(&(line, "EFF201".into(), text)),
+            "{messages:?}"
+        );
+    }
+    assert!(
+        messages
+            .iter()
+            .any(|(line, _, msg)| *line == 34 && msg.contains("under a key heki cannot tell")),
+        "{messages:?}"
+    );
+    p.write(
+        "pyproject.toml",
+        &format!("{config}\nfresh-objects = \"report\"\n"),
+    );
+    assert!(
+        reported(&p, "m.py", &["EFF201"])
+            .iter()
+            .any(|(line, _, msg)| {
+                *line == 37 && msg.contains("writes `m.Parser.results[\"locked\"]`")
+            })
+    );
+    p.write(
+        "pyproject.toml",
+        &format!("{config}\nallow-writes = ['m.Parser.results[\"locked\"]']\n"),
+    );
+    assert!(
+        reported(&p, "m.py", &["EFF201"])
+            .iter()
+            .all(|(_, _, msg)| msg.contains("under a key heki cannot tell"))
+    );
+}
+
+#[test]
+fn an_iterated_helper_changes_the_object_its_call_was_handed() {
+    let p = Project::new("unattributed_generator");
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-writes = ["m.Node.flag"]
+unresolved = "report"
+"#;
+    p.write("pyproject.toml", config);
+    p.write(
+        "m.py",
+        r#"class Node:
+    flag: int
+
+def rows(x):
+    x.flag = 1
+    yield 1
+
+def consume(seq):
+    return list(seq)
+
+def gate(node: Node):
+    consume(rows(node))
+
+def gate_unused(node: Node):
+    rows(node)
+"#,
+    );
+    let messages = reported(&p, "m.py", &["EFF201"]);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0].0, 12);
+    assert!(
+        messages[0].2.contains("writes `m.Node.flag`") && messages[0].2.contains("via `m.consume`"),
+        "{messages:?}"
+    );
+    for allowed in ["consume", "rows"] {
+        p.write(
+            "pyproject.toml",
+            &format!("{config}\nallow-calls = [\"m.{allowed}\"]\n"),
+        );
+        assert!(reported(&p, "m.py", &["EFF201"]).is_empty());
+    }
+}
+
+#[test]
+fn a_protocol_handed_to_a_helper_keeps_the_direct_contract_judgment() {
+    let p = Project::new("unattributed_protocol");
+    let code = r#"from typing import Protocol
+
+class Host(Protocol):
+    flag: int
+
+class Node:
+    flag: int
+
+class Other:
+    flag: int
+
+def peek(x):
+    return x.flag
+
+def touch(x):
+    x.flag = 1
+
+def gate_peek(h: Host):
+    return peek(h)
+
+def gate_touch(h: Host):
+    touch(h)
+
+def gate_direct(h: Host):
+    return h.flag
+
+def gate_store(h: Host):
+    h.flag = 1
+"#;
+    let more: String = (0..10)
+        .map(|n| format!("\nclass C{n}:\n    flag: int\n"))
+        .collect();
+    for (extra, count) in [("", 1), (more.as_str(), 2)] {
+        p.write("m.py", &format!("{code}{extra}"));
+        for class in ["Node", "Host"] {
+            p.write(
+                "pyproject.toml",
+                &format!(
+                    r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-reads = ["m.{class}.flag"]
+forbid-writes = ["m.{class}.flag"]
+unresolved = "report"
+"#
+                ),
+            );
+            let (rc, out, err) = p.check(&["--output-format", "json"]);
+            assert_eq!(rc, 1, "{out}{err}");
+            let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+            let targets = |name: &str| {
+                let mut values = ds
+                    .iter()
+                    .filter(|d| d["qualname"] == name)
+                    .map(|d| d["target"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                values.sort_unstable();
+                values
+            };
+            assert_eq!(targets("gate_peek"), targets("gate_direct"), "{out}");
+            assert_eq!(targets("gate_touch"), targets("gate_store"), "{out}");
+            let reads = if class == "Host" { count } else { count - 1 };
+            assert_eq!(targets("gate_peek").len(), reads, "{out}");
+            if count == 2 {
+                assert!(
+                    targets("gate_peek").contains(&"gate:unresolved-reads:flag"),
+                    "{out}"
+                );
+                assert!(
+                    targets("gate_touch").contains(&"gate:unresolved-writes:flag"),
+                    "{out}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_shorter_read_route_can_run_through_an_untyped_parameter() {
+    let p = Project::new("unattributed_shortest");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-reads = ["m.Node.flag"]
+unresolved = "report"
+"#,
+    );
+    p.write(
+        "m.py",
+        r#"class Node:
+    flag: int
+
+def peek(x):
+    return x.flag
+
+def typed(n: Node):
+    return n.flag
+
+def relay(n: Node):
+    return typed(n)
+
+def pass_on(x):
+    return peek(x)
+
+def gate(n: Node):
+    relay(n)
+    return peek(n)
+
+def gate_other(n: Node):
+    pass_on(n)
+    return typed(n)
+"#,
+    );
+    let messages = reported(&p, "m.py", &["EFF201"]);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for ((line, _, msg), (expected, helper)) in messages.iter().zip([(18, "peek"), (22, "typed")]) {
+        assert_eq!(*line, expected, "{messages:?}");
+        assert!(msg.contains(&format!("via `m.{helper}`")), "{msg}");
+    }
+}

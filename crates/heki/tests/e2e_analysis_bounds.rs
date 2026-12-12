@@ -12881,6 +12881,61 @@ fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
     assert_eq!(unjudged.count(), 1);
 }
 
+/// One attribute read below many calls to the same long chain. Increasing the number of
+/// classes and the length together must not multiply the work of passing a receiver on.
+fn helper_fan_in(n: usize, classes: &str) -> Project {
+    let p = Project::new(&format!("bounds_helper_fan_in_{n}"));
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+forbid-reads = ["m.{classes}.flag"]
+unresolved = "report"
+"#
+        ),
+    );
+    let mut source = String::new();
+    for i in 0..n {
+        source.push_str(&format!("class A{i}:\n    flag: int\n\n"));
+    }
+    source.push_str("def h0(x):\n    return x.flag\n\n");
+    for i in 1..n {
+        source.push_str(&format!("def h{i}(x):\n    return h{}(x)\n\n", i - 1));
+    }
+    source.push_str("def gate():\n");
+    for i in 0..n {
+        source.push_str(&format!("    h{}(A{i}())\n", n - 1));
+    }
+    p.write("m.py", &source);
+    p
+}
+
+#[test]
+fn classes_passed_into_a_chain_share_one_graph_budget() {
+    let targets = |reports: Vec<Value>| {
+        reports
+            .iter()
+            .filter(|d| d["rule_code"] == "EFF201" && d["qualname"] == "gate")
+            .map(|d| d["target"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let one = check_linear(600, |n| helper_fan_in(n, "A0"));
+    assert_eq!(targets(one), ["gate:reads:m.A0.flag"]);
+    // When every class is a candidate, exhausting the graph budget must leave the
+    // receiver unresolved. A partial list cannot decide it for all callers.
+    let all = check_past_budgets(600, &["eff_rules::Reach::passed_classes"], |n| {
+        helper_fan_in(n, "A*")
+    });
+    assert_eq!(targets(all), ["gate:unresolved-reads:flag"]);
+}
+
 /// `h{k}(x)` reading and writing `x.results` and handing `x` to `h{k-1}`: `typed`, an effect
 /// boundary's scope, hands `h{n-1}` an instance of `Node`, and `loose`, another scope, its own
 /// parameter, which the reach binds to nothing along the chain.
