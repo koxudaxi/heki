@@ -8469,10 +8469,11 @@ impl<'a> Extractor<'a> {
                 span: c.span,
             };
             let made = self.call(c.at.0, &c.callee, &call);
-            if let Some((site, _)) = made {
-                if let Some(callback) = c.callback {
+            match (made, c.callback) {
+                (Some((site, _)), Some(callback)) => {
                     Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
-                } else if c.getter {
+                }
+                (Some((site, _)), None) if c.getter => {
                     self.sites[site].handed_callable = Some(HandedCallable {
                         position: None,
                         binding: if c.recv_var.is_some() {
@@ -8482,6 +8483,7 @@ impl<'a> Extractor<'a> {
                         },
                     });
                 }
+                _ => {}
             }
         }
     }
