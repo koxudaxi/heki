@@ -12990,15 +12990,14 @@ fn forwarding_fan_out(branches: usize) -> String {
 }
 
 /// Every visit of a function is charged its calls, so a fan-out of forwarding calls past the
-/// module's budget answers open instead of reading the calls once per resolving callee; the
-/// calls hand the parameter on too, and the same holds for what the functions call of it.
+/// module's budget answers open instead of reading the calls once per resolving callee.
+/// What the callees call of the parameter stays fixed since `identity` only returns it.
 #[test]
 fn a_fan_out_of_forwarding_calls_is_charged_for_each_visit() {
     check_past_budgets(
         3000,
         &[
             "heki_effect::resolver::forwarded",
-            "heki_effect::resolver::handed",
             "heki_effect::summary::Extractor::path_facts",
         ],
         |n| {
@@ -13678,6 +13677,30 @@ fn stored_constructor_parameters(n: usize) -> Project {
 fn a_constructor_storing_hundreds_of_parameters_reads_each_store_once() {
     let found = check_linear(200, stored_constructor_parameters);
     assert_eq!(blocking_callers(&found), ["run"]);
+}
+
+/// Each helper calls its parameter directly. The caller can see that on its first
+/// visit, even when its name puts it before all the helpers in the worklist.
+#[test]
+fn handing_a_function_to_many_direct_callers_reads_each_once() {
+    let found = check_linear(512, |n| {
+        let p = Project::new(&format!("bounds_handing_leaves_{n}"));
+        let mut source =
+            String::from("import time\n\ndef fetch():\n    time.sleep(1)\n\ndef a(fn):\n");
+        for i in 0..n {
+            source.push_str(&format!("    g{i}(fn)\n"));
+        }
+        for i in 0..n {
+            source.push_str(&format!("\ndef g{i}(fn):\n    fn()\n"));
+        }
+        source.push_str("\nasync def run():\n    a(fetch)\n");
+        p.write("m.py", &source);
+        p
+    });
+    assert_eq!(
+        eff101_callers(&found),
+        [("run".to_owned(), "exact".to_owned())]
+    );
 }
 
 /// `a(fn)` handing `fn` to `branches` functions `g{i}`, each handing it to `h`, which calls it:

@@ -605,7 +605,11 @@ fn decided(
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); keys.len()];
     for (i, node) in calls.iter().enumerate() {
         for &(j, _) in node {
-            readers[j].push(i);
+            // A leaf's own facts are already visible to its callers on their first
+            // visit. No call can grow them and require those callers to run again.
+            if !calls[j].is_empty() {
+                readers[j].push(i);
+            }
         }
     }
     let owns: Vec<Called> = (keys.iter())
