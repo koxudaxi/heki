@@ -6652,60 +6652,107 @@ fn reads_on_instances<'s, 'k>(
     }
     let binders = Binders::new(decls, mro.iter().chain(&below));
     self_reads_through(index, sites, prop, |site, out| {
-        let callees = site.project_callees().iter().map(|bc| &bc.callee);
-        out.extend(binders.found_first(site.project_callees(), &mro));
-        out.extend(callees.filter(|k| binders.of(k).any(|c| below.contains(c.as_ref()))));
+        let callees: Vec<&FuncKey> = site.project_callees().iter().map(|bc| &bc.callee).collect();
+        out.extend(binders.runs(&mro, |c| below.contains(c), &callees));
     })
 }
 
 /// The classes whose bodies give their instances each function as a method, by the function's
 /// fqn: among the classes asked, those binding a name to it (`read = Source.read`,
-/// [`ProjectDecls::installed_objects`]). The class defining a method binds it too
-/// ([`Self::of`]).
-struct Binders(FxHashMap<String, Vec<String>>);
+/// [`ProjectDecls::installed_objects`]), each with that name. The class defining a method binds
+/// it under its own name ([`Self::classes_of`]).
+struct Binders {
+    by_object: FxHashMap<String, Vec<(String, String)>>,
+    asked: FxHashSet<String>,
+}
 
 impl Binders {
     fn new<'c>(decls: &ProjectDecls, classes: impl Iterator<Item = &'c String>) -> Self {
-        let mut by_object: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut by_object: FxHashMap<String, Vec<(String, String)>> = FxHashMap::default();
+        let mut asked = FxHashSet::default();
         for class in classes {
-            for object in decls.installed_objects(class) {
-                by_object.entry(object).or_default().push(class.clone());
+            for (name, object) in decls.installed_objects(class) {
+                (by_object.entry(object).or_default()).push((class.clone(), name));
+            }
+            asked.insert(class.clone());
+        }
+        Self { by_object, asked }
+    }
+
+    /// The classes binding `method`, each with the name binding it: the class defining it, under
+    /// its own name, then those installing it.
+    fn classes_of<'m>(
+        &'m self,
+        method: &'m FuncKey,
+    ) -> impl Iterator<Item = (Cow<'m, str>, Cow<'m, str>)> {
+        let defining = method_class(method)
+            .map(|class| (Cow::Owned(class), mangling::member_name(&method.qualname)));
+        let installing = self
+            .by_object
+            .get(&format!("{}.{}", method.module, method.qualname));
+        let installing = (installing.into_iter().flatten())
+            .map(|(class, name)| (Cow::Borrowed(class.as_str()), Cow::Borrowed(name.as_str())));
+        defining.into_iter().chain(installing)
+    }
+
+    /// The names a call whose callees are `callees` may look up on an instance: every callee a
+    /// class asked binds is bound under the called name, by its own name or by a class installing
+    /// it, so the name is one they share. A class installing a callee under another name
+    /// (`unused = Source.read`) does not make it run for this call.
+    fn called_names<'m>(&'m self, callees: &[&'m FuncKey]) -> Vec<Cow<'m, str>> {
+        let mut shared: Option<Vec<Cow<'m, str>>> = None;
+        for callee in callees {
+            let bound: Vec<_> = self.classes_of(callee).collect();
+            if !(bound.iter()).any(|(class, _)| self.asked.contains(class.as_ref())) {
+                continue;
+            }
+            let names: Vec<Cow<'m, str>> = bound.into_iter().map(|(_, name)| name).collect();
+            match &mut shared {
+                Some(shared) => shared.retain(|name| names.contains(name)),
+                None => shared = Some(names),
             }
         }
-        Self(by_object)
+        let mut shared = shared.unwrap_or_default();
+        shared.sort_unstable();
+        shared.dedup();
+        shared
     }
 
-    /// The classes binding `method`: the class defining it, then those installing it.
-    fn of(&self, method: &FuncKey) -> impl Iterator<Item = Cow<'_, str>> {
-        let installing = self
-            .0
-            .get(&format!("{}.{}", method.module, method.qualname));
-        (method_class(method).map(Cow::Owned).into_iter())
-            .chain((installing.into_iter().flatten()).map(|c| Cow::Borrowed(c.as_str())))
-    }
-
-    /// The position along `mro` of the first class binding `method` ([`Self::of`]).
-    fn first_along(&self, method: &FuncKey, mro: &[String]) -> Option<usize> {
-        (self.of(method))
-            .filter_map(|c| mro.iter().position(|m| *m == *c))
-            .min()
-    }
-
-    /// The callees an instance whose MRO is `mro` runs: those of the first class along it that
-    /// binds one, which binds more than one when its body binds the name differently on different
-    /// paths (a `def` on one, `read = Source.read` on another).
-    fn found_first<'k>(
+    /// The callees an instance whose MRO is `mro` runs, for each name the call may look up
+    /// ([`Self::called_names`]): those the first class along the MRO binding one under the name
+    /// binds, which binds more than one when its body binds the name differently on different
+    /// paths (a `def` on one, `read = Source.read` on another), and those a class `in_below` admits
+    /// binds under it.
+    fn runs<'k>(
         &self,
-        callees: &'k [BoundCallee],
         mro: &[String],
-    ) -> impl Iterator<Item = &'k FuncKey> {
-        let at: Vec<Option<usize>> = (callees.iter())
-            .map(|bc| self.first_along(&bc.callee, mro))
-            .collect();
-        let first = at.iter().flatten().min().copied();
-        (callees.iter().zip(at))
-            .filter(move |(_, at)| at.is_some() && *at == first)
-            .map(|(bc, _)| &bc.callee)
+        in_below: impl Fn(&str) -> bool,
+        callees: &[&'k FuncKey],
+    ) -> Vec<&'k FuncKey> {
+        let mut out: Vec<&'k FuncKey> = Vec::new();
+        for name in self.called_names(callees) {
+            let at: Vec<Option<usize>> = (callees.iter())
+                .map(|callee| {
+                    (self.classes_of(callee))
+                        .filter(|(_, bound)| *bound == name)
+                        .filter_map(|(class, _)| mro.iter().position(|m| *m == *class))
+                        .min()
+                })
+                .collect();
+            let first = at.iter().flatten().min().copied();
+            let found = (callees.iter().zip(&at))
+                .filter(|(_, at)| at.is_some() && **at == first)
+                .map(|(callee, _)| *callee);
+            let below = callees.iter().copied().filter(|callee| {
+                (self.classes_of(callee)).any(|(class, bound)| bound == name && in_below(&class))
+            });
+            for callee in found.chain(below) {
+                if !out.contains(&callee) {
+                    out.push(callee);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -6734,7 +6781,8 @@ fn self_reads_on<'s, 'k>(
         .collect();
     let binders = Binders::new(decls, mro.iter());
     self_reads_through(index, sites, method, |site, out| {
-        out.extend(binders.found_first(site.project_callees(), &mro));
+        let callees: Vec<&FuncKey> = site.project_callees().iter().map(|bc| &bc.callee).collect();
+        out.extend(binders.runs(&mro, |_| false, &callees));
     })
 }
 
