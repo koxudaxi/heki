@@ -219,6 +219,8 @@ pub trait Contracts: Debug + Send + Sync {
     /// function its scopes reach makes to the object a parameter holds constructs it when every
     /// call reaching the function hands it a new one, so every function with parameters tells
     /// the writes and call arguments that are its parameters' objects nothing kept yet
-    /// (`Construction::Param`, `NewArg::Param`), not only the private helpers.
+    /// (`Construction::Param`, `NewArg::Param`), and every function that allocates tells the
+    /// call arguments that are new objects nothing kept yet (`NewArg::New`), not only the
+    /// private helpers.
     fn judges_handed_objects(&self) -> bool;
 }

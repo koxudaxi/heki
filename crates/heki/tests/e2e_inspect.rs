@@ -2526,6 +2526,14 @@ def only_some(n):
     if n not in (1.5, 0, True):
         return
     requests.get("u")
+
+
+def dup_class():
+    return copy.copy(A)
+
+
+def deep_dup(x):
+    return copy.deepcopy(x)
 "#;
 
 #[test]
@@ -2586,6 +2594,10 @@ fn more_facts_guards_slots_hand_offs_and_copies() {
     assert_eq!(hops(&own["chain"]), [(31, "m.touch".to_owned())]);
     assert_eq!(own["at"]["line"], 39);
     assert_eq!(report(&p, "dup")["returns"]["new_object"], "copy");
+    // A class is its own copy. Without a class for the input, a deep copy
+    // cannot promise fresh containers.
+    assert_eq!(report(&p, "dup_class")["returns"]["new_object"], "no");
+    assert_eq!(report(&p, "deep_dup")["returns"]["new_object"], "no");
     // The global the nested function changes reaches its owner; the cell it changes, bound to
     // the owner's parameter, too.
     let outer = report(&p, "outer");

@@ -177,7 +177,7 @@ allowed-writers = ["pkg.rack_ops.empty"]
 
 [[tool.heki.effect-boundaries]]
 name = "copy-pass"
-scopes = ["pkg.copy_pass", "pkg.guarded_build", "pkg.link_pass", "pkg.link_model_pass", "pkg.link_neg_pass", "pkg.owned_pass", "pkg.owned_flag_pass"]
+scopes = ["pkg.copy_pass", "pkg.mark_pass", "pkg.guarded_build", "pkg.link_pass", "pkg.link_model_pass", "pkg.link_neg_pass", "pkg.owned_pass", "pkg.owned_flag_pass"]
 forbid-writes = ["Ticket.flag", "Part.flag", "Holder.flag"]
 "#;
 
@@ -456,6 +456,9 @@ const OWNED_PASS: &str = "from pkg.copy_ops import Ticket\nfrom pkg.owned_model 
 // it, the base's in a third module included (`ProjectDecls::constructor`).
 const OWNED_FLAG_PASS: &str = "from pkg.owned_model import Holder\n\n\ndef run() -> Holder:\n    copied = Holder()\n    copied.flag = True\n    return copied\n";
 const COPY_PASS: &str = "from pkg.copy_ops import Ticket, copy_or_reuse, mark, stamp\n\n\ndef run(t: Ticket) -> Ticket:\n    copied = stamp(copy_or_reuse(t))\n    copied.flag = True\n    mark(copied)\n    return copied\n";
+// A pass without parameters handing the marking helper a ticket it makes.
+const MARK_PASS: &str =
+    "from pkg.copy_ops import Ticket, mark\n\n\ndef run() -> None:\n    mark(Ticket())\n";
 const STRICT_OPS: &str = "def _reset(r):\n    r.entries = []\n";
 // The strict reads and calls: helpers that type nothing read and call a guarded attribute and
 // method; a caller in another module binds their object to another class, then to the guarded
@@ -1971,6 +1974,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/guarded_build.py", GUARDED_BUILD),
         ("pkg/copy_ops.py", COPY_OPS),
         ("pkg/copy_pass.py", COPY_PASS),
+        ("pkg/mark_pass.py", MARK_PASS),
         ("pkg/link_ops.py", LINK_OPS),
         ("pkg/link_pass.py", LINK_PASS),
         ("pkg/link_neg_pass.py", LINK_NEG_PASS),
@@ -7555,6 +7559,20 @@ unresolved = "report"
             vec![Action::Save("pkg/knob_store.py", store("custom"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper stores a second reference before filling the entry",
+            vec![
+                save("pkg/knob_model.py", &format!("{model}        self.settings: dict[str, int] = {{}}\n\nclass DialKnob:\n    level = 0\n")),
+                save("pkg/knob_store.py", "seen = []\n\ndef store(knob, other):\n    seen.append(other)\n    knob.settings['locked'] = 1\n"),
+                save("pkg/glue.py", "from pkg.knob_model import Knob\nfrom pkg.knob_store import store\n\ndef save():\n    knob = Knob()\n    store(knob, knob)\n"),
+            ],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper stores the reference only after the write",
+            vec![save("pkg/knob_store.py", "seen = []\n\ndef store(knob, other):\n    knob.settings['locked'] = 1\n    seen.append(other)\n")],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
     ]
 }
 
@@ -8459,7 +8477,30 @@ fn steps_fresh_objects() -> Vec<Step> {
         "    r.entries.append(1)\n",
         "    KEPT.append(r)\n    r.entries.append(1)\n",
     );
+    let early = format!(
+        "{COPY_OPS}\n\ndef alias(t: Ticket, other: Ticket):\n    KEPT.append(other)\n    t.flag = True\n"
+    );
+    let late = early.replace(
+        "    KEPT.append(other)\n    t.flag = True\n",
+        "    t.flag = True\n    KEPT.append(other)\n",
+    );
+    let same = "from pkg.copy_ops import Ticket, alias\n\n\ndef run():\n    t = Ticket()\n    alias(t, t)\n";
     vec![
+        Step::new(
+            "the helper stores a second reference before the write",
+            vec![save("pkg/copy_ops.py", &early), save("pkg/mark_pass.py", same)],
+        )
+        .present(&[("pkg/mark_pass.py", "EFF201")]),
+        Step::new(
+            "the helper moves the same store after the write",
+            vec![save("pkg/copy_ops.py", &late)],
+        )
+        .absent(&[("pkg/mark_pass.py", "EFF201")]),
+        Step::new(
+            "the caller and the helper return to a single reference",
+            vec![save("pkg/copy_ops.py", COPY_OPS), save("pkg/mark_pass.py", MARK_PASS)],
+        )
+        .absent(&[("pkg/mark_pass.py", "EFF201")]),
         Step::new(
             "a helper starts storing the fresh object before writing it",
             vec![Action::Save("pkg/fresh_ops.py", storing)],
@@ -8538,12 +8579,18 @@ fn steps_fresh_objects() -> Vec<Step> {
                 ),
             )],
         )
-        .present(&[("pkg/copy_pass.py", "EFF201")]),
+        .present(&[
+            ("pkg/copy_pass.py", "EFF201"),
+            ("pkg/mark_pass.py", "EFF201"),
+        ]),
         Step::new(
             "the marking helper only marks the ticket again",
             vec![save("pkg/copy_ops.py", COPY_OPS)],
         )
-        .absent(&[("pkg/copy_pass.py", "EFF201")]),
+        .absent(&[
+            ("pkg/copy_pass.py", "EFF201"),
+            ("pkg/mark_pass.py", "EFF201"),
+        ]),
         Step::new(
             "the stamping helper of another module returns a shared ticket instead of its argument",
             vec![Action::Save(

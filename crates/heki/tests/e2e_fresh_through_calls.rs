@@ -7,6 +7,7 @@ mod common;
 
 use common::Project;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 const MODEL: &str = r#"from __future__ import annotations
 
@@ -471,7 +472,7 @@ from pkg.model import Node, change_items, relay, remember_and_relay, set_any, se
 
 
 def copy_only(x):
-    set_both(copy.deepcopy(x))
+    set_both(copy.copy(x))
 
 
 def input_only(x):
@@ -479,27 +480,27 @@ def input_only(x):
 
 
 def copy_then_input(x):
-    set_any(copy.deepcopy(x))
+    set_any(copy.copy(x))
     set_any(x)
 
 
 def copy_then_typed(x, node: Node):
-    set_any(copy.deepcopy(x))
+    set_any(copy.copy(x))
     set_any(node)
 
 
 def typed_then_copy(x, node: Node):
     set_any(node)
-    set_any(copy.deepcopy(x))
+    set_any(copy.copy(x))
 
 
 def relayed(x, node: Node):
-    relay(copy.deepcopy(x))
+    relay(copy.copy(x))
     relay(node)
 
 
 def remembered(x, node: Node):
-    remember_and_relay(copy.deepcopy(x))
+    remember_and_relay(copy.copy(x))
     remember_and_relay(node)
 
 
@@ -507,12 +508,16 @@ def shallow(x):
     change_items(copy.copy(x))
 
 
-def deep(x):
+def deep(node: Node):
+    change_items(copy.deepcopy(node))
+
+
+def unknown_deep(x):
     change_items(copy.deepcopy(x))
 
 
 def both_names(node: Node, x):
-    set_both(copy.deepcopy(x))
+    set_both(copy.copy(x))
     set_both(node)
     set_both(x)
 "#;
@@ -558,6 +563,8 @@ fn a_helper_constructs_a_copy_only_on_the_route_that_hands_it_the_copy() {
         at("remembered", 2, node),
         // Only a deep copy has a list of its own.
         at("shallow", 1, items),
+        // The class decides whether a deep copy returns the original object.
+        at("unknown_deep", 1, items),
         // A computed name can hit the typed input too. Only the third call writes
         // the known name on an object of unknown class.
         at("both_names", 2, node),
@@ -576,7 +583,8 @@ fn a_helper_constructs_a_copy_only_on_the_route_that_hands_it_the_copy() {
         at("copy_only", 1, dynamic),
         at("copy_then_typed", 1, flag),
         at("typed_then_copy", 2, flag),
-        at("deep", 1, items),
+        at("deep", 1, "`Node.items`"),
+        at("unknown_deep", 1, items),
     ] {
         assert!(strict.contains(&want), "{want:?} in {strict:#?}");
     }
@@ -887,4 +895,488 @@ fn a_partial_object_passes_the_keywords_it_holds_to_the_fresh_judgement() {
             "written_over_at_the_call",
         ]
     );
+}
+
+const BUILDER_MODEL: &str = r#"from __future__ import annotations
+
+
+class Node:
+    def __init__(self) -> None:
+        self.flag = False
+
+    def set_flag(self) -> None:
+        self.flag = True
+
+    def set_value(self, value: object) -> None:
+        self.flag = value
+
+    def put(self, key: str, value: object) -> None:
+        setattr(self, key, value)
+
+    def with_flag(self, value: object) -> Node:
+        self.flag = value
+        return self
+
+
+KEPT: list[Node] = []
+CURRENT: Node | None = None
+
+
+def make() -> Node:
+    return Node()
+
+
+def keep(node: Node) -> None:
+    KEPT.append(node)
+"#;
+
+/// Scope functions without parameters: the object a method changes is made in the function.
+const BUILDER_PASSES: &str = r#"from __future__ import annotations
+
+from pkg import model
+from pkg.model import KEPT, Node, keep, make
+
+
+def without_arguments() -> None:
+    Node().set_flag()
+
+
+def with_a_constant() -> None:
+    Node().set_value(True)
+
+
+def with_a_keyword() -> None:
+    Node().set_value(value=1)
+
+
+def by_a_constant_name() -> None:
+    Node().put("flag", True)
+
+
+def through_a_local_kept_after() -> None:
+    node = Node()
+    node.set_value(True)
+    keep(node)
+
+
+def chained() -> None:
+    Node().with_flag(True).with_flag(False)
+
+
+def from_a_factory() -> None:
+    make().set_value(True)
+
+
+def kept_first() -> None:
+    node = Node()
+    KEPT.append(node)
+    node.set_value(True)
+
+
+def handed_to_a_keeper_first() -> None:
+    node = Node()
+    keep(node)
+    node.put("flag", True)
+
+
+def kept_through_an_alias() -> None:
+    node = Node()
+    alias = node
+    KEPT.append(alias)
+    node.set_value(True)
+
+
+def read_from_a_global() -> None:
+    node = model.CURRENT
+    if node is not None:
+        node.set_value(True)
+"#;
+
+/// A method writing the object it is called on constructs it when the function calling it made
+/// it and nothing kept it yet, also in a function without parameters, whatever the call passes:
+/// nothing, a constant by position or keyword, the attribute's name for `setattr`, or the object
+/// a call before handed back. An object kept before the call, or read from a global, is
+/// reported.
+#[test]
+fn a_function_without_parameters_constructs_the_object_it_makes() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"build\"\nscopes = [\"pkg.passes\"]\nforbid-writes = [\"Node.flag\"]\n";
+    let run = |name: &str, config: &str| {
+        let p = Project::new(name);
+        p.write("pyproject.toml", config)
+            .write("pkg/__init__.py", "")
+            .write("pkg/model.py", BUILDER_MODEL)
+            .write("pkg/passes.py", BUILDER_PASSES);
+        let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let mut found: Vec<(String, u64)> = (diags.iter())
+            .filter(|d| d["path"] == "pkg/passes.py")
+            .map(|d| {
+                let qualname = d["qualname"].as_str().unwrap().to_owned();
+                (qualname, d["line"].as_u64().unwrap())
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let at = |func: &str, text: &str| {
+        let lines: Vec<&str> = BUILDER_PASSES.lines().collect();
+        let def = (lines.iter())
+            .position(|l| l.starts_with(&format!("def {func}(")))
+            .unwrap();
+        let line = def + lines[def..].iter().position(|l| l.contains(text)).unwrap() + 1;
+        (func.to_owned(), u64::try_from(line).unwrap())
+    };
+    let mut expected = vec![
+        at("kept_first", "node.set_value"),
+        at("handed_to_a_keeper_first", "node.put"),
+        at("kept_through_an_alias", "node.set_value"),
+        at("read_from_a_global", "node.set_value"),
+    ];
+    expected.sort();
+    assert_eq!(run("fresh_builders", config), expected);
+    // `fresh-objects = "report"`: every one of these writes is reported.
+    let strict = run(
+        "fresh_builders_report",
+        &format!("{config}fresh-objects = \"report\"\n"),
+    );
+    let names: BTreeSet<&str> = strict.iter().map(|(q, _)| q.as_str()).collect();
+    let all: BTreeSet<&str> = (BUILDER_PASSES.lines())
+        .filter_map(|l| l.strip_prefix("def ")?.split('(').next())
+        .collect();
+    assert_eq!(names, all, "{strict:#?}");
+}
+
+/// A retained bound method keeps its receiver. Copy hooks and a supplied
+/// memo can return an object the caller already holds.
+#[test]
+fn bound_receivers_and_reused_copies_are_already_visible() {
+    let p = Project::new("fresh_bound_receivers_and_copies");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "build"
+scopes = ["app.check_*"]
+forbid-writes = ["Node.flag", "Custom.flag"]
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from __future__ import annotations
+import copy
+
+callbacks = []
+
+class Node:
+    def mark(self):
+        self.flag = True
+
+    @staticmethod
+    def harmless():
+        pass
+
+    def safely(self, other: Node):
+        self.flag = other is self
+
+class Custom:
+    def mark(self):
+        self.flag = True
+
+    def __copy__(self) -> Custom:
+        return self
+
+    def __deepcopy__(self, memo) -> Custom:
+        return self
+
+current = Node()
+shared = Custom()
+
+def check_bound():
+    n = Node()
+    callbacks.append(n.mark)
+    n.mark()
+
+def check_bound_alias():
+    n = Node()
+    cb = n.mark
+    callbacks.append(cb)
+    n.mark()
+
+def check_local():
+    n = Node()
+    cb = n.mark
+    n.mark()
+
+def check_after():
+    n = Node()
+    n.mark()
+    callbacks.append(n.mark)
+
+def check_getattr():
+    n = Node()
+    callbacks.append(getattr(n, "mark"))
+    n.mark()
+
+def check_static():
+    n = Node()
+    callbacks.append(n.harmless)
+    n.mark()
+
+def check_custom():
+    copy.copy(shared).mark()
+
+def check_custom_deep():
+    copy.deepcopy(shared).mark()
+
+def check_memo():
+    copy.deepcopy(current, {id(current): current}).mark()
+
+def check_keyword_memo():
+    copy.deepcopy(current, memo={id(current): current}).mark()
+
+def check_no_memo():
+    copy.deepcopy(current, memo=None).mark()
+
+def check_empty_memo():
+    copy.deepcopy(current, {}).mark()
+
+def check_expanded_memo():
+    options = {"memo": {id(current): current}}
+    copy.deepcopy(current, **options).mark()
+
+def check_plain():
+    copy.copy(current).mark()
+
+def check_deep():
+    copy.deepcopy(current).mark()
+
+def check_direct():
+    current.mark()
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let names: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "check_bound",
+            "check_bound_alias",
+            "check_getattr",
+            "check_custom",
+            "check_custom_deep",
+            "check_memo",
+            "check_keyword_memo",
+            "check_expanded_memo",
+            "check_direct",
+        ],
+        "{stdout}"
+    );
+}
+
+/// An earlier store through an alias ends construction, including a store through
+/// another parameter. A later store cannot change an earlier write.
+#[test]
+fn an_argument_alias_matters_only_after_it_has_been_kept() {
+    let p = Project::new("fresh_parameter_alias");
+    let config = r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "build"
+scopes = ["app.check_*"]
+forbid-writes = ["Node.flag", "Node.early"]
+"#;
+    let code = r#"from __future__ import annotations
+
+kept = []
+
+class Node:
+    def publish_first(self, other: Node):
+        kept.append(other)
+        self.flag = True
+
+    def publish_last(self, other: Node):
+        self.flag = True
+        kept.append(other)
+
+    def read(self, other: Node):
+        self.flag = other is self
+
+    def both(self, other: Node):
+        self.early = True
+        kept.append(other)
+        self.flag = True
+
+    def guarded(self, other: Node, publish):
+        if publish:
+            kept.append(other)
+            retain(other)
+        self.flag = True
+        kept.append(other)
+
+    def indirect(self, other: Node):
+        retain(other)
+        self.flag = True
+
+    def inspected(self, other: Node):
+        inspect(other)
+        self.flag = True
+
+def retain(node: Node):
+    kept.append(node)
+
+def inspect(node: Node):
+    return node.flag
+
+def relay(first: Node, second: Node):
+    first.publish_first(second)
+
+def mark(node: Node):
+    node.flag = True
+
+def keep_then_mark(first: Node, second: Node):
+    kept.append(second)
+    mark(first)
+
+def relay_guard(a: Node, b: Node, publish):
+    a.guarded(b, publish)
+
+def several(a: Node, b: Node, c, d, e, f, g):
+    if c:
+        kept.append(b)
+    if d:
+        kept.append(b)
+    if e:
+        kept.append(b)
+    if f:
+        kept.append(b)
+    if g:
+        kept.append(b)
+    a.flag = True
+
+def check_publish_first():
+    n = Node()
+    n.publish_first(n)
+
+def check_publish_last():
+    n = Node()
+    n.publish_last(n)
+
+def check_keyword():
+    n = Node()
+    alias = n
+    n.publish_first(other=alias)
+
+def check_other():
+    n = Node()
+    n.publish_first(Node())
+
+def check_short_lived():
+    n = Node()
+    n.read(n)
+
+def check_both():
+    n = Node()
+    n.both(n)
+
+def check_guard_off():
+    n = Node()
+    n.guarded(n, False)
+
+def check_guard_on():
+    n = Node()
+    n.guarded(n, True)
+
+def check_indirect():
+    n = Node()
+    n.indirect(n)
+
+def check_inspected():
+    n = Node()
+    n.inspected(n)
+
+def check_relay():
+    n = Node()
+    relay(n, n)
+
+def check_forward():
+    n = Node()
+    keep_then_mark(n, n)
+
+def check_separate():
+    relay(Node(), Node())
+
+def check_mixed():
+    n = Node()
+    n.publish_first(Node())
+    other = Node()
+    other.publish_first(other)
+
+def check_guard_relay():
+    n = Node()
+    relay_guard(n, n, False)
+
+def check_several():
+    n = Node()
+    several(n, n, False, False, False, False, True)
+
+def check_phi(condition):
+    n = Node()
+    other = n if condition else Node()
+    n.publish_first(other)
+"#;
+    p.write("pyproject.toml", config).write("app.py", code);
+    let found = diagnostics(&p);
+    let names: Vec<_> = found
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "check_publish_first",
+            "check_keyword",
+            "check_both",
+            "check_guard_on",
+            "check_indirect",
+            "check_relay",
+            "check_forward",
+            "check_mixed",
+            "check_several",
+            "check_phi",
+        ],
+        "{found:#?}"
+    );
+    assert!(found.iter().all(|d| d["target"] == "build:Node.flag"));
+    let mixed = found
+        .iter()
+        .find(|d| d["qualname"] == "check_mixed")
+        .unwrap();
+    let at = code
+        .lines()
+        .position(|l| l.contains("other.publish_first(other)"))
+        .unwrap();
+    assert_eq!(mixed["line"], at + 1);
+    p.write(
+        "pyproject.toml",
+        &format!("{config}fresh-objects = \"report\"\n"),
+    );
+    let strict = diagnostics(&p);
+    assert!(strict.iter().any(|d| d["target"] == "build:Node.early"));
+    for name in [
+        "check_publish_last",
+        "check_other",
+        "check_short_lived",
+        "check_guard_off",
+        "check_inspected",
+        "check_separate",
+        "check_guard_relay",
+    ] {
+        assert!(strict.iter().any(|d| d["qualname"] == name), "{name}");
+    }
 }

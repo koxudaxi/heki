@@ -12907,7 +12907,7 @@ fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
 
 /// One attribute read below many calls to the same long chain. Increasing the number of
 /// classes and the length together must not multiply the work of passing a receiver on.
-fn helper_fan_in(n: usize, classes: &str, writes: &str) -> Project {
+fn helper_fan_in(n: usize, depth: usize, classes: &str, writes: &str) -> Project {
     let p = Project::new(&format!("bounds_helper_fan_in_{n}"));
     p.write(
         "pyproject.toml",
@@ -12931,12 +12931,12 @@ unresolved = "report"
         source.push_str(&format!("class A{i}:\n    flag: int\n\n"));
     }
     source.push_str("def h0(x):\n    return x.flag\n\n");
-    for i in 1..n {
+    for i in 1..depth {
         source.push_str(&format!("def h{i}(x):\n    return h{}(x)\n\n", i - 1));
     }
     source.push_str("def _set_flag(obj):\n    obj.flag = 1\n\ndef gate(q):\n");
     for i in 0..n {
-        source.push_str(&format!("    h{}(A{i}())\n", n - 1));
+        source.push_str(&format!("    h{}(A{i}())\n", depth - 1));
     }
     source.push_str(writes);
     p.write("m.py", &source);
@@ -12952,20 +12952,21 @@ fn classes_passed_into_a_chain_share_one_graph_budget() {
             .map(|d| d["target"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let one = check_linear(600, |n| helper_fan_in(n, "A0", ""));
+    let one = check_linear(600, |n| helper_fan_in(n, n, "A0", ""));
     assert_eq!(targets(one), ["gate:reads:m.A0.flag"]);
     // When every class is a candidate, exhausting the graph budget must leave the
     // receiver unresolved. A partial list cannot decide it for all callers.
     let all = check_past_budgets(600, &["eff_rules::Reach::passed_classes"], |n| {
-        helper_fan_in(n, "A*", "")
+        helper_fan_in(n, n, "A*", "")
     });
     assert_eq!(targets(all), ["gate:unresolved-reads:flag"]);
 
-    // The read paths exhaust the class budget while construction is still known.
+    // Lengthen the read chain to spend the class budget while keeping the number
+    // of allocations below the 64 tracked by construction analysis.
     // A separate helper only writes a fresh object unless it also receives q.
     let writes = |calls| {
         check_past_budgets(50, &["eff_rules::Reach::passed_classes"], |n| {
-            helper_fan_in(n, "A*", calls)
+            helper_fan_in(n, 4 * n, "A*", calls)
         })
     };
     let fresh = writes("    _set_flag(A0())\n");
@@ -14127,6 +14128,72 @@ fn witness_ways_behind_isinstance_tests_stay_bounded_down_a_long_chain() {
         eff101_callers(&found),
         [("top".to_owned(), "heuristic".to_owned())]
     );
+}
+
+/// A chain of helpers forwards two references to the same new object. The store at the
+/// bottom reaches the allocation through the second parameter and the write through the first.
+#[test]
+fn earlier_stores_follow_parameter_aliases_through_calls() {
+    let reports = check_linear(1000, |n| {
+        let p = Project::new(&format!("bounds_sibling_alias_{n}"));
+        p.write("pyproject.toml", SIBLING_CONFIG);
+        let mut code = "kept = []\nclass Node:\n    pass\n\ndef step0(a: Node, b: Node):\n    kept.append(b)\n    a.flag = True\n".to_owned();
+        for i in 1..n {
+            code.push_str(&format!(
+                "\ndef step{i}(a: Node, b: Node):\n    step{}(a, b)\n",
+                i - 1
+            ));
+        }
+        code.push_str(&format!(
+            "\ndef run():\n    n = Node()\n    step{}(n, n)\n",
+            n - 1
+        ));
+        p.write("m.py", &code);
+        p
+    });
+    let found = reports.iter().find(|d| d["rule_code"] == "EFF201").unwrap();
+    assert_eq!(found["target"], "scope:Node.flag");
+    assert_eq!(found["related"].as_array().unwrap().len(), 1000);
+}
+
+const SIBLING_CONFIG: &str = r#"[tool.heki.lint]
+select = ["EFF201"]
+[[tool.heki.effect-boundaries]]
+name = "scope"
+scopes = ["m.run"]
+forbid-writes = ["Node.flag"]
+"#;
+
+/// Many calls pass one object to parameters the callee keeps and another to those it writes.
+/// Each group of writes follows a different store. Past the limit a route cannot prove that
+/// the written object is still new.
+#[test]
+fn earlier_stores_keep_no_fresh_exemption_past_the_budget() {
+    let reports = check_past_budgets(350, &["eff_rules::Reach::earlier_stores"], |n| {
+        let p = Project::new(&format!("bounds_stored_siblings_{n}"));
+        p.write("pyproject.toml", SIBLING_CONFIG);
+        let params = (0..29)
+            .map(|i| format!("p{i}: Node"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut code = format!("kept = []\nclass Node:\n    pass\n\ndef apply({params}):\n");
+        for kept in 0..5 {
+            code.push_str(&format!("    kept.append(p{kept})\n"));
+            for written in 5..29 {
+                code.push_str(&format!("    p{written}.flag = True\n"));
+            }
+        }
+        code.push_str("\ndef run():\n    held = Node()\n    n = Node()\n");
+        let call = format!(
+            "    apply({}, {})\n",
+            ["held"; 5].join(", "),
+            ["n"; 24].join(", ")
+        );
+        code.push_str(&call.repeat(n));
+        p.write("m.py", &code);
+        p
+    });
+    assert!(reports.iter().any(|d| d["target"] == "scope:Node.flag"));
 }
 
 /// The values constructions bind to the read-only container fields of a frozen class

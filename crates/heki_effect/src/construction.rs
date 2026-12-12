@@ -33,7 +33,7 @@
 use crate::readonly::ContainerKind;
 use crate::{
     CallTests, FuncKey, InputGuard, Keep, KeptBy, MayGiven, NewArg, NewCond, NewFrom, NewKind,
-    ReturnsNew,
+    Prior, ReturnsNew,
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, Facts, FnShape, Join, Or, Sparse, fixpoint};
 use heki_ir::{InstKind, VarId};
@@ -346,6 +346,7 @@ impl Recorder {
         param_of: &dyn Fn(VarId) -> Option<u8>,
         (element_of, reads_of): (&dyn Fn(VarId) -> u64, &ReadsOf<'_>),
         handed_to: &HandedTo<'_>,
+        arguments: &[(usize, usize, usize, usize)],
         made: &MadeContainer<'_>,
         returns: bool,
     ) -> (Vec<NewArg>, ReturnsNew) {
@@ -707,6 +708,7 @@ impl Recorder {
                 }
             }
         }
+        self.argument_aliases(&roots, arguments, &mut answers);
         let tail = answers.split_off(self.queries.len());
         let returns_new = || {
             let mut kind = NewKind::Own;
@@ -741,6 +743,38 @@ impl Recorder {
             }
         };
         (answers, returns_new())
+    }
+
+    /// The arguments of a single bound callee are consecutive. Index the positions by
+    /// allocation root and caller parameter separately so passing many arguments, including
+    /// a variadic parameter, never needs a comparison of every pair.
+    fn argument_aliases(
+        &self,
+        roots: &Roots<'_>,
+        arguments: &[(usize, usize, usize, usize)],
+        answers: &mut [NewArg],
+    ) {
+        for args in arguments.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+            if args.len() < 2 {
+                continue;
+            }
+            let positions = |q: usize| {
+                let (a, p) = roots.masks(self.queries[q].1);
+                roots_in(a).chain(roots_in(p).map(|i| 64 + i))
+            };
+            let mut by_root = [0u64; 128];
+            for &(_, _, param, query) in args.iter().filter(|a| a.2 < 64) {
+                for root in positions(query) {
+                    by_root[root] |= 1u64 << param;
+                }
+            }
+            for &(_, _, param, query) in args.iter().filter(|a| a.2 < 64) {
+                let aliases = positions(query).fold(0, |mask, r| mask | by_root[r]);
+                if let NewArg::New { cond, .. } | NewArg::Param { cond, .. } = &mut answers[query] {
+                    cond.share_with(aliases & !(1u64 << param));
+                }
+            }
+        }
     }
 
     /// The allocation roots each allocating variable defines, and the container roots each read
@@ -1061,13 +1095,19 @@ impl Recorder {
             return NewArg::Old;
         }
         let mut keeps = Vec::new();
+        let mut prior = Prior {
+            stored: state.params,
+            ..Prior::default()
+        };
         for (i, (ha, hp)) in state.handed.iter().enumerate() {
             if ha & a != 0 || hp & p != 0 {
                 keeps.push(handed_keys[i].clone());
+            } else if param.is_some() && *hp != 0 {
+                prior.store(*hp, &handed_keys[i]);
             }
         }
         if let Some(param) = param {
-            let cond = NewCond::new(Vec::new(), keeps);
+            let cond = NewCond::new(Vec::new(), keeps).with_prior(prior);
             return NewArg::Param { param, cond };
         }
         let mut kind = NewKind::Own;

@@ -17,10 +17,10 @@ use crate::witness;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
     CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
-    FuncKey, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins,
-    PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew,
-    Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
-    UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
+    FuncKey, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind,
+    Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, Prior, ProjectIndex, ProtectedReturn,
+    ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
+    TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
@@ -1894,6 +1894,81 @@ impl Resolver<'_> {
         }
     }
 
+    /// The parameters already retained at a write or a forwarding call. Resolve a
+    /// handover against the callee first, keeping the tests that the next call can decide.
+    fn prior(&self, cond: &NewCond, call: Option<(&CallSite, &BoundCallee)>) -> Prior {
+        let Some(prior) = cond.prior() else {
+            return Prior::default();
+        };
+        let mut out = Prior {
+            stored: prior.stored,
+            ..Prior::default()
+        };
+        for (params, keep) in &prior.tested {
+            let single = NewCond::new(Vec::new(), vec![keep.clone()]);
+            let Some((_, given)) = self.holds(&single, false) else {
+                out.stored |= params;
+                continue;
+            };
+            let given = match call {
+                Some((site, bc)) => {
+                    given_at_call(&given, &CallTests::of_call(&bc.params, &site.guards))
+                }
+                None => given,
+            };
+            for tests in given.alternatives() {
+                if tests.is_empty() {
+                    out.stored |= params;
+                } else {
+                    out.store(
+                        *params,
+                        &Keep {
+                            by: KeptBy::Store,
+                            at: CallTests {
+                                args: Vec::new(),
+                                known: tests.clone(),
+                            },
+                        },
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// Judge each write with the stores that precede it. Only a route through the
+    /// boundary carries earlier stores back up the calls forwarding a parameter.
+    fn through_param(
+        &self,
+        (site, bc): (&CallSite, &BoundCallee),
+        param: u8,
+        own: bool,
+        before: &NewCond,
+        forward: bool,
+    ) -> Construction {
+        let arg = bc.params.get(usize::from(param));
+        let mut answer = self.through_arg(arg, own);
+        let Some(NewArg::New { cond, .. } | NewArg::Param { cond, .. }) =
+            arg.map(|o| &o.new_object)
+        else {
+            return answer;
+        };
+        let prior = self.prior(before, Some((site, bc)));
+        let aliases = cond.prior().map_or(0, |p| p.aliases);
+        if prior.stored & aliases != 0 || prior.tested.iter().any(|(mask, _)| mask & aliases != 0) {
+            return Construction::No;
+        }
+        if forward && let Construction::Param { cond: next, .. } = &mut answer {
+            let mut stores = self.prior(cond, None);
+            stores.stored |= bound_params(prior.stored, bc);
+            for (params, keep) in prior.tested {
+                stores.store(bound_params(params, bc), &keep);
+            }
+            *next = NewCond::default().with_prior(stores);
+        }
+        answer
+    }
+
     /// The final fact of `func` ([`crate::fresh::FreshReturns::resolved`]): its local fact when
     /// each project function it names returns a new container of the same kind on every return
     /// (by its final fact, outside the SCC being computed).
@@ -1925,7 +2000,7 @@ impl Resolver<'_> {
                     Construction::Param {
                         param: *param,
                         own: *own,
-                        cond: NewCond::default(),
+                        cond: NewCond::default().with_prior(self.prior(cond, None)),
                     }
                 } else {
                     Construction::No
@@ -2766,7 +2841,6 @@ fn transfer_typed_writes(
     here: Option<&Resolver<'_>>,
     contexts: u64,
 ) {
-    let origin = |k: usize| bc.params.get(k);
     for w in indirect_writes(index, site, bc, callee, facts, lead) {
         // A new object the caller hands over and the helper does not keep is under
         // construction: its attributes and its items, which the argument itself holds.
@@ -2822,8 +2896,8 @@ fn transfer_typed_writes(
         // construction when the call hands it a new object.
         construction: match (&w.construction, here) {
             (Construction::Yes, Some(_)) => Construction::Yes,
-            (Construction::Param { param, own, .. }, Some(r)) => {
-                r.through_arg(origin(usize::from(*param)), *own)
+            (Construction::Param { param, own, cond }, Some(r)) => {
+                r.through_param((site, bc), *param, *own, cond, false)
             }
             _ => Construction::No,
         },
@@ -3470,6 +3544,7 @@ pub(crate) fn construction_at_call(
     (site, bc, d): (&CallSite, &BoundCallee, &Delivery<'_>),
     param: u8,
     own: bool,
+    prior: &NewCond,
 ) -> Construction {
     let runs_here = (index.summary(&bc.callee)).is_some_and(|c| constructs_at_call(d, c, site));
     if !runs_here {
@@ -3479,7 +3554,7 @@ pub(crate) fn construction_at_call(
         index,
         in_scc: &|_| false,
     };
-    resolver.through_arg(bc.params.get(usize::from(param)), own)
+    resolver.through_param((site, bc), param, own, prior, true)
 }
 
 /// Whether a call runs the callee's body: calling a generator function only creates the
