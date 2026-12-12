@@ -1407,7 +1407,7 @@ def check_phi(condition):
     }
 }
 
-fn check_builtin_copies(name: &str, source: &str, expected: &[&str]) {
+fn check_copy_writes(name: &str, source: &str, expected: &[&str]) {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
@@ -1435,7 +1435,7 @@ fresh-objects = "allow"
 
 #[test]
 fn copying_a_builtin_subclass_can_allocate_a_new_instance() {
-    check_builtin_copies(
+    check_copy_writes(
         "fresh_builtin_subclass_copies",
         r#"import copy
 
@@ -1485,7 +1485,7 @@ def check_new(old: Shared):
 
 #[test]
 fn a_copy_hook_installed_after_the_class_body_or_on_the_instance_can_reuse_it() {
-    check_builtin_copies(
+    check_copy_writes(
         "fresh_builtin_copy_installed",
         r#"import copy
 
@@ -1499,7 +1499,7 @@ def check_patched(old: Node):
 "#,
         &["check_patched"],
     );
-    check_builtin_copies(
+    check_copy_writes(
         "fresh_builtin_copy_instance",
         r#"import copy
 
@@ -1519,8 +1519,84 @@ def check_shallow(old: Node):
 }
 
 #[test]
+fn reading_the_instance_dictionary_can_publish_a_shallow_copy() {
+    check_copy_writes(
+        "fresh_builtin_copy_dictionary",
+        r#"import copy
+
+published = []
+
+class Node(dict):
+    @property
+    def __dict__(self):
+        published.append(self)
+        return {}
+
+class Stack(dict):
+    pass
+
+def check_copy(old: Node):
+    copy.copy(old).flag = True
+
+def check_plain(old: Stack):
+    copy.copy(old).flag = True
+
+node = Node()
+node.seed = 1
+check_copy(node)
+plain = Stack()
+plain.seed = 1
+check_plain(plain)
+"#,
+        &["check_copy"],
+    );
+}
+
+#[test]
+fn reading_the_instance_dictionary_can_publish_an_ordinary_copy() {
+    check_copy_writes(
+        "fresh_ordinary_copy_dictionary",
+        r#"import copy
+
+published = []
+
+class Node:
+    @property
+    def __dict__(self):
+        published.append(self)
+        return {}
+
+class Stack:
+    def __init__(self):
+        self.__dict__ = {"seed": 1}
+
+def check_copy(old: Node):
+    copy.copy(old).flag = True
+
+def check_deep(old: Node):
+    copy.deepcopy(old).flag = True
+
+def check_plain(old: Stack):
+    copy.copy(old).flag = True
+
+def check_plain_deep(old: Stack):
+    copy.deepcopy(old).flag = True
+
+node = Node()
+node.seed = 1
+check_copy(node)
+check_deep(node)
+plain = Stack()
+check_plain(plain)
+check_plain_deep(plain)
+"#,
+        &["check_copy", "check_deep"],
+    );
+}
+
+#[test]
 fn filling_a_container_can_publish_the_copy() {
-    check_builtin_copies(
+    check_copy_writes(
         "fresh_builtin_copy_published",
         r#"import copy
 
@@ -1544,7 +1620,7 @@ def check_list(old: Stack):
 "#,
         &["check_map", "check_list"],
     );
-    check_builtin_copies(
+    check_copy_writes(
         "fresh_builtin_copy_deep_element",
         r#"import copy
 
