@@ -726,6 +726,22 @@ fn a_fixpoint_with_no_fact_keeps_none() {
 }
 
 #[test]
+fn a_fixpoint_discards_earlier_facts_when_the_last_transfer_spends_the_budget() {
+    let b = budget(3);
+    let facts = fixpoint(
+        &b,
+        Sparse {
+            nodes: 2,
+            readers: &|_, _| {},
+            max_visits: 1,
+        },
+        |i, _: &Facts<Or>| b.take(i).then_some(Or(1)),
+    );
+    assert!(b.spent());
+    assert_eq!(facts, Answer::Open);
+}
+
+#[test]
 fn a_fixpoint_past_its_limits_is_open() {
     let grows = |i: usize, facts: &Facts<KeySet<usize>>| {
         let mut fact = facts.get(i).cloned().unwrap_or_default();

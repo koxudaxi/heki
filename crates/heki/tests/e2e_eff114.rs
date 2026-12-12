@@ -1976,3 +1976,50 @@ fn a_clause_handing_the_exception_on_on_every_path_is_not_reported() {
         ]
     );
 }
+
+// Redirect.step can reach Base.run, and Base.run can reach Redirect.step,
+// but the Plain instance on the way back cannot dispatch to Redirect.
+#[test]
+fn a_call_back_on_an_incompatible_receiver_does_not_close_a_cycle() {
+    let p = Project::new("eff114_incompatible_receiver");
+    p.write(
+        "app.py",
+        r#"class Base:
+    def run(self, key):
+        return self.step(key)
+
+    def step(self, key):
+        return key
+
+
+class Plain(Base):
+    pass
+
+
+class Redirect(Base):
+    def step(self, key):
+        return Plain().run(key)
+
+
+class Recursive(Base):
+    def step(self, key):
+        return self.run(key[1:]) if key else key
+
+
+def redirected(value: Redirect, key):
+    try:
+        return value.step(key)
+    except RecursionError:
+        return None
+
+
+def recursive(value: Recursive, key):
+    try:
+        return value.step(key)
+    except RecursionError:
+        return None
+"#,
+    );
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(found(&diags), vec![d("app.py", 33, "recursive")]);
+}
