@@ -520,8 +520,8 @@ pub(crate) fn local_facts(
         keyed_stores: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
-        total_keys: std::cell::RefCell::default(),
-        name_keys: std::cell::RefCell::default(),
+        local_keys: std::cell::RefCell::default(),
+        key_scope: std::cell::OnceCell::new(),
         ties: std::cell::RefCell::default(),
         work_calls: std::cell::OnceCell::new(),
         budget: &budget,
@@ -687,12 +687,10 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
-    /// Whether a function used as a sort's key tells every pair apart, by the function and
-    /// whether the sort is of a mapping's items ([`total_key`]): decided once each.
-    total_keys: std::cell::RefCell<FxHashMap<(heki_ir::FunctionId, bool), bool>>,
-    /// Whether a function returns the name of an entry ([`name_key_function`]): decided once
-    /// each.
-    name_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, bool>>,
+    /// Names visible to decorators of local sort keys, resolved once for the enclosing function.
+    key_scope: std::cell::OnceCell<crate::resolver::LocalNames>,
+    /// A closure has a single definition known by its id, even for an unnamed lambda.
+    local_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, KeyFacts>>,
     /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
     /// the index of each.
     ties: std::cell::RefCell<(Vec<String>, FxHashMap<String, u32>)>,
@@ -928,10 +926,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         if self.external_callee((b, i as usize)) == Some("operator.itemgetter"))
                     && matches!(args.as_slice(), [a] if self.shape.int_const(*a) == Some(0))
             }
-            _ => self.key_function(root).is_some_and(|id| {
-                *(self.total_keys.borrow_mut().entry((id, items)))
-                    .or_insert_with(|| total_key(self.cx.ir().function(id), items))
-            }),
+            _ => {
+                let facts = self.key_function(root);
+                facts.elements || items && facts.items
+            }
         };
         let total = total || self.name_key(root) && (entries || self.lists_one_directory(arg));
         (!total).then(|| self.key_shown(root).unwrap_or_default())
@@ -953,24 +951,30 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     if self.external_callee((b, i as usize)) == Some("operator.attrgetter"))
                     && matches!(args.as_slice(), [a] if self.shape.str_const(*a) == Some("name"))
             }
-            _ => self.key_function(key).is_some_and(|id| {
-                *(self.name_keys.borrow_mut().entry(id))
-                    .or_insert_with(|| name_key_function(self.cx.ir().function(id)))
-            }),
+            _ => self.key_function(key).entries,
         }
     }
 
-    /// The function the key `key` runs, whose body heki reads: a lambda or a function defined in
-    /// the function, or one function of this module the key names (`key=sort_key`), when
-    /// nothing in the project binds the name to another object and calling it returns what its
-    /// body returns (a plain `def` no decorator replaces). A function of another module is not
-    /// read: its body is in another file.
-    fn key_function(&self, key: VarId) -> Option<heki_ir::FunctionId> {
+    /// Which inputs a function used as this key tells apart. A closure has one known body.
+    /// For a module function every definition must distinguish the inputs, since either arm of
+    /// a platform test may bind it. An external body belongs to a different file.
+    fn key_function(&self, key: VarId) -> KeyFacts {
         if let Some(InstKind::MakeClosure {
             func_id: Some(id), ..
         }) = self.shape.inst(key).map(|i| &i.kind)
         {
-            return Some(*id);
+            return *self.local_keys.borrow_mut().entry(*id).or_insert_with(|| {
+                let g = self.cx.ir().function(*id);
+                let keeps = g.decorators.iter().all(|d| {
+                    let locals = self.key_scope.get_or_init(|| self.cx.local_names(self.f));
+                    self.cx
+                        .module
+                        .nested_decorator_symbol(d, locals)
+                        .and_then(|symbol| crate::decorators::resolved_entry(d, &symbol))
+                        .is_some_and(|entry| entry.keeps_call)
+                });
+                KeyFacts::of(g, keeps)
+            });
         }
         let value = self.types.get(&key);
         let callee = self.cx.resolve_call(value);
@@ -978,14 +982,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             && let [function] = keys.as_slice()
             && function.module == self.cx.module.module_name
             && self.cx.call_targets_complete(value, &callee)
-            && (self.cx.project.function_decl(function))
-                .is_some_and(|d| d.called_as_defined && !d.is_async && !d.is_generator)
         {
-            return (self.cx.ir().functions.iter())
-                .find(|g| func_qualname(g) == function.qualname)
-                .map(|g| g.id);
+            return self.cx.sort_keys.facts(self.cx, &function.qualname);
         }
-        None
+        KeyFacts::default()
     }
 
     /// Whether `v` holds the entries of one directory, whose names differ: a listing of a
@@ -2631,6 +2631,88 @@ pub fn is_builtin_exception(symbol: &str) -> bool {
     })
 }
 
+/// Inputs distinguished by one sort key. One definition can distinguish entries of a
+/// directory by their names and another by the paths themselves.
+#[derive(Clone, Copy, Default)]
+struct KeyFacts {
+    elements: bool,
+    items: bool,
+    entries: bool,
+}
+
+impl KeyFacts {
+    fn of(g: &IrFunction, keeps_call: bool) -> Self {
+        if g.kind != heki_ir::FunctionKind::Sync || !keeps_call {
+            return Self::default();
+        }
+        let shape = FnShape::new(g);
+        let budget = Budget::of_function("EFF112 total key", g);
+        let elements = total_key(g, false, &shape, &budget);
+        Self {
+            elements,
+            items: elements || total_key(g, true, &shape, &budget),
+            entries: elements || name_key_function(g, &shape),
+        }
+    }
+
+    fn common(self, other: Self) -> Self {
+        Self {
+            elements: self.elements && other.elements,
+            items: self.items && other.items,
+            entries: self.entries && other.entries,
+        }
+    }
+}
+
+/// Group definitions once per module. Read the bodies for a name only on its first use as a
+/// key, even when many functions sort with it. The index lives only as long as the module IR.
+#[derive(Default)]
+pub(crate) struct SortKeys {
+    by_name: std::cell::OnceCell<FxHashMap<String, Definitions>>,
+}
+
+#[derive(Default)]
+struct Definitions {
+    functions: Vec<heki_ir::FunctionId>,
+    facts: std::cell::OnceCell<KeyFacts>,
+}
+
+impl SortKeys {
+    fn facts(&self, cx: &TypeCtx<'_>, name: &str) -> KeyFacts {
+        let index = self.by_name.get_or_init(|| {
+            let mut by_name: FxHashMap<String, Definitions> = FxHashMap::default();
+            for f in &cx.ir().functions {
+                by_name
+                    .entry(func_qualname(f).to_owned())
+                    .or_default()
+                    .functions
+                    .push(f.id);
+            }
+            by_name
+        });
+        index
+            .get(name)
+            .map(|group| {
+                *group.facts.get_or_init(|| {
+                    group
+                        .functions
+                        .iter()
+                        .map(|&id| {
+                            let g = cx.ir().function(id);
+                            let keeps =
+                                crate::decorators::all_keep(&g.decorators, cx.module, |d| {
+                                    d.keeps_call
+                                });
+                            KeyFacts::of(g, keeps)
+                        })
+                        .reduce(KeyFacts::common)
+                        .unwrap_or_default()
+                })
+            })
+            .unwrap_or_default()
+    }
+}
+
 /// Whether the function `g`, a sort's key, tells every pair of elements apart: every value it
 /// can return holds its one parameter, as the value itself or as an item of a tuple (not unpacked
 /// with `*`: `(*a(n), *n)` ties) (`lambda n: (n.lower(), n)`, `lambda n: (alias[n], n) if n in alias else (n, "")`, the
@@ -2639,11 +2721,10 @@ pub fn is_builtin_exception(symbol: &str) -> bool {
 /// the same place differ for two elements; values of different places tie only when a part of
 /// one equals another element at the other's place (`(alias[m], m)` and `(n, "")` for an element
 /// `""` aliased to `n`), a missed report.
-fn total_key(g: &IrFunction, items: bool) -> bool {
+fn total_key(g: &IrFunction, items: bool, shape: &FnShape<'_>, budget: &Budget) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
     };
-    let shape = FnShape::new(g);
     let whole = |v: VarId| {
         let root = shape.copy_root(v);
         root == p.var
@@ -2655,7 +2736,6 @@ fn total_key(g: &IrFunction, items: bool) -> bool {
     let Some(returned) = key_returns(g).collect::<Option<Vec<_>>>() else {
         return false;
     };
-    let budget = Budget::of_function("EFF112 total key", g);
     // A value with the phi defining it, if one does.
     let node = |v: VarId| {
         let root = shape.copy_root(v);
@@ -2667,7 +2747,7 @@ fn total_key(g: &IrFunction, items: bool) -> bool {
     };
     // A value that holds no element ends the walk; a phi goes on to its incoming values.
     let tie = reach(
-        &budget,
+        budget,
         returned.iter().map(|r| node(*r)),
         |(_, phi), next| {
             let incoming = phi
@@ -2693,11 +2773,10 @@ fn total_key(g: &IrFunction, items: bool) -> bool {
 
 /// Whether the function `g`, a sort's key, returns the name of its one parameter on every path
 /// (`lambda p: p.name`): a `return` without a value gives `None` for some elements.
-fn name_key_function(g: &IrFunction) -> bool {
+fn name_key_function(g: &IrFunction, shape: &FnShape<'_>) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
     };
-    let shape = FnShape::new(g);
     key_returns(g).all(|r| {
         r.is_some_and(|r| {
             matches!(

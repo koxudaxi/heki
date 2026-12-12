@@ -2977,6 +2977,21 @@ impl ModuleDecls {
         }
     }
 
+    /// A decorator on a nested function is evaluated where that function is made.
+    /// A local binding can supply its own import or shadow a module import.
+    pub(crate) fn nested_decorator_symbol(
+        &self,
+        text: &str,
+        locals: &LocalNames,
+    ) -> Option<String> {
+        let (head, _) = decorator_parts(text);
+        if locals.shadows(head) {
+            self.lookup(head, false, locals).object()
+        } else {
+            self.decorator_symbol(text)
+        }
+    }
+
     /// The object the dotted name `text` reads at module scope ([`Self::lookup`]).
     /// `type_checking` also consults `if TYPE_CHECKING:` imports.
     pub(crate) fn resolve_dotted(&self, text: &str, type_checking: bool) -> Option<String> {
@@ -16714,6 +16729,8 @@ pub struct TypeCtx<'a> {
     /// The module's functions whose variables nested functions capture, by qualname, as indices
     /// into the module's functions ([`Self::captures`]); built on first use.
     captured: std::sync::OnceLock<FxHashMap<String, Vec<usize>>>,
+    /// The module's sort key definitions and what distinguishes their results, on first use.
+    pub(crate) sort_keys: crate::order_flow::SortKeys,
     /// The module's bindings for the path facts, built on first use.
     bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
     /// [`ProjectDecls::function_taken`] by class and name, asked once per module (the module's
@@ -16870,6 +16887,7 @@ impl<'a> TypeCtx<'a> {
             import_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
+            sort_keys: crate::order_flow::SortKeys::default(),
             bindings: std::cell::OnceCell::new(),
             taken: RefCell::default(),
             store_reads: None,

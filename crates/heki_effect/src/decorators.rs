@@ -263,7 +263,12 @@ pub(crate) const DECORATORS: &[Decorator] = &[
 /// `decls` describes) is: the one its head is bound to there, written without a call
 /// (`@final()` decorates with what calling `final` returns).
 fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Decorator> {
-    let found = of_symbol(&decls.decorator_symbol(decorator)?)?;
+    resolved_entry(decorator, &decls.decorator_symbol(decorator)?)
+}
+
+/// Match a decorator after the caller has resolved its head in the enclosing scope.
+pub(crate) fn resolved_entry(decorator: &str, symbol: &str) -> Option<&'static Decorator> {
+    let found = of_symbol(symbol)?;
     (!decorator.contains('(') || found.takes_arguments).then_some(found)
 }
 

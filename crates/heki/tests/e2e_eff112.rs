@@ -2475,6 +2475,191 @@ fn a_key_named_by_a_function_of_the_module_is_read_like_a_lambda() {
     );
 }
 
+/// A key function the module defines twice (the branches of a platform test) is read only when
+/// every definition tells every pair apart, whichever order the definitions come in.
+const TWICE_KEYS: &str = r#"import json
+import sys
+
+if sys.platform == "win32":
+
+    def total_first(name):
+        return (len(name), name)
+
+else:
+
+    def total_first(name):
+        return name.lower()
+
+
+if sys.platform == "win32":
+
+    def total_last(name):
+        return name.lower()
+
+else:
+
+    def total_last(name):
+        return (len(name), name)
+
+
+if sys.platform == "win32":
+
+    def both_total(name):
+        return (len(name), name)
+
+else:
+
+    def both_total(name):
+        return (name.lower(), name)
+
+
+def by_total_first(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=total_first))
+
+
+def by_total_last(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=total_last))
+
+
+def by_both_total(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=both_total))
+"#;
+
+#[test]
+fn a_key_defined_twice_is_read_only_when_every_definition_tells_every_pair_apart() {
+    let p = Project::new("eff112_twice_keys");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/twice.py", TWICE_KEYS);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/twice.py",
+                38,
+                "by_total_first",
+                "by_total_first->json.dumps"
+            ),
+            d(
+                "pkg/twice.py",
+                42,
+                "by_total_last",
+                "by_total_last->json.dumps"
+            ),
+        ]
+    );
+}
+
+/// A decorator can replace one definition with a key that ties, even when both
+/// undecorated bodies include the whole name.
+#[test]
+fn a_replacement_on_either_definition_can_leave_ties() {
+    let p = Project::new("eff112_replaced_key");
+    let source = r#"import json
+import sys
+
+def replace(fn):
+    return lambda name: name.lower()
+
+if sys.platform == "win32":
+    @replace
+    def first(name):
+        return len(name), name
+
+    def last(name):
+        return len(name), name
+else:
+    def first(name):
+        return len(name), name
+
+    @replace
+    def last(name):
+        return len(name), name
+
+def by_first(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=first))
+
+def by_last(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=last))
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/replaced.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![
+            d("pkg/replaced.py", 23, "by_first", "by_first->json.dumps"),
+            d("pkg/replaced.py", 26, "by_last", "by_last->json.dumps"),
+        ]
+    );
+}
+
+/// Either key distinguishes the entries of one directory. Two subdirectories may
+/// contain files of the same name, which the second key cannot tell apart.
+#[test]
+fn each_definition_can_distinguish_entries_in_its_own_way() {
+    let p = Project::new("eff112_entry_keys");
+    let source = r#"import json
+from pathlib import Path
+import sys
+
+if sys.platform == "win32":
+    def rank(path):
+        return path.name, path
+else:
+    def rank(path):
+        return path.name
+
+def one(root: Path) -> str:
+    return json.dumps([str(p) for p in sorted(root.iterdir(), key=rank)])
+
+def several(root: Path) -> str:
+    return json.dumps([str(p) for p in sorted(root.rglob("*.json"), key=rank)])
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/listing.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d("pkg/listing.py", 16, "several", "several->json.dumps")]
+    );
+}
+
+/// A local import can keep the call, while a parameter can shadow the same module import.
+#[test]
+fn a_local_sort_key_uses_the_decorator_in_its_enclosing_scope() {
+    let p = Project::new("eff112_local_key_decorator");
+    let source = r#"import json
+from functools import wraps
+
+def local(names: set[str]) -> str:
+    from functools import wraps as keep
+    @keep(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+
+def inherited(names: set[str]) -> str:
+    @wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+
+def shadowed(names: set[str], wraps) -> str:
+    @wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/nested.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d("pkg/nested.py", 21, "shadowed", "shadowed->json.dumps")]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the
