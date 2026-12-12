@@ -111,9 +111,9 @@ name in turn.
   one at a time in the queue's order, each keeping its summary while the re-analyses before it
   leave the declarations and the modules as they were. The index is that of one file at a time.
   The rules over the whole index (the owner contracts, `MUT205`, `EFF112`) are judged once at the
-  end of a round, not after each file, and the files they report differently in are queued for
-  the next round. When the queue is empty, the re-analyzed files are checked side by side
-  against the final state.
+  end of a round. The engine reads the other files whose reports may change. A missing or
+  unreadable file starts another round to remove its old facts and update the files that read
+  them. The engine checks all affected files side by side against the final state.
 - `crates/heki/tests/lsp_oracle.rs` compares the server with `heki check` after every step of
   an editing session, so the incremental index always equals a full build.
 
