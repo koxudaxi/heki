@@ -410,8 +410,9 @@ async def unstarted(row: Remote):
     );
 }
 
-/// A worker calls the lookup method on the argument of the getter. The object
-/// holding the getter, the key and a later link of a dotted name are distinct.
+/// Both a direct call and a worker call the lookup method on the argument of the
+/// getter. The object holding the getter, the key and a later link of a dotted name
+/// are distinct.
 #[test]
 fn worker_getters_mutate_the_lookup_receiver() {
     let p = Project::new("getter-worker-receiver");
@@ -483,18 +484,60 @@ def copied(pool: ProcessPoolExecutor):
 
 def explicit(pool: ThreadPoolExecutor):
     return pool.submit(cached_row().__getitem__, "a")
+
+def direct_holder(row: Row):
+    return holder().get(row)
+
+def direct_item():
+    return itemgetter("a")(cached_row())
+
+def direct_member(h: Holder):
+    return h.get(cached_row())
+
+def direct_attributes():
+    return attrgetter("first", "last")(cached_row())
+
+def direct_nested():
+    return attrgetter("fresh.last")(holder())
+
+def direct_key(key: Row):
+    return itemgetter(key)(cached_keys())
 "#,
         );
-    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
-    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-    assert_eq!(
-        sites,
-        ["item", "member", "attributes", "explicit"],
-        "{stdout}"
+    let check = |rule: &str| {
+        let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+        let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+        assert_eq!(
+            sites,
+            [
+                "item",
+                "member",
+                "attributes",
+                "explicit",
+                "direct_item",
+                "direct_member",
+                "direct_attributes"
+            ],
+            "{stdout}"
+        );
+        assert!(ds.iter().all(|d| d["target"] == "app.cached_row"));
+    };
+    check("MUT114");
+    p.write("app.py", &p.read("app.py").replace("@cache\n", ""));
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.readonly-returns]]
+name = "readonly"
+producers = ["app.holder", "app.cached_row", "app.cached_keys"]
+deep = true
+"#,
     );
-    assert!(ds.iter().all(|d| d["target"] == "app.cached_row"));
+    check("MUT202");
 }
 
 /// The worker consumes its own options. A keyword forwarded to the

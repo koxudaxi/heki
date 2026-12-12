@@ -3449,8 +3449,8 @@ pub struct CallSite {
     /// their first parameter (a static method's binding aside), as the resolution of the call
     /// says (`Callee::Project`).
     pub binds_recv: bool,
-    /// The positional argument a library API runs here (`None` for a keyword like
-    /// `sorted(xs, key=f)`) and how it calls the site's callees.
+    /// How a getter or a callable passed to a library API invokes the site's
+    /// callees. A keyword callback such as `sorted(xs, key=f)` has no position.
     pub handed_callable: Option<HandedCallable>,
     /// For a callable a project callee runs through the parameter it binds (`Runner::Helper`):
     /// that callee as the call binds it, read with its facts of its own calls of the parameter
@@ -3610,12 +3610,13 @@ impl ShieldAt {
     }
 }
 
-/// How a callable handed to a library API reaches a site's callees. A worker
+/// How a callable reaches a site's callees. A worker
 /// passes its trailing arguments to the callable. A getter uses the one argument
 /// as the receiver of its first lookup and supplies any key itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedCallable {
-    pub position: u8,
+    /// The callable's position in the API call, or `None` when the getter itself is called.
+    pub position: Option<u8>,
     pub binding: CallbackBinding,
 }
 

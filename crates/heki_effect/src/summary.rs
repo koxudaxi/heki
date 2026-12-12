@@ -683,6 +683,8 @@ enum ImplicitMethod {
 
 /// A call an operation runs ([`Extractor::implicit_calls_at`]).
 struct ImplicitCall {
+    /// A getter reads the call's argument, even if a member holds the getter.
+    getter: bool,
     at: (BlockId, usize),
     callee: Callee,
     is_awaited: bool,
@@ -5695,7 +5697,7 @@ impl<'a> Extractor<'a> {
             self.sites
                 .iter()
                 .filter(|site| !site.project_callees().is_empty())
-                .filter_map(|site| Some((site.span, site.handed_callable?.position)))
+                .filter_map(|site| Some((site.span, site.handed_callable?.position?)))
                 .collect()
         });
         let followed = at.is_some_and(|(span, position)| {
@@ -8387,6 +8389,7 @@ impl<'a> Extractor<'a> {
                 } => {
                     let (recv, recv_var) = self.getter_receiver(bb, receiver);
                     calls.push(ImplicitCall {
+                        getter: true,
                         at: self.pos,
                         callee,
                         is_awaited,
@@ -8404,6 +8407,7 @@ impl<'a> Extractor<'a> {
                     };
                     for callee in self.cx.special_method_targets(val, s.methods) {
                         calls.push(ImplicitCall {
+                            getter: false,
                             at: self.pos,
                             callee,
                             is_awaited: false,
@@ -8465,8 +8469,19 @@ impl<'a> Extractor<'a> {
                 span: c.span,
             };
             let made = self.call(c.at.0, &c.callee, &call);
-            if let (Some((site, _)), Some(callback)) = (made, c.callback) {
-                Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
+            if let Some((site, _)) = made {
+                if let Some(callback) = c.callback {
+                    Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
+                } else if c.getter {
+                    self.sites[site].handed_callable = Some(HandedCallable {
+                        position: None,
+                        binding: if c.recv_var.is_some() {
+                            CallbackBinding::Getter
+                        } else {
+                            CallbackBinding::NestedGetter
+                        },
+                    });
+                }
             }
         }
     }
@@ -8476,7 +8491,7 @@ impl<'a> Extractor<'a> {
             return;
         };
         current.handed_callable = callback.position.map(|position| HandedCallable {
-            position,
+            position: Some(position),
             binding: if receiver.is_some() || callback.per_item.is_some() {
                 CallbackBinding::Getter
             } else {
@@ -11669,7 +11684,7 @@ impl<'a> Extractor<'a> {
         let handed_site = &mut self.sites[site];
         handed_site.runner = runner;
         handed_site.handed_callable = position.map(|position| HandedCallable {
-            position,
+            position: Some(position),
             binding: CallbackBinding::Direct,
         });
         handed_site.per_item = per_item;

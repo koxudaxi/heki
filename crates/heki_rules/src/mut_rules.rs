@@ -5323,12 +5323,12 @@ fn site_calls<'s, 'i: 's>(
             if wraps_call_at_own_span(def, inst, &call) {
                 return None;
             }
-            if worker {
+            if worker || site.handed_callable.is_some() {
                 let handed = site.handed_callable?;
-                let k = usize::from(handed.position);
                 call.kwargs = &[];
                 match handed.binding {
                     CallbackBinding::Direct => {
+                        let k = usize::from(handed.position?);
                         let callable = *call.args.get(k)?;
                         call.recv = match def(callable).map(|i| &i.kind) {
                             Some(InstKind::AttrLoad { obj, attr, .. }) if site.binds_recv => {
@@ -5342,7 +5342,8 @@ fn site_calls<'s, 'i: 's>(
                         // The getter supplies the key. Only the receiver is a variable
                         // of the caller, even when a member holds the getter.
                         let method = last_name(&site.project_callees()[0].callee.qualname);
-                        call.recv = Some((*call.args.get(k + 1)?, method));
+                        let k = handed.position.map_or(0, |i| usize::from(i) + 1);
+                        call.recv = Some((*call.args.get(k)?, method));
                         call.args = &[];
                     }
                     CallbackBinding::NestedGetter => return None,
@@ -6454,10 +6455,8 @@ impl<'a> Mut202Fn<'a> {
         // through an offloading API that calls it on a worker thread. A worker in another
         // process changes a copy.
         let def = |v| self.ix.shape.inst(v);
-        if let Some(call) = site_call(&def, self.sites, inst, false) {
-            return self.call_violation(inst, &call);
-        }
-        site_calls(&def, self.sites, inst, true)
+        site_calls(&def, self.sites, inst, false)
+            .chain(site_calls(&def, self.sites, inst, true))
             .filter(|call| !call.site.is_some_and(CallSite::passes_copies))
             .find_map(|call| self.call_violation(inst, &call))
     }
