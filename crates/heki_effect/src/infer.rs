@@ -4094,6 +4094,13 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }));
             }
             _ if let Some(getter) = self.getter_made(fqn, call) => Ty::Getter(getter),
+            // A dynamic key loses the literal, but the object still dispatches
+            // to itemgetter.__call__. A single key returns the subscript itself.
+            Getter::ITEMS
+                if args.len() == 1 && call.kwargs.is_empty() && call.star_from.is_none() =>
+            {
+                Ty::inst(fqn)
+            }
             _ if let Some(fields) = self.constructed_fields(fqn, call) => {
                 Ty::container(fqn, fields)
             }

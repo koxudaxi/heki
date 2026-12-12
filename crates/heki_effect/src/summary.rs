@@ -10291,7 +10291,7 @@ impl<'a> Extractor<'a> {
                 ReadOn::Var(*arg),
                 call.span,
                 None,
-                call.is_awaited,
+                Some(call),
             );
         }
         self.callees.insert((bb, index), callee);
@@ -11592,7 +11592,7 @@ impl<'a> Extractor<'a> {
                         ReadOn::Var(arg),
                         call.span,
                         Some(&callback),
-                        false,
+                        None,
                     );
                 }
             } else if let [iterable] = self.per_item_iterables(call, per_item).as_slice() {
@@ -11606,7 +11606,7 @@ impl<'a> Extractor<'a> {
                     ReadOn::Item(*iterable, item),
                     call.span,
                     Some(&callback),
-                    false,
+                    None,
                 );
             }
         } else if takes_call_args
@@ -11630,7 +11630,7 @@ impl<'a> Extractor<'a> {
                 ReadOn::Var(*arg),
                 call.span,
                 Some(&callback),
-                false,
+                None,
             );
         }
         let Callee::Project(targets, _) = &callee else {
@@ -12108,6 +12108,18 @@ impl<'a> Extractor<'a> {
         self.inferred.ty(var).and_then(held_getter)
     }
 
+    /// A single key returns the subscript itself, even when its value is unknown.
+    /// A getter constructed with several keys returns a tuple of the results.
+    fn single_itemgetter(&self, getter: Option<&Getter>, value: Option<VarId>) -> bool {
+        if let Some(Getter::Items(keys)) = getter {
+            return keys.len() == 1;
+        }
+        value
+            .and_then(|v| self.shape.inst(self.shape.copy_root(v)))
+            .and_then(|i| resolver::plain_call(&i.kind, &[Getter::ITEMS], |v| self.types.get(&v)))
+            .is_some_and(|(_, _, args)| args.len() == 1)
+    }
+
     /// The getter object the member `name` of `recv` holds: a global of the module `recv` is, or
     /// an attribute of an instance.
     fn getter_member_ty(&self, recv: VarId, name: &str) -> Option<Ty> {
@@ -12215,11 +12227,12 @@ impl<'a> Extractor<'a> {
         first: ReadOn,
         span: Span,
         callback: Option<&GetterRun>,
-        is_awaited: bool,
+        direct: Option<&Call<'_>>,
     ) {
-        // Only a single subscript supplies the awaited result. Its key can go
-        // unknown without changing which coroutine the caller awaits.
-        let single_item = matches!(getter, Some(Getter::Items(keys)) if keys.len() == 1);
+        let is_awaited = direct.is_some_and(|call| call.is_awaited);
+        // Expanding a key can spend the budget without changing the result's arity.
+        let single_item = class == Getter::ITEMS
+            && self.single_itemgetter(getter, direct.and_then(|call| call.value));
         // A getter held by a global can be called many times. Past the shared limit the
         // read has an unknown name or key, just as for a getter made with a computed one.
         let getter = getter.filter(|g| {
