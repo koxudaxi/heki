@@ -2965,6 +2965,8 @@ impl<'a> ReachedSite<'a> {
 /// in `path`, running the callee's facts `delivery` (through its `via`, as in [`call_hops`]).
 struct Followed<'a> {
     from: usize,
+    /// The module node also holds the bodies of the classes it defines.
+    owner: Option<&'a FuncKey>,
     to: usize,
     target: usize,
     path: &'a Path,
@@ -3003,7 +3005,7 @@ fn route_of(
     let mut chain = chain_to(nodes, top);
     for e in calls.into_iter().rev() {
         let edge = &edges[e];
-        let caller = &nodes[edge.from].0;
+        let caller = edge.owner.unwrap_or(&nodes[edge.from].0);
         let callee = &nodes[edge.to].0;
         let at = (edge.path, edge.call.site().span);
         chain.extend(call_hops(caller, at, edge.delivery.via, callee));
@@ -3669,7 +3671,8 @@ impl<'a> Reach<'a> {
             if runs_body {
                 reach.collect_external(cx, b, i, &func);
             }
-            let named = reach.name_of(i, &func).clone();
+            let owner = reach.owner_name(i);
+            let named = owner.unwrap_or(&func);
             for (path, call) in calls.chain(methods) {
                 let site = call.site();
                 if reach.outside_root(i, site.span) {
@@ -3701,7 +3704,7 @@ impl<'a> Reach<'a> {
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
                                 let mut chain = chain_to(nodes, i);
-                                chain.push(hop(&named, symbol.clone()));
+                                chain.push(hop(named, symbol.clone()));
                                 (chain, site.span, "")
                             });
                         }
@@ -3716,10 +3719,11 @@ impl<'a> Reach<'a> {
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
                             let node = (bc.callee.clone(), d.from, place, receivers);
-                            let hops = call_hops(&named, (path, site.span), d.via, &bc.callee);
+                            let hops = call_hops(named, (path, site.span), d.via, &bc.callee);
                             let j = reach.node(&mut index_of, node, initializing, (i, hops));
                             reach.edges.push(Followed {
                                 from: i,
+                                owner,
                                 to: j,
                                 target,
                                 path,
@@ -3896,16 +3900,18 @@ impl<'a> Reach<'a> {
         sites
     }
 
+    fn owner_name(&self, i: usize) -> Option<&'a FuncKey> {
+        self.owner_at(i)
+            .map(|(m, owner)| &m.owners.keys[owner as usize])
+    }
+
     /// The name of node `i`'s function in what the search reports: at the start of a search
     /// from the code of a class statement, the class.
     fn name_of<'k>(&self, i: usize, func: &'k FuncKey) -> &'k FuncKey
     where
         'a: 'k,
     {
-        match self.owner_at(i) {
-            Some((m, owner)) => &m.owners.keys[owner as usize],
-            None => func,
-        }
+        self.owner_name(i).unwrap_or(func)
     }
 
     /// The parameters of node `i`'s function that hold an initializer's own `self`

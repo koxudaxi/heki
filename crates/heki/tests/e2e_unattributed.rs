@@ -1704,6 +1704,57 @@ def gate_relay(p: Parser):
 }
 
 #[test]
+fn a_read_through_a_helper_names_the_class_body_that_called_it() {
+    let p = Project::new("unattributed_class_caller");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.Gate*"]
+forbid-reads = ["m.Node.value"]
+unresolved = "report"
+"#,
+    )
+    .write(
+        "m.py",
+        r#"class Node:
+    value: int = 1
+
+def peek(node):
+    return node.value
+
+def rows(node):
+    yield node.value
+
+def consume(items):
+    return list(items)
+
+class Gate:
+    result = peek(Node())  # EFF201
+
+class GateRows:
+    result = consume(rows(Node()))  # EFF201
+"#,
+    );
+    let (code, out, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let reports: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(reports.len(), 2, "{out}");
+    let direct = reports[0]["related"].as_array().unwrap();
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0]["line"], 14);
+    assert_eq!(direct[0]["message"], "`Gate` calls `m.peek`");
+    let iterated = reports[1]["related"].as_array().unwrap();
+    assert_eq!(iterated.len(), 2);
+    assert_eq!(iterated[0]["line"], 17);
+    assert_eq!(iterated[0]["message"], "`GateRows` calls `m.consume`");
+    assert_eq!(iterated[1]["message"], "`consume` calls `m.rows`");
+}
+
+#[test]
 fn an_iterated_helper_changes_the_object_its_call_was_handed() {
     let p = Project::new("unattributed_generator");
     let config = r#"[project]
