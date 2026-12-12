@@ -232,6 +232,15 @@ of that attribute by name on an object of unknown class. A parameter annotated w
 of strings names each of them. A store or deletion through a project class object
 (`Node.flag = True`, `setattr(Node, "flag", True)`) writes that class attribute.
 
+With `unresolved = "report"`, an attribute read or written on a parameter its function does not
+type (`def read_it(x): return x.results`) is one of each class the calls in the reach pass for
+it, also through helpers that hand the parameter on. Where the scope passes a `Parser`, the read
+is a read of `Parser.results`, judged like any other read, and the write is the write of the call
+passing it (`through a helper`), so neither is reported as one the boundary cannot judge. Only a
+route passing an object of unknown class (a parameter of the scope function without an
+annotation, a value heki cannot type) leaves the access unjudged, reported at the call in the
+scope function starting that route.
+
 `allow-writes` is only as precise as heki's view of which object each write changes. A write
 heki cannot tell apart from a write of the pass's input is reported: state that a property
 getter writes while rendering, or a store operation whose writes depend on its arguments. A
