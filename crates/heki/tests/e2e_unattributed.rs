@@ -1384,6 +1384,202 @@ unresolved = "report"
     assert!(calls[0].2.contains("`call_it` calls `reset`"), "{calls:?}");
 }
 
+fn check_helper_entries(p: &Project, targets: &str, expected: &[(u64, &str)]) -> Vec<Value> {
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+unresolved = "report"
+{targets}
+"#
+        ),
+    );
+    let (rc, out, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(rc, i32::from(!expected.is_empty()), "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mut actual = ds
+        .iter()
+        .map(|d| (d["line"].as_u64().unwrap(), d["target"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "{out}");
+    ds
+}
+
+#[test]
+fn a_shared_key_survives_alternative_receivers_and_a_shorter_route_wins() {
+    let p = Project::new("unattributed_key_routes");
+    p.write(
+        "m.py",
+        r#"from typing import Protocol
+
+class Host(Protocol):
+    results: dict[str, int]
+
+class Parser:
+    results: dict[str, int]
+
+class Other:
+    results: dict[str, int]
+
+def update(x, key):
+    x.results[key] = 1
+
+def literal(x):
+    x.results["locked"] = 1
+
+def relay(x):
+    literal(x)
+
+def gate_protocol(h: Host):
+    update(h, "other")
+
+def gate_pair(p: Parser, q: Other):
+    update(p, "other")
+    update(q, "other")
+
+def gate_locked(h: Host):
+    update(h, "locked")
+
+def gate_second(p: Parser, q: Other):
+    update(q, "locked")
+    update(p, "locked")
+
+def gate_mixed(p: Parser, q: Other):
+    update(p, "other")
+    update(q, "locked")
+
+def gate_short(p: Parser):
+    update(p, "locked")
+    relay(p)
+
+def typed(p: Parser):
+    p.results["locked"] = 1
+
+def via_typed(p):
+    typed(p)
+
+def gate_typed(p: Parser):
+    via_typed(p)
+    update(p, "locked")
+"#,
+    );
+    let locked = r#"gate:m.Parser.results["locked"]"#;
+    let ds = check_helper_entries(
+        &p,
+        r#"forbid-writes = ['m.Parser.results["locked"]']"#,
+        &[
+            (29, locked),
+            (33, locked),
+            (36, "gate:m.Parser.results[?]"),
+            (40, locked),
+            (51, locked),
+        ],
+    );
+    for d in &ds[3..] {
+        assert_eq!(d["sites"], json!(2), "{d}");
+        assert!(d["message"].as_str().unwrap().contains("via `m.update`"));
+    }
+}
+
+/// An indirect attribute write can summarize both an entry store and a rebinding.
+/// Only the store is judged by its key. The same rule applies through a property.
+#[test]
+fn helper_entries_use_the_backing_field_and_its_most_specific_target() {
+    let p = Project::new("unattributed_entry_targets");
+    p.write(
+        "m.py",
+        r#"class Parser:
+    results: dict[str, int]
+
+    @property
+    def view(self):
+        return self.results
+
+    @property
+    def computed(self):
+        return {}
+
+def store(x):
+    x.results["locked"] = 1
+
+def both(x):
+    x.results = {}
+    x.results["locked"] = 1
+
+def property_store(x):
+    x.view["locked"] = 1
+
+def dynamic(x, key):
+    x.view[key] = 1
+    x.computed[key] = 1
+
+def relay(x):
+    store(x)
+
+def gate_store(p: Parser):
+    store(p)
+
+def gate_both(p: Parser):
+    both(p)
+
+def gate_property(p: Parser):
+    property_store(p)
+
+def gate_dynamic(p: Parser, key):
+    dynamic(p, key)
+
+def gate_relay(p: Parser):
+    relay(p)
+
+def gate_other(p: Parser):
+    dynamic(p, "other")
+"#,
+    );
+    let field = "gate:m.Parser.results";
+    let locked = r#"gate:m.Parser.results["locked"]"#;
+    let both = r#"forbid-writes = ["m.Parser.results", 'm.Parser.results["locked"]']"#;
+    check_helper_entries(
+        &p,
+        both,
+        &[
+            (30, locked),
+            (33, field),
+            (33, locked),
+            (36, locked),
+            (39, field),
+            (42, locked),
+            (45, field),
+        ],
+    );
+    check_helper_entries(
+        &p,
+        &format!("{both}\nallow-writes = ['m.Parser.results[\"locked\"]']"),
+        &[(33, field), (39, field), (45, field)],
+    );
+    check_helper_entries(
+        &p,
+        r#"forbid-writes = ['m.Parser.results["locked"]']"#,
+        &[
+            (30, locked),
+            (33, locked),
+            (36, locked),
+            (39, "gate:m.Parser.results[?]"),
+            (42, locked),
+        ],
+    );
+    check_helper_entries(
+        &p,
+        r#"forbid-writes = ['m.Parser.view["locked"]', 'm.Parser.computed["locked"]']"#,
+        &[],
+    );
+}
+
 /// Only the helper knows the key, and only its caller knows whose attribute it changes.
 #[test]
 fn an_untyped_receivers_entry_is_judged_on_the_route_that_passes_it() {

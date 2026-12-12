@@ -12936,6 +12936,100 @@ fn classes_passed_into_a_chain_share_one_graph_budget() {
     assert_eq!(targets(all), ["gate:unresolved-reads:flag"]);
 }
 
+/// The calls all pass the same receiver and a different key through the same relays.
+/// A read boundary needs only the receiver. A write boundary that runs out of steps
+/// must still report the store, with its key open.
+#[test]
+fn keys_passed_into_a_chain_share_one_graph_budget() {
+    let shape = |n, target: &str| {
+        let p = Project::new(&format!("bounds_helper_keys_{n}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+{target}
+unresolved = "report"
+"#
+            ),
+        );
+        let mut source =
+            "class Parser:\n    results: dict[str, int]\n\ndef h0(x, k):\n    x.results[k] = 1\n    setattr(x, k, 1)\n".to_owned();
+        for i in 1..n {
+            source.push_str(&format!("\ndef h{i}(x, k):\n    h{}(x, k)\n", i - 1));
+        }
+        source.push_str("\ndef gate(p: Parser):\n");
+        for i in 0..n {
+            source.push_str(&format!("    h{}(p, '{i}')\n", n - 1));
+        }
+        p.write("m.py", &source);
+        p
+    };
+    let targets = |reports: Vec<Value>| {
+        reports
+            .into_iter()
+            .filter(|d| d["rule_code"] == "EFF201")
+            .map(|d| d["target"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let reads = check_linear(600, |n| shape(n, r#"forbid-reads = ["m.Parser.results"]"#));
+    assert_eq!(targets(reads), ["gate:reads:m.Parser.results"]);
+    let writes = check_past_budgets(600, &["eff_rules::Reach::passed_keys"], |n| {
+        shape(n, r#"forbid-writes = ['m.Parser.results["locked"]']"#)
+    });
+    assert_eq!(
+        targets(writes),
+        ["gate:m.Parser.results[?]", "gate:unresolved-writes:*"]
+    );
+}
+
+/// A shallow helper can have as many stores as it has caller classes. Each use of
+/// each receiver counts, even though no call forwards it.
+#[test]
+fn many_entry_stores_share_the_budget_for_their_receiver() {
+    let reports = check_past_budgets(600, &["eff_rules::Reach::passed_classes"], |n| {
+        let p = Project::new(&format!("bounds_helper_stores_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+forbid-writes = ['m.A*.results["locked"]']
+unresolved = "report"
+fresh-objects = "report"
+"#,
+        );
+        let mut source = String::new();
+        for i in 0..n {
+            source.push_str(&format!("class A{i}:\n    results: dict[str, int]\n\n"));
+        }
+        source.push_str("def store(x):\n");
+        for i in 0..n {
+            source.push_str(&format!("    x.results['locked'] = {i}\n"));
+        }
+        source.push_str("\ndef gate():\n");
+        for i in 0..n {
+            source.push_str(&format!("    store(A{i}())\n"));
+        }
+        p.write("m.py", &source);
+        p
+    });
+    let gate: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .collect();
+    assert_eq!(gate.len(), 1);
+    assert_eq!(gate[0]["target"], "gate:unresolved-writes:results");
+    assert_eq!(gate[0]["sites"], 600);
+}
+
 /// `h{k}(x)` reading and writing `x.results` and handing `x` to `h{k-1}`: `typed`, an effect
 /// boundary's scope, hands `h{n-1}` an instance of `Node`, and `loose`, another scope, its own
 /// parameter, which the reach binds to nothing along the chain.

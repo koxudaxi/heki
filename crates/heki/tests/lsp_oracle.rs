@@ -7416,6 +7416,11 @@ scopes = ["pkg.glue"]
 forbid-reads = ["pkg.knob_model.Knob.level"]
 unresolved = "report"
 "#;
+    let keyed = strict.replace(
+        r#"forbid-reads = ["pkg.knob_model.Knob.level"]"#,
+        r#"forbid-writes = ['pkg.knob_model.Knob.settings["locked"]']"#,
+    );
+    let store = |key: &str| format!("def store(knob):\n    knob.settings['{key}'] = 1\n");
     let relay = |arg: &str| {
         format!(
             "from pkg.knob_model import DialKnob, Knob\nfrom pkg.knob_peek import peek\n\ndef relay():\n    n = Knob()\n    o = DialKnob()\n    return peek({arg})\n"
@@ -7525,6 +7530,29 @@ unresolved = "report"
         Step::new(
             "the same call passes the other object again",
             vec![Action::Save("pkg/knob_relay.py", relay("o"))],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "an untyped helper stores a permitted entry of the knob",
+            vec![
+                Action::Configure(keyed),
+                save("pkg/knob_model.py", &format!("{model}    settings: dict[str, int]\n\nclass DialKnob:\n    level = 0\n")),
+                Action::Create("pkg/knob_store.py", store("custom")),
+                save(
+                    "pkg/glue.py",
+                    "from pkg.knob_model import Knob\nfrom pkg.knob_store import store\n\ndef save(knob: Knob):\n    store(knob)\n",
+                ),
+            ],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the helper's literal key changes to a forbidden entry",
+            vec![Action::Save("pkg/knob_store.py", store("locked"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper stores the permitted entry again",
+            vec![Action::Save("pkg/knob_store.py", store("custom"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
     ]

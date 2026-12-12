@@ -1138,7 +1138,7 @@ impl ContractTarget {
 
     /// The target or one of the entries of its `exclude`, at any depth, that names an entry of a
     /// container or the items of a class.
-    fn first_keyed(&self) -> Option<&ContractTarget> {
+    pub(crate) fn first_keyed(&self) -> Option<&ContractTarget> {
         if self.key.is_some() || self.names_items() {
             return Some(self);
         }
@@ -1728,24 +1728,39 @@ pub(crate) fn attributed<'s>(
     function: &FuncKey,
     site: &'s TypedFieldWriteSite,
 ) -> Option<Cow<'s, TypedFieldWriteSite>> {
-    let read = (!site.kind.rebinds())
+    let attr = write_attribute(decls, function, &site.class_qualname, &site.attr, site.kind)?;
+    if attr == site.attr {
+        return Some(Cow::Borrowed(site));
+    }
+    Some(Cow::Owned(TypedFieldWriteSite {
+        attr: attr.to_owned(),
+        ..site.clone()
+    }))
+}
+
+/// The attribute to charge before matching a write, including an entry a helper writes
+/// through a getter on a receiver whose class only its caller knows.
+pub(crate) fn write_attribute<'s>(
+    decls: &'s ProjectDecls,
+    function: &FuncKey,
+    class: &str,
+    attr: &'s str,
+    kind: WriteKind,
+) -> Option<&'s str> {
+    let read = (!kind.rebinds())
         .then(|| {
             let asker = kept_values::asker_of(decls, function);
-            decls.property_hands_out(&site.class_qualname, &site.attr, asker)
+            decls.property_hands_out(class, attr, asker)
         })
         .flatten();
     let Some((getter, handed)) = read else {
-        return Some(Cow::Borrowed(site));
+        return Some(attr);
     };
-    let helper = site.kind.through_helper();
+    let helper = kind.through_helper();
     if helper && !getter.is_property {
-        return Some(Cow::Borrowed(site));
+        return Some(attr);
     }
-    let handed = handed.filter(|_| helper)?;
-    Some(Cow::Owned(TypedFieldWriteSite {
-        attr: handed.to_owned(),
-        ..site.clone()
-    }))
+    handed.filter(|_| helper)
 }
 
 /// The class pattern and the key of a target naming the items of the instances of a class:
@@ -3461,12 +3476,14 @@ fn runs_inside_allowed_through(
 /// to. `delivers` says what of a callee runs at a call
 /// (`None`: nothing that counts, such as a callee the contract allows). The helper's summary
 /// also holds what its callees change, so a change made only inside allowed callees is no write
-/// of the helper's caller.
+/// of the helper's caller. `count_attr` leaves out changes already judged by the
+/// entry the helper writes.
 pub(crate) fn helper_changes_field<'s>(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'s>,
     bc: &BoundCallee,
     w: &TypedFieldWriteSite,
+    count_attr: impl Fn(&FuncKey, usize, &str) -> bool,
     delivers: impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
     bc.params.iter().enumerate().any(|(k, o)| {
@@ -3484,7 +3501,7 @@ pub(crate) fn helper_changes_field<'s>(
         } else {
             return false;
         };
-        changes_param(cx, sites, &bc.callee, k, want, &delivers)
+        changes_param(cx, sites, &bc.callee, k, want, &count_attr, &delivers)
     })
 }
 
@@ -3510,15 +3527,22 @@ fn indirect_write_outside(
         .collect();
     helpers.is_empty()
         || helpers.into_iter().any(|bc| {
-            helper_changes_field(cx, sites, bc, w, |site, callee| {
-                if allowed(callee) {
-                    return None;
-                }
-                let summary = cx.index.summary(callee)?;
-                cx.index
-                    .delivery(site, summary)
-                    .filter(|d| d.into == Facts::Body)
-            })
+            helper_changes_field(
+                cx,
+                sites,
+                bc,
+                w,
+                |_, _, _| true,
+                |site, callee| {
+                    if allowed(callee) {
+                        return None;
+                    }
+                    let summary = cx.index.summary(callee)?;
+                    cx.index
+                        .delivery(site, summary)
+                        .filter(|d| d.into == Facts::Body)
+                },
+            )
         })
 }
 
@@ -3545,6 +3569,7 @@ fn changes_param<'s>(
     func: &FuncKey,
     k: usize,
     want: ParamChange<'_>,
+    count_attr: &impl Fn(&FuncKey, usize, &str) -> bool,
     delivers: &impl Fn(&'s CallSite, &FuncKey) -> Option<Delivery<'s>>,
 ) -> bool {
     let mut stack = vec![(func.clone(), k, want)];
@@ -3568,7 +3593,9 @@ fn changes_param<'s>(
             ParamChange::Any => {
                 k < 64 && local.is_some_and(|s| s.mutates_params & (1u64 << k) != 0)
             }
-            ParamChange::Attr(attr) => paths.is_some_and(|p| p.contains(attr)),
+            ParamChange::Attr(attr) => {
+                paths.is_some_and(|p| p.contains(attr)) && count_attr(&func, k, attr)
+            }
             ParamChange::Attrs => paths.is_some_and(|p| {
                 p.iter()
                     .any(|path| !path.is_empty() && path != ELEMENTS_PATH)
