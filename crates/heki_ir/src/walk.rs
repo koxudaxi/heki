@@ -944,6 +944,11 @@ pub fn fixpoint<L: Join>(
             }
         }
     }
+    // A final transfer can spend the budget and yield no fact. No later visit
+    // will check the budget before the caller sees the earlier facts.
+    if budget.spent() {
+        return Answer::Open;
+    }
     Answer::Known(facts)
 }
 
