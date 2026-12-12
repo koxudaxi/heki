@@ -1246,6 +1246,12 @@ def keep_then_mark(first: Node, second: Node):
 def relay_guard(a: Node, b: Node, publish):
     a.guarded(b, publish)
 
+def relay_alias(a: Node, publish):
+    a.guarded(a, publish)
+
+def outer(publish, node: Node):
+    relay_alias(node, publish)
+
 def several(a: Node, b: Node, c, d, e, f, g):
     if c:
         kept.append(b)
@@ -1321,6 +1327,21 @@ def check_guard_relay():
     n = Node()
     relay_guard(n, n, False)
 
+def check_relay_off():
+    relay_alias(Node(), False)
+
+def check_relay_on():
+    relay_alias(Node(), True)
+
+def check_outer_off():
+    outer(False, Node())
+
+def check_outer_on():
+    outer(True, Node())
+
+def check_outer_unknown(publish):
+    outer(publish, Node())
+
 def check_several():
     n = Node()
     several(n, n, False, False, False, False, True)
@@ -1347,6 +1368,9 @@ def check_phi(condition):
             "check_relay",
             "check_forward",
             "check_mixed",
+            "check_relay_on",
+            "check_outer_on",
+            "check_outer_unknown",
             "check_several",
             "check_phi",
         ],
@@ -1376,6 +1400,8 @@ def check_phi(condition):
         "check_inspected",
         "check_separate",
         "check_guard_relay",
+        "check_relay_off",
+        "check_outer_off",
     ] {
         assert!(strict.iter().any(|d| d["qualname"] == name), "{name}");
     }
