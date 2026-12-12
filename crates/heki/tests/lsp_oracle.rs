@@ -7416,6 +7416,11 @@ scopes = ["pkg.glue"]
 forbid-reads = ["pkg.knob_model.Knob.level"]
 unresolved = "report"
 "#;
+    let keyed = strict.replace(
+        r#"forbid-reads = ["pkg.knob_model.Knob.level"]"#,
+        r#"forbid-writes = ['pkg.knob_model.Knob.settings["locked"]']"#,
+    );
+    let store = |key: &str| format!("def store(knob):\n    knob.settings['{key}'] = 1\n");
     let relay = |arg: &str| {
         format!(
             "from pkg.knob_model import DialKnob, Knob\nfrom pkg.knob_peek import peek\n\ndef relay():\n    n = Knob()\n    o = DialKnob()\n    return peek({arg})\n"
@@ -7461,7 +7466,7 @@ unresolved = "report"
         Step::new(
             "the helper reads level on the parameter the scope passes a Knob",
             vec![
-                Action::Save("pkg/knob_model.py", two_classes),
+                save("pkg/knob_model.py", &two_classes),
                 Action::Save("pkg/glue.py", two_args),
                 Action::Save("pkg/knob_peek.py", peek("knob.level")),
             ],
@@ -7473,9 +7478,38 @@ unresolved = "report"
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
         Step::new(
+            "the helper calls a method that does not read the knob",
+            vec![
+                save("pkg/glue.py", glue),
+                save("pkg/knob_peek.py", &peek("knob.get()")),
+                save(
+                    "pkg/knob_model.py",
+                    &format!("{model}\n    def get(self):\n        return 0\n"),
+                ),
+            ],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the same method now reads the knob",
+            vec![save(
+                "pkg/knob_model.py",
+                &format!("{model}\n    def get(self):\n        return self.level\n"),
+            )],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the method stops reading the knob",
+            vec![save(
+                "pkg/knob_model.py",
+                &format!("{model}\n    def get(self):\n        return 0\n"),
+            )],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
             "a relay passes the other object under a boundary judging reads alone",
             vec![
                 Action::Configure(strict.to_owned()),
+                Action::Save("pkg/knob_model.py", two_classes),
                 Action::Save(
                     "pkg/knob_peek.py",
                     peek("knob.level").replace("knob, key", "knob"),
@@ -7498,7 +7532,93 @@ unresolved = "report"
             vec![Action::Save("pkg/knob_relay.py", relay("o"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "an untyped helper stores a permitted entry of the knob",
+            vec![
+                Action::Configure(keyed),
+                save("pkg/knob_model.py", &format!("{model}    settings: dict[str, int]\n\nclass DialKnob:\n    level = 0\n")),
+                Action::Create("pkg/knob_store.py", store("custom")),
+                save(
+                    "pkg/glue.py",
+                    "from pkg.knob_model import Knob\nfrom pkg.knob_store import store\n\ndef save(knob: Knob):\n    store(knob)\n",
+                ),
+            ],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the helper's literal key changes to a forbidden entry",
+            vec![Action::Save("pkg/knob_store.py", store("locked"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper stores the permitted entry again",
+            vec![Action::Save("pkg/knob_store.py", store("custom"))],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
     ]
+}
+
+/// The boundary skips unresolved calls, but a method called on a known argument can
+/// reach a forbidden read. Swapping an argument of an ordinary call needs no such walk.
+#[test]
+fn changing_only_the_receiver_of_a_helper_method_rechecks_boundary_callers() {
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+[[tool.heki.effect-boundaries]]
+name = "caller"
+scopes = ["pkg.glue"]
+forbid-reads = ["pkg.model.Knob.level"]
+"#;
+    let model = "class Knob:\n    level = 0\n    def get(self):\n        return self.level\n\nclass Other:\n    def get(self):\n        return 0\n";
+    let relay = |arg: &str, other: &str| {
+        format!(
+            "from pkg.model import Knob, Other\nfrom pkg.helper import peek, plain\n\ndef relay():\n    n = Knob()\n    o = Other()\n    return peek({arg}) + plain({other})\n"
+        )
+    };
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/model.py", model.to_owned()),
+        (
+            "pkg/helper.py",
+            "def peek(x):\n    return x.get()\n\ndef plain(x):\n    return 0\n".to_owned(),
+        ),
+        ("pkg/relay.py", relay("o", "o")),
+        (
+            "pkg/glue.py",
+            "from pkg.relay import relay\n\ndef look():\n    return relay()\n".to_owned(),
+        ),
+    ];
+    let mut s = Session::start_with("lsp_helper_method_argument", config, files, false);
+    let steps = [
+        Step::new(
+            "pass a Knob to the helper",
+            vec![Action::Save("pkg/relay.py", relay("n", "o"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")])
+        .checks_again(&["pkg/glue.py"]),
+        Step::new(
+            "pass the other receiver again",
+            vec![Action::Save("pkg/relay.py", relay("o", "o"))],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")])
+        .checks_again(&["pkg/glue.py"]),
+    ];
+    for step in &steps {
+        let failures = s.run(step);
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    }
+    let first = s.lsp.publications.len();
+    let step = Step::new(
+        "change the ordinary argument",
+        vec![Action::Save("pkg/relay.py", relay("o", "n"))],
+    )
+    .absent(&[("pkg/glue.py", "EFF201")]);
+    let failures = s.run(&step);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    assert!(!s.lsp.publications[first..].contains(&s.uri("pkg/glue.py")));
+    s.lsp.stop(true);
 }
 
 /// Step 5c: environment reads and writes, and clock reads, below an effect boundary. No summary

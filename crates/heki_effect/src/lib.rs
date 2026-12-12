@@ -1050,7 +1050,7 @@ pub enum Construction {
 }
 
 /// What a call argument is for the construction of the objects its callee writes.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewArg {
     #[default]
@@ -4517,7 +4517,7 @@ pub enum TypedWrites {
 /// `CallSite::locks`), `EFF112`'s set-order flows (`EffectSummary::set_order`), `EFF114`'s
 /// call cycles (`EffectSummary::call_cycle`), and the shared state functions change
 /// (`EffectSummary::shared_state`), which only `heki inspect` reads, the calls heki is blind to
-/// (`OptInTables::blind_spots`), which only `heki recommend` reads, `MUT119`'s new returned
+/// (`OptInTables::blind_spots`), which `heki recommend` and effect boundaries read, `MUT119`'s new returned
 /// containers (`OptInTables::fresh_returns`), and the import facts (`OptInTables::imports`),
 /// which `heki inspect --imports` reads.
 /// `CallSite::returned`, which `MUT202` reads too, is always computed.
@@ -4536,6 +4536,8 @@ pub struct OptInFacts {
     /// ([`CallSite::complete`], [`CallSite::on_every_return`]).
     pub kept_values: bool,
     pub blind_spots: bool,
+    /// Calls of parameter methods an effect boundary can follow on a particular route.
+    pub parameter_methods: bool,
     pub set_order: bool,
     /// [`EffectSummary::data_values`] (`DATA102`, `DATA103`).
     pub data_values: bool,
@@ -4600,6 +4602,7 @@ impl OptInFacts {
         must_effects: true,
         kept_values: true,
         blind_spots: false,
+        parameter_methods: false,
         set_order: true,
         data_values: true,
         call_cycles: true,

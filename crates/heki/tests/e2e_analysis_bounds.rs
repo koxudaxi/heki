@@ -8236,6 +8236,30 @@ fn a_named_sort_key_is_decided_once_across_its_callers() {
     assert_eq!(set_order_outputs("shared_named_key", 512, source), 0);
 }
 
+/// Every decorator names an import in the outermost factory. All the keys in the
+/// innermost function share its order flow budget as they follow the enclosing scopes.
+#[test]
+fn many_sort_key_decorators_share_the_enclosing_scope_walk_budget() {
+    let source = |n: usize| {
+        let mut source =
+            String::from("import json\ndef factory():\n    from functools import wraps\n");
+        let mut indent = String::from("    ");
+        for i in 0..16 {
+            source.push_str(&format!("{indent}def nested_{i}():\n"));
+            indent.push_str("    ");
+        }
+        source.push_str(&format!("{indent}def emit(names: set[str]):\n"));
+        indent.push_str("    ");
+        for i in 0..n {
+            source.push_str(&format!(
+                "{indent}@wraps(str)\n{indent}def rank_{i}(name):\n{indent}    return name\n{indent}print(json.dumps(sorted(names, key=rank_{i})))\n"
+            ));
+        }
+        source
+    };
+    assert_eq!(set_order_outputs("nested_key_decorators", 256, source), 0);
+}
+
 /// One lambda of ten thousand calls ending with its parameter, the key of ten thousand sorts
 /// written: whether it tells every pair apart is decided once for the closure.
 #[test]
@@ -12883,7 +12907,7 @@ fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
 
 /// One attribute read below many calls to the same long chain. Increasing the number of
 /// classes and the length together must not multiply the work of passing a receiver on.
-fn helper_fan_in(n: usize, classes: &str) -> Project {
+fn helper_fan_in(n: usize, classes: &str, writes: &str) -> Project {
     let p = Project::new(&format!("bounds_helper_fan_in_{n}"));
     p.write(
         "pyproject.toml",
@@ -12897,6 +12921,7 @@ select = ["EFF201"]
 name = "gate"
 scopes = ["m.gate"]
 forbid-reads = ["m.{classes}.flag"]
+forbid-writes = ["m.{classes}.flag"]
 unresolved = "report"
 "#
         ),
@@ -12909,10 +12934,11 @@ unresolved = "report"
     for i in 1..n {
         source.push_str(&format!("def h{i}(x):\n    return h{}(x)\n\n", i - 1));
     }
-    source.push_str("def gate():\n");
+    source.push_str("def _set_flag(obj):\n    obj.flag = 1\n\ndef gate(q):\n");
     for i in 0..n {
         source.push_str(&format!("    h{}(A{i}())\n", n - 1));
     }
+    source.push_str(writes);
     p.write("m.py", &source);
     p
 }
@@ -12926,14 +12952,123 @@ fn classes_passed_into_a_chain_share_one_graph_budget() {
             .map(|d| d["target"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let one = check_linear(600, |n| helper_fan_in(n, "A0"));
+    let one = check_linear(600, |n| helper_fan_in(n, "A0", ""));
     assert_eq!(targets(one), ["gate:reads:m.A0.flag"]);
     // When every class is a candidate, exhausting the graph budget must leave the
     // receiver unresolved. A partial list cannot decide it for all callers.
     let all = check_past_budgets(600, &["eff_rules::Reach::passed_classes"], |n| {
-        helper_fan_in(n, "A*")
+        helper_fan_in(n, "A*", "")
     });
     assert_eq!(targets(all), ["gate:unresolved-reads:flag"]);
+
+    // The read paths exhaust the class budget while construction is still known.
+    // A separate helper only writes a fresh object unless it also receives q.
+    let writes = |calls| {
+        check_past_budgets(50, &["eff_rules::Reach::passed_classes"], |n| {
+            helper_fan_in(n, "A*", calls)
+        })
+    };
+    let fresh = writes("    _set_flag(A0())\n");
+    assert_eq!(targets(fresh), ["gate:unresolved-reads:flag"]);
+    let both = writes("    _set_flag(A0())\n    _set_flag(q)\n");
+    assert_eq!(
+        targets(both),
+        ["gate:unresolved-reads:flag", "gate:unresolved-writes:flag"]
+    );
+}
+
+/// The calls all pass the same receiver and a different key through the same relays.
+/// A read boundary needs only the receiver. A write boundary that runs out of steps
+/// must still report the store, with its key open.
+#[test]
+fn keys_passed_into_a_chain_share_one_graph_budget() {
+    let shape = |n, target: &str| {
+        let p = Project::new(&format!("bounds_helper_keys_{n}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+{target}
+unresolved = "report"
+"#
+            ),
+        );
+        let mut source =
+            "class Parser:\n    results: dict[str, int]\n\ndef h0(x, k):\n    x.results[k] = 1\n    setattr(x, k, 1)\n".to_owned();
+        for i in 1..n {
+            source.push_str(&format!("\ndef h{i}(x, k):\n    h{}(x, k)\n", i - 1));
+        }
+        source.push_str("\ndef gate(p: Parser):\n");
+        for i in 0..n {
+            source.push_str(&format!("    h{}(p, '{i}')\n", n - 1));
+        }
+        p.write("m.py", &source);
+        p
+    };
+    let targets = |reports: Vec<Value>| {
+        reports
+            .into_iter()
+            .filter(|d| d["rule_code"] == "EFF201")
+            .map(|d| d["target"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let reads = check_linear(600, |n| shape(n, r#"forbid-reads = ["m.Parser.results"]"#));
+    assert_eq!(targets(reads), ["gate:reads:m.Parser.results"]);
+    let writes = check_past_budgets(600, &["eff_rules::Reach::passed_keys"], |n| {
+        shape(n, r#"forbid-writes = ['m.Parser.results["locked"]']"#)
+    });
+    assert_eq!(
+        targets(writes),
+        ["gate:m.Parser.results[?]", "gate:unresolved-writes:*"]
+    );
+}
+
+/// A shallow helper can have as many stores as it has caller classes. Each use of
+/// each receiver counts, even though no call forwards it.
+#[test]
+fn many_entry_stores_share_the_budget_for_their_receiver() {
+    let reports = check_past_budgets(600, &["eff_rules::Reach::passed_classes"], |n| {
+        let p = Project::new(&format!("bounds_helper_stores_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+forbid-writes = ['m.A*.results["locked"]']
+unresolved = "report"
+fresh-objects = "report"
+"#,
+        );
+        let mut source = String::new();
+        for i in 0..n {
+            source.push_str(&format!("class A{i}:\n    results: dict[str, int]\n\n"));
+        }
+        source.push_str("def store(x):\n");
+        for i in 0..n {
+            source.push_str(&format!("    x.results['locked'] = {i}\n"));
+        }
+        source.push_str("\ndef gate():\n");
+        for i in 0..n {
+            source.push_str(&format!("    store(A{i}())\n"));
+        }
+        p.write("m.py", &source);
+        p
+    });
+    let gate: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .collect();
+    assert_eq!(gate.len(), 1);
+    assert_eq!(gate[0]["target"], "gate:unresolved-writes:results");
+    assert_eq!(gate[0]["sites"], 600);
 }
 
 /// `h{k}(x)` reading and writing `x.results` and handing `x` to `h{k-1}`: `typed`, an effect
@@ -13008,6 +13143,81 @@ fn a_class_passed_down_a_long_chain_of_helpers_is_decided_in_linear_time() {
         )
     };
     assert_eq!(messages("loose"), [unknown("reads"), unknown("writes")]);
+}
+
+/// The method at the end of a chain is reached once on the route passing an instance.
+/// The same helper called without a known receiver remains unresolved.
+#[test]
+fn a_method_of_a_parameter_passed_through_helpers_is_resolved_in_linear_time() {
+    let reports = check_linear(1500, |n| {
+        let p = Project::new(&format!("bounds_helper_method_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["m.gate"]
+forbid-writes = ["m.Node.value"]
+unresolved = "report"
+"#,
+        );
+        let mut code = "class Node:\n    value = 0\n\n    def set(self):\n        self.value = 1\n\n\ndef h0(x):\n    x.set()\n".to_owned();
+        for k in 1..n {
+            code.push_str(&format!("\n\ndef h{k}(x):\n    h{}(x)\n", k - 1));
+        }
+        let end = n - 1;
+        code.push_str(&format!(
+            "\n\ndef gate(node: Node, other):\n    h{end}(node)\n    h{end}(other)\n"
+        ));
+        p.write("m.py", &code);
+        p
+    });
+    let reports: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .collect();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["target"], "top:m.Node.value");
+    assert_eq!(reports[1]["target"], "top:unresolved-calls");
+    assert_eq!(reports[0]["related"].as_array().unwrap().len(), 1501);
+}
+
+/// Past the budget a parameter's remaining calls stay unresolved, even when an earlier
+/// one on that receiver names every target.
+#[test]
+fn repeated_calls_of_a_passed_receiver_keep_unknown_sites_past_the_budget() {
+    let reports = check_past_budgets(4200, &["eff_rules::Reach::parameter_methods"], |n| {
+        let p = Project::new(&format!("bounds_repeated_helper_method_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["m.gate"]
+forbid-writes = ["m.Node.value"]
+unresolved = "report"
+"#,
+        );
+        let calls = "    x.set()\n".repeat(n);
+        let code = format!(
+            "class Node:\n    value = 0\n\n    def set(self):\n        self.value = 1\n\n\ndef use(x):\n{calls}\n\ndef gate(node: Node):\n    use(node)\n"
+        );
+        p.write("m.py", &code);
+        p
+    });
+    let targets: BTreeSet<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| d["target"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        targets,
+        BTreeSet::from(["top:m.Node.value", "top:unresolved-calls"])
+    );
 }
 
 /// A private class whose method stores its parameter, called at the end of a chain of `n`

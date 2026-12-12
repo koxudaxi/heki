@@ -232,13 +232,22 @@ of that attribute by name on an object of unknown class. A parameter annotated w
 of strings names each of them. A store or deletion through a project class object
 (`Node.flag = True`, `setattr(Node, "flag", True)`) writes that class attribute.
 
+A scope passing a `Parser` to `def reset_it(x): x.reset()` reaches `Parser.reset` through
+the helper, even through other helpers that pass the parameter on. heki follows a method
+called without arguments when the project class and every implementation are known. An
+allowed helper stops the search. Calls with explicit arguments or an unknown receiver
+can still be reported with `unresolved = "report"`.
+
 With `unresolved = "report"`, heki follows the argument passed to an unannotated helper
 parameter, even through other helpers. If a scope passes a `Parser` to
 `def read_it(x): return x.results`, the helper reads `Parser.results`. If the helper writes
 `x.results`, heki reports the write once at the call that passes the `Parser`. A store to
-`x.results["locked"]` writes the entry `Parser.results["locked"]`. A call passing an object
-of unknown class can still get a separate report. If the combinations of classes and calls
-exceed the work limit for the scope, heki treats the class as unknown. With
+`x.results["locked"]` writes the entry `Parser.results["locked"]`. When the boundary names
+both the attribute and the entry, heki reports the store under the entry alone. If
+`results` is a property returning `self._results`, the store writes `Parser._results["locked"]`.
+A call passing an object of unknown class can still get a separate report. If following
+classes or keys through calls exceeds the work limit for the scope, heki treats the class
+or key it could not follow as unknown. With
 `fresh-objects = "allow"`,
 heki checks each call separately. If the helper writes to a new copy and then to the original
 in separate calls, only the call passing the original gets a report for that write. A shallow

@@ -521,7 +521,7 @@ pub(crate) fn local_facts(
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
         local_keys: std::cell::RefCell::default(),
-        key_scope: std::cell::OnceCell::new(),
+        global_loads: std::cell::OnceCell::new(),
         ties: std::cell::RefCell::default(),
         work_calls: std::cell::OnceCell::new(),
         budget: &budget,
@@ -687,10 +687,10 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
-    /// Names visible to decorators of local sort keys, resolved once for the enclosing function.
-    key_scope: std::cell::OnceCell<crate::resolver::LocalNames>,
     /// A closure has a single definition known by its id, even for an unnamed lambda.
     local_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, KeyFacts>>,
+    /// Starts of names read from the module, including those declared `global`.
+    global_loads: std::cell::OnceCell<FxHashSet<u32>>,
     /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
     /// the index of each.
     ties: std::cell::RefCell<(Vec<String>, FxHashMap<String, u32>)>,
@@ -965,11 +965,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         {
             return *self.local_keys.borrow_mut().entry(*id).or_insert_with(|| {
                 let g = self.cx.ir().function(*id);
-                let keeps = g.decorators.iter().all(|d| {
-                    let locals = self.key_scope.get_or_init(|| self.cx.local_names(self.f));
-                    self.cx
-                        .module
-                        .nested_decorator_symbol(d, locals)
+                let keeps = g.decorators.iter().enumerate().all(|(i, d)| {
+                    g.decorator_spans
+                        .get(i)
+                        .and_then(|span| self.key_decorator(d, span))
                         .and_then(|symbol| crate::decorators::resolved_entry(d, &symbol))
                         .is_some_and(|entry| entry.keeps_call)
                 });
@@ -986,6 +985,34 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             return self.cx.sort_keys.facts(self.cx, &function.qualname);
         }
         KeyFacts::default()
+    }
+
+    /// A `global` declaration in the creating function or an enclosing one makes the
+    /// decorator's first name a global load even when a factory binds the same name.
+    fn key_decorator(&self, text: &str, span: &Span) -> Option<String> {
+        // Module imports are SSA locals in the module body, even when the decorator
+        // has no LoadGlobal instruction. Resolve them in the module's own bindings.
+        if self.f.is_module_body {
+            return self.cx.module.decorator_symbol(text);
+        }
+        let globals = self.global_loads.get_or_init(|| {
+            self.f
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter(|i| matches!(i.kind, InstKind::LoadGlobal { .. }))
+                .map(|i| i.span.start)
+                .collect()
+        });
+        if globals.contains(&span.start) {
+            return self.cx.module.decorator_symbol(text);
+        }
+        self.cx.nested_decorator_symbol(
+            text,
+            self.f,
+            &mut self.cx.sort_keys.scopes.borrow_mut(),
+            self.budget,
+        )
     }
 
     /// Whether `v` holds the entries of one directory, whose names differ: a listing of a
@@ -2669,6 +2696,8 @@ impl KeyFacts {
 #[derive(Default)]
 pub(crate) struct SortKeys {
     by_name: std::cell::OnceCell<FxHashMap<String, Definitions>>,
+    /// Sibling closures share their enclosing functions' local imports and shadowing names.
+    scopes: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, crate::resolver::LocalNames>>,
 }
 
 #[derive(Default)]

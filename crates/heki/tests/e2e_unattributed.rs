@@ -1215,10 +1215,11 @@ def make() -> object:
 
 /// Helpers that do not type their parameter: each read or write of it is one of the classes the
 /// calls pass, or of unknown class where a call passes an object heki cannot type.
-const PASSED_HELPERS: &str = r#"from pkg.model import make
+const PASSED_HELPERS: &str = r#"from external import default_parser
+from pkg.model import make
 
 
-def read_it(x):
+def read_it(x=default_parser):
     return x.results
 
 
@@ -1299,6 +1300,10 @@ def gate_rebinds(p: Parser):
 def gate_shadowed(p: Parser):
     p = make()
     return read_it(p)
+
+
+def gate_default():
+    return read_it()
 "#;
 
 #[test]
@@ -1350,7 +1355,7 @@ fn a_helper_parameter_without_a_type_takes_the_classes_the_calls_pass() {
         forbids(("gate_drop", 1), "writes", "drop_it"),
         report(
             ("gate_call", 1),
-            "reaches a call heki cannot resolve (`reset` via `pkg.helpers.call_it`), so effect boundary `parse` cannot tell what it does there".to_owned(),
+            "writes `pkg.model.Parser.results` (by attribute via `pkg.helpers.call_it`), which effect boundary `parse` forbids".to_owned(),
         ),
         forbids(("gate_two_hops", 1), "writes", "passes_on"),
         forbids(("gate_two_hops", 1), "reads", "passes_on"),
@@ -1364,6 +1369,7 @@ fn a_helper_parameter_without_a_type_takes_the_classes_the_calls_pass() {
         unknown(("gate_mixed", 4), "reads", "read_it"),
         unknown(("gate_rebinds", 1), "reads", "rebinds"),
         unknown(("gate_shadowed", 2), "reads", "read_it"),
+        unknown(("gate_default", 1), "reads", "read_it"),
     ];
     expected.sort();
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
@@ -1382,6 +1388,214 @@ unresolved = "report"
     let calls = reported(&p, "pkg/helpers.py", &["MUT207"]);
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].2.contains("`call_it` calls `reset`"), "{calls:?}");
+}
+
+fn check_helper_entries(p: &Project, targets: &str, expected: &[(u64, &str)]) -> Vec<Value> {
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+unresolved = "report"
+{targets}
+"#
+        ),
+    );
+    let (rc, out, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(rc, i32::from(!expected.is_empty()), "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mut actual = ds
+        .iter()
+        .map(|d| (d["line"].as_u64().unwrap(), d["target"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "{out}");
+    ds
+}
+
+#[test]
+fn a_shared_key_survives_alternative_receivers_and_a_shorter_route_wins() {
+    let p = Project::new("unattributed_key_routes");
+    p.write(
+        "m.py",
+        r#"from typing import Protocol
+
+class Host(Protocol):
+    results: dict[str, int]
+
+class Parser:
+    results: dict[str, int]
+
+class Other:
+    results: dict[str, int]
+
+def update(x, key):
+    x.results[key] = 1
+
+def literal(x):
+    x.results["locked"] = 1
+
+def relay(x):
+    literal(x)
+
+def gate_protocol(h: Host):
+    update(h, "other")
+
+def gate_pair(p: Parser, q: Other):
+    update(p, "other")
+    update(q, "other")
+
+def gate_locked(h: Host):
+    update(h, "locked")
+
+def gate_second(p: Parser, q: Other):
+    update(q, "locked")
+    update(p, "locked")
+
+def gate_mixed(p: Parser, q: Other):
+    update(p, "other")
+    update(q, "locked")
+
+def gate_short(p: Parser):
+    update(p, "locked")
+    relay(p)
+
+def typed(p: Parser):
+    p.results["locked"] = 1
+
+def via_typed(p):
+    typed(p)
+
+def gate_typed(p: Parser):
+    via_typed(p)
+    update(p, "locked")
+"#,
+    );
+    let locked = r#"gate:m.Parser.results["locked"]"#;
+    let ds = check_helper_entries(
+        &p,
+        r#"forbid-writes = ['m.Parser.results["locked"]']"#,
+        &[
+            (29, locked),
+            (33, locked),
+            (36, "gate:m.Parser.results[?]"),
+            (40, locked),
+            (51, locked),
+        ],
+    );
+    for d in &ds[3..] {
+        assert_eq!(d["sites"], json!(2), "{d}");
+        assert!(d["message"].as_str().unwrap().contains("via `m.update`"));
+    }
+}
+
+/// An indirect attribute write can summarize both an entry store and a rebinding.
+/// Only the store is judged by its key. The same rule applies through a property.
+#[test]
+fn helper_entries_use_the_backing_field_and_its_most_specific_target() {
+    let p = Project::new("unattributed_entry_targets");
+    p.write(
+        "m.py",
+        r#"class Parser:
+    results: dict[str, int]
+
+    @property
+    def view(self):
+        return self.results
+
+    @property
+    def computed(self):
+        return {}
+
+def store(x):
+    x.results["locked"] = 1
+
+def both(x):
+    x.results = {}
+    x.results["locked"] = 1
+
+def property_store(x):
+    x.view["locked"] = 1
+
+def dynamic(x, key):
+    x.view[key] = 1
+    x.computed[key] = 1
+
+def relay(x):
+    store(x)
+
+def gate_store(p: Parser):
+    store(p)
+
+def gate_both(p: Parser):
+    both(p)
+
+def gate_property(p: Parser):
+    property_store(p)
+
+def gate_dynamic(p: Parser, key):
+    dynamic(p, key)
+
+def gate_relay(p: Parser):
+    relay(p)
+
+def gate_other(p: Parser):
+    dynamic(p, "other")
+"#,
+    );
+    let field = "gate:m.Parser.results";
+    let locked = r#"gate:m.Parser.results["locked"]"#;
+    let both = r#"forbid-writes = ["m.Parser.results", 'm.Parser.results["locked"]']"#;
+    check_helper_entries(
+        &p,
+        both,
+        &[
+            (30, locked),
+            (33, field),
+            (33, locked),
+            (36, locked),
+            (39, field),
+            (42, locked),
+            (45, field),
+        ],
+    );
+    check_helper_entries(
+        &p,
+        &format!("{both}\nallow-writes = ['m.Parser.results[\"locked\"]']"),
+        &[(33, field), (39, field), (45, field)],
+    );
+    // The entry allowance covers the stores. Only the helpers that also
+    // change the field or an unknown key need a call allowance.
+    check_helper_entries(
+        &p,
+        &format!(
+            r#"{both}
+allow-writes = ['m.Parser.results["locked"]']
+allow-calls = ["m.both", "m.dynamic"]
+unused-allowances = "error""#
+        ),
+        &[],
+    );
+    check_helper_entries(
+        &p,
+        r#"forbid-writes = ['m.Parser.results["locked"]']"#,
+        &[
+            (30, locked),
+            (33, locked),
+            (36, locked),
+            (39, "gate:m.Parser.results[?]"),
+            (42, locked),
+        ],
+    );
+    check_helper_entries(
+        &p,
+        r#"forbid-writes = ['m.Parser.view["locked"]', 'm.Parser.computed["locked"]']"#,
+        &[],
+    );
 }
 
 /// Only the helper knows the key, and only its caller knows whose attribute it changes.
@@ -1490,6 +1704,57 @@ def gate_relay(p: Parser):
 }
 
 #[test]
+fn a_read_through_a_helper_names_the_class_body_that_called_it() {
+    let p = Project::new("unattributed_class_caller");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.Gate*"]
+forbid-reads = ["m.Node.value"]
+unresolved = "report"
+"#,
+    )
+    .write(
+        "m.py",
+        r#"class Node:
+    value: int = 1
+
+def peek(node):
+    return node.value
+
+def rows(node):
+    yield node.value
+
+def consume(items):
+    return list(items)
+
+class Gate:
+    result = peek(Node())  # EFF201
+
+class GateRows:
+    result = consume(rows(Node()))  # EFF201
+"#,
+    );
+    let (code, out, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let reports: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(reports.len(), 2, "{out}");
+    let direct = reports[0]["related"].as_array().unwrap();
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0]["line"], 14);
+    assert_eq!(direct[0]["message"], "`Gate` calls `m.peek`");
+    let iterated = reports[1]["related"].as_array().unwrap();
+    assert_eq!(iterated.len(), 2);
+    assert_eq!(iterated[0]["line"], 17);
+    assert_eq!(iterated[0]["message"], "`GateRows` calls `m.consume`");
+    assert_eq!(iterated[1]["message"], "`consume` calls `m.rows`");
+}
+
+#[test]
 fn an_iterated_helper_changes_the_object_its_call_was_handed() {
     let p = Project::new("unattributed_generator");
     let config = r#"[project]
@@ -1537,6 +1802,138 @@ def gate_unused(node: Node):
         );
         assert!(reported(&p, "m.py", &["EFF201"]).is_empty());
     }
+    // With only the caller's indirect write, either hop can be the one that allowed it.
+    let config = config.replace("unresolved = \"report\"", "unused-allowances = \"error\"");
+    p.write("pyproject.toml", &config);
+    assert_eq!(reported(&p, "m.py", &["EFF201"]), messages);
+    for allowed in ["consume", "rows"] {
+        p.write(
+            "pyproject.toml",
+            &format!("{config}\nallow-calls = [\"m.{allowed}\"]\n"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+    }
+    p.write(
+        "pyproject.toml",
+        &format!("{config}\nallow-calls = [\"m.consume\", \"m.gate_unused\"]\n"),
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("entry `m.gate_unused`"), "{stderr}");
+    assert!(!stderr.contains("entry `m.consume`"), "{stderr}");
+}
+
+#[test]
+fn a_typed_relay_and_a_method_keyword_keep_the_containers_ownership() {
+    let p = Project::new("unattributed_fresh_containers");
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-writes = ['m.Parser.results["locked"]']
+unresolved = "report"
+"#;
+    p.write("pyproject.toml", config);
+    p.write(
+        "m.py",
+        r#"import copy
+
+class Parser:
+    def __init__(self):
+        self.results: dict[str, int] = {}
+
+def update(x):
+    x.results["locked"] = 1
+
+def relay(p: Parser):
+    update(p)
+
+def forward(p):
+    relay(p)
+
+class Store:
+    @staticmethod
+    def update(x):
+        x.results["locked"] = 1
+
+def gate_new():
+    relay(Parser())
+
+def gate_deep(p: Parser):
+    forward(copy.deepcopy(p))
+
+def gate_keyword():
+    Store.update(x=Parser())
+
+def gate_positional():
+    Store.update(Parser())
+
+def gate_shared(p: Parser):
+    relay(copy.copy(p))
+
+def gate_input(p: Parser):
+    Store.update(x=p)
+
+def gate_mixed(p: Parser):
+    relay(Parser())
+    relay(p)
+
+seen: list[Parser] = []
+
+def keep(p: Parser):
+    seen.append(p)
+    update(p)
+
+def gate_kept():
+    keep(Parser())
+
+from typing import Protocol
+
+class HasResults(Protocol):
+    results: dict[str, int]
+
+class Other:
+    def __init__(self):
+        self.results: dict[str, int] = {}
+
+def through_protocol(p: HasResults):
+    update(p)
+
+def pass_other(p):
+    through_protocol(p)
+
+def gate_other():
+    pass_other(Other())
+
+def gate_protocol(p: HasResults):
+    through_protocol(p)
+"#,
+    );
+    let lines = || {
+        reported(&p, "m.py", &["EFF201"])
+            .into_iter()
+            .map(|(line, _, msg)| {
+                assert!(
+                    msg.contains("writes `m.Parser.results[\"locked\"]`"),
+                    "{msg}"
+                );
+                line
+            })
+            .collect::<Vec<_>>()
+    };
+    // The shallow copy shares the input's dictionary. Only the second call in
+    // gate_mixed hands the relay an existing object.
+    assert_eq!(lines(), [34, 37, 41, 50, 71]);
+    p.write(
+        "pyproject.toml",
+        &format!("{config}\nfresh-objects = \"report\"\n"),
+    );
+    assert_eq!(lines(), [22, 25, 28, 31, 34, 37, 40, 50, 68, 71]);
 }
 
 #[test]
@@ -1673,4 +2070,287 @@ def gate_other(n: Node):
         assert_eq!(*line, expected, "{messages:?}");
         assert!(msg.contains(&format!("via `m.{helper}`")), "{msg}");
     }
+}
+
+// A known and an unknown argument can reach the same helper, in either order.
+// One unresolved member must leave a different, known member judged.
+#[test]
+fn a_boundary_follows_only_the_method_of_the_receiver_passed_on_that_route() {
+    let p = Project::new("helper_method_receiver");
+    p.write("pkg/__init__.py", "");
+    let config = r#"[tool.heki.lint]
+select = ["EFF201"]
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["pkg.gates.gate_*"]
+forbid-writes = ["pkg.model.Parser.results"]
+unresolved = "report"
+fresh-objects = "allow"
+"#;
+    p.write(
+        "pkg/model.py",
+        r#"class Parser:
+    results: list[int] = []
+
+    def reset(self, key=None):
+        self.results = []
+
+    async def clear(self):
+        self.results = []
+
+    def consume(self):
+        self.results = []
+        yield 1
+
+    def requires(self, key):
+        self.results = []
+
+    def named(self, *, key):
+        self.results = []
+
+    @staticmethod
+    def static():
+        Parser.results = []
+
+    @classmethod
+    def class_reset(cls):
+        Parser.results = []
+
+class Other:
+    def reset(self):
+        pass
+
+class Parent:
+    def reset(self):
+        pass
+
+class Child(Parent):
+    def reset(self):
+        Parser.results = []
+
+class Shadow:
+    def __init__(self, f):
+        self.reset = f
+    def reset(self):
+        Parser.results = []
+"#,
+    );
+    p.write(
+        "pkg/helpers.py",
+        r#"def call_it(x):
+    x.reset()
+
+def forward(x):
+    call_it(x)
+
+def both(x):
+    x.reset()
+    x.missing()
+
+def uses_argument(x, *args, **kwargs):
+    x.reset(1)
+    x.reset(key=1)
+    x.reset(*args)
+    x.reset(**kwargs)
+
+def uses_awaitable(x):
+    x.clear()
+
+async def waits(x):
+    await x.clear()
+
+def gen(x):
+    x.consume()
+
+def required(x):
+    x.requires()
+
+def keyword(x):
+    x.named()
+
+def static(x):
+    x.static()
+
+def via_class(x):
+    x.class_reset()
+
+def replaced(x, y):
+    x = y
+    x.reset()
+
+def recursive(x):
+    recursive(x)
+    x.reset()
+
+kept = []
+
+def escape(x):
+    kept.append(x)
+    x.reset()
+"#,
+    );
+    let gates = r#"import copy
+from pkg import helpers
+from pkg.model import Child, Other, Parent, Parser, Shadow
+
+def gate_call(p: Parser):
+    helpers.call_it(p)
+
+def gate_forward(p: Parser):
+    helpers.forward(p)
+
+def gate_mixed(p: Parser, q):
+    helpers.call_it(p)
+    helpers.call_it(q)
+
+def gate_mixed_again(p: Parser, q):
+    helpers.call_it(q)
+    helpers.call_it(p)
+
+def gate_other(p: Other):
+    helpers.call_it(p)
+
+def gate_both(p: Parser):
+    helpers.both(p)
+
+def gate_arg(p: Parser):
+    helpers.uses_argument(p)
+
+def gate_unawaited(p: Parser):
+    helpers.uses_awaitable(p)
+
+async def gate_async(p: Parser):
+    await helpers.waits(p)
+
+def gate_gen(p: Parser):
+    helpers.gen(p)
+
+def gate_required(p: Parser):
+    helpers.required(p)
+
+def gate_keyword(p: Parser):
+    helpers.keyword(p)
+
+def gate_static(p: Parser):
+    helpers.static(p)
+
+def gate_class(p: Parser):
+    helpers.via_class(p)
+
+def gate_sub(p: Parent):
+    helpers.call_it(p)
+
+def gate_exact():
+    helpers.call_it(Parent())
+
+def gate_child():
+    helpers.call_it(Child())
+
+def gate_shadow(p: Shadow):
+    helpers.call_it(p)
+
+def gate_replaced(p: Parser, q):
+    helpers.replaced(p, q)
+
+def gate_new(p: Parser):
+    helpers.call_it(copy.deepcopy(p))
+
+def gate_escaped(p: Parser):
+    helpers.escape(copy.deepcopy(p))
+
+def gate_recursive(p: Parser):
+    helpers.recursive(p)
+"#;
+    p.write("pkg/gates.py", gates);
+    let reports = |settings: &str| {
+        p.write("pyproject.toml", settings);
+        let (code, out, err) = p.check(&["--output-format", "json"]);
+        assert_eq!(code, 1, "{out}{err}");
+        serde_json::from_str::<Vec<Value>>(&out).unwrap()
+    };
+    let found = reports(config);
+    let sites = |rows: &[Value]| -> Vec<(u64, String)> {
+        rows.iter()
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["target"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let line = |name: &str, offset: u64| {
+        let pattern = format!("def gate_{name}(");
+        gates.lines().position(|l| l.contains(&pattern)).unwrap() as u64 + 1 + offset
+    };
+    let write = |scope: &str, offset| {
+        (
+            line(scope, offset),
+            "gate:pkg.model.Parser.results".to_owned(),
+        )
+    };
+    let unknown = |scope: &str, offset| (line(scope, offset), "gate:unresolved-calls".to_owned());
+    let mut expected = vec![
+        write("call", 1),
+        write("forward", 1),
+        write("mixed", 1),
+        unknown("mixed", 2),
+        unknown("mixed_again", 1),
+        write("mixed_again", 2),
+        write("both", 1),
+        unknown("both", 1),
+        unknown("arg", 1),
+        write("async", 1),
+        unknown("required", 1),
+        unknown("keyword", 1),
+        write("static", 1),
+        write("class", 1),
+        write("sub", 1),
+        write("child", 1),
+        unknown("shadow", 1),
+        unknown("replaced", 1),
+        write("escaped", 1),
+        write("recursive", 1),
+    ];
+    expected.sort();
+    let mut actual = sites(&found);
+    actual.sort();
+    assert_eq!(actual, expected);
+    let unresolved = found
+        .iter()
+        .find(|d| d["qualname"] == "gate_both" && d["target"] == "gate:unresolved-calls")
+        .unwrap();
+    let calls = unresolved["unresolved_sites"].as_array().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["callee"], "missing");
+    let args = found.iter().find(|d| d["qualname"] == "gate_arg").unwrap();
+    let explicit = args["unresolved_sites"].as_array().unwrap();
+    assert_eq!(explicit.len(), 4);
+    assert!(explicit.iter().all(|site| site["callee"] == "reset"));
+    let forwarded = found
+        .iter()
+        .find(|d| d["qualname"] == "gate_forward")
+        .unwrap();
+    let chain = forwarded["related"].as_array().unwrap();
+    assert_eq!(chain.len(), 3);
+    assert_eq!(chain[2]["path"], "pkg/helpers.py");
+    assert_eq!(chain[2]["line"], 2);
+    assert_eq!(
+        chain[2]["message"],
+        "`call_it` calls `pkg.model.Parser.reset`"
+    );
+    let silent = reports(&config.replace("unresolved = \"report\"", ""));
+    let writes: Vec<_> = expected
+        .iter()
+        .filter(|(_, key)| !key.ends_with("unresolved-calls"))
+        .cloned()
+        .collect();
+    assert_eq!(sites(&silent), writes);
+    for allowed in ["pkg.helpers.call_it", "pkg.model.Parser.reset"] {
+        let permitted = reports(&format!("{config}allow-calls = [\"{allowed}\"]\n"));
+        assert!(!permitted.iter().any(|d| d["qualname"] == "gate_forward"));
+    }
+    let strict =
+        reports(&config.replace("fresh-objects = \"allow\"", "fresh-objects = \"report\""));
+    assert!(sites(&strict).contains(&write("new", 1)));
 }

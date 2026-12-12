@@ -2115,6 +2115,30 @@ impl Workspace {
         }
         if self.reach.calls {
             affected.extend(self.above_files(&changed));
+        } else if self.reach.ecosystem_calls && self.selection.is_enabled("EFF201") {
+            // A boundary that skips unknown calls can still reach a method on a helper's
+            // parameter. Compare only calls to those helpers, so a change to an unrelated
+            // call in the same function leaves its callers alone.
+            let decls = self.decls.completed();
+            let hands_receiver = |site: &&CallSite| {
+                site.project_callees().iter().any(|bc| {
+                    !bc.params.is_empty()
+                        && decls
+                            .function_decl(&bc.callee)
+                            .is_some_and(|d| d.calls_members.is_some())
+                })
+            };
+            let changed_receiver = |k: &&FuncKey| {
+                let [before, after] = [callers.0, callers.1].map(|view| {
+                    view.get(*k)
+                        .into_iter()
+                        .flat_map(|(sites, _)| sites)
+                        .filter(hands_receiver)
+                });
+                before.ne(after)
+            };
+            let handing: Vec<_> = changed.iter().copied().filter(changed_receiver).collect();
+            affected.extend(self.above_files(&handing));
         }
         if self.reach.import_walks && update.imports_changed {
             affected.extend(self.walking_importers());
@@ -2199,7 +2223,7 @@ impl Workspace {
 
     /// Files of every function above the `changed` callers on the reverse call graph: their
     /// calls of `call-owners` targets are reported there when they are private helpers, and
-    /// effect boundaries forbidding `calls` reach them from any scope function above.
+    /// effect boundaries reach their calls and methods on their arguments from any scope above.
     fn above_files(&self, changed: &[&FuncKey]) -> FxHashSet<PathBuf> {
         let mut queue: Vec<&FuncKey> = changed.to_vec();
         let mut seen: FxHashSet<&FuncKey> = queue.iter().copied().collect();

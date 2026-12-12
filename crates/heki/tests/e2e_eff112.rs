@@ -2660,6 +2660,186 @@ def shadowed(names: set[str], wraps) -> str:
     );
 }
 
+/// A decorator can be imported or shadowed outside the function that sorts the names.
+#[test]
+fn a_sort_key_decorator_can_come_from_a_factory() {
+    let p = Project::new("eff112_factory_decorator");
+    let source = r#"import json
+from functools import wraps
+
+def shadow_in_factory(wraps):
+    def emit(names: set[str]) -> str:
+        @wraps(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    return emit
+
+def import_in_factory():
+    from functools import wraps as keep
+    def emit(names: set[str]) -> str:
+        @keep(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    return emit
+
+def local_import(names: set[str]) -> str:
+    import functools as ft
+    @ft.wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+
+def local_parameter(names: set[str], wraps) -> str:
+    @wraps(str.lower)
+    def rank(name):
+        return name.lower(), name
+    return json.dumps(sorted(names, key=rank))
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/nested.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![
+            d(
+                "pkg/nested.py",
+                9,
+                "shadow_in_factory.<locals>.emit",
+                "shadow_in_factory.<locals>.emit->json.dumps"
+            ),
+            d(
+                "pkg/nested.py",
+                32,
+                "local_parameter",
+                "local_parameter->json.dumps"
+            ),
+        ]
+    );
+}
+
+/// A method closes over its factory. The intervening class binds both names
+/// differently, but neither binding is visible inside the method.
+#[test]
+fn a_sort_key_decorator_skips_the_enclosing_class_namespace() {
+    let p = Project::new("eff112_key_factory_class");
+    p.write(
+        "keys.py",
+        r#"import json
+
+def factory(replace):
+    from functools import wraps as keep
+    class Printer:
+        keep = replace
+        from functools import wraps as replace
+
+        def render(self, names: set[str]):
+            @keep(str.lower)
+            def rank(name):
+                return name.lower(), name
+            return json.dumps(sorted(names, key=rank))
+
+        def render_replaced(self, names: set[str]):
+            @replace(str.lower)
+            def rank(name):
+                return name.lower(), name
+            return json.dumps(sorted(names, key=rank))
+    return Printer
+"#,
+    );
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d(
+            "keys.py",
+            19,
+            "factory.<locals>.Printer.render_replaced",
+            "factory.<locals>.Printer.render_replaced->json.dumps"
+        )]
+    );
+}
+
+/// The module reads its own import directly. The decorator preserves both keys,
+/// so only the second sort can tie distinct elements.
+#[test]
+fn a_module_sort_key_uses_the_decorator_imported_in_that_module() {
+    let p = Project::new("eff112_module_key_decorator");
+    let source = r#"from functools import wraps
+import json
+
+@wraps(str)
+def rank(name):
+    return name
+
+@wraps(str)
+def folded(name):
+    return name.lower()
+
+print(json.dumps(sorted({"A", "a"}, key=rank)))
+print(json.dumps(sorted({"A", "a"}, key=folded)))
+"#;
+    p.write("keys.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d("keys.py", 13, "<module>", "<module>->json.dumps")]
+    );
+}
+
+/// A global decorator can keep the original function when the factory's parameter might
+/// replace it, or replace the function when the factory's import would keep it.
+#[test]
+fn a_global_sort_key_decorator_bypasses_factory_bindings() {
+    let p = Project::new("eff112_global_key_decorator");
+    let source = r#"import json
+from functools import wraps
+import functools as ft
+
+def factory(wraps, ft):
+    def emit(names: set[str]) -> str:
+        global wraps
+        @wraps(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    def middle():
+        global ft
+        def encode(names: set[str]) -> str:
+            @ft.wraps(str.lower)
+            def rank(name):
+                return name.lower(), name
+            return json.dumps(sorted(names, key=rank))
+        return encode
+    return emit, middle
+
+def replace(f):
+    return lambda key: str.lower
+
+def other():
+    from functools import wraps as replace
+    def emit(names: set[str]) -> str:
+        global replace
+        @replace(str.lower)
+        def rank(name):
+            return name.lower(), name
+        return json.dumps(sorted(names, key=rank))
+    return emit
+"#;
+    p.write("pkg/__init__.py", "")
+        .write("pkg/nested.py", source);
+    let ds = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&ds),
+        vec![d(
+            "pkg/nested.py",
+            32,
+            "other.<locals>.emit",
+            "other.<locals>.emit->json.dumps"
+        )]
+    );
+}
+
 /// A container the function stores items into at keys that are no position (an entry listed
 /// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
 /// or by a choice: an item read from it at another key is looked up by key, whatever order the
