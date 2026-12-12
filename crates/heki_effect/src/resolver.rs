@@ -1466,6 +1466,9 @@ pub enum CopyMade {
     /// `copy.deepcopy` (a new object for an `object()` sentinel), for every class the value may
     /// be.
     Attributes,
+    /// A new instance of a builtin subclass. Rebuilding the builtin's contents
+    /// gives no guarantee about the values of the subclass's fields.
+    Instance,
     /// A copy hook along the class's own MRO, or a `copyreg` registration of the class, makes
     /// the copy, and may keep any value.
     Hooked,
@@ -9147,19 +9150,30 @@ impl ProjectDecls {
     fn find_copy_of(&self, class: &str, depth: CopyDepth, kb: &EffectiveEcosystemKb) -> CopyMade {
         let hooks = copy_hooks(depth);
         let hooked = |d: &ClassDecl| hooks.iter().any(|h| d.members.contains(*h));
-        // A base outside the project: one known to define none of the hooks, or one whose
-        // copy hook the catalog describes as copying the attributes to this depth (R3).
-        let known_base = |c: &str| {
-            HOOKLESS_BASES.contains(&c)
-                || kb
-                    .lookup(&format!("{c}.{}", hooks[0]))
-                    .is_some_and(|e| e.copy_sanitizer == Some(depth))
-        };
         if self.copy_decided_by_class(class, depth) {
             return CopyMade::Hooked;
         }
         let mro = self.mro(class);
-        let mut answer = CopyMade::Attributes;
+        // The copy module dispatches on the exact type. A builtin subclass is
+        // reconstructed even when a copy of the builtin itself can return it.
+        let builtin_subclass = mro
+            .iter()
+            .skip(1)
+            .any(|c| CONCRETE_BUILTINS.contains(&c.as_str()));
+        // The catalog can also describe a base's copy hook as copying the
+        // attributes to this depth (R3).
+        let known_base = |c: &str| {
+            HOOKLESS_BASES.contains(&c)
+                || builtin_subclass && CONCRETE_BUILTINS.contains(&c)
+                || kb
+                    .lookup(&format!("{c}.{}", hooks[0]))
+                    .is_some_and(|e| e.copy_sanitizer == Some(depth))
+        };
+        let mut answer = if builtin_subclass {
+            CopyMade::Instance
+        } else {
+            CopyMade::Attributes
+        };
         for c in mro.iter() {
             if !self.is_project_class(c) && !known_base(c) {
                 answer = CopyMade::Open;
@@ -9173,8 +9187,20 @@ impl ProjectDecls {
                 let b = self.canonical(b);
                 !self.is_project_class(&b) && !known_base(&b)
             });
+            // Reconstruction can call a project __new__ that returns a shared
+            // object. A hook installed after the class body can do the same.
+            let replaces_copy = builtin_subclass
+                && (d.members.contains("__new__")
+                    || hooks
+                        .iter()
+                        .chain(&lookup_hooks)
+                        .chain(&["__new__"])
+                        .any(|name| {
+                            self.bound_after_body(std::slice::from_ref(&c), name, EVERY_STORE)
+                        }));
             if hooked(d)
                 || lookup_hooks.iter().any(|h| d.members.contains(*h))
+                || replaces_copy
                 || d.custom_metaclass
                 || unknown_base
                 || c != class && self.copy_registered(&c)

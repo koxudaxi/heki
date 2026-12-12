@@ -1406,3 +1406,95 @@ def check_phi(condition):
         assert!(strict.iter().any(|d| d["qualname"] == name), "{name}");
     }
 }
+
+#[test]
+fn copying_a_builtin_subclass_can_allocate_a_new_instance() {
+    let p = Project::new("fresh_builtin_subclass_copies");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "build"
+scopes = ["app.check_*"]
+forbid-writes = ["Node.flag", "Stack.flag", "Hooked.flag", "Shared.flag", "Patched.flag"]
+fresh-objects = "allow"
+"#,
+    )
+    .write(
+        "app.py",
+        r#"import copy
+
+class Node(dict):
+    pass
+
+class Stack(list):
+    pass
+
+class Hooked(dict):
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+class Shared(dict):
+    def __new__(cls):
+        return shared
+
+shared = dict.__new__(Shared)
+
+class Patched(dict):
+    pass
+
+Patched.__copy__ = lambda self: self
+
+def set_flag(n: Node):
+    n.flag = True
+
+def check_copy(old: Node):
+    set_flag(copy.copy(old))
+
+def check_deep(old: Node):
+    set_flag(copy.deepcopy(old))
+
+def check_list(old: Stack):
+    copy.copy(old).flag = True
+
+def check_memo(old: Node):
+    set_flag(copy.deepcopy(old, {id(old): old}))
+
+def check_hook(old: Hooked):
+    copy.copy(old).flag = True
+
+def check_deep_hook(old: Hooked):
+    copy.deepcopy(old).flag = True
+
+def check_new(old: Shared):
+    copy.copy(old).flag = True
+
+def check_patched(old: Patched):
+    copy.copy(old).flag = True
+"#,
+    );
+    let found = diagnostics(&p);
+    let names: Vec<_> = found
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "check_memo",
+            "check_hook",
+            "check_deep_hook",
+            "check_new",
+            "check_patched"
+        ],
+        "{found:#?}"
+    );
+}

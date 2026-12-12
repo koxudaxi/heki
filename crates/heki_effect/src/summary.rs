@@ -13235,7 +13235,10 @@ impl<'a> Extractor<'a> {
         let classes = value.instance_classes();
         !classes.is_empty()
             && classes.iter().all(|class| {
-                self.cx.project.copy_of(class, depth, self.cx.kb) == resolver::CopyMade::Attributes
+                matches!(
+                    self.cx.project.copy_of(class, depth, self.cx.kb),
+                    resolver::CopyMade::Attributes | resolver::CopyMade::Instance
+                )
             })
     }
 
