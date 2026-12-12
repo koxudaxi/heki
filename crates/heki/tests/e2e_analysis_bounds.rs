@@ -14323,12 +14323,12 @@ scopes = ["m.run"]
 forbid-writes = ["Node.flag"]
 "#;
 
-/// Many calls pass one object to parameters the callee keeps and another to those it writes.
-/// Each group of writes follows a different store. Past the limit a route cannot prove that
-/// the written object is still new.
+/// Each group of writes follows a different store. The calls keep one object and write
+/// another. Only the optional final call writes the object it keeps.
 #[test]
-fn earlier_stores_keep_no_fresh_exemption_past_the_budget() {
-    let reports = check_past_budgets(350, &["eff_rules::Reach::earlier_stores"], |n| {
+fn earlier_stores_past_the_budget_report_only_a_witnessed_write() {
+    let calls = 350;
+    let shape = |n: usize, publish_written: bool| {
         let p = Project::new(&format!("bounds_stored_siblings_{n}"));
         p.write("pyproject.toml", SIBLING_CONFIG);
         let params = (0..29)
@@ -14349,10 +14349,24 @@ fn earlier_stores_keep_no_fresh_exemption_past_the_budget() {
             ["n"; 24].join(", ")
         );
         code.push_str(&call.repeat(n));
+        if publish_written {
+            code.push_str(&format!("    apply({})\n", ["held"; 29].join(", ")));
+        }
         p.write("m.py", &code);
         p
-    });
-    assert!(reports.iter().any(|d| d["target"] == "scope:Node.flag"));
+    };
+    let reported_lines = |publish_written| {
+        let reports = check_past_budgets(calls, &["eff_rules::Reach::earlier_stores"], |n| {
+            shape(n, publish_written)
+        });
+        reports
+            .iter()
+            .filter(|d| d["target"] == "scope:Node.flag")
+            .map(|d| d["line"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(reported_lines(false).is_empty());
+    assert_eq!(reported_lines(true), [calls as u64 + 135]);
 }
 
 /// The values constructions bind to the read-only container fields of a frozen class
