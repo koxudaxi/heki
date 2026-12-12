@@ -674,6 +674,7 @@ enum ImplicitMethod {
     Getter {
         callee: Callee,
         receiver: Option<GetterReceiver>,
+        result: bool,
         is_awaited: bool,
         callback: Option<Box<GetterRun>>,
         /// A subscript always supplies a key, even when its value is unknown.
@@ -683,8 +684,8 @@ enum ImplicitMethod {
 
 /// A call an operation runs ([`Extractor::implicit_calls_at`]).
 struct ImplicitCall {
-    /// A getter reads the call's argument, even if a member holds the getter.
-    getter: bool,
+    /// How a direct getter binds its operand and returns the lookup.
+    getter: Option<CallbackBinding>,
     at: (BlockId, usize),
     callee: Callee,
     is_awaited: bool,
@@ -8383,13 +8384,17 @@ impl<'a> Extractor<'a> {
                 ImplicitMethod::Getter {
                     callee,
                     receiver,
+                    result,
                     is_awaited,
                     callback,
                     key,
                 } => {
                     let (recv, recv_var) = self.getter_receiver(bb, receiver);
                     calls.push(ImplicitCall {
-                        getter: true,
+                        getter: Some(CallbackBinding::Getter {
+                            on_argument: recv_var.is_some(),
+                            result,
+                        }),
                         at: self.pos,
                         callee,
                         is_awaited,
@@ -8407,7 +8412,7 @@ impl<'a> Extractor<'a> {
                     };
                     for callee in self.cx.special_method_targets(val, s.methods) {
                         calls.push(ImplicitCall {
-                            getter: false,
+                            getter: None,
                             at: self.pos,
                             callee,
                             is_awaited: false,
@@ -8469,18 +8474,14 @@ impl<'a> Extractor<'a> {
                 span: c.span,
             };
             let made = self.call(c.at.0, &c.callee, &call);
-            match (made, c.callback) {
-                (Some((site, _)), Some(callback)) => {
+            match (made, c.callback, c.getter) {
+                (Some((site, _)), Some(callback), _) => {
                     Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
                 }
-                (Some((site, _)), None) if c.getter => {
+                (Some((site, _)), None, Some(binding)) => {
                     self.sites[site].handed_callable = Some(HandedCallable {
                         position: None,
-                        binding: if c.recv_var.is_some() {
-                            CallbackBinding::Getter
-                        } else {
-                            CallbackBinding::NestedGetter
-                        },
+                        binding,
                     });
                 }
                 _ => {}
@@ -8494,10 +8495,9 @@ impl<'a> Extractor<'a> {
         };
         current.handed_callable = callback.position.map(|position| HandedCallable {
             position: Some(position),
-            binding: if receiver.is_some() || callback.per_item.is_some() {
-                CallbackBinding::Getter
-            } else {
-                CallbackBinding::NestedGetter
+            binding: CallbackBinding::Getter {
+                on_argument: receiver.is_some() || callback.per_item.is_some(),
+                result: false,
             },
         });
         current.per_item = callback.per_item.map(Box::new);
@@ -12099,6 +12099,7 @@ impl<'a> Extractor<'a> {
         span: Span,
         callback: Option<&GetterRun>,
         is_awaited: bool,
+        result: bool,
     ) {
         let receiver = on.receiver(None);
         let (var, val) = match on {
@@ -12129,6 +12130,7 @@ impl<'a> Extractor<'a> {
                 self.pending_methods.push(ImplicitMethod::Getter {
                     callee: callee.clone(),
                     receiver: receiver.clone(),
+                    result,
                     is_awaited,
                     callback: callback.map(|c| Box::new(c.clone())),
                     key: Some(Box::new(fact)),
@@ -12153,6 +12155,7 @@ impl<'a> Extractor<'a> {
             self.pending_methods.push(ImplicitMethod::Getter {
                 callee: Callee::External(symbol),
                 receiver,
+                result,
                 is_awaited,
                 callback: callback.map(|c| Box::new(c.clone())),
                 key: None,
@@ -12173,8 +12176,7 @@ impl<'a> Extractor<'a> {
     ) {
         // Only a single subscript supplies the awaited result. Its key can go
         // unknown without changing which coroutine the caller awaits.
-        let await_item =
-            is_awaited && matches!(getter, Some(Getter::Items(keys)) if keys.len() == 1);
+        let single_item = matches!(getter, Some(Getter::Items(keys)) if keys.len() == 1);
         // A getter held by a global can be called many times. Past the shared limit the
         // read has an unknown name or key, just as for a getter made with a computed one.
         let getter = getter.filter(|g| {
@@ -12183,7 +12185,14 @@ impl<'a> Extractor<'a> {
                 .take(g.steps())
         });
         if class == Getter::ITEMS {
-            self.getter_subscripts(getter, first, span, callback, await_item);
+            self.getter_subscripts(
+                getter,
+                first,
+                span,
+                callback,
+                is_awaited && single_item,
+                single_item,
+            );
             return;
         }
         let Some(Getter::Attrs(paths)) = getter else {
@@ -12213,10 +12222,12 @@ impl<'a> Extractor<'a> {
                     } else {
                         on.receiver(None)
                     };
+                    let result = paths.len() == 1 && index + 1 == path.len();
                     self.pending_methods.push(ImplicitMethod::Getter {
                         callee,
                         receiver,
-                        is_awaited: is_awaited && paths.len() == 1 && index + 1 == path.len(),
+                        result,
+                        is_awaited: is_awaited && result,
                         callback: callback.map(|c| Box::new(c.clone())),
                         key: None,
                     });

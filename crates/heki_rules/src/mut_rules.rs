@@ -5296,6 +5296,21 @@ pub(crate) fn site_call<'i>(
     site_calls(def, sites, inst, worker).next()
 }
 
+/// Only the lookup producing the whole result can give the call its origin.
+/// The mutation check still sees each lookup that runs.
+fn result_call<'i>(
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    sites: FnSites<'_, 'i>,
+    inst: &'i Inst,
+) -> Option<CallParts<'i>> {
+    site_calls(def, sites, inst, false).find(|call| {
+        !matches!(
+            call.site.and_then(|s| s.handed_callable).map(|h| h.binding),
+            Some(CallbackBinding::Getter { result: false, .. })
+        )
+    })
+}
+
 /// A getter of several attributes can call several methods at the same instruction.
 fn site_calls<'s, 'i: 's>(
     def: &'s dyn Fn(VarId) -> Option<&'i Inst>,
@@ -5338,15 +5353,18 @@ fn site_calls<'s, 'i: 's>(
                         };
                         call.args = &call.args[k + 1..];
                     }
-                    CallbackBinding::Getter => {
+                    CallbackBinding::Getter { on_argument, .. } => {
                         // The getter supplies the key. Only the receiver is a variable
                         // of the caller, even when a member holds the getter.
-                        let method = last_name(&site.project_callees()[0].callee.qualname);
-                        let k = handed.position.map_or(0, |i| usize::from(i) + 1);
-                        call.recv = Some((*call.args.get(k)?, method));
+                        call.recv = if on_argument {
+                            let method = last_name(&site.project_callees()[0].callee.qualname);
+                            let k = handed.position.map_or(0, |i| usize::from(i) + 1);
+                            Some((*call.args.get(k)?, method))
+                        } else {
+                            None
+                        };
                         call.args = &[];
                     }
-                    CallbackBinding::NestedGetter => return None,
                 }
             }
             let callee = Callee::Project(
@@ -5750,7 +5768,7 @@ impl<'a> Mut202Fn<'a> {
     /// An instruction that is no call with a project callee gives nothing open.
     fn call_result(&self, inst: &'a Inst) -> MustResult<'a> {
         let shape = self.shape();
-        let callees = site_call(&|v| shape.inst(v), self.sites, inst, false)
+        let callees = result_call(&|v| shape.inst(v), self.sites, inst)
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
         let complete = callees.is_empty()
@@ -5920,7 +5938,7 @@ impl<'a> Mut202Fn<'a> {
         'a: 'i,
     {
         // A project call as the summaries resolved it; any other call by the inferred values.
-        if let Some(call) = site_call(&|v| self.ix.shape.inst(v), self.sites, inst, false) {
+        if let Some(call) = result_call(&|v| self.ix.shape.inst(v), self.sites, inst) {
             return Some(call);
         }
         let call = CallInst::of(&inst.kind)?;

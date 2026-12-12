@@ -540,6 +540,85 @@ deep = true
     check("MUT202");
 }
 
+/// Only the final lookup of a single path gives a getter its result. An earlier
+/// lookup can return a cached object whose property constructs a fresh list.
+#[test]
+fn getter_results_use_only_the_final_lookup_of_a_single_path() {
+    let p = Project::new("getter-result");
+    p.write(
+        "app.py",
+        r#"from functools import cache
+from operator import attrgetter, itemgetter
+
+@cache
+def shared() -> list:
+    return []
+
+class Child:
+    @property
+    def fresh(self) -> list:
+        return []
+
+    @property
+    def values(self) -> list:
+        return shared()
+
+@cache
+def cached() -> Child:
+    return Child()
+
+class Root:
+    @property
+    def child(self) -> Child:
+        return cached()
+
+    @property
+    def fresh(self) -> list:
+        return []
+
+    def __getitem__(self, key):
+        return shared()
+
+def intermediate(root: Root):
+    attrgetter("child.fresh")(root).append(1)
+
+def direct(child: Child):
+    attrgetter("values")(child).append(1)
+
+def dotted(root: Root):
+    attrgetter("child.values")(root).append(1)
+
+def multiple(root: Root):
+    attrgetter("child", "fresh")(root)[1].append(1)
+
+def subscript(root: Root):
+    itemgetter("a")(root).append(1)
+"#,
+    );
+    let check = |rule: &str| {
+        let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+        let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+        assert_eq!(sites, ["direct", "dotted", "subscript"], "{stdout}");
+        assert!(ds.iter().all(|d| d["target"] == "app.shared"), "{stdout}");
+    };
+    check("MUT114");
+    p.write("app.py", &p.read("app.py").replace("@cache\n", ""));
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.readonly-returns]]
+name = "readonly"
+producers = ["app.cached", "app.shared"]
+deep = true
+"#,
+    );
+    check("MUT202");
+}
+
 /// The worker consumes its own options. A keyword forwarded to the
 /// unary getter would prevent the lookup from running.
 #[test]

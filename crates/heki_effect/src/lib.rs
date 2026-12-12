@@ -3623,9 +3623,13 @@ pub struct HandedCallable {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallbackBinding {
     Direct,
-    Getter,
-    /// A later component of a dotted name reads the preceding component's result.
-    NestedGetter,
+    Getter {
+        /// A later component of a dotted name runs on the preceding result.
+        on_argument: bool,
+        /// A single lookup or the last component of a single dotted name gives
+        /// the getter's result. Several names or keys produce a new tuple.
+        result: bool,
+    },
 }
 
 /// How an API runs a callable it is handed ([`CallSite::runner`]).
