@@ -10108,7 +10108,13 @@ impl<'a> Extractor<'a> {
         let members = decl
             .and_then(|d| d.calls_members.as_deref())
             .unwrap_or_default();
-        let listed = |k: u8| members.iter().any(|m| m.param == k && *m.name == *name);
+        // Each call looks up its own member. The declaration sorts by parameter, name,
+        // then whether the call is awaited. Either use of the name counts here.
+        let listed = |k: u8| {
+            members
+                .binary_search_by(|m| (m.param, m.name.as_ref()).cmp(&(k, name)))
+                .is_ok()
+        };
         let all_listed = (0..64u8).filter(|k| mask & (1u64 << k) != 0).all(listed);
         if all_listed { mask } else { 0 }
     }
