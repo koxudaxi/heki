@@ -1138,6 +1138,10 @@ pub struct UnresolvedWriteSite {
     /// Whether the write constructs the object it writes (`fresh-objects`; a parameter is left
     /// to the callers, `Construction::No`).
     pub construction: Construction,
+    /// The item written below an untyped receiver's attribute. An effect boundary can tie
+    /// the receiver to a class at a call. Its indirect write names the attribute alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Box<(Option<String>, EntryKey)>>,
     /// The project protocol the object is typed with although its class is unknown
     /// ([`UnresolvedAccessSite::protocol`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2879,6 +2883,22 @@ impl EffectSummary {
     /// leaving out the changes of the objects it holds as items or elements.
     pub fn changes_param_object(&self, p: u8) -> bool {
         self.changes_param_paths(p, |path| path != ELEMENTS_PATH)
+    }
+
+    /// The project classes of the object a call binds to the function's parameter `p` as
+    /// `origin` ([`ArgOrigin::instance_classes`]) when the function does not type that parameter
+    /// itself ([`Self::typed_params`]): what the function does to the object there, it does to an
+    /// instance of those classes. None for a parameter it types, whose own facts name its
+    /// classes. The one home of that tie: a change of the object is the caller's
+    /// `IndirectHelper` write (`callgraph::indirect_writes`), and an effect boundary judges the
+    /// function's reads and writes of the object that heki cannot tie to a class by it.
+    pub fn untyped_param_classes<'o>(
+        &self,
+        p: u8,
+        origin: &'o ArgOrigin,
+    ) -> impl Iterator<Item = &'o String> {
+        let untyped = (self.typed_params.checked_shr(p.into())).is_some_and(|rest| rest & 1 == 0);
+        origin.instance_classes().filter(move |_| untyped)
     }
 
     /// What the changes of argument `p` itself store or remove ([`Self::param_store_keys`]).

@@ -610,7 +610,7 @@ fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> Cont
             || cfg
                 .effect_boundaries
                 .iter()
-                .any(|b| !b.forbid_calls.is_empty()),
+                .any(|b| !b.forbid_calls.is_empty() || b.unresolved.as_deref() == Some("report")),
         ecosystem_calls: !cfg.effect_boundaries.is_empty(),
         import_walks: heki_rules::walks_imports(cfg, selection),
     }
@@ -801,7 +801,7 @@ struct ContractReach {
     /// A contract on calls (`call-owners`, an effect boundary forbidding `calls`): a call of a
     /// target is reported at the callers of the private helper making it, or at a scope function
     /// any number of calls above it, and a call of a function without effects changes no
-    /// summary.
+    /// summary. A strict boundary also reads which objects those calls hand to helpers.
     calls: bool,
     /// An effect boundary: a scope function's report names the ecosystem calls and the
     /// accesses outside the project it reaches any number of calls below (which

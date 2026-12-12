@@ -3337,24 +3337,22 @@ pub(crate) fn indirect_writes<'a>(
                 }
             }
         }
-        if callee.typed_params >> param & 1 == 0 {
-            for class in origin.instance_classes() {
-                out.extend(
-                    paths
-                        .iter()
-                        .filter(|p| !p.is_empty() && *p != crate::ELEMENTS_PATH)
-                        .map(|attr| IndirectWrite {
-                            param,
-                            origin,
-                            through: Through::Instance,
-                            class,
-                            attr,
-                            obj_params: origin.may_params,
-                            kind: WriteKind::IndirectHelper,
-                            keys: None,
-                        }),
-                );
-            }
+        for class in callee.untyped_param_classes(param, origin) {
+            out.extend(
+                paths
+                    .iter()
+                    .filter(|p| !p.is_empty() && *p != crate::ELEMENTS_PATH)
+                    .map(|attr| IndirectWrite {
+                        param,
+                        origin,
+                        through: Through::Instance,
+                        class,
+                        attr,
+                        obj_params: origin.may_params,
+                        kind: WriteKind::IndirectHelper,
+                        keys: None,
+                    }),
+            );
         }
     }
     out.retain(|w| !records_write(bc, facts, w));
