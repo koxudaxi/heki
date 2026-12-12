@@ -12267,6 +12267,8 @@ impl<'a> Extractor<'a> {
             return;
         };
         for (position, path) in paths.iter().enumerate() {
+            let slot = GetterPosition::of(position, paths.len());
+            let follow_fields = callback.is_none() && (paths.len() == 1 || slot.is_some());
             let mut on = first.clone();
             let mut stored = true;
             let mut source = None;
@@ -12293,13 +12295,12 @@ impl<'a> Extractor<'a> {
                     let result = paths.len() == 1 && terminal;
                     // A later property can construct a fresh value. Only the last one
                     // can supply a result reached through plain fields.
-                    source = (paths.len() == 1 && !result && callback.is_none())
-                        .then_some(self.pending_methods.len());
+                    source = (follow_fields && !terminal).then_some(self.pending_methods.len());
                     self.pending_methods.push(ImplicitMethod::Getter {
                         callee,
                         receiver,
                         result: result.then_some(ReturnStep::ITSELF),
-                        tuple: GetterPosition::of(position, paths.len()).filter(|_| terminal),
+                        tuple: slot.filter(|_| terminal),
                         is_awaited: is_awaited && result,
                         callback: callback.map(|c| Box::new(c.clone())),
                         key: None,
@@ -12313,9 +12314,16 @@ impl<'a> Extractor<'a> {
                 on = ReadOn::Typed(ty.and_then(|t| self.cx.attribute_ty(t, name)));
             }
             if let Some(i) = source
-                && let ImplicitMethod::Getter { result, .. } = &mut self.pending_methods[i]
+                && let ImplicitMethod::Getter { result, tuple, .. } = &mut self.pending_methods[i]
             {
-                *result = Some(ReturnStep::ELEMENT);
+                if let Some(at) = slot {
+                    *tuple = Some(GetterPosition {
+                        stored_field: true,
+                        ..at
+                    });
+                } else {
+                    *result = Some(ReturnStep::ELEMENT);
+                }
             }
         }
     }

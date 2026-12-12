@@ -5511,7 +5511,11 @@ impl PartialEq for TupleOrigin<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Returned(a), Self::Returned(b)) => {
-                std::ptr::eq(a.items, b.items) && a.at == b.at && a.call == b.call
+                let site = |o: &ReturnedTuple<'_>| o.bound.map(|(s, _)| std::ptr::from_ref(s));
+                std::ptr::eq(a.items, b.items)
+                    && a.at == b.at
+                    && a.call == b.call
+                    && site(a) == site(b)
             }
             (Self::Getter(a, _), Self::Getter(b, _)) => std::ptr::eq(*a, *b),
             _ => false,
@@ -5527,6 +5531,10 @@ struct ReturnedTuple<'a> {
     /// The call site and how it binds the callee: what the callee returns only under tests its
     /// arguments decide against is not read ([`ProtectedReturn::at_site`]).
     bound: Option<(&'a CallSite, &'a BoundCallee)>,
+}
+
+fn selects_getter_position(at: GetterPosition, index: i64) -> bool {
+    readonly::resolve_index(index, Some(usize::from(at.len))) == Some(usize::from(at.index))
 }
 
 /// What defines a value whose tuples [`Mut202Fn::tuple_facts`] decides.
@@ -5572,7 +5580,7 @@ impl<'a> TupleOrigins<'a> {
     }
 
     /// The tuples at position `index` (negative: counted from the end) of these.
-    fn at(&self, index: i64) -> Self {
+    fn nested_tuple_at(&self, index: i64, cx: &Mut202Fn<'a>) -> Self {
         let mut out = Self {
             of: Vec::new(),
             open: self.open,
@@ -5583,6 +5591,16 @@ impl<'a> TupleOrigins<'a> {
                 && o.items.is_tuple(at)
             {
                 out.add(TupleOrigin::Returned(ReturnedTuple { at, ..o.clone() }));
+            } else if let TupleOrigin::Getter(site, at) = *origin
+                && !at.stored_field
+                && selects_getter_position(at, index)
+            {
+                for bc in site.project_callees() {
+                    if let Some(tuple) = cx.returned_tuple(&bc.callee, site.span, Some((site, bc)))
+                    {
+                        out.add(tuple);
+                    }
+                }
             }
         }
         out
@@ -6056,20 +6074,35 @@ impl<'a> Mut202Fn<'a> {
             return out;
         };
         for k in keys {
-            let fqn = k.fqn();
-            let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
-            let (_, items) = readonly::call_result(self.cx.index.summary(k), &fqn, declared);
-            if let Some(items) = items {
-                let call = std::rc::Rc::new(self.call_hop(k, span));
-                out.add(TupleOrigin::Returned(ReturnedTuple {
-                    items,
-                    at: ItemPath::ROOT,
-                    call,
-                    bound: self.bound_at(k, span),
-                }));
+            if let Some(tuple) = self.returned_tuple(k, span, None) {
+                out.add(tuple);
             }
         }
         out
+    }
+
+    /// The selected getter call binds its own key. Searching by span alone
+    /// could bind the first key instead.
+    fn returned_tuple(
+        &self,
+        k: &FuncKey,
+        span: Span,
+        bound: Option<(&'a CallSite, &'a BoundCallee)>,
+    ) -> Option<TupleOrigin<'a>> {
+        let summary = self
+            .cx
+            .index
+            .summary(k)
+            .filter(|s| s.returned_items.is_some())?;
+        let fqn = k.fqn();
+        let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
+        let (_, items) = readonly::call_result(Some(summary), &fqn, declared);
+        Some(TupleOrigin::Returned(ReturnedTuple {
+            items: items?,
+            at: ItemPath::ROOT,
+            call: std::rc::Rc::new(self.call_hop(k, span)),
+            bound: bound.or_else(|| self.bound_at(k, span)),
+        }))
     }
 
     /// The position a subscript reads of a tuple (`t[1]`, an item of target unpacking), negative
@@ -6163,7 +6196,8 @@ impl<'a> Mut202Fn<'a> {
                 index,
                 is_slice,
                 ..
-            } => (self.position(*index, *is_slice)).and_then(|i| Some(of(*obj)?.at(i))),
+            } => (self.position(*index, *is_slice))
+                .and_then(|i| Some(of(*obj)?.nested_tuple_at(i, self))),
             InstKind::AttrLoad { obj, attr, .. }
                 if self.returns.getters.contains(attr.as_str()) =>
             {
@@ -6198,12 +6232,17 @@ impl<'a> Mut202Fn<'a> {
                     Ro::returned(&o.call, &fact.at_site(o.bound)?)
                 }
                 TupleOrigin::Getter(site, at) => {
-                    let position = readonly::resolve_index(index, Some(usize::from(at.len)))?;
-                    if position != usize::from(at.index) {
+                    if !selects_getter_position(*at, index) {
                         return None;
                     }
                     site.project_callees().iter().find_map(|bc| {
-                        self.project_producer(&bc.callee, site.span, Some((site, bc)))
+                        let origin =
+                            self.project_producer(&bc.callee, site.span, Some((site, bc)))?;
+                        if at.stored_field {
+                            origin.derive(ReturnStep::ELEMENT)
+                        } else {
+                            Some(origin)
+                        }
                     })
                 }
             })

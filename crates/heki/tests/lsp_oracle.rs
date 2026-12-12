@@ -5074,6 +5074,9 @@ def read(rows: list[Row]):
 
 def add(root: Root):
     attrgetter("row.inner.items")(root).append(1)
+
+def add_selected(root: Root):
+    attrgetter("row", "row.inner.items")(root)[1].append(1)
 "#;
     let computed = STORED.replace(
         "inner: Holder",
@@ -5090,7 +5093,7 @@ def add(root: Root):
                 Action::Create("pkg/getter_map.py", USE.to_owned()),
             ],
         )
-        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
+        .reported("pkg/getter_map.py", &[(8, "MUT202"), (11, "MUT202")]),
         Step::new(
             "the field becomes a property that builds a holder",
             vec![save("pkg/getter_row.py", &computed)],
@@ -5100,7 +5103,7 @@ def add(root: Root):
             "the caller reads a plain field again",
             vec![save("pkg/getter_row.py", STORED)],
         )
-        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
+        .reported("pkg/getter_map.py", &[(8, "MUT202"), (11, "MUT202")]),
     ]
 }
 
