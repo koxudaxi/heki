@@ -2881,6 +2881,22 @@ impl EffectSummary {
         self.changes_param_paths(p, |path| path != ELEMENTS_PATH)
     }
 
+    /// The project classes of the object a call binds to the function's parameter `p` as
+    /// `origin` ([`ArgOrigin::instance_classes`]) when the function does not type that parameter
+    /// itself ([`Self::typed_params`]): what the function does to the object there, it does to an
+    /// instance of those classes. None for a parameter it types, whose own facts name its
+    /// classes. The one home of that tie: a change of the object is the caller's
+    /// `IndirectHelper` write (`callgraph::indirect_writes`), and an effect boundary judges the
+    /// function's reads and writes of the object that heki cannot tie to a class by it.
+    pub fn untyped_param_classes<'o>(
+        &self,
+        p: u8,
+        origin: &'o ArgOrigin,
+    ) -> impl Iterator<Item = &'o String> {
+        let untyped = (self.typed_params.checked_shr(p.into())).is_some_and(|rest| rest & 1 == 0);
+        origin.instance_classes().filter(move |_| untyped)
+    }
+
     /// What the changes of argument `p` itself store or remove ([`Self::param_store_keys`]).
     pub(crate) fn store_keys(&self, p: u8) -> Option<&BTreeSet<Option<String>>> {
         self.param_store_keys.as_deref().and_then(|k| k.get(&p))
