@@ -2738,11 +2738,15 @@ fn call_hops(
 /// A `(node, parameter, value)` a walk along the followed calls reached ([`RouteStep`]).
 type RouteState = (usize, u8, usize);
 
+/// A value a followed call passes (`None`: one heki cannot tell), with the state the walk reached
+/// it in.
+type Passed<V> = (Option<V>, RouteState);
+
 /// By node and parameter, the values the followed calls pass it (`None`: one heki cannot tell),
 /// each with the state a walk reached it in, whose route [`Self::route`] builds once a report
 /// needs it ([`Reach::passed_values`]).
 struct PassedValues<V> {
-    by_param: FxHashMap<(usize, u8), Vec<(Option<V>, RouteState)>>,
+    by_param: FxHashMap<(usize, u8), Vec<Passed<V>>>,
     from: FxHashMap<RouteState, RouteStep>,
 }
 
@@ -2757,7 +2761,7 @@ impl<V> Default for PassedValues<V> {
 
 impl<V> PassedValues<V> {
     /// What the followed calls pass to parameter `p` of node `i`: none when no access asked.
-    fn get(&self, i: usize, p: u8) -> &[(Option<V>, RouteState)] {
+    fn get(&self, i: usize, p: u8) -> &[Passed<V>] {
         self.by_param.get(&(i, p)).map_or(&[], Vec::as_slice)
     }
 
@@ -2774,11 +2778,7 @@ type Chain<'r, 'a> = &'r dyn Fn(&Nodes, &[Followed<'a>]) -> Vec<CallHop>;
 /// The routes [`Reach::passed_classes`] found for the object of node `i`'s function's parameter
 /// `obj_params` (the one it is on every path), with what each passes; `None` for an object that
 /// is no parameter, or one no access the search judges is made on.
-fn passed_objects<V>(
-    objects: &PassedValues<V>,
-    i: usize,
-    obj_params: u64,
-) -> Option<&[(Option<V>, RouteState)]> {
+fn passed_objects<V>(objects: &PassedValues<V>, i: usize, obj_params: u64) -> Option<&[Passed<V>]> {
     let param = u8::try_from(obj_params.trailing_zeros()).ok()?;
     Some(objects.get(i, param)).filter(|passed| !passed.is_empty())
 }
@@ -4329,8 +4329,7 @@ impl<'a> Reach<'a> {
         })
         .open_means(None);
         let wanted: FxHashSet<(usize, u8)> = wanted.iter().copied().collect();
-        let mut by_param: FxHashMap<(usize, u8), Vec<(Option<V>, RouteState)>> =
-            FxHashMap::default();
+        let mut by_param: FxHashMap<(usize, u8), Vec<Passed<V>>> = FxHashMap::default();
         for (j, p, id) in reached
             .into_iter()
             .filter(|(j, p, _)| wanted.contains(&(*j, *p)))
