@@ -1617,6 +1617,15 @@ def gate_input(p: Parser):
 def gate_mixed(p: Parser):
     relay(Parser())
     relay(p)
+
+seen: list[Parser] = []
+
+def keep(p: Parser):
+    seen.append(p)
+    update(p)
+
+def gate_kept():
+    keep(Parser())
 "#,
     );
     let lines = || {
@@ -1633,12 +1642,12 @@ def gate_mixed(p: Parser):
     };
     // The shallow copy shares the input's dictionary. Only the second call in
     // gate_mixed hands the relay an existing object.
-    assert_eq!(lines(), [34, 37, 41]);
+    assert_eq!(lines(), [34, 37, 41, 50]);
     p.write(
         "pyproject.toml",
         &format!("{config}\nfresh-objects = \"report\"\n"),
     );
-    assert_eq!(lines(), [22, 25, 28, 31, 34, 37, 40]);
+    assert_eq!(lines(), [22, 25, 28, 31, 34, 37, 40, 50]);
 }
 
 #[test]

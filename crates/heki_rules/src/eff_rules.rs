@@ -1836,6 +1836,23 @@ impl Boundary {
         (!allowed).then_some(d)
     }
 
+    /// Either the generator or the function iterating it can allow a write. A function
+    /// returning the generator runs its own body at a different site.
+    fn refusing_callees(
+        cx: &CheckContext<'_>,
+        callee: &FuncKey,
+        d: &Delivery<'_>,
+    ) -> impl Iterator<Item = FuncKey> {
+        let runs_body = cx
+            .index
+            .summary(callee)
+            .is_some_and(|s| d.from == s.body_facts());
+        runs_body
+            .then(|| callee.clone())
+            .into_iter()
+            .chain(d.via.cloned())
+    }
+
     /// [`Self::counts`] of the body of `callee` at `site`; with `past`, a callee the contract
     /// there refuses goes to its list.
     fn counts_past<'s>(
@@ -1849,10 +1866,9 @@ impl Boundary {
         if let Some((contract, refused)) = past
             && contract.counts(cx, site, callee, Facts::Body).is_none()
         {
-            // Either the generator or the function iterating it can allow this write.
-            let mut refused = refused.borrow_mut();
-            refused.push(callee.clone());
-            refused.extend(d.via.cloned());
+            refused
+                .borrow_mut()
+                .extend(Self::refusing_callees(cx, callee, &d));
         }
         Some(d)
     }
@@ -4439,6 +4455,7 @@ impl<'a> Reach<'a> {
             // A typed relay can supply the class while its caller supplies the fresh
             // object. Follow that parameter first, then bind the class on each route.
             let owns = b.allow_fresh
+                && b.checks_writes()
                 && match construction(edge, p, true) {
                     Construction::Param { param, .. } => return Passes::Param(param),
                     other => other == Construction::Yes,
@@ -4463,23 +4480,18 @@ impl<'a> Reach<'a> {
             self.nodes.len() + self.edges.len(),
         );
         self.passed_values(&wanted, budget, passes, |edge, p, value| {
-            let owns = matches!(
-                value,
+            let owns = match value {
                 Some(
-                    PassedObject::New {
-                        owns_containers: true
-                    } | PassedObject::Class {
-                        owns_containers: true,
-                        ..
-                    }
-                )
-            );
-            let mut rebound = classes(edge, p, owns);
-            if !rebound.is_empty() {
-                return rebound;
-            }
+                    PassedObject::New { owns_containers }
+                    | PassedObject::Class {
+                        owns_containers, ..
+                    },
+                ) => *owns_containers,
+                _ => false,
+            };
+            let rebound = classes(edge, p, owns);
             // A helper retaining the object ends its freshness, but preserves its class.
-            rebound.push(match value.cloned() {
+            let inherited = rebound.is_empty().then(|| match value.cloned() {
                 Some(value @ PassedObject::New { .. }) => {
                     matches!(construction(edge, p, false), Construction::Param { .. })
                         .then_some(value)
@@ -4498,7 +4510,7 @@ impl<'a> Reach<'a> {
                 }),
                 value => value,
             });
-            rebound
+            rebound.into_iter().chain(inherited)
         })
     }
 
@@ -4579,7 +4591,8 @@ impl<'a> Reach<'a> {
                     if handing.contains(&(edge.to, r))
                         && matches!(passes(edge, r), Passes::Param(q) if q == p)
                     {
-                        for forwarded in forward(edge, r, values[id].as_ref()) {
+                        let passed = forward(edge, r, values[id].as_ref());
+                        for forwarded in passed.into_iter().take_while(|_| budget.take(1)) {
                             let next = intern(&mut values, forwarded);
                             let state = (edge.to, r, next);
                             from.entry(state)
@@ -5454,13 +5467,10 @@ impl<'a> Reach<'a> {
     ) {
         let bare = b.bare.as_deref();
         if let Some(d) = bare.and_then(|bare| bare.follows(cx, site, &bc.callee, into)) {
-            let runs_body =
-                (cx.index.summary(&bc.callee)).is_some_and(|s| d.from == s.body_facts());
-            let callee = runs_body.then(|| bc.callee.clone());
             self.refused.push(Refused {
                 node: (bc.callee.clone(), d.from, place, receivers),
                 span: site.span,
-                refusing: callee.into_iter().chain(d.via.cloned()).collect(),
+                refusing: Boundary::refusing_callees(cx, &bc.callee, &d).collect(),
                 passed: Vec::new(),
             });
             self.refused_at.push((i, bc.clone()));
