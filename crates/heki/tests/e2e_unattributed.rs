@@ -2396,6 +2396,23 @@ def maybe(x, y, publish):
         seen.append(y)
     x.results["locked"] = 1
 
+def fill(x):
+    x.results["locked"] = 1
+
+def publish_then_fill(x):
+    seen.append(x)
+    fill(x)
+
+def fill_then_publish(x):
+    fill(x)
+    seen.append(x)
+
+def gate_published():
+    publish_then_fill(Parser())  # EFF201
+
+def gate_private():
+    fill_then_publish(Parser())
+
 def gate_guard_on():
     p = Parser()
     maybe(p, p, True)  # EFF201
