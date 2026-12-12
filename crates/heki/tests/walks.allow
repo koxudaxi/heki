@@ -18,7 +18,6 @@ heki_effect::guards::stays_set  W2  worklist: reach, Closure, or fixpoint
 heki_effect::held::at_entry  W3  stage-2 debt (EFF106, EFF109): passes until nothing changes: fixpoint
 heki_effect::infer::Engine::implied  W1  recursion (through Engine::implied_once): Memo or Closure
 heki_effect::infer::Engine::implied_once  W1  recursion (through Engine::implied): Memo or Closure
-heki_effect::infer::Engine::member  W1  recursion (calls itself): Memo or Closure
 heki_effect::infer::Engine::member_call  W1  recursion (calls itself): Memo or Closure
 heki_effect::infer::Engine::run  W1  recursion (through TypeCtx::child_output, Engine::step): Memo or Closure
 heki_effect::infer::Engine::step  W1  recursion (through TypeCtx::child_output, Engine::run): Memo or Closure

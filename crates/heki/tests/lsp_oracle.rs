@@ -4897,6 +4897,157 @@ fn steps_stdlib_inherited_members() -> Vec<Step> {
     ]
 }
 
+/// A getter object a module constant holds (`KEY = attrgetter("flag")`) reads, where another
+/// module calls it, the attributes its constant names: the names changing in the module holding
+/// it changes what the caller reads, and a name heki cannot read leaves the call unresolved.
+fn steps_getter_constants() -> Vec<Step> {
+    const MODEL: &str = "class Node:\n    flag: bool\n    size: int\n";
+    const ROW: &str = "class Row:\n    def __getitem__(self, key):\n        return key\n";
+    const WORKER: &str = "from concurrent.futures import ThreadPoolExecutor\nfrom functools import cache\nfrom operator import itemgetter\nfrom pkg.getter_row import Row\n\n@cache\ndef row() -> Row:\n    return Row()\n\ndef read(pool: ThreadPoolExecutor):\n    return pool.submit(itemgetter('a'), row())\n";
+    const KEYS: &str = "from operator import attrgetter\n\nKEY = attrgetter(\"flag\")\n";
+    const HOLDER: &str = r#"from functools import cached_property
+from types import SimpleNamespace
+from pkg import getter_keys
+
+class Holder:
+    def __init__(self, raw: int):
+        self.raw = raw
+
+    @cached_property
+    def features(self):
+        return self.raw * 2
+
+    def update(self, raw: int, node: SimpleNamespace):
+        self.raw = raw
+        return getter_keys.KEY(node)
+"#;
+    const USE: &str = "from pkg.getter_keys import KEY\nfrom pkg.getter_model import Node\n\n\ndef use(node: Node) -> object:\n    return KEY(node)\n";
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"getters\"\nscopes = [\"pkg.getter_use.*\"]\nforbid-reads = [\"pkg.getter_model.Node.size\"]\nunresolved = \"report\"\n"
+    );
+    let size = KEYS.replace("\"flag\"", "\"size\"");
+    let computed = KEYS
+        .replace("from operator", "import os\nfrom operator")
+        .replace("\"flag\"", "os.environ[\"NAME\"]");
+    vec![
+        Step::new(
+            "a caller calls a getter of an attribute the boundary allows",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/getter_model.py", MODEL.to_owned()),
+                Action::Create("pkg/getter_keys.py", KEYS.to_owned()),
+                Action::Create("pkg/getter_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/getter_use.py", &[]),
+        Step::new(
+            "the getter comes to name a forbidden attribute",
+            vec![save("pkg/getter_keys.py", &size)],
+        )
+        .reported("pkg/getter_use.py", &[(6, "EFF201")]),
+        Step::new(
+            "it names the allowed attribute again",
+            vec![save("pkg/getter_keys.py", KEYS)],
+        )
+        .reported("pkg/getter_use.py", &[]),
+        Step::new(
+            "it comes to name an attribute heki cannot read",
+            vec![save("pkg/getter_keys.py", &computed)],
+        )
+        .reported("pkg/getter_use.py", &[(6, "EFF201")]),
+        Step::new(
+            "it names the allowed attribute once more",
+            vec![save("pkg/getter_keys.py", KEYS)],
+        )
+        .reported("pkg/getter_use.py", &[]),
+        Step::new(
+            "a getter held on a module reads one plain field after the write",
+            vec![Action::Create("pkg/getter_holder.py", HOLDER.to_owned())],
+        )
+        .present(&[("pkg/getter_holder.py", "MUT101")]),
+        Step::new(
+            "a dotted path may run code on the second receiver and changes the certainty",
+            vec![save(
+                "pkg/getter_keys.py",
+                &KEYS.replace("flag", "owner.flag"),
+            )],
+        )
+        .present(&[("pkg/getter_holder.py", "MUT101")]),
+        Step::new(
+            "the caller knows the member getter reads only the first receiver again",
+            vec![save("pkg/getter_keys.py", KEYS)],
+        )
+        .present(&[("pkg/getter_holder.py", "MUT101")]),
+        Step::new(
+            "an offloaded getter reads a cached row",
+            vec![
+                Action::Create("pkg/getter_row.py", ROW.to_owned()),
+                Action::Create("pkg/getter_worker.py", WORKER.to_owned()),
+            ],
+        )
+        .reported("pkg/getter_worker.py", &[]),
+        Step::new(
+            "the subscript starts changing the cached row",
+            vec![save(
+                "pkg/getter_row.py",
+                &ROW.replace("return key", "self.last = key\n        return key"),
+            )],
+        )
+        .reported("pkg/getter_worker.py", &[(11, "MUT114")]),
+        Step::new(
+            "the subscript stops changing the cached row",
+            vec![save("pkg/getter_row.py", ROW)],
+        )
+        .reported("pkg/getter_worker.py", &[]),
+    ]
+}
+
+/// A cached property below a plain field is held on an existing object. An
+/// edit can make the intermediate field a property that returns a fresh one.
+fn steps_getter_receivers() -> Vec<Step> {
+    const STORED: &str = r#"from functools import cached_property
+import requests
+
+class Holder:
+    @cached_property
+    def client(self):
+        return requests.Session()
+
+class Row:
+    inner: Holder
+"#;
+    const USE: &str = r#"from operator import attrgetter
+from pkg.getter_row import Row
+
+def read(rows: list[Row]):
+    return list(map(attrgetter("inner.client"), rows))
+"#;
+    let computed = STORED.replace(
+        "inner: Holder",
+        "@property\n    def inner(self) -> Holder:\n        return Holder()",
+    );
+    vec![
+        Step::new(
+            "the dotted getter reads a plain field",
+            vec![
+                Action::Create("pkg/getter_row.py", STORED.to_owned()),
+                Action::Create("pkg/getter_map.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/getter_map.py", &[]),
+        Step::new(
+            "the field becomes a property that builds a holder",
+            vec![save("pkg/getter_row.py", &computed)],
+        )
+        .reported("pkg/getter_map.py", &[(5, "EFF102")]),
+        Step::new(
+            "the caller reads a plain field again",
+            vec![save("pkg/getter_row.py", STORED)],
+        )
+        .reported("pkg/getter_map.py", &[]),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -15573,6 +15724,8 @@ sessions!(editing, Session::start, {
     injected_receivers: steps_injected_receivers,
     typed_dict_items: steps_typed_dict_items,
     stdlib_inherited_members: steps_stdlib_inherited_members,
+    getter_constants: steps_getter_constants,
+    getter_receivers: steps_getter_receivers,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,

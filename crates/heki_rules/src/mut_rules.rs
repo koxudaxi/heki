@@ -16,9 +16,9 @@ use heki_effect::readonly::{
 };
 use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
-    CallSite, CallTarget, Callee, Construction, ContractClass, ContractSharing, DeclKeys, Delivery,
-    ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls,
-    ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
+    CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass, ContractSharing,
+    DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR,
+    ProjectDecls, ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
     TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
     container_call_receiver, initializes_own_self, is_initializer, self_attr_writes,
 };
@@ -386,7 +386,9 @@ fn stale_writes<'m, 'a>(
                         // missing where the getter reads the attribute by item alone.
                         let mut own: Vec<&SelfAttrWrite> = flow
                             .writes_of(attr)
-                            .filter(|w| !w.keeps_read_value(attr, reads_by_item(ps, attr)))
+                            .filter(|w| {
+                                !w.keeps_read_value(decls, &receiver, attr, reads_by_item(ps, attr))
+                            })
                             .collect();
                         // Computing the cached value initialized the attribute (the property reads
                         // it only where it is initialized lazily), so a lazy initialization cannot
@@ -5284,60 +5286,83 @@ impl CallParts<'_> {
 /// callees the summaries resolved, with the values the `isinstance` tests around it narrow,
 /// which a resolution with the function's inferred values would not see. `worker`: instead
 /// the callable an offloading API runs on a worker thread (`asyncio.to_thread(grow, acc)` runs
-/// `grow(acc)`), which takes the positional arguments after it, keyword arguments left
-/// unbound; not one it runs once per item of them (`ex.map(grow, accs)`).
+/// `grow(acc)`). Calls per item (`ex.map(grow, accs)`) take none of the caller's arguments.
 pub(crate) fn site_call<'i>(
     def: &dyn Fn(VarId) -> Option<&'i Inst>,
     sites: FnSites<'_, 'i>,
     inst: &'i Inst,
     worker: bool,
 ) -> Option<CallParts<'i>> {
-    let call = CallInst::of(&inst.kind)?;
+    site_calls(def, sites, inst, worker).next()
+}
+
+/// A getter of several attributes can call several methods at the same instruction.
+fn site_calls<'s, 'i: 's>(
+    def: &'s dyn Fn(VarId) -> Option<&'i Inst>,
+    sites: FnSites<'s, 'i>,
+    inst: &'i Inst,
+    worker: bool,
+) -> impl Iterator<Item = CallParts<'i>> + 's {
     let runner = if worker {
         heki_effect::Runner::Worker
     } else {
         heki_effect::Runner::Caller
     };
-    let site = sites.at(inst.span).iter().find(|s| {
-        s.role == SiteRole::Call
-            && s.runner == runner
-            && (!worker || s.per_item.is_none())
-            && !s.project_callees().is_empty()
-    })?;
-    if wraps_call_at_own_span(def, inst, &call) {
-        return None;
-    }
-    let callee = Callee::Project(
-        site.project_callees()
-            .iter()
-            .map(|bc| bc.callee.clone())
-            .collect(),
-        site.binds_recv,
-    );
-    if !worker {
-        return Some(CallParts {
-            recv: call.recv,
-            args: call.args,
-            kwargs: call.kwargs,
-            callee,
-            site: Some(site),
-        });
-    }
-    let k = usize::from(site.handed_callable?);
-    let callable = *call.args.get(k)?;
-    let recv = match def(callable).map(|i| &i.kind) {
-        Some(InstKind::AttrLoad { obj, attr, .. }) if site.binds_recv => {
-            Some((*obj, attr.as_str()))
-        }
-        _ => None,
-    };
-    Some(CallParts {
-        recv,
-        args: &call.args[k + 1..],
-        kwargs: &[],
-        callee,
-        site: Some(site),
-    })
+    sites
+        .at(inst.span)
+        .iter()
+        .copied()
+        .filter(move |s| {
+            s.role == SiteRole::Call
+                && s.runner == runner
+                && (!worker || s.per_item.is_none())
+                && !s.project_callees().is_empty()
+        })
+        .filter_map(move |site| {
+            let mut call = CallInst::of(&inst.kind)?;
+            if wraps_call_at_own_span(def, inst, &call) {
+                return None;
+            }
+            if worker {
+                let handed = site.handed_callable?;
+                let k = usize::from(handed.position);
+                call.kwargs = &[];
+                match handed.binding {
+                    CallbackBinding::Direct => {
+                        let callable = *call.args.get(k)?;
+                        call.recv = match def(callable).map(|i| &i.kind) {
+                            Some(InstKind::AttrLoad { obj, attr, .. }) if site.binds_recv => {
+                                Some((*obj, attr.as_str()))
+                            }
+                            _ => None,
+                        };
+                        call.args = &call.args[k + 1..];
+                    }
+                    CallbackBinding::Getter => {
+                        // The getter supplies the key. Only the receiver is a variable
+                        // of the caller, even when a member holds the getter.
+                        let method = last_name(&site.project_callees()[0].callee.qualname);
+                        call.recv = Some((*call.args.get(k + 1)?, method));
+                        call.args = &[];
+                    }
+                    CallbackBinding::NestedGetter => return None,
+                }
+            }
+            let callee = Callee::Project(
+                site.project_callees()
+                    .iter()
+                    .map(|bc| bc.callee.clone())
+                    .collect(),
+                site.binds_recv,
+            );
+            Some(CallParts {
+                recv: call.recv,
+                args: call.args,
+                kwargs: call.kwargs,
+                callee,
+                site: Some(site),
+            })
+        })
 }
 
 /// Whether the call instruction `inst` consumes the result of another call instruction with
@@ -6399,7 +6424,7 @@ impl<'a> Mut202Fn<'a> {
 
     /// The change `inst` makes to a shared value, itself or through a project function it
     /// hands the value to.
-    fn violation(&self, inst: &Inst) -> Option<SharedChange> {
+    fn violation(&self, inst: &'a Inst) -> Option<SharedChange> {
         let changed = match &inst.kind {
             InstKind::AttrStore { obj, .. }
             | InstKind::AttrDelete { obj, .. }
@@ -6429,9 +6454,15 @@ impl<'a> Mut202Fn<'a> {
         // through an offloading API that calls it on a worker thread. A worker in another
         // process changes a copy.
         let def = |v| self.ix.shape.inst(v);
-        let call = site_call(&def, self.sites, inst, false)
-            .or_else(|| site_call(&def, self.sites, inst, true))
-            .filter(|call| !call.site.is_some_and(CallSite::passes_copies))?;
+        if let Some(call) = site_call(&def, self.sites, inst, false) {
+            return self.call_violation(inst, &call);
+        }
+        site_calls(&def, self.sites, inst, true)
+            .filter(|call| !call.site.is_some_and(CallSite::passes_copies))
+            .find_map(|call| self.call_violation(inst, &call))
+    }
+
+    fn call_violation(&self, inst: &Inst, call: &CallParts<'a>) -> Option<SharedChange> {
         for (key, _, pos, var) in call.bound_arguments(self.cx) {
             let Some(r) = self.ro.get(&var) else {
                 continue;
@@ -6442,7 +6473,7 @@ impl<'a> Mut202Fn<'a> {
             // object itself, not what it holds as items. Filling a memo of the shared object,
             // or initializing one of its attributes lazily, leaves what it computes as it was.
             let p = u8::try_from(pos).ok().filter(|p| *p < 64);
-            let run = self.facts_run_by_call(inst.span, key);
+            let run = self.facts_by_call().get(&call.site?.of_call())?.get(key)?;
             let mutates = |shared: Shared| {
                 run.iter().any(|facts| {
                     p.is_some_and(|p| {
@@ -6591,7 +6622,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                         .is_some_and(|h| h.contains(*attr));
                     let first = self_attr_writes(&shape).into_iter().find(|(a, w)| {
                         *a == *attr
-                            && !w.keeps_read_value(attr, by_item)
+                            && !w.keeps_read_value(cx.decls, &receiver, attr, by_item)
                             && !w.lazy_init
                             && (w.rebinds || !hashed_whole)
                     });

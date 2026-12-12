@@ -1,0 +1,1708 @@
+//! Calls of `operator.attrgetter` and `operator.itemgetter` objects made with constant
+//! arguments, end to end through the real binary: a call reads the attributes the getter names
+//! (a dotted name each one on the way) of the value it is called with, and an `itemgetter`
+//! runs the subscript of that value. A getter heki cannot tie to its names stays unresolved.
+
+mod common;
+
+use common::Project;
+
+const MODEL: &str = r#"class Inner:
+    depth: int
+
+    @property
+    def level(self) -> int:
+        return self.depth
+
+
+class Branch:
+    inner: Inner
+
+
+class Node:
+    flag: bool
+    size: int
+    inner: Inner
+
+    @property
+    def total(self) -> int:
+        return self.size
+
+
+class Table:
+    size: int
+
+    def __getitem__(self, key: str) -> int:
+        return self.size
+"#;
+
+const KEYS: &str = r#"from operator import attrgetter
+
+SIZE = attrgetter("size")
+"#;
+
+const USE: &str = r#"import operator
+from operator import attrgetter, itemgetter
+from typing import Final
+
+from pkg.keys import SIZE
+from pkg.model import Branch, Node, Table
+
+_SHAPE: Final = attrgetter("flag", "size")
+_FLAG = attrgetter("flag")
+_CHAIN = attrgetter("inner.depth")
+_TOTAL = attrgetter("total")
+_ITEM = itemgetter("a")
+TABLE = {"a": attrgetter("size")}
+
+
+def constant(node: Node) -> object:
+    return _SHAPE(node)
+
+
+def one(node: Node) -> object:
+    return _FLAG(node)
+
+
+def chain(node: Node) -> object:
+    return _CHAIN(node)
+
+
+def prop(node: Node) -> object:
+    return _TOTAL(node)
+
+
+def inline(node: Node) -> object:
+    return attrgetter("size")(node)
+
+
+def local(node: Node) -> object:
+    get = attrgetter("size")
+    return get(node)
+
+
+def module_form(node: Node) -> object:
+    return operator.attrgetter("size")(node)
+
+
+def key(nodes: list[Node]) -> object:
+    return sorted(nodes, key=attrgetter("size"))
+
+
+def key_constant(nodes: list[Node]) -> object:
+    return max(nodes, key=_FLAG)
+
+
+def imported(node: Node) -> object:
+    return SIZE(node)
+
+
+def imported_key(nodes: list[Node]) -> object:
+    return max(nodes, key=SIZE)
+
+
+def property_key(nodes: list[Node]) -> object:
+    return sorted(nodes, key=_TOTAL)
+
+
+def through_module(node: Node) -> object:
+    from pkg import keys
+
+    return keys.SIZE(node)
+
+
+def from_table(node: Node) -> object:
+    return TABLE["a"](node)
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.get = attrgetter("size")
+
+    def run(self, node: Node) -> object:
+        return self.get(node)
+
+
+def untyped(node) -> object:
+    return attrgetter("size")(node)
+
+
+def untyped_items(rows) -> object:
+    return sorted(rows, key=attrgetter("size"))
+
+
+def untyped_rows(rows) -> object:
+    return sorted(rows, key=itemgetter(0))
+
+
+def item(d: dict[str, int]) -> object:
+    return _ITEM(d)
+
+
+def item_project(t: Table) -> object:
+    return _ITEM(t)
+
+
+def item_key(tables: list[Table]) -> object:
+    return sorted(tables, key=itemgetter("a"))
+
+
+def computed(node: Node, name: str) -> object:
+    return attrgetter(name)(node)
+
+
+def shadow(SIZE, node: Node) -> object:
+    return SIZE(node)
+
+
+def shadow_local(node: Node, getters: list) -> object:
+    SIZE = getters[0]
+    return SIZE(node)
+
+
+def annotated(get: attrgetter[int], node: Node) -> object:
+    return get(node)
+
+
+def property_on_union(node: Branch | Node) -> object:
+    return attrgetter("inner.level")(node)
+"#;
+
+/// The project of the getters with `config` after its `[project]` table, and the reports of
+/// `rule` in the concise format.
+fn reports(name: &str, rule: &str, config: &str) -> Vec<String> {
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/keys.py", KEYS)
+        .write("pkg/use.py", USE)
+        .write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"{rule}\"]\n\n{config}"
+            ),
+        );
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert!(code <= 1, "{stdout}{stderr}");
+    let marker = format!(": {rule} [");
+    (stdout.lines())
+        .filter(|l| l.contains(&marker))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// An effect boundary forbidding reads sees the reads of every getter made with constant names:
+/// held in a module constant (also of another module, through an import or the module object),
+/// in a local, in a dict or an attribute, made inline, or handed to `sorted` or `max` as the key,
+/// which calls it on each item (also an imported one, and one naming a property). A dotted name
+/// reads each attribute on the way, including a property on a member shared by both types of
+/// a union. An `itemgetter` runs a project class's `__getitem__` for any key. A getter of only
+/// allowed names (`one`, `key_constant`) and a subscript of a builtin (`item`, `untyped_rows`)
+/// are no report. A getter made of a name computed at run time, a parameter or a local
+/// shadowing the imported constant, and a parameter declared `attrgetter[int]` stay a call or a
+/// read heki cannot tell.
+#[test]
+fn boundary_reads_through_getters() {
+    let found = reports(
+        "getters-boundary",
+        "EFF201",
+        "[[tool.heki.effect-boundaries]]\nname = \"g\"\nscopes = [\"pkg.use.*\"]\nforbid-reads = [\"pkg.model.Node.size\", \"pkg.model.Inner.depth\", \"pkg.model.Table.size\"]\nunresolved = \"report\"\n",
+    );
+    assert_eq!(
+        found,
+        [
+            "pkg/use.py:17:12: EFF201 [error, heuristic] `constant` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:25:12: EFF201 [error, heuristic] `chain` reads `pkg.model.Inner.depth` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:29:12: EFF201 [error, heuristic] `prop` reads `pkg.model.Node.size` (by attribute via `pkg.model.Node.total`), which effect boundary `g` forbids",
+            "pkg/use.py:33:12: EFF201 [error, heuristic] `inline` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:38:12: EFF201 [error, heuristic] `local` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:42:12: EFF201 [error, heuristic] `module_form` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:46:12: EFF201 [error, heuristic] `key` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:54:12: EFF201 [error, heuristic] `imported` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:58:12: EFF201 [error, heuristic] `imported_key` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:62:12: EFF201 [error, heuristic] `property_key` reads `pkg.model.Node.size` (by attribute via `pkg.model.Node.total`), which effect boundary `g` forbids",
+            "pkg/use.py:68:12: EFF201 [error, heuristic] `through_module` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:72:12: EFF201 [error, heuristic] `from_table` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:80:16: EFF201 [error, heuristic] `Holder.run` reads `pkg.model.Node.size` (with `getattr`), which effect boundary `g` forbids",
+            "pkg/use.py:84:12: EFF201 [error, heuristic] `untyped` reads `size` on an object of unknown class (with `getattr`), so effect boundary `g` cannot tell what it does there",
+            "pkg/use.py:88:12: EFF201 [error, heuristic] `untyped_items` reads `size` on an object of unknown class (with `getattr`), so effect boundary `g` cannot tell what it does there",
+            "pkg/use.py:100:12: EFF201 [error, heuristic] `item_project` reads `pkg.model.Table.size` (by attribute via `pkg.model.Table.__getitem__`), which effect boundary `g` forbids",
+            "pkg/use.py:104:12: EFF201 [error, heuristic] `item_key` reads `pkg.model.Table.size` (by attribute via `pkg.model.Table.__getitem__`), which effect boundary `g` forbids",
+            "pkg/use.py:108:12: EFF201 [error, heuristic] `computed` reaches a call heki cannot resolve (`a value computed in place`), so effect boundary `g` cannot tell what it does there",
+            "pkg/use.py:112:12: EFF201 [error, heuristic] `shadow` reaches a call heki cannot resolve (`SIZE`), so effect boundary `g` cannot tell what it does there",
+            "pkg/use.py:117:12: EFF201 [error, heuristic] `shadow_local` reaches a call heki cannot resolve (`SIZE`), so effect boundary `g` cannot tell what it does there",
+            "pkg/use.py:121:12: EFF201 [error, heuristic] `annotated` reads an attribute under a name heki cannot read (with `getattr`), so effect boundary `g` cannot tell what it does there",
+            "pkg/use.py:125:12: EFF201 [error, heuristic] `property_on_union` reads `pkg.model.Inner.depth` (by attribute via `pkg.model.Inner.level`), which effect boundary `g` forbids",
+        ],
+    );
+}
+
+/// A read-owners contract sees the same reads: outside the allowed readers, every getter call
+/// naming a target reads it. The property getter `Node.total` reads `size` inside the allowed
+/// module, so `prop` reads no target itself.
+#[test]
+fn read_owners_through_getters() {
+    let found = reports(
+        "getters-read-owners",
+        "MUT203",
+        "[[tool.heki.read-owners]]\nname = \"sizes\"\ntargets = [\"pkg.model.Node.size\", \"pkg.model.Inner.depth\"]\nallowed-readers = [\"pkg.model.*\"]\n",
+    );
+    assert_eq!(
+        found,
+        [
+            "pkg/use.py:17:12: MUT203 [error, heuristic] `constant` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:25:12: MUT203 [error, heuristic] `chain` reads `pkg.model.Inner.depth` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:33:12: MUT203 [error, heuristic] `inline` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:38:12: MUT203 [error, heuristic] `local` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:42:12: MUT203 [error, heuristic] `module_form` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:46:12: MUT203 [error, heuristic] `key` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:54:12: MUT203 [error, heuristic] `imported` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:58:12: MUT203 [error, heuristic] `imported_key` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:68:12: MUT203 [error, heuristic] `through_module` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:72:12: MUT203 [error, heuristic] `from_table` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+            "pkg/use.py:80:16: MUT203 [error, heuristic] `Holder.run` reads `pkg.model.Node.size` (with `getattr`) outside the read owners of `sizes`",
+        ],
+    );
+}
+
+/// An `itemgetter` called on a library mapping runs the library's `__getitem__`, as the
+/// subscript does, so the effect the catalog gives it is reached.
+#[test]
+fn itemgetter_runs_the_library_subscript() {
+    let p = Project::new("getters-library-subscript");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/lib.py",
+            r#"from __future__ import annotations
+
+from collections import ChainMap
+from concurrent.futures import ThreadPoolExecutor
+from operator import itemgetter
+
+
+def direct(cm: ChainMap[str, int]) -> object:
+    return cm["a"]
+
+
+def through_getter(cm: ChainMap[str, int]) -> object:
+    return itemgetter("a")(cm)
+
+
+def by_key(rows: list[ChainMap[str, int]]) -> object:
+    return sorted(rows, key=itemgetter("a"))
+
+
+def mapped(rows: list[ChainMap[str, int]]) -> object:
+    return list(map(itemgetter("a"), rows))
+
+
+def plain(rows: list[dict[str, int]]) -> object:
+    return sorted(rows, key=itemgetter("a"))
+
+
+def worker(rows: list[ChainMap[str, int]], pool: ThreadPoolExecutor) -> object:
+    return list(pool.map(itemgetter("a"), rows))
+"#,
+        )
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.ecosystem]]\nsymbol = \"collections.ChainMap.__getitem__\"\neffects = [\"blocking_net\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"g\"\nscopes = [\"pkg.lib.*\"]\nforbid = [\"blocking\"]\n",
+        );
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert!(code <= 1, "{stdout}{stderr}");
+    let found: Vec<&str> = (stdout.lines())
+        .filter(|l| l.contains(": EFF201 ["))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "pkg/lib.py:9:12: EFF201 [error, heuristic] `direct` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:13:12: EFF201 [error, heuristic] `through_getter` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:17:12: EFF201 [error, heuristic] `by_key` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+            "pkg/lib.py:21:17: EFF201 [error, heuristic] `mapped` reaches blocking_net (`collections.ChainMap.__getitem__`), which effect boundary `g` forbids",
+        ],
+    );
+}
+
+/// The worker waits for the property or subscript. Its caller still reaches the read.
+/// A two-input map would pass a unary getter two arguments and never run the lookup.
+#[test]
+fn a_getter_runs_where_the_item_is_processed() {
+    let p = Project::new("getter-worker");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/model.py",
+            r#"import time
+
+class Remote:
+    size: int
+
+    def __getitem__(self, key: str) -> int:
+        time.sleep(0.1)
+        return self.size
+
+    @property
+    def slow(self) -> int:
+        time.sleep(0.1)
+        return self.size
+"#,
+        )
+        .write(
+            "pkg/use.py",
+            r#"from concurrent.futures import ThreadPoolExecutor
+from operator import attrgetter, itemgetter
+from pkg.model import Remote
+import asyncio
+
+def by_item(rows: list[Remote]):
+    return sorted(rows, key=itemgetter("a"))
+
+def by_property(rows: list[Remote]):
+    return sorted(rows, key=attrgetter("slow"))
+
+def item_worker(rows: list[Remote], pool: ThreadPoolExecutor):
+    return list(pool.map(itemgetter("a"), rows))
+
+def property_worker(rows: list[Remote], pool: ThreadPoolExecutor):
+    return list(pool.map(attrgetter("slow"), rows))
+
+def two_inputs(xs: list[Remote], ys: list[Remote]):
+    return list(map(itemgetter("a"), xs, ys))
+
+def submitted(row: Remote, pool: ThreadPoolExecutor):
+    return pool.submit(attrgetter("slow"), row)
+
+async def threaded(row: Remote):
+    return await asyncio.to_thread(itemgetter("a"), row)
+
+async def unstarted(row: Remote):
+    asyncio.to_thread(itemgetter("a"), row)
+"#,
+        );
+    let reports = |restriction: &str| {
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"g\"\nscopes = [\"pkg.use.*\"]\n{restriction}\n"
+            ),
+        );
+        let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+        ds.iter()
+            .map(|d| d["qualname"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reports("forbid = [\"blocking\"]"),
+        ["by_item", "by_property"]
+    );
+    assert_eq!(
+        reports("forbid-reads = [\"pkg.model.Remote.size\"]"),
+        [
+            "by_item",
+            "by_property",
+            "item_worker",
+            "property_worker",
+            "submitted",
+            "threaded"
+        ]
+    );
+}
+
+/// A worker calls the lookup method on the argument of the getter. The object
+/// holding the getter, the key and a later link of a dotted name are distinct.
+#[test]
+fn worker_getters_mutate_the_lookup_receiver() {
+    let p = Project::new("getter-worker-receiver");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(
+            "app.py",
+            r#"from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from functools import cache
+from operator import attrgetter, itemgetter
+
+class Holder:
+    def __init__(self):
+        self.get = itemgetter("a")
+
+    @property
+    def fresh(self) -> "Row":
+        return Row()
+
+class Row:
+    def __getitem__(self, key):
+        self.used = True
+        return key
+
+    @property
+    def first(self):
+        return 1
+
+    @property
+    def last(self):
+        self.used = True
+        return 2
+
+class Keys:
+    def __getitem__(self, key):
+        key.used = True
+
+@cache
+def holder() -> Holder:
+    return Holder()
+
+@cache
+def cached_row() -> Row:
+    return Row()
+
+@cache
+def cached_keys() -> Keys:
+    return Keys()
+
+def only_holder(pool: ThreadPoolExecutor, row: Row):
+    return pool.submit(holder().get, row)
+
+def item(pool: ThreadPoolExecutor):
+    return pool.submit(itemgetter("a"), cached_row())
+
+def member(pool: ThreadPoolExecutor, h: Holder):
+    return pool.submit(h.get, cached_row())
+
+def attributes(pool: ThreadPoolExecutor):
+    return pool.submit(attrgetter("first", "last"), cached_row())
+
+def nested(pool: ThreadPoolExecutor):
+    return pool.submit(attrgetter("fresh.last"), holder())
+
+def only_key(pool: ThreadPoolExecutor, key: Row):
+    return pool.submit(itemgetter(key), cached_keys())
+
+def copied(pool: ProcessPoolExecutor):
+    return pool.submit(itemgetter("a"), cached_row())
+
+def explicit(pool: ThreadPoolExecutor):
+    return pool.submit(cached_row().__getitem__, "a")
+"#,
+        );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        sites,
+        ["item", "member", "attributes", "explicit"],
+        "{stdout}"
+    );
+    assert!(ds.iter().all(|d| d["target"] == "app.cached_row"));
+}
+
+/// The worker consumes its own options. A keyword forwarded to the
+/// unary getter would prevent the lookup from running.
+#[test]
+fn worker_options_do_not_reach_a_getter() {
+    let p = Project::new("getter-worker-options");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(
+            "app.py",
+            r#"from operator import attrgetter, itemgetter
+import anyio
+import asyncio
+import requests
+
+class Row:
+    def __getitem__(self, key):
+        return requests.Session()
+
+    @property
+    def client(self):
+        return requests.Session()
+
+async def by_item(rows: list[Row]):
+    for row in rows:
+        await anyio.to_thread.run_sync(itemgetter("x"), row, limiter=None)
+
+async def by_attribute(rows: list[Row]):
+    for row in rows:
+        await anyio.to_thread.run_sync(attrgetter("client"), row, abandon_on_cancel=True)
+
+async def forwarded(rows: list[Row]):
+    for row in rows:
+        await asyncio.to_thread(itemgetter("x"), row, limiter=None)
+
+async def unstarted(rows: list[Row]):
+    for row in rows:
+        anyio.to_thread.run_sync(itemgetter("x"), row, limiter=None)
+
+async def extra(rows: list[Row]):
+    for row in rows:
+        await anyio.to_thread.run_sync(itemgetter("x"), row, row, limiter=None)
+"#,
+        );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF102", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(sites, ["by_item", "by_attribute"], "{stdout}");
+}
+
+/// A project subclass can replace the catalogued implementation. Resolving the getter
+/// proves neither that the subscript ran the library method nor that it blocked.
+#[test]
+fn getters_keep_dispatch_open_for_library_subclasses() {
+    let p = Project::new("getter-open-subscript");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"collections.ChainMap.__getitem__\"\neffects = [\"blocking_net\"]\n")
+        .write("app.py", r#"from collections import ChainMap
+from operator import itemgetter
+
+class Local(ChainMap):
+    def __getitem__(self, key):
+        return 42
+
+async def sub(cm: ChainMap[str, int]):
+    return cm["a"]
+
+async def through(cm: ChainMap[str, int]):
+    return itemgetter("a")(cm)
+
+async def per_item(rows: list[ChainMap[str,int]]):
+    return sorted(rows, key=itemgetter("a"))
+"#);
+    let (code, stdout, stderr) = p.check(&["--select", "EFF101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let reports: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("sub", "heuristic"),
+            ("through", "heuristic"),
+            ("per_item", "heuristic")
+        ]
+    );
+}
+
+/// A key comparison or a getter callback can run a method that invalidates the cache.
+/// Only the control has no intervening call.
+#[test]
+fn a_getter_can_run_project_code_after_a_write() {
+    let p = Project::new("getter-after-write");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(
+            "app.py",
+            r#"from functools import cached_property
+from operator import itemgetter, attrgetter
+
+class Row:
+    def __getattr__(self, key):
+        self.owner.__dict__.pop("features", None)
+        return 0
+
+class Holder:
+    def __init__(self, raw: dict[str, str]):
+        self.raw = raw
+
+    @cached_property
+    def features(self) -> str:
+        return self.raw.get("k", "")
+
+    def sub(self, raw: dict[str, str]):
+        self.raw = raw
+        return raw["k"]
+
+    def through(self, raw: dict[str, str]):
+        get = itemgetter("k")
+        self.raw = raw
+        return get(raw)
+
+    def attrkey(self, raw: dict[str, str], row: Row):
+        get = attrgetter("x")
+        self.raw = raw
+        return sorted([row], key=get)
+
+    def itemkey(self, raw: dict[str, str]):
+        get = itemgetter("x")
+        self.raw = raw
+        return sorted([raw], key=get)
+
+    def control(self, raw: dict[str, str]):
+        self.raw = raw
+"#,
+        );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let exact: Vec<_> = ds
+        .iter()
+        .filter(|d| d["certainty"] == "exact")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(ds.len(), 5, "{ds:#?}");
+    assert_eq!(exact, ["Holder.control"]);
+}
+
+/// A held key or a property on a later receiver can clear the cache, even when
+/// the initial receiver is a builtin container or a plain namespace.
+#[test]
+fn getter_dispatch_beyond_the_first_receiver_can_invalidate_a_cache() {
+    let p = Project::new("getter_dispatch");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+from operator import itemgetter, attrgetter
+from types import SimpleNamespace
+
+class Key:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def __index__(self):
+        self.owner.__dict__.pop("features", None)
+        return 0
+
+    def __hash__(self):
+        return self.__index__()
+
+    def __eq__(self, other):
+        return other == 0
+
+class Holder:
+    def __init__(self, raw: int):
+        self.raw = raw
+
+    @cached_property
+    def features(self):
+        return self.raw * 2
+
+    @property
+    def clear(self):
+        self.__dict__.pop("features", None)
+        return self.raw
+
+    def by_index(self, new: int, get: itemgetter):
+        self.raw = new
+        return get([1])
+
+    def by_hash(self, new: int, get: itemgetter):
+        self.raw = new
+        return get({0: 1})
+
+    def by_path(self, new: int, ns: SimpleNamespace):
+        get = attrgetter("owner.clear")
+        self.raw = new
+        return get(ns)
+
+    def simple_attr(self, new: int, ns: SimpleNamespace):
+        get = attrgetter("other")
+        self.raw = new
+        return get(ns)
+
+    def simple_item(self, new: int):
+        get = itemgetter(0)
+        self.raw = new
+        return get([1])
+
+def exercise(holder: Holder):
+    get = itemgetter(Key(holder))
+    holder.by_index(1, get)
+    holder.by_hash(2, get)
+    holder.by_path(3, SimpleNamespace(owner=holder))
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let reports: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("Holder.by_index", "heuristic"),
+            ("Holder.by_hash", "heuristic"),
+            ("Holder.by_path", "heuristic"),
+            ("Holder.simple_attr", "exact"),
+            ("Holder.simple_item", "exact"),
+        ],
+        "{stdout}"
+    );
+}
+
+/// Invoking a member calls the getter it holds. A parameter can shadow the
+/// module and a replacement getter can hold a key that runs project code.
+#[test]
+fn a_member_getter_keeps_only_established_keys() {
+    let p = Project::new("getter_member_keys");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "keys.py",
+        r#"from operator import attrgetter, itemgetter
+
+first = itemgetter(0)
+name = attrgetter("name")
+changed = itemgetter(0)
+
+class Selector:
+    def __init__(self):
+        self.first = itemgetter(0)
+        self.path = attrgetter("owner.clear")
+
+class Hooked:
+    def __init__(self):
+        self.first = itemgetter(0)
+
+    def __getattribute__(self, name):
+        return object.__getattribute__(self, name)
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+from operator import attrgetter, itemgetter
+from types import SimpleNamespace
+import keys
+
+def replace(key):
+    keys.changed = itemgetter(key)
+
+class Holder:
+    def __init__(self, raw: int, key):
+        self.raw = raw
+        self.first = itemgetter(0)
+        self.name = attrgetter("name")
+        self.unknown = itemgetter(key)
+        self.changed = itemgetter(0)
+
+    def replace(self, key):
+        self.changed = itemgetter(key)
+
+    @cached_property
+    def features(self):
+        return self.raw * 2
+
+    def by_member(self, new: int):
+        self.raw = new
+        return self.first([1])
+
+    def by_module(self, new: int):
+        self.raw = new
+        return keys.first([1])
+
+    def by_attribute(self, new: int, ns: SimpleNamespace):
+        self.raw = new
+        return self.name(ns)
+
+    def by_module_attribute(self, new: int, ns: SimpleNamespace):
+        self.raw = new
+        return keys.name(ns)
+
+    def by_selector(self, new: int, other: keys.Selector):
+        self.raw = new
+        return other.first([1])
+
+    def by_dotted(self, new: int, other: keys.Selector, ns: SimpleNamespace):
+        self.raw = new
+        return other.path(ns)
+
+    def by_unknown(self, new: int):
+        self.raw = new
+        return self.unknown([1])
+
+    def by_shadow(self, new: int, keys):
+        self.raw = new
+        return keys.first([1])
+
+    def by_replacement(self, new: int):
+        self.raw = new
+        return keys.changed([1])
+
+    def by_rebound_member(self, new: int):
+        self.raw = new
+        return self.changed([1])
+
+    def by_hook(self, new: int, other: keys.Hooked):
+        self.raw = new
+        return other.first([1])
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let reports: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("Holder.by_member", "exact"),
+            ("Holder.by_module", "exact"),
+            ("Holder.by_attribute", "exact"),
+            ("Holder.by_module_attribute", "exact"),
+            ("Holder.by_selector", "exact"),
+            ("Holder.by_dotted", "heuristic"),
+            ("Holder.by_unknown", "heuristic"),
+            ("Holder.by_shadow", "heuristic"),
+            ("Holder.by_replacement", "heuristic"),
+            ("Holder.by_rebound_member", "heuristic"),
+            ("Holder.by_hook", "heuristic"),
+        ],
+        "{stdout}"
+    );
+}
+
+/// Each subscript takes its own key, including a key held by a callback.
+#[test]
+fn a_getter_supplies_each_key() {
+    let p = Project::new("a_getter_supplies_each_key");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "app.py",
+        r#"import time
+from operator import itemgetter
+
+class Table:
+    def __getitem__(self, key=None):
+        if key is not None:
+            time.sleep(1)
+        return 1
+
+class Inverse:
+    def __getitem__(self, key=None):
+        if key is None:
+            time.sleep(1)
+        return 1
+
+async def direct(table: Table):
+    return table["a"]
+
+async def through(table: Table):
+    return itemgetter("a")(table)
+
+async def through_other(table: Inverse):
+    return itemgetter("a")(table)
+
+async def mapped(rows: list[Table]):
+    return sorted(rows, key=itemgetter("a"))
+
+async def mapped_other(rows: list[Inverse]):
+    return sorted(rows, key=itemgetter("a"))
+
+class ByName:
+    def __getitem__(self, key="alert"):
+        if key == "alert":
+            time.sleep(1)
+        return 1
+
+async def safe(table: ByName):
+    return itemgetter("safe")(table)
+
+async def multiple(table: ByName):
+    return itemgetter("safe", "alert")(table)
+
+async def multiple_mapped(rows: list[ByName]):
+    return list(map(itemgetter("safe", "alert"), rows))
+
+async def numeric(table: Table):
+    return itemgetter(0, False, 1.5)(table)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let names: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "direct",
+            "through",
+            "mapped",
+            "multiple",
+            "multiple_mapped",
+            "numeric"
+        ],
+        "{stdout}"
+    );
+}
+
+/// Read only the fields named by the keys of a namespace subscript.
+#[test]
+fn a_getter_reads_the_named_fields_of_a_namespace() {
+    let p = Project::new("a_getter_reads_the_named_fields_of_a_namespace");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"g\"\nscopes = [\"app.*\"]\nforbid-reads = [\"app.Model.priority\"]\n");
+    p.write(
+        "app.py",
+        r#"from operator import itemgetter, attrgetter
+
+class Model:
+    priority = 0
+
+def direct(node: Model):
+    return node.__dict__["priority"]
+
+def getter(node: Model):
+    return itemgetter("priority")(node.__dict__)
+
+def via_vars(node: Model):
+    return itemgetter("priority")(vars(node))
+
+def unrelated(node: Model):
+    return itemgetter("other")(node.__dict__)
+
+def multiple(node: Model):
+    return itemgetter("other", "priority")(vars(node))
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let names: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        ["direct", "getter", "via_vars", "multiple"],
+        "{stdout}"
+    );
+}
+
+/// A getter received as a parameter supplies a key even when its value is unknown.
+#[test]
+fn an_unknown_itemgetter_key_can_read_a_field_and_run_a_guarded_effect() {
+    let p = Project::new("unknown_itemgetter_key");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "g"
+scopes = ["app.*"]
+forbid-reads = ["app.Model.priority"]
+unresolved = "report"
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from operator import itemgetter
+import time
+
+class Model:
+    priority: int
+    other: int
+
+class Table:
+    def __getitem__(self, key="other"):
+        if key == "priority":
+            time.sleep(1)
+        return 1
+
+async def known(node: Model, table: Table):
+    get = itemgetter("other")
+    return get(vars(node)), get(table)
+
+async def unknown(node: Model, table: Table, get: itemgetter):
+    return get(vars(node)), get(table)
+
+class Reader:
+    def __init__(self):
+        self.get = itemgetter("priority")
+        self.other = itemgetter("other")
+
+    def read(self, node: Model):
+        return self.get(vars(node))
+
+    def skip(self, node: Model):
+        return self.other(vars(node))
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF101,EFF201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let reports: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["rule_code"].as_str().unwrap(),
+                d["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("unknown", "EFF201", "g:unresolved-reads:*"),
+            ("unknown", "EFF101", "time.sleep"),
+            ("Reader.read", "EFF201", "g:reads:app.Model.priority")
+        ],
+        "{stdout}"
+    );
+}
+
+/// A plain field can hold an existing object for the whole loop. A property,
+/// a replacement in the loop, or a fresh holder can give each call a new one.
+#[test]
+fn dotted_getters_follow_stored_fields_only() {
+    let p = Project::new("getter_stored_fields");
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+from operator import attrgetter
+import asyncio
+import requests
+
+class Inner:
+    @cached_property
+    def client(self):
+        return requests.Session()
+
+class Row:
+    def __init__(self):
+        self.inner = Inner()
+
+class Box:
+    row: Row
+
+class Computed:
+    @property
+    def inner(self) -> Inner:
+        return Inner()
+
+get = attrgetter("inner.client")
+
+async def worker(row: Row, ids: list[int]):
+    for i in ids:
+        await asyncio.to_thread(get, row)
+
+def mapped(rows: list[Row]):
+    return list(map(get, rows))
+
+def chained(box: Box, ids: list[int]):
+    for i in ids:
+        attrgetter("row.inner.client")(box)
+
+def held(box: Box, ids: list[int]):
+    row = box.row
+    for i in ids:
+        get(row)
+
+def new_holder(ids: list[int]):
+    for i in ids:
+        get(Row())
+
+def replaced(row: Row, ids: list[int]):
+    for i in ids:
+        row.inner = Inner()
+        get(row)
+
+def computed(row: Computed, ids: list[int]):
+    for i in ids:
+        get(row)
+
+def computed_items(rows: list[Computed]):
+    return list(map(get, rows))
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF102", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        sites,
+        ["new_holder", "replaced", "computed", "computed_items"],
+        "{stdout}"
+    );
+}
+
+/// A change through an item's subscript or stored field reaches the parameter
+/// holding the iterable. An object a property constructs belongs to no such path.
+#[test]
+fn getters_keep_paths_to_the_changed_object() {
+    let p = Project::new("getter_changed_fields");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "g"
+scopes = ["app.by_*"]
+forbid = ["mutates-params"]
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from copy import copy
+from operator import attrgetter, itemgetter
+
+class Item:
+    @property
+    def value(self):
+        self.used = True
+        return 1
+
+class Row:
+    item: Item
+
+    def __getitem__(self, key):
+        self.used = True
+        return key
+
+    @property
+    def new(self) -> Item:
+        return Item()
+
+class Batch:
+    rows: list[Row]
+
+def by_key(p: Batch):
+    rows = p.rows
+    return list(map(itemgetter("a", "b"), rows))
+
+def by_field(row: Row):
+    return attrgetter("item.value")(row)
+
+def by_item(p: Batch):
+    return list(map(attrgetter("item.value"), p.rows))
+
+def by_copy(row: Row):
+    return attrgetter("item.value")(copy(row))
+
+def by_copy_key(row: Row):
+    return itemgetter("a")(copy(row))
+
+def by_new(row: Row):
+    return attrgetter("new.value")(row)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        sites,
+        ["by_key", "by_field", "by_item", "by_copy"],
+        "{stdout}"
+    );
+}
+
+/// A check narrows the first receiver. Awaiting a single-result getter awaits
+/// its final access. A tuple holds the results without awaiting any of them.
+#[test]
+fn getter_paths_keep_narrowing_and_await_only_the_result() {
+    let p = Project::new("getter_path_result");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "g"
+scopes = ["app.check_*"]
+forbid = ["blocking"]
+forbid-reads = ["app.Model.size"]
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from operator import attrgetter, itemgetter
+import time
+
+class Model:
+    size: int
+
+    @property
+    async def slow(self):
+        time.sleep(1)
+        return 1
+
+    async def __getitem__(self, key):
+        time.sleep(1)
+        return key
+
+class Wrap:
+    inner: Model
+
+class Other:
+    size: int
+
+class Safe:
+    inner: Other
+
+def check_safe(x: Wrap | Safe):
+    if isinstance(x, Safe):
+        return attrgetter("inner.size")(x)
+
+def check_model(x: object):
+    if isinstance(x, Wrap):
+        return attrgetter("inner.size")(x)
+
+async def check_direct(node: Model):
+    return await node.slow
+
+async def check_single(node: Model):
+    return await attrgetter("slow")(node)
+
+async def check_dotted(x: Wrap):
+    return await attrgetter("inner.slow")(x)
+
+async def check_item(node: Model):
+    return await itemgetter("one")(node)
+
+async def check_omitted(node: Model):
+    return attrgetter("slow")(node)
+
+async def check_tuple(node: Model):
+    return await attrgetter("slow", "slow")(node)
+
+async def check_other_tuple(node: Model):
+    return await itemgetter("one", "two")(node)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            ("check_model", "g:reads:app.Model.size"),
+            ("check_direct", "g:sleep"),
+            ("check_single", "g:sleep"),
+            ("check_dotted", "g:sleep"),
+            ("check_item", "g:sleep"),
+        ],
+        "{stdout}"
+    );
+}
+
+/// Two calls exceed the per-function expansion budget. Only a getter of one
+/// key can return the coroutine itself, and it runs only when awaited.
+#[test]
+fn awaiting_a_getter_keeps_the_arity_past_the_key_budget() {
+    let p = Project::new("getter_await_budget");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    let key = "x".repeat(4000);
+    p.write(
+        "app.py",
+        &format!(
+            r#"from operator import itemgetter
+import requests
+
+class Row:
+    async def __getitem__(self, key):
+        return requests.Session()
+
+one = itemgetter("{key}")
+two = itemgetter("{key}", "other")
+
+async def single(rows: list[Row]):
+    one(rows[0])
+    for row in rows:
+        await one(row)
+
+async def multiple(rows: list[Row]):
+    two(rows[0])
+    for row in rows:
+        await two(row)
+
+async def unawaited(rows: list[Row]):
+    one(rows[0])
+    for row in rows:
+        one(row)
+"#
+        ),
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF102", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(sites, ["single"], "{stdout}");
+}
+
+/// Each item was already in the iterable. It can be mutated, its cached
+/// property stays cached, and a catalogued subscript runs inside the loop.
+#[test]
+fn getter_callbacks_keep_the_items_origin_and_loop() {
+    let p = Project::new("getter_callback_origin");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "g"
+scopes = ["app.by_*"]
+forbid = ["mutates-params"]
+
+[[tool.heki.effect-boundaries]]
+name = "workers"
+scopes = ["app.worker_*"]
+forbid = ["blocking"]
+
+[[tool.heki.ecosystem]]
+symbol = "collections.ChainMap.__getitem__"
+effects = ["db_query", "blocking_net"]
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"from operator import itemgetter, attrgetter
+from collections import ChainMap
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from functools import cached_property
+import requests
+
+class Row:
+    def __getitem__(self, key):
+        self.used = True
+        return 1
+
+    @cached_property
+    def client(self):
+        return requests.Session()
+
+def by_item(rows: list[Row]):
+    return list(map(itemgetter("x"), rows))
+
+def by_property(rows: list[Row]):
+    return list(map(attrgetter("client"), rows))
+
+def by_sort(rows: list[ChainMap]):
+    return sorted(rows, key=itemgetter("a"))
+
+def by_map(rows: list[ChainMap]):
+    return list(map(itemgetter("a"), rows))
+
+def direct(rows: list[ChainMap]):
+    for row in rows:
+        itemgetter("a")(row)
+
+def worker_submit(rows: list[ChainMap], pool: ThreadPoolExecutor):
+    for row in rows:
+        pool.submit(itemgetter("a"), row)
+
+def worker_map(rows: list[ChainMap], pool: ProcessPoolExecutor):
+    return list(pool.map(itemgetter("a"), rows))
+
+async def worker_caller(rows: list[ChainMap], pool: ThreadPoolExecutor):
+    worker_submit(rows, pool)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&[
+        "--select",
+        "EFF101,EFF102,EFF103,EFF201",
+        "--output-format",
+        "json",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["rule_code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            ("by_item", "EFF201"),
+            ("by_sort", "EFF103"),
+            ("by_map", "EFF103"),
+            ("direct", "EFF103"),
+            ("worker_submit", "EFF103"),
+            ("worker_map", "EFF103"),
+        ],
+        "{stdout}"
+    );
+}
+
+/// Inserting a missing key cannot change a successful dict lookup. A hash that
+/// catches the miss or also reads the mapping itself can change.
+#[test]
+fn an_itemgetter_only_hash_keeps_its_value_on_a_missing_key_insert() {
+    let p = Project::new("getter_hash");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "app.py",
+        r#"from collections import Counter, OrderedDict
+from functools import cached_property
+from operator import attrgetter, itemgetter
+
+class Holder:
+    def __init__(self):
+        self.fields = {"id": 1}
+    def __hash__(self):
+        return hash(itemgetter("id")(self.fields))
+
+    def add(self, key, value):
+        self.fields.setdefault(key, value)
+
+class Mixed:
+    fields: dict[str, int]
+
+    def __hash__(self):
+        return hash((itemgetter("id")(self.fields), len(self.fields)))
+
+    def update(self, key, value):
+        self.fields.setdefault(key, value)
+
+class Missing:
+    fields: dict[str, int]
+
+    def __hash__(self):
+        try:
+            return hash(itemgetter("id")(self.fields))
+        except KeyError:
+            return 0
+
+    def insert(self, key, value):
+        self.fields.setdefault(key, value)
+
+class Counted:
+    def __init__(self):
+        self.fields = Counter()
+
+    def __hash__(self):
+        return hash(itemgetter("id")(self.fields))
+
+    @cached_property
+    def count(self):
+        return self.fields["id"]
+
+    def fill(self):
+        self.fields.setdefault("id", 1)
+
+class ByName:
+    def __init__(self):
+        self.fields = {"id": 1}
+
+    def __hash__(self):
+        return hash((itemgetter("id")(self.fields), len(getattr(self, "fields"))))
+
+    def fill(self):
+        self.fields.setdefault("other", 1)
+
+class ByGetter:
+    def __init__(self):
+        self.fields = {"id": 1}
+
+    def __hash__(self):
+        return hash((itemgetter("id")(self.fields), len(attrgetter("fields")(self))))
+
+    def fill(self):
+        self.fields.setdefault("other", 1)
+
+class ByNamespace:
+    def __init__(self):
+        self.fields = {"id": 1}
+
+    def __hash__(self):
+        return hash((itemgetter("id")(self.fields), len(vars(self)["fields"])))
+
+    def fill(self):
+        self.fields.setdefault("other", 1)
+
+class OtherField:
+    def __init__(self):
+        self.fields = {"id": 1}
+        self.extra = {}
+
+    def __hash__(self):
+        return hash((itemgetter("id")(self.fields), len(getattr(self, "extra"))))
+
+    def fill(self):
+        self.fields.setdefault("other", 1)
+
+class OtherOwner:
+    def __init__(self, other: Holder):
+        self.fields = OrderedDict(id=1)
+        self.other = other
+
+    def __hash__(self):
+        return hash((itemgetter("id")(self.fields), len(getattr(self.other, "fields"))))
+
+    def fill(self):
+        self.fields.setdefault("other", 1)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT107", "--output-format", "json"]);
+    assert!(code <= 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        sites,
+        [
+            "Mixed.update",
+            "Missing.insert",
+            "Counted.fill",
+            "ByName.fill",
+            "ByGetter.fill",
+            "ByNamespace.fill",
+        ],
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT101", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(sites, ["Counted.fill"], "{stdout}");
+}
+
+/// A key sees each argument of a variadic min or max, or the class object an iterable holds.
+#[test]
+fn a_key_reads_the_values_that_are_compared() {
+    let p = Project::new("getter_arguments");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"g\"\nscopes = [\"app.*\"]\nforbid-reads = [\"app.Model.priority\"]\n");
+    p.write(
+        "app.py",
+        r#"from operator import itemgetter, attrgetter
+
+class Model:
+    priority = 0
+
+def direct(node: Model):
+    return node.__dict__["priority"]
+
+def getter(node: Model):
+    return itemgetter("priority")(node.__dict__)
+
+def via_vars(node: Model):
+    return itemgetter("priority")(vars(node))
+
+def by_max(a: Model, b: Model):
+    return max(a, b, key=attrgetter("priority"))
+
+def by_min(a: Model, b: Model):
+    return min(a, b, key=attrgetter("priority"))
+
+def by_key(rows: list[Model]):
+    return sorted(rows, key=attrgetter("priority"))
+
+def by_class(rows: list[type[Model]]):
+    return sorted(rows, key=attrgetter("priority"))
+
+def other(a: Model, b: Model):
+    return max(a, b, key=attrgetter("unrelated"))
+
+def no_call(rows: list[Model]):
+    return list(map(attrgetter("priority"), rows, rows))
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let names: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "direct", "getter", "via_vars", "by_max", "by_min", "by_key", "by_class"
+        ],
+        "{stdout}"
+    );
+}
+
+/// An API that calls a getter on each item repeats the method that performs the read.
+/// Applying the same getter to one value outside a loop makes one call.
+#[test]
+fn the_getters_methods_run_once_per_item() {
+    let p = Project::new("getter_loops");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "app.py",
+        r#"from operator import attrgetter, itemgetter
+import requests
+import sqlite3
+
+class Row:
+    @property
+    def session(self):
+        return requests.Session()
+
+    def __getitem__(self, key):
+        return requests.Session()
+
+    @property
+    def result(self):
+        cur: sqlite3.Cursor = self.cur
+        return cur.execute("SELECT 1")
+
+def lookup(row: Row):
+    return row.session
+
+def via_function(rows: list[Row]):
+    return sorted(rows, key=lookup)
+
+def via_property(rows: list[Row]):
+    return sorted(rows, key=attrgetter("session"))
+
+def via_item(rows: list[Row]):
+    return sorted(rows, key=itemgetter("session"))
+
+def via_query(rows: list[Row]):
+    return sorted(rows, key=attrgetter("result"))
+
+def direct_loop(rows: list[Row]):
+    for row in rows:
+        print(row.session)
+        print(row.result)
+
+def direct_key(row: Row):
+    return attrgetter("session")(row)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "EFF102,EFF103", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let sites: Vec<_> = ds
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["rule_code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            ("via_function", "EFF102"),
+            ("via_property", "EFF102"),
+            ("via_item", "EFF102"),
+            ("via_query", "EFF103"),
+            ("direct_loop", "EFF102"),
+            ("direct_loop", "EFF103")
+        ],
+        "{stdout}"
+    );
+}

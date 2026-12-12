@@ -221,10 +221,16 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
         unresolved: Some("report".into()),
         ..EffectBoundaryRule::default()
     });
+    config.effect_boundaries.push(EffectBoundaryRule {
+        name: "lookups".into(),
+        scopes: vec!["tests.semantic.fixtures.lookup_*".into()],
+        forbid: vec!["blocking".into()],
+        ..EffectBoundaryRule::default()
+    });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 27, "{tp:?}");
-    assert_eq!(tn.len(), 27, "{tn:?}");
+    assert_eq!(tp.len(), 33, "{tp:?}");
+    assert_eq!(tn.len(), 32, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(

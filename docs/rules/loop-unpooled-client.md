@@ -19,8 +19,9 @@ getter builds a new client).
 A function a builtin calls once per item runs in a loop too: the function handed to `map`,
 `filter`, `itertools.starmap`, `itertools.filterfalse`, and `functools.reduce`, and the `key` of
 `sorted`, `list.sort`, `min`, `max`, and `itertools.groupby` (`list(map(fetch, urls))`), whether
-it is a lambda, a project function, a bound method, or a `functools.partial` of one. The loop is
-as long as the items, which are sized as a `for` loop's iterable: `map(fetch, ("a", "b"))` is
+it is a lambda, a project function, a bound method, or a `functools.partial` of one.
+When the key is an `attrgetter` or `itemgetter`, a property getter or subscript method that
+builds a client runs once per item too. The loop is as long as the items, which are sized as a `for` loop's iterable: `map(fetch, ("a", "b"))` is
 not reported, nor is `max(a, b, key=fetch)`, which compares two values. A lambda written in the
 same function as another lambda is not followed: every lambda of a function has the same name
 (`f.<locals>.<lambda>`), and heki keeps one summary per name.
@@ -31,6 +32,10 @@ in a loop is a call of `fetch` on every iteration, and `executor.map(fetch, urls
 per item of its iterables, also through a `functools.partial`. So does
 `loop.run_in_executor(executor, fetch, url)` in a loop. An executor whose class heki does not
 know runs nothing heki follows.
+
+In `await anyio.to_thread.run_sync(itemgetter("client"), row, limiter=None)`, the worker
+API consumes `limiter` and the getter receives only `row`. A client that the lookup builds
+on each iteration counts toward a heuristic report.
 
 The iterable of a `for` loop is evaluated once and is not reported; neither are calls in
 loops whose size the code fixes, when no data-sized loop is around them: displays of at most 16
@@ -89,7 +94,10 @@ a pool, or held by the receiver is not reported. The receiver of a bound method,
 `map(self.fetch, urls)`, where `fetch` sets `self._session` once, is not reported. A
 `functools.cached_property` getter (also imported through a module that re-exports it, such as
 `kombu.utils.cached_property`) runs once per instance in the same way, and a lazy
-initialization of a module global (`global _session`) once per process.
+initialization of a module global (`global _session`) once per process. With
+`attrgetter("inner.client")`, a cached `client` also runs once per instance when `inner` is
+a plain field that the function leaves in place. An intermediate property can return a
+different object on each read.
 
 A test that also takes a flag forcing the initialization (`if self._sock is None or force:`,
 `if _session is not None and not refresh: return _session`, the flag first or a truthiness

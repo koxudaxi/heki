@@ -16825,3 +16825,68 @@ fn removals_of_one_loop_share_its_scan() {
         "{constant:?} {by_item:?}"
     );
 }
+
+/// Repeating a string by name grows the input by the number of arguments plus
+/// the length of the string, even when either exceeds what a getter type keeps.
+#[test]
+fn getter_construction_bounds_the_literals_it_copies() {
+    check_linear(2000, |n| {
+        let p = Project::new(&format!("bounds_getter_construction_{n}"));
+        let name = "x".repeat(10 * n);
+        let args = "name, ".repeat(n);
+        p.write(
+            "m.py",
+            &format!(
+                "from operator import itemgetter, attrgetter\ndef build():\n    name = '{name}'\n    return itemgetter({args}), attrgetter({args})\n"
+            ),
+        );
+        p
+    });
+}
+
+/// The receiver comes from one long field, directly or as an item.
+/// Every use invokes eight methods whose origins share a single allowance.
+#[test]
+fn getter_callbacks_bound_the_receiver_paths_they_keep() {
+    for (name, ty, index, call) in [
+        ("map", "list[Row]", "", "map(get, rows)"),
+        ("field", "Row", "", "get(rows)"),
+        ("item", "list[Row]", "[0]", "get(rows)"),
+    ] {
+        check_past_budgets(400, &["summary::receiver_paths"], |n| {
+            let p = Project::new(&format!("bounds_getter_{name}_{n}"));
+            let field = "x".repeat(25 * n);
+            let uses = format!("    {call}\n").repeat(n);
+            p.write(
+                "m.py",
+                &format!(
+                    "from operator import itemgetter\nget = itemgetter(0, 1, 2, 3, 4, 5, 6, 7)\n\nclass Row:\n    def __getitem__(self, key):\n        return key\n\nclass Batch:\n    {field}: {ty}\n\ndef read(p: Batch):\n    rows = p.{field}{index}\n{uses}"
+                ),
+            );
+            p
+        });
+    }
+}
+
+/// All uses of the same getter in a function share the work of reading its many names.
+/// A getter wider than the type keeps is read with unknown names at every use.
+#[test]
+fn repeated_getter_calls_share_the_work_of_reading_names() {
+    let shape = |n: usize, width: usize| {
+        let p = Project::new(&format!("bounds_getter_calls_{n}_{width}"));
+        let names = (0..width)
+            .map(|i| format!("\"x{i}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let uses = "    get(obj)\n".repeat(n);
+        p.write(
+            "m.py",
+            &format!(
+                "from operator import attrgetter\nget = attrgetter({names})\ndef read(obj):\n{uses}"
+            ),
+        );
+        p
+    };
+    check_past_budgets(400, &["summary::getter_reads"], |n| shape(n, 160));
+    check_linear(512, |n| shape(n, n));
+}

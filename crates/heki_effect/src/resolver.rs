@@ -21,7 +21,7 @@ use crate::ownership;
 use crate::patches;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
 use crate::types::{
-    Added, Args, Elem, Excluded, Held, HeldKeywords, Obj, Ty, generic, typing_generic,
+    Added, Args, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Ty, generic, typing_generic,
 };
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
@@ -15563,14 +15563,20 @@ fn complete_decls(
 /// `self.kind = kind` of a `kind: type[Model]`), or a coroutine of one (`self.ready =
 /// self.setup()`, awaited in another method), or a `functools.partial` object of named objects
 /// (`MARK: Final = partial(mark, deep=True)`), which a call through the name calls
-/// ([`Ty::Partial`]). A name bound to a named object itself is an alias ([`module_aliases`]).
+/// ([`Ty::Partial`]), or a getter object (`_KEY = attrgetter("name")`, [`Ty::Getter`]). A name
+/// bound to a named object itself is an alias ([`module_aliases`]).
 fn kept_in_declarations(t: &Ty) -> bool {
     match t {
-        Ty::Inst(_) | Ty::Union(_) | Ty::Class(_) => true,
+        Ty::Inst(_) | Ty::Union(_) | Ty::Class(_) | Ty::Getter(_) => true,
         Ty::Partial(callable, ..) => !Ty::named(callable).is_empty(),
         Ty::Coroutine(result) => kept_in_declarations(result),
         _ => false,
     }
+}
+
+/// The library method a call of the getter object `getter` runs.
+pub(crate) fn getter_call(getter: &Getter) -> String {
+    format!("{}.__call__", getter.class())
 }
 
 fn module_scope(semantic: &SemanticModel) -> Option<heki_semantic::ScopeId> {
@@ -16629,6 +16635,8 @@ impl Ty {
                     .then(|| os.iter().map(|o| o.excluded.clone()).collect()),
             })),
             Ty::OneOf(fqns) => Some(Val::OneOf(fqns.clone())),
+            // Neither getter class can be subclassed.
+            Ty::Getter(getter) => Some(Val::Inst(getter.class().to_owned(), InstReach::Exact)),
             // An open value holds no other open value ([`Ty::opened`]).
             Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) | Ty::Open(_) => None,
         }
@@ -17459,6 +17467,14 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// The getter object the module global `fqn` holds ([`Ty::Getter`]).
+    pub(crate) fn global_getter(&self, fqn: &str) -> Option<Getter> {
+        match self.called_symbol(fqn) {
+            Symbol::Global(Ty::Getter(getter)) => Some(getter),
+            _ => None,
+        }
+    }
+
     /// The keywords a call of the value `called` passes besides those it writes: those of the
     /// `functools.partial` object a module global it names holds ([`Self::global_partial`]).
     /// Of one of several names, the keywords each passes ([`HeldKeywords::join`]).
@@ -17507,6 +17523,10 @@ impl<'a> TypeCtx<'a> {
                 {
                     let named = |c: &str| self.definition_targets(c, self.called_symbol(c));
                     self.partial_targets(Ty::named(&callable), held, &keywords, named)
+                }
+                // `KEY(x)` of `KEY = attrgetter("name")` in another module.
+                Symbol::Global(_) if let Some(getter) = self.global_getter(fqn) => {
+                    Callee::External(getter_call(&getter))
                 }
                 symbol => self.definition_targets(fqn, symbol),
             },

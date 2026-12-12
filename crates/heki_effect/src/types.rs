@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use heki_ir::walk::Join;
 use heki_ir::{BinOpKind, BuiltinKind, InstKind, VarId};
-use heki_kb::ArgFact;
+use heki_kb::{ArgFact, LiteralValue};
 use serde::{Deserialize, Serialize};
 
 /// Deepest nesting of tracked type arguments (`dict[str, list[Model]]` nests 2 deep); deeper
@@ -48,6 +48,9 @@ pub enum Ty {
     SelfType,
     /// A `functools.partial(f, ...)` object: calling it calls `f`, after the arguments it holds.
     Partial(Box<Ty>, Held, HeldKeywords),
+    /// An `operator.attrgetter` or `operator.itemgetter` object made with constant arguments:
+    /// calling it reads what it names of the value it is called with.
+    Getter(Getter),
     /// The coroutine a call of an `async def` returns: awaiting it gives the inner type, what
     /// the function's declaration says it returns.
     Coroutine(Box<Ty>),
@@ -61,6 +64,93 @@ pub enum Ty {
     /// than its definitions gave ([`Ty::opened`]): what calls through it resolve to is what they
     /// resolve to through the type it holds, one candidate of what they may run.
     Open(Box<Ty>),
+}
+
+/// What an `operator.attrgetter` or `operator.itemgetter` object reads of the value it is
+/// called with ([`Ty::Getter`]). Python makes both from their arguments alone, so constant
+/// arguments fix what every call of the object reads.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Getter {
+    /// `attrgetter("a", "b.c")`: each name a path of attributes, read one after another (`b`,
+    /// then `c` of what `b` gives).
+    Attrs(Vec<Vec<String>>),
+    /// `itemgetter("a", 0)`: the keys it subscripts the value with.
+    Items(Vec<LiteralValue>),
+}
+
+impl Getter {
+    /// The class of `attrgetter` objects.
+    pub(crate) const ATTRS: &'static str = "operator.attrgetter";
+    /// The class of `itemgetter` objects.
+    pub(crate) const ITEMS: &'static str = "operator.itemgetter";
+
+    /// Whether `class` is that of getter objects.
+    pub(crate) fn is_class(class: &str) -> bool {
+        matches!(class, Self::ATTRS | Self::ITEMS)
+    }
+
+    /// The object a call of the getter class `class` ([`Self::is_class`]) makes with `args`, the
+    /// constants the call passes (`None` for one that is not), when every argument is one it
+    /// takes: a name of one or more dotted parts for `attrgetter`, any constant key for
+    /// `itemgetter`. One made of no argument reads nothing: making it raises `TypeError`.
+    pub(crate) fn made(
+        class: &str,
+        args: impl ExactSizeIterator<Item = Option<LiteralValue>>,
+    ) -> Option<Getter> {
+        // A type can be copied at every use. Keep at most one minimum walk budget of
+        // names and keys. Read each argument only while it can still fit: a single
+        // long string can be passed many times by name.
+        if args.len() == 0 || args.len() > MAX_NAMED {
+            return None;
+        }
+        let mut left = heki_ir::walk::Budget::MIN_STEPS.checked_sub(args.len())?;
+        let bounded = args.map(|arg| {
+            let value = arg?;
+            if let LiteralValue::Str(text) = &value {
+                left = left.checked_sub(text.len())?;
+            }
+            Some(value)
+        });
+        if class == Self::ITEMS {
+            return bounded.collect::<Option<_>>().map(Getter::Items);
+        }
+        let path = |arg: Option<LiteralValue>| match arg {
+            Some(LiteralValue::Str(name)) => {
+                let parts: Vec<String> = name.split('.').map(str::to_owned).collect();
+                (!parts.iter().any(String::is_empty)).then_some(parts)
+            }
+            _ => None,
+        };
+        bounded.map(path).collect::<Option<_>>().map(Getter::Attrs)
+    }
+
+    /// The getter class whose `__call__` the library method `symbol` is.
+    pub(crate) fn class_called(symbol: &str) -> Option<&'static str> {
+        let class = symbol.strip_suffix(".__call__")?;
+        [Self::ATTRS, Self::ITEMS].into_iter().find(|c| *c == class)
+    }
+
+    /// One step per key or path component plus one per byte of text copied to a read.
+    pub(crate) fn steps(&self) -> usize {
+        match self {
+            Getter::Items(keys) => keys
+                .iter()
+                .map(|key| match key {
+                    LiteralValue::Str(text) => 1 + text.len(),
+                    _ => 1,
+                })
+                .sum(),
+            Getter::Attrs(paths) => paths.iter().flatten().map(|name| 1 + name.len()).sum(),
+        }
+    }
+
+    /// The class of the object.
+    pub(crate) fn class(&self) -> &'static str {
+        match self {
+            Getter::Attrs(_) => Self::ATTRS,
+            Getter::Items(_) => Self::ITEMS,
+        }
+    }
 }
 
 /// What a `functools.partial` object passes its callable besides the call's own arguments
@@ -526,8 +616,8 @@ impl Ty {
         })
     }
 
-    /// The instance a value is (`None` for named objects, `super()`, partial objects, and
-    /// unions).
+    /// The instance a value is (`None` for named objects, `super()`, partial and getter
+    /// objects, and unions).
     pub fn obj(&self) -> Option<&Obj> {
         match self {
             Ty::Inst(o) => Some(o),
@@ -536,6 +626,7 @@ impl Ty {
             | Ty::Super(_)
             | Ty::SelfType
             | Ty::Partial(..)
+            | Ty::Getter(_)
             | Ty::Coroutine(_)
             | Ty::Union(_)
             | Ty::OneOf(_)
@@ -562,6 +653,7 @@ impl Ty {
             | Ty::Super(_)
             | Ty::SelfType
             | Ty::Partial(..)
+            | Ty::Getter(_)
             | Ty::Coroutine(_)
             | Ty::OneOf(_)
             | Ty::Open(_) => &[],
@@ -695,6 +787,7 @@ impl Ty {
             | Ty::Super(_)
             | Ty::SelfType
             | Ty::Partial(..)
+            | Ty::Getter(_)
             | Ty::Coroutine(_)
             | Ty::OneOf(_)
             | Ty::Open(_) => Some(self.clone()),
@@ -845,7 +938,12 @@ impl Ty {
             Ty::Inst(o) => 1 + o.args.depth(),
             Ty::Union(os) => 1 + os.iter().map(|o| o.args.depth()).max().unwrap_or(0),
             Ty::Partial(t, ..) | Ty::Coroutine(t) | Ty::Open(t) => 1 + t.depth(),
-            Ty::Ref(_) | Ty::Class(_) | Ty::Super(_) | Ty::SelfType | Ty::OneOf(_) => 1,
+            Ty::Ref(_)
+            | Ty::Class(_)
+            | Ty::Super(_)
+            | Ty::SelfType
+            | Ty::OneOf(_)
+            | Ty::Getter(_) => 1,
         }
     }
 
@@ -1335,6 +1433,22 @@ impl Join for Added {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn getter_literals_are_read_only_while_they_fit() {
+        let wide = (0..MAX_NAMED + 1).map(|_| panic!("the arity excludes this getter"));
+        assert_eq!(Getter::made(Getter::ITEMS, wide), None);
+
+        let mut read = 0;
+        let repeated = (0..MAX_NAMED).map(|_| {
+            read += 1;
+            Some(LiteralValue::Str(
+                "a".repeat(heki_ir::walk::Budget::MIN_STEPS / 2),
+            ))
+        });
+        assert_eq!(Getter::made(Getter::ATTRS, repeated), None);
+        assert_eq!(read, 2);
+    }
 
     fn list(item: Elem) -> Ty {
         Ty::container("builtins.list", Args::items(item))

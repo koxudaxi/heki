@@ -9,7 +9,7 @@
 
 use crate::guarded::{self, AfterStarts};
 use crate::readonly::{ContainerKind, ReturnStep, Shared};
-use crate::resolver::{namespace_load, plain_call, stores};
+use crate::resolver::{ProjectDecls, namespace_load, plain_call, stores};
 use crate::{CallSite, FuncKey, TypeCtx, Val, aliases_of, container_mutator, guards, self_aliases};
 use heki_ast::Span;
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use, Visit};
@@ -189,13 +189,41 @@ impl SelfAttrWrite {
     /// Whether the write cannot change what a cached property's getter or a `__hash__`
     /// computed from `attr`: a memo fill ([`Self::fills_memo`]), where a memo-shaped store that
     /// replaces no item ([`Self::missing_by_get`]) counts only when the reader reads the
-    /// attribute by item alone ([`crate::EffectSummary::item_read_self_attrs`]). The store adds
-    /// a key an absence test found missing, which no successful item load of the reader found,
-    /// while a test of a key's presence, the length, `get`, an iteration, or a copy of the
-    /// items sees it.
-    pub fn keeps_read_value(&self, attr: &str, by_item: bool) -> bool {
-        self.memo_shaped && !self.missing_by_get && by_item || !self.rebinds && is_memo_name(attr)
+    /// attribute by item alone ([`crate::EffectSummary::item_read_self_attrs`]) and
+    /// a successful lookup establishes that the key was present.
+    pub fn keeps_read_value(
+        &self,
+        decls: &ProjectDecls,
+        receiver: &str,
+        attr: &str,
+        by_item: bool,
+    ) -> bool {
+        self.memo_shaped
+            && !self.missing_by_get
+            && by_item
+            && lookup_requires_key(decls, receiver, attr)
+            || !self.rebinds && is_memo_name(attr)
     }
+}
+
+/// A mixin may read a mapping that only its subclass declares. A Counter or a
+/// custom `__missing__` can supply a value for a key that remains absent.
+fn lookup_requires_key(decls: &ProjectDecls, receiver: &str, attr: &str) -> bool {
+    let ty = decls
+        .member_type(receiver, attr, false)
+        .and_then(|t| decls.declared_ty(&t));
+    ty.as_ref()
+        .and_then(crate::types::Ty::obj)
+        .is_some_and(|obj| {
+            !obj.open
+                && matches!(
+                    obj.class.as_str(),
+                    "builtins.dict" | "collections.OrderedDict"
+                )
+                && ["__getitem__", "__missing__"]
+                    .iter()
+                    .all(|name| decls.method_not_overridden(&obj.class, name, false))
+        })
 }
 
 /// Memo / cache dictionaries by name: a word of the attribute's name is `cache...` or `memo...`

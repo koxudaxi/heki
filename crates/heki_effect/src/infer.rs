@@ -38,7 +38,7 @@ use crate::resolver::{
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
-    Added, Args, Change, Container, Elem, Excluded, Held, HeldKeywords, Obj, Operands, Ty,
+    Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Operands, Ty,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
@@ -387,6 +387,19 @@ impl Inferred {
         match &self.facts[var.0 as usize] {
             Fact::Known(t) => Some(t),
             Fact::Unset | Fact::Unknown => None,
+        }
+    }
+
+    /// The type of a read in a guarded block, preserving a narrower copy just
+    /// as the transfer for an explicit attribute load does.
+    pub(crate) fn ty_in(&self, bb: BlockId, var: VarId) -> Option<&Ty> {
+        let own = self.ty(var);
+        let value = self.value_of.get(&var).copied().unwrap_or(var);
+        match self.narrowed.get(&(bb, value)) {
+            None => own,
+            Some(None) => None,
+            Some(Some(t)) if own.is_some_and(|o| o.join(t).as_ref() == Some(t)) => own,
+            Some(Some(t)) => Some(t),
         }
     }
 
@@ -1571,7 +1584,7 @@ impl<'a> TypeCtx<'a> {
 
     /// The items iterating a value of type `ty` yields: the arguments of a known container, or
     /// what the `__iter__` of a class returns.
-    fn items(&self, ty: Option<&Ty>) -> Elem {
+    pub(crate) fn items(&self, ty: Option<&Ty>) -> Elem {
         let Some(o) = ty.and_then(Ty::obj) else {
             return Elem::Unknown;
         };
@@ -3289,11 +3302,11 @@ impl<'e, 'a> Engine<'e, 'a> {
             // ([`Self::unlocked_from`]), as for `obj[index]` and `getattr(obj, name)`.
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)?.map(Ty::through_open) {
                 recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
-                    Some(declared) => return self.member(&declared, attr),
+                    Some(declared) => return self.cx.attribute_step(&declared, attr),
                     None => Some(self.named_attribute(fqn, false, attr)),
                 },
                 Some(Ty::Class(fqn)) => Some(self.named_attribute(fqn, true, attr)),
-                Some(recv) => return self.member(recv, attr),
+                Some(recv) => return self.cx.attribute_step(recv, attr),
                 None => None,
             },
             InstKind::SubscriptLoad {
@@ -4080,11 +4093,22 @@ impl<'e, 'a> Engine<'e, 'a> {
                     }
                 }));
             }
+            _ if let Some(getter) = self.getter_made(fqn, call) => Ty::Getter(getter),
             _ if let Some(fields) = self.constructed_fields(fqn, call) => {
                 Ty::container(fqn, fields)
             }
             _ => return Ok(result()),
         }))
+    }
+
+    /// The getter object a call of `fqn` makes ([`Getter::made`]), when it is `attrgetter` or
+    /// `itemgetter` called with constants only: neither takes a keyword, and what `*` unpacks
+    /// is no constant heki reads.
+    fn getter_made(&self, fqn: &str, call: Passed<'_>) -> Option<Getter> {
+        if !Getter::is_class(fqn) || !call.kwargs.is_empty() || call.star_from.is_some() {
+            return None;
+        }
+        Getter::made(fqn, call.args.iter().map(|a| self.held_fact(*a).literal))
     }
 
     /// Whether the copy `fqn` makes of `original`, handed nothing else, holds the values its
@@ -4122,8 +4146,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// What `getattr(obj, "name"[, default])` gives on an instance of type `recv`: what reading
-    /// `obj.name` gives ([`Self::member`]). With a default, either of them, or the default alone
-    /// where no class the instance may be has the attribute and no hook may supply it
+    /// `obj.name` gives ([`TypeCtx::attribute_step`]). With a default, either of them, or the
+    /// default alone where no class the instance may be has the attribute and no hook may supply it
     /// ([`ProjectDecls::lacks_attribute`]). Unknown where the read may run code (a property,
     /// a method, a hook, `__getattr__` when the instance may lack the attribute): the call runs
     /// no getter, so a value typed past it would hide what the getter does. With a `None`
@@ -4145,13 +4169,13 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(None);
         }
         let Some(default) = default else {
-            return self.member(recv, name);
+            return self.cx.attribute_step(recv, name);
         };
         let default = self.need(default);
         if (recv.members().iter()).all(|o| project.lacks_attribute(&o.class, name)) {
             return default.map(Option::<&Ty>::cloned);
         }
-        let attribute = self.member(recv, name)?;
+        let attribute = self.cx.attribute_step(recv, name)?;
         match default {
             // A default no value reaches (`None`) adds no type, as an unset operand of a phi. An
             // attribute without a type stays as unset: a value typed as unknown would join the
@@ -4289,27 +4313,6 @@ impl<'e, 'a> Engine<'e, 'a> {
         bound_elem(call.bound(at, None), |d| self.fact(d).elem())
     }
 
-    /// The class the static type of a member of `recv` comes from, whether the lookup starts
-    /// past it (`super()`), and the instance `Self` stands for there.
-    fn static_receiver<'t>(&self, recv: &'t Ty) -> Option<(&'t str, bool, Ty)> {
-        match recv {
-            // Another instance of the class, which a method may return as `Self`.
-            Ty::Inst(o) => Some((&o.class, false, recv.without_fields())),
-            Ty::Super(c) => Some((c, true, Ty::inst(c.as_str()))),
-            Ty::Ref(c) | Ty::Class(c) if self.cx.project.is_project_class(c) => {
-                Some((c, false, Ty::inst(c.as_str())))
-            }
-            Ty::Ref(_)
-            | Ty::Class(_)
-            | Ty::SelfType
-            | Ty::Partial(..)
-            | Ty::Coroutine(_)
-            | Ty::Union(_)
-            | Ty::OneOf(_)
-            | Ty::Open(_) => None,
-        }
-    }
-
     /// The type of an instance's own namespace loaded by `kind` (`obj.__dict__`, `vars(obj)`:
     /// [`resolver::namespace_load`]) when reading it runs no code
     /// ([`invokes::reads_own_namespace`]): a builtin `dict`, of keys and values of any class.
@@ -4338,24 +4341,53 @@ impl<'e, 'a> Engine<'e, 'a> {
             None => Ok(Some(self.cx.global(name))),
         }
     }
+}
+
+impl TypeCtx<'_> {
+    /// The class the static type of a member of `recv` comes from, whether the lookup starts
+    /// past it (`super()`), and the instance `Self` stands for there.
+    pub(crate) fn static_receiver<'t>(&self, recv: &'t Ty) -> Option<(&'t str, bool, Ty)> {
+        match recv {
+            // Another instance of the class, which a method may return as `Self`.
+            Ty::Inst(o) => Some((&o.class, false, recv.without_fields())),
+            Ty::Super(c) => Some((c, true, Ty::inst(c.as_str()))),
+            Ty::Ref(c) | Ty::Class(c) if self.project.is_project_class(c) => {
+                Some((c, false, Ty::inst(c.as_str())))
+            }
+            Ty::Ref(_)
+            | Ty::Class(_)
+            | Ty::SelfType
+            | Ty::Partial(..)
+            | Ty::Getter(_)
+            | Ty::Coroutine(_)
+            | Ty::Union(_)
+            | Ty::OneOf(_)
+            | Ty::Open(_) => None,
+        }
+    }
 
     /// The declared type of reading `attr` on a value of type `recv`: a property getter's
     /// return annotation or the attribute's annotation along its MRO (`Self` bound to it); on
     /// an instance whose MRO declares none, the class the catalog gives the attribute of a
     /// library class. The members of a union no store has bound a value of yet
     /// (`resolver::stores`) add nothing.
-    fn member(&self, recv: &Ty, attr: &str) -> Step {
-        // What is read from an open value is open ([`Self::unlocked_from`]).
+    fn attribute_step(&self, recv: &Ty, attr: &str) -> Step {
+        // What is read from an open value is open ([`Engine::unlocked_from`]).
         let recv = recv.through_open();
         if let Ty::Union(os) = recv {
             let bound: Vec<Option<Ty>> = os
                 .iter()
-                .filter_map(|o| self.member(&Ty::Inst(o.clone()), attr).ok())
+                .filter_map(|o| self.member_on_one(&Ty::Inst(o.clone()), attr).ok())
                 .collect();
             return (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending);
         }
-        let cx = self.cx;
-        match self.cx.field_held(recv, attr) {
+        self.member_on_one(recv, attr)
+    }
+
+    /// A union holds only instances, so each lookup has a single receiver.
+    fn member_on_one(&self, recv: &Ty, attr: &str) -> Step {
+        let cx = self;
+        match self.field_held(recv, attr) {
             Some(FieldHeld::Built(held)) => return item_ty(held.clone()),
             Some(FieldHeld::Joined(t)) => return Ok(Some(t)),
             Some(FieldHeld::TooMany) => return Ok(None),
@@ -4412,6 +4444,13 @@ impl<'e, 'a> Engine<'e, 'a> {
             .flatten())
     }
 
+    /// [`Self::attribute_step`] once the stores deciding attribute types have bound theirs.
+    pub(crate) fn attribute_ty(&self, recv: &Ty, attr: &str) -> Option<Ty> {
+        self.attribute_step(recv, attr).ok().flatten()
+    }
+}
+
+impl<'e, 'a> Engine<'e, 'a> {
     /// Whether a project class binds the in-place method `x op= y` calls on an instance of
     /// `o`'s class.
     fn defines_in_place(&self, o: &Obj, op: BinOpKind) -> bool {
@@ -4504,7 +4543,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             None => {}
         }
-        let (class, skip_self, self_ty) = self.static_receiver(recv)?;
+        let (class, skip_self, self_ty) = self.cx.static_receiver(recv)?;
         // A name of a class, or of its member, that may hold another object: the call may run
         // that object (R1, `ProjectDecls::name_holds`).
         let on_name = matches!(recv, Ty::Ref(_));
@@ -4558,7 +4597,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 if decl.reads_as_property() {
                     let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
                     let value = on_instance
-                        .then(|| self.member(recv, method).ok().flatten())
+                        .then(|| self.cx.attribute_step(recv, method).ok().flatten())
                         .flatten();
                     break 'definition value.and_then(|v| self.called(&v, call));
                 }
@@ -4592,7 +4631,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         if matches!(recv, Ty::Inst(_) | Ty::Super(_))
             && cx.project.is_project_class(class)
             && let Some(result) = self
-                .member(recv, method)
+                .cx
+                .attribute_step(recv, method)
                 .ok()
                 .flatten()
                 .and_then(|value| self.called(&value, call))

@@ -56,11 +56,14 @@ The rule reports the write itself, once per method and attribute. It does not re
   `if key not in self._memo:` pattern): in-place changes of an attribute with a `cache` or
   `memo` word in its name, and stores of a key `if key not in` found missing when `__hash__`
   reads the attribute only by item (`self._fields["id"]`, in its own body or in the `self`
-  helpers it calls, outside a `try` or `with` block), as for `MUT101`. When subclasses share a hash
+  helpers it calls, outside a `try` or `with` block), as for `MUT101`. The lookup must raise
+  for a missing key. For example, `itemgetter("id")(self._fields)` can return zero for a
+  missing key of a `Counter`, so inserting that key can change the hash. When subclasses share a hash
   that calls `self.key()`, the check uses the helper the writer's class inherits or defines.
   A handler around another call cannot catch a missing key from this one.
   A hash that takes the length, iterates, copies the items (`frozenset(self._items.items())`), or tests presence
-  sees the new key, and the store is reported. Rebinding it
+  sees the new key, even through `getattr(self, "_items")` or `attrgetter("_items")(self)`,
+  and the store is reported. Rebinding it
   (`self.cache_size = n`) and names such as `memory_limit` are no memo operation, and a store
   under a `None` or falsy test of `get(key)` is reported: the key may hold such an item, which
   the store replaces. Such a test also decides a store of a key a `not in` filter found
