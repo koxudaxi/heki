@@ -10113,6 +10113,11 @@ fn steps_replaced_cached_property() -> Vec<Step> {
         )
         .present(&[("pkg/search_reader.py", "MUT111")]),
         Step::new(
+            "the writer overwrites the class attribute before any branch",
+            vec![save("pkg/search_views.py", &SEARCH_VIEWS.replace("    def set_query", "    set_query = None\n    def set_query"))],
+        )
+        .present(&[("pkg/search_reader.py", "MUT111")]),
+        Step::new(
             "the writer is only replaced for type checking",
             vec![save("pkg/search_views.py", &format!("from typing import TYPE_CHECKING\n{SEARCH_VIEWS}\n    if TYPE_CHECKING:\n        set_query = None\n"))],
         )
