@@ -12881,6 +12881,80 @@ fn a_parameter_handed_down_a_long_chain_of_calls_is_decided_in_linear_time() {
     assert_eq!(unjudged.count(), 1);
 }
 
+/// `h{k}(x)` reading and writing `x.results` and handing `x` to `h{k-1}`: `typed`, an effect
+/// boundary's scope, hands `h{n-1}` an instance of `Node`, and `loose`, another scope, its own
+/// parameter, which the reach binds to nothing along the chain.
+fn passed_class_chain(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_passed_class_chain_{n}"));
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"top\"\nscopes = [\"m.typed\", \"m.loose\"]\nforbid-reads = [\"m.Node.results\"]\nforbid-writes = [\"m.Node.results\"]\nunresolved = \"report\"\n",
+    );
+    let mut lines = vec![
+        "class Node:".to_owned(),
+        "    results: list[int] = []".to_owned(),
+        String::new(),
+        String::new(),
+        "def h0(x):".to_owned(),
+        "    x.results = []".to_owned(),
+        "    return x.results".to_owned(),
+    ];
+    for k in 1..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def h{k}(x):"),
+            "    x.results = []".to_owned(),
+            format!("    return h{}(x), x.results", k - 1),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def typed(node: Node):".to_owned(),
+        format!("    return h{}(node)", n - 1),
+        String::new(),
+        String::new(),
+        "def loose(x):".to_owned(),
+        format!("    return h{}(x)", n - 1),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The classes a scope's calls pass down a long chain of helpers that read and write their
+/// parameter are decided once per helper and route.
+#[test]
+fn a_class_passed_down_a_long_chain_of_helpers_is_decided_in_linear_time() {
+    let found = check_linear(4000, passed_class_chain);
+    let messages = |scope: &str| -> Vec<String> {
+        let mut out: Vec<String> = (found.iter())
+            .filter(|d| d["rule_code"] == "EFF201" && d["qualname"] == scope)
+            .map(|d| d["message"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let forbids = |does: &str, how: &str| {
+        format!(
+            "`typed` {does} `m.Node.results` ({how} via `m.h3999`), which effect boundary `top` forbids"
+        )
+    };
+    assert_eq!(
+        messages("typed"),
+        [
+            forbids("reads", "by attribute"),
+            forbids("writes", "through a helper")
+        ]
+    );
+    let unknown = |does: &str| {
+        format!(
+            "`loose` {does} `results` on an object of unknown class (by attribute via `m.h3999`), so effect boundary `top` cannot tell what it does there"
+        )
+    };
+    assert_eq!(messages("loose"), [unknown("reads"), unknown("writes")]);
+}
+
 /// A private class whose method stores its parameter, called at the end of a chain of `n`
 /// private functions each handing its own parameter on, the first passed a function that waits,
 /// and `n` attributes the method stores the same parameter in.

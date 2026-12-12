@@ -2735,20 +2735,52 @@ fn call_hops(
     }
 }
 
+/// A `(node, parameter, value)` a walk along the followed calls reached ([`RouteStep`]).
+type RouteState = (usize, u8, usize);
+
 /// By node and parameter, the values the followed calls pass it (`None`: one heki cannot tell),
-/// each with the hops of a route passing it ([`Reach::passed_values`]).
-type PassedValues<V> = FxHashMap<(usize, u8), Vec<(Option<V>, Vec<CallHop>)>>;
+/// each with the state a walk reached it in, whose route [`Self::route`] builds once a report
+/// needs it ([`Reach::passed_values`]).
+struct PassedValues<V> {
+    by_param: FxHashMap<(usize, u8), Vec<(Option<V>, RouteState)>>,
+    from: FxHashMap<RouteState, RouteStep>,
+}
+
+impl<V> Default for PassedValues<V> {
+    fn default() -> Self {
+        Self {
+            by_param: FxHashMap::default(),
+            from: FxHashMap::default(),
+        }
+    }
+}
+
+impl<V> PassedValues<V> {
+    /// What the followed calls pass to parameter `p` of node `i`: none when no access asked.
+    fn get(&self, i: usize, p: u8) -> &[(Option<V>, RouteState)] {
+        self.by_param.get(&(i, p)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The hops of a route passing the value of `state` on, from the scope function.
+    fn route(&self, nodes: &Nodes, edges: &[Followed<'_>], state: RouteState) -> Vec<CallHop> {
+        route_of(nodes, edges, &self.from, state)
+    }
+}
+
+/// The hops a report's chain is made of, built from the nodes and the followed calls once the
+/// report is the first of its kind.
+type Chain<'r, 'a> = &'r dyn Fn(&Nodes, &[Followed<'a>]) -> Vec<CallHop>;
 
 /// The routes [`Reach::passed_classes`] found for the object of node `i`'s function's parameter
 /// `obj_params` (the one it is on every path), with what each passes; `None` for an object that
 /// is no parameter, or one no access the search judges is made on.
-fn passed_objects<'o, V>(
-    objects: &'o PassedValues<V>,
+fn passed_objects<V>(
+    objects: &PassedValues<V>,
     i: usize,
     obj_params: u64,
-) -> Option<&'o Vec<(Option<V>, Vec<CallHop>)>> {
+) -> Option<&[(Option<V>, RouteState)]> {
     let param = u8::try_from(obj_params.trailing_zeros()).ok()?;
-    objects.get(&(i, param))
+    Some(objects.get(i, param)).filter(|passed| !passed.is_empty())
 }
 
 /// What a followed call passes to a parameter of its callee ([`Reach::passed_values`]).
@@ -2794,6 +2826,39 @@ struct Followed<'a> {
     path: &'a Path,
     site: &'a CallSite,
     delivery: Delivery<'a>,
+}
+
+/// The hops of the route a walk along the followed calls `edges` first reached `state` by
+/// ([`RouteStep`]), from the scope function (`nodes[0]`).
+fn route_of(
+    nodes: &Nodes,
+    edges: &[Followed<'_>],
+    from: &FxHashMap<RouteState, RouteStep>,
+    mut state: RouteState,
+) -> Vec<CallHop> {
+    let mut calls = Vec::new();
+    let top = loop {
+        match from[&state] {
+            RouteStep::ScopeParam => break 0,
+            RouteStep::Passed(e) => {
+                calls.push(e);
+                break edges[e].from;
+            }
+            RouteStep::HandedOn(above, e) => {
+                calls.push(e);
+                state = above;
+            }
+        }
+    };
+    let mut chain = chain_to(nodes, top);
+    for e in calls.into_iter().rev() {
+        let edge = &edges[e];
+        let caller = &nodes[edge.from].0;
+        let callee = &nodes[edge.to].0;
+        let at = (edge.path, edge.site.span);
+        chain.extend(call_hops(caller, at, edge.delivery.via, callee));
+    }
+    chain
 }
 
 /// Hops from the scope function down to node `i`.
@@ -2981,9 +3046,9 @@ struct UnjudgedRead<'t> {
     kind: ReadKind,
     span: Span,
     obj_params: u64,
-    /// The route passing the object in, for a parameter's ([`Reach::passed_classes`]); `None`:
-    /// the route to the node.
-    route: Option<&'t [CallHop]>,
+    /// The state of the walk passing the object in, for a parameter's
+    /// ([`Reach::passed_classes`]); `None`: the route to the node.
+    route: Option<RouteState>,
 }
 
 /// The entries of a boundary for one kind of access ([`forbidden_name`]).
@@ -3799,7 +3864,7 @@ impl<'a> Reach<'a> {
                 }
                 _ => continue,
             };
-            self.judge_write(cx, b, i, w, &|nodes| {
+            self.judge_write(cx, b, i, w, &|nodes, _| {
                 let mut chain = route.clone().unwrap_or_else(|| chain_to(nodes, i));
                 chain.extend(extra.iter().cloned());
                 chain
@@ -3956,7 +4021,7 @@ impl<'a> Reach<'a> {
                 } else if parents_hand_other((i, p)) {
                     Handed::Other
                 } else {
-                    Handed::OtherBy(self.route_of(&from, (i, p, 0)))
+                    Handed::OtherBy(route_of(&self.nodes, &self.edges, &from, (i, p, 0)))
                 };
                 ((i, p), handed)
             })
@@ -3972,7 +4037,7 @@ impl<'a> Reach<'a> {
         b: &Boundary,
         i: usize,
         w: &TypedFieldWriteSite,
-        chain: &dyn Fn(&Nodes) -> Vec<CallHop>,
+        chain: Chain<'_, 'a>,
     ) {
         if b.allowances.allow_writes.iter().any(|a| a.matches_write(w)) {
             if b.marks.writes.is_on()
@@ -3989,13 +4054,13 @@ impl<'a> Reach<'a> {
             return;
         }
         let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
-        let nodes = &self.nodes;
+        let (nodes, edges) = (&self.nodes, &self.edges);
         for (bucket, entry) in buckets {
             let found = note(
                 &mut self.writes,
                 bucket,
                 (nodes[i].0.fqn(), w.place.span),
-                || (chain(nodes), w.place.span, w.kind.describe()),
+                || (chain(nodes, edges), w.place.span, w.kind.describe()),
             );
             found.entry = found.entry.or(entry);
         }
@@ -4053,12 +4118,13 @@ impl<'a> Reach<'a> {
             }
         });
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
-            for (key, chain) in keys.get(&(i, p)).into_iter().flatten() {
-                self.judge_keyed_name(cx, b, i, &w, key.as_deref(), chain);
+            for &(ref key, state) in keys.get(i, p) {
+                let chain = |nodes: &Nodes, edges: &[Followed<'a>]| keys.route(nodes, edges, state);
+                self.judge_keyed_name(cx, b, i, &w, key.as_deref(), &chain);
             }
         }
         for (i, p, w) in std::mem::take(&mut self.keyed_writes) {
-            for (key, chain) in keys.get(&(i, p)).into_iter().flatten() {
+            for &(ref key, state) in keys.get(i, p) {
                 let site = TypedFieldWriteSite {
                     key: key.clone(),
                     key_from: if key.is_some() {
@@ -4068,7 +4134,9 @@ impl<'a> Reach<'a> {
                     },
                     ..w.clone()
                 };
-                self.judge_write(cx, b, i, &site, &|_| chain.clone());
+                self.judge_write(cx, b, i, &site, &|nodes, edges| {
+                    keys.route(nodes, edges, state)
+                });
             }
         }
     }
@@ -4083,7 +4151,7 @@ impl<'a> Reach<'a> {
         i: usize,
         w: &UnresolvedWriteSite,
         name: Option<&str>,
-        chain: &[CallHop],
+        chain: Chain<'_, 'a>,
     ) {
         let func = self.nodes[i].0.clone();
         let (Some(name), what) = (name, &w.what) else {
@@ -4113,7 +4181,7 @@ impl<'a> Reach<'a> {
                     key_from: EntryKey::Written,
                     passed: false,
                 };
-                self.judge_write(cx, b, i, &site, &|_| chain.to_vec());
+                self.judge_write(cx, b, i, &site, chain);
             }
             Unresolved::Anything if b.report_unresolved => {
                 let named = UnresolvedWriteSite {
@@ -4261,49 +4329,16 @@ impl<'a> Reach<'a> {
         })
         .open_means(None);
         let wanted: FxHashSet<(usize, u8)> = wanted.iter().copied().collect();
-        let mut out = PassedValues::default();
+        let mut by_param: FxHashMap<(usize, u8), Vec<(Option<V>, RouteState)>> =
+            FxHashMap::default();
         for (j, p, id) in reached
             .into_iter()
             .filter(|(j, p, _)| wanted.contains(&(*j, *p)))
         {
-            let chain = self.route_of(&from, (j, p, id));
-            out.entry((j, p))
-                .or_default()
-                .push((values[id].clone(), chain));
+            let passed = by_param.entry((j, p)).or_default();
+            passed.push((values[id].clone(), (j, p, id)));
         }
-        out
-    }
-
-    /// The hops of the route a walk along the followed calls first reached `state` by
-    /// ([`RouteStep`]).
-    fn route_of(
-        &self,
-        from: &FxHashMap<(usize, u8, usize), RouteStep>,
-        mut state: (usize, u8, usize),
-    ) -> Vec<CallHop> {
-        let mut calls = Vec::new();
-        let top = loop {
-            match from[&state] {
-                RouteStep::ScopeParam => break 0,
-                RouteStep::Passed(e) => {
-                    calls.push(e);
-                    break self.edges[e].from;
-                }
-                RouteStep::HandedOn(above, e) => {
-                    calls.push(e);
-                    state = above;
-                }
-            }
-        };
-        let mut chain = chain_to(&self.nodes, top);
-        for e in calls.into_iter().rev() {
-            let edge = &self.edges[e];
-            let caller = &self.nodes[edge.from].0;
-            let callee = &self.nodes[edge.to].0;
-            let at = (edge.path, edge.site.span);
-            chain.extend(call_hops(caller, at, edge.delivery.via, callee));
-        }
-        chain
+        PassedValues { by_param, from }
     }
 
     /// Reads node `i` performs (read sites are local facts of every summary) of `forbid-reads`
@@ -4326,7 +4361,7 @@ impl<'a> Reach<'a> {
         b: &Boundary,
         (i, func): (usize, &FuncKey),
         r: &TypedFieldReadSite,
-        route: Option<&[CallHop]>,
+        route: Option<Chain<'_, 'a>>,
     ) {
         let allowed = b
             .allowances
@@ -4353,9 +4388,9 @@ impl<'a> Reach<'a> {
             return;
         }
         let text = forbidden_text(&b.forbid_reads[position].text, &r.attr);
-        let nodes = &self.nodes;
+        let (nodes, edges) = (&self.nodes, &self.edges);
         let found = note(&mut self.reads, text, (func.fqn(), r.span), || {
-            let chain = route.map_or_else(|| chain_to(nodes, i), <[CallHop]>::to_vec);
+            let chain = route.map_or_else(|| chain_to(nodes, i), |chain| chain(nodes, edges));
             (chain, r.span, r.kind.describe())
         });
         found.entry = found.entry.or(Some(("forbid-reads", position)));
@@ -4438,7 +4473,7 @@ impl<'a> Reach<'a> {
     ) {
         let summary = cx.index.summary(func);
         let mut unjudged: Vec<UnjudgedRead<'_>> = Vec::new();
-        let mut typed: Vec<(TypedFieldReadSite, &[CallHop])> = Vec::new();
+        let mut typed: Vec<(TypedFieldReadSite, RouteState)> = Vec::new();
         let all = summary.iter().flat_map(|s| &s.unresolved_access_sites);
         for a in self.facts(i, |m| &m.unresolved_accesses, all, |a| a.span) {
             if let Access::Read(kind) = a.access {
@@ -4456,9 +4491,9 @@ impl<'a> Reach<'a> {
                     unjudged.push(read(None));
                     continue;
                 };
-                for (class, chain) in routes {
+                for &(class, state) in routes {
                     let Some(class) = class else {
-                        unjudged.push(read(Some(chain)));
+                        unjudged.push(read(Some(state)));
                         continue;
                     };
                     let site = TypedFieldReadSite {
@@ -4471,12 +4506,13 @@ impl<'a> Reach<'a> {
                         class_object: false,
                         implementer_class: false,
                     };
-                    typed.push((site, chain));
+                    typed.push((site, state));
                 }
             }
         }
-        for (site, chain) in typed {
-            self.judge_read(cx, b, (i, func), &site, Some(chain));
+        for (site, state) in typed {
+            let chain = |nodes: &Nodes, edges: &[Followed<'a>]| objects.route(nodes, edges, state);
+            self.judge_read(cx, b, (i, func), &site, Some(&chain));
         }
         let all = (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter()));
         for c in self.facts(i, |m| &m.computed_reads, all, |c| c.span) {
@@ -4513,16 +4549,15 @@ impl<'a> Reach<'a> {
             {
                 continue;
             }
-            let nodes = &self.nodes;
+            let (nodes, edges) = (&self.nodes, &self.edges);
             let attribute = read.name.map(str::to_owned);
             note_listed(
                 &mut self.unjudged,
                 Unjudged::Reads(attribute.clone()),
                 (func.fqn(), read.span),
                 || {
-                    let chain = read
-                        .route
-                        .map_or_else(|| chain_to(nodes, i), <[CallHop]>::to_vec);
+                    let chain = (read.route)
+                        .map_or_else(|| chain_to(nodes, i), |s| objects.route(nodes, edges, s));
                     (chain, read.span, read.kind.describe())
                 },
                 || Listed {
@@ -4741,8 +4776,10 @@ impl<'a> Reach<'a> {
             };
             // Each call passing an object of a class hands its caller the write of that class
             // (`IndirectHelper`), which `collect_writes` judges there.
-            for (_, chain) in routes.iter().filter(|(class, _)| class.is_none()) {
-                self.judge_unjudged_write(cx, i, func, w, b, Some(chain));
+            for &(_, state) in routes.iter().filter(|(class, _)| class.is_none()) {
+                let chain =
+                    |nodes: &Nodes, edges: &[Followed<'a>]| objects.route(nodes, edges, state);
+                self.judge_unjudged_write(cx, i, func, w, b, Some(&chain));
             }
         }
     }
@@ -4770,12 +4807,12 @@ impl<'a> Reach<'a> {
         func: &FuncKey,
         w: &UnresolvedWriteSite,
         b: &Boundary,
-        chain: Option<&[CallHop]>,
+        chain: Option<Chain<'_, 'a>>,
     ) {
         let route = match self.handed(i, &w.construction) {
             Some(Handed::New) => return,
             Some(Handed::OtherBy(route)) => Some(route.clone()),
-            Some(Handed::Other) | None => chain.map(<[CallHop]>::to_vec),
+            Some(Handed::Other) | None => None,
         };
         if b.allow_fresh && w.construction == Construction::Yes {
             return;
@@ -4804,7 +4841,7 @@ impl<'a> Reach<'a> {
         if b.allows_unresolved(AllowList::Writes, entries, holder, attr.as_deref()) {
             return;
         }
-        let nodes = &self.nodes;
+        let (nodes, edges) = (&self.nodes, &self.edges);
         let named = self.name_of(i, func);
         let listed = || Listed {
             path: (cx.index.file_of(func).expect("summarized")).to_path_buf(),
@@ -4830,7 +4867,9 @@ impl<'a> Reach<'a> {
             unjudged,
             (func.fqn(), w.span),
             || {
-                let chain = route.unwrap_or_else(|| chain_to(nodes, i));
+                let chain = route
+                    .or_else(|| chain.map(|chain| chain(nodes, edges)))
+                    .unwrap_or_else(|| chain_to(nodes, i));
                 (chain, w.span, w.kind.describe())
             },
             listed,

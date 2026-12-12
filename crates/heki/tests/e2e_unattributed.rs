@@ -2,7 +2,8 @@
 //! `unresolved = "report"`, an effect boundary reports the calls heki cannot resolve, the bodies
 //! it does not model, the writes of an attribute it names on an object of unknown class, and the
 //! reads of one on such an object or under a name heki cannot read in its scopes' reach, each
-//! with its chain, and the JSON output lists every site of a call or write report
+//! with its chain (a helper's parameter it does not type is of the classes the calls pass it),
+//! and the JSON output lists every site of a call or write report
 //! (`unresolved_sites`), which its baseline entry counts but does not key; an owner contract
 //! judges a function some code hands on as a value (a display, a class attribute, a return, an
 //! argument) in that function, as if it had no callers. Without the key, neither is reported.
@@ -1181,4 +1182,189 @@ fn a_baseline_keys_a_report_listing_its_sites_by_its_target_and_counts_the_sites
     let (code, stdout, stderr) = p.check(&["--baseline", "baseline.toml"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(!stdout.contains("EFF201"), "{stdout}");
+}
+
+const PASSED_BOUNDARY: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "parse"
+scopes = ["pkg.gates.gate_*"]
+forbid-reads = ["pkg.model.Parser.results"]
+forbid-writes = ["pkg.model.Parser.results"]
+unresolved = "report"
+"#;
+
+const PASSED_MODEL: &str = r#"class Parser:
+    results: list[int] = []
+
+    def reset(self) -> None:
+        self.results = []
+
+
+class Other:
+    results: list[int] = []
+
+
+def make() -> object:
+    return object()
+"#;
+
+/// Helpers that do not type their parameter: each read or write of it is one of the classes the
+/// calls pass, or of unknown class where a call passes an object heki cannot type.
+const PASSED_HELPERS: &str = r#"from pkg.model import make
+
+
+def read_it(x):
+    return x.results
+
+
+def write_it(x):
+    x.results = []
+
+
+def drop_it(x):
+    del x.results
+
+
+def call_it(x):
+    x.reset()
+
+
+def passes_on(y):
+    write_it(y)
+    return read_it(y)
+
+
+def rebinds(x):
+    x = make()
+    return x.results
+"#;
+
+const PASSED_SCOPES: &str = r#"from pkg.helpers import call_it, drop_it, passes_on, read_it, rebinds, write_it
+from pkg.model import Other, Parser, make
+
+
+def gate_read(p: Parser):
+    return read_it(p)
+
+
+def gate_write(p: Parser):
+    write_it(p)
+
+
+def gate_drop(p: Parser):
+    drop_it(p)
+
+
+def gate_call(p: Parser):
+    call_it(p)
+
+
+def gate_two_hops(p: Parser):
+    return passes_on(p)
+
+
+def gate_two_classes(p: Parser, o: Other):
+    write_it(o)
+    write_it(p)
+    read_it(o)
+    return read_it(p)
+
+
+def gate_other(o: Other):
+    write_it(o)
+    return read_it(o)
+
+
+def gate_untyped(q):
+    write_it(q)
+    return read_it(q)
+
+
+def gate_mixed(p: Parser, q):
+    write_it(p)
+    write_it(q)
+    read_it(p)
+    return read_it(q)
+
+
+def gate_rebinds(p: Parser):
+    return rebinds(p)
+
+
+def gate_shadowed(p: Parser):
+    p = make()
+    return read_it(p)
+"#;
+
+#[test]
+fn a_helper_parameter_without_a_type_takes_the_classes_the_calls_pass() {
+    let p = Project::new("unattributed_passed_classes");
+    p.write("pyproject.toml", PASSED_BOUNDARY);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", PASSED_MODEL);
+    p.write("pkg/helpers.py", PASSED_HELPERS);
+    p.write("pkg/gates.py", PASSED_SCOPES);
+    // The line `k` lines below the definition of `scope`.
+    let line = |scope: &str, k: u64| {
+        let def = format!("def {scope}(");
+        PASSED_SCOPES
+            .lines()
+            .position(|l| l.starts_with(&def))
+            .unwrap() as u64
+            + 1
+            + k
+    };
+    let report = |(scope, k): (&str, u64), text: String| {
+        (
+            line(scope, k),
+            "EFF201".to_owned(),
+            format!("`{scope}` {text}"),
+        )
+    };
+    // Each report is at the call passing the object it is about.
+    let forbids = |at: (&str, u64), does: &str, helper: &str| {
+        let how = if does == "reads" {
+            "by attribute"
+        } else {
+            "through a helper"
+        };
+        let text = format!(
+            "{does} `pkg.model.Parser.results` ({how} via `pkg.helpers.{helper}`), which effect boundary `parse` forbids"
+        );
+        report(at, text)
+    };
+    let unknown = |at: (&str, u64), does: &str, helper: &str| {
+        let text = format!(
+            "{does} `results` on an object of unknown class (by attribute via `pkg.helpers.{helper}`), so effect boundary `parse` cannot tell what it does there"
+        );
+        report(at, text)
+    };
+    let mut expected = vec![
+        forbids(("gate_read", 1), "reads", "read_it"),
+        forbids(("gate_write", 1), "writes", "write_it"),
+        forbids(("gate_drop", 1), "writes", "drop_it"),
+        report(
+            ("gate_call", 1),
+            "reaches a call heki cannot resolve (`reset` via `pkg.helpers.call_it`), so effect boundary `parse` cannot tell what it does there".to_owned(),
+        ),
+        forbids(("gate_two_hops", 1), "writes", "passes_on"),
+        forbids(("gate_two_hops", 1), "reads", "passes_on"),
+        forbids(("gate_two_classes", 2), "writes", "write_it"),
+        forbids(("gate_two_classes", 4), "reads", "read_it"),
+        unknown(("gate_untyped", 1), "writes", "write_it"),
+        unknown(("gate_untyped", 2), "reads", "read_it"),
+        forbids(("gate_mixed", 1), "writes", "write_it"),
+        unknown(("gate_mixed", 2), "writes", "write_it"),
+        forbids(("gate_mixed", 3), "reads", "read_it"),
+        unknown(("gate_mixed", 4), "reads", "read_it"),
+        unknown(("gate_rebinds", 1), "reads", "rebinds"),
+        unknown(("gate_shadowed", 2), "reads", "read_it"),
+    ];
+    expected.sort();
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 }
