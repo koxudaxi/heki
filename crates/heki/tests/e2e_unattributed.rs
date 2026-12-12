@@ -1537,6 +1537,108 @@ def gate_unused(node: Node):
         );
         assert!(reported(&p, "m.py", &["EFF201"]).is_empty());
     }
+    // With only the caller's indirect write, either hop can be the one that allowed it.
+    let config = config.replace("unresolved = \"report\"", "unused-allowances = \"error\"");
+    p.write("pyproject.toml", &config);
+    assert_eq!(reported(&p, "m.py", &["EFF201"]), messages);
+    for allowed in ["consume", "rows"] {
+        p.write(
+            "pyproject.toml",
+            &format!("{config}\nallow-calls = [\"m.{allowed}\"]\n"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+    }
+    p.write(
+        "pyproject.toml",
+        &format!("{config}\nallow-calls = [\"m.consume\", \"m.gate_unused\"]\n"),
+    );
+    let (code, _, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("entry `m.gate_unused`"), "{stderr}");
+    assert!(!stderr.contains("entry `m.consume`"), "{stderr}");
+}
+
+#[test]
+fn a_typed_relay_and_a_method_keyword_keep_the_containers_ownership() {
+    let p = Project::new("unattributed_fresh_containers");
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate*"]
+forbid-writes = ['m.Parser.results["locked"]']
+unresolved = "report"
+"#;
+    p.write("pyproject.toml", config);
+    p.write(
+        "m.py",
+        r#"import copy
+
+class Parser:
+    def __init__(self):
+        self.results: dict[str, int] = {}
+
+def update(x):
+    x.results["locked"] = 1
+
+def relay(p: Parser):
+    update(p)
+
+def forward(p):
+    relay(p)
+
+class Store:
+    @staticmethod
+    def update(x):
+        x.results["locked"] = 1
+
+def gate_new():
+    relay(Parser())
+
+def gate_deep(p: Parser):
+    forward(copy.deepcopy(p))
+
+def gate_keyword():
+    Store.update(x=Parser())
+
+def gate_positional():
+    Store.update(Parser())
+
+def gate_shared(p: Parser):
+    relay(copy.copy(p))
+
+def gate_input(p: Parser):
+    Store.update(x=p)
+
+def gate_mixed(p: Parser):
+    relay(Parser())
+    relay(p)
+"#,
+    );
+    let lines = || {
+        reported(&p, "m.py", &["EFF201"])
+            .into_iter()
+            .map(|(line, _, msg)| {
+                assert!(
+                    msg.contains("writes `m.Parser.results[\"locked\"]`"),
+                    "{msg}"
+                );
+                line
+            })
+            .collect::<Vec<_>>()
+    };
+    // The shallow copy shares the input's dictionary. Only the second call in
+    // gate_mixed hands the relay an existing object.
+    assert_eq!(lines(), [34, 37, 41]);
+    p.write(
+        "pyproject.toml",
+        &format!("{config}\nfresh-objects = \"report\"\n"),
+    );
+    assert_eq!(lines(), [22, 25, 28, 31, 34, 37, 40]);
 }
 
 #[test]

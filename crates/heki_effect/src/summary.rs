@@ -7188,6 +7188,11 @@ impl<'a> Extractor<'a> {
     /// object to one of them.
     fn constructs_something(&self, handed: bool) -> bool {
         let helper = |name: &str| handed || crate::callgraph::is_private_name(name);
+        let new_argument = |args: &[VarId], kwargs: &[(Option<String>, VarId)]| {
+            args.iter()
+                .chain(kwargs.iter().map(|(_, v)| v))
+                .any(|a| self.may_be_new(*a))
+        };
         let mutated = |var: &VarId| {
             self.uses.get(var).into_iter().flatten().any(|u| match u {
                 InstKind::MethodCall { recv, method, .. } => {
@@ -7214,11 +7219,12 @@ impl<'a> Extractor<'a> {
                     }
                     InstKind::AttrLoad { dst, obj, .. } => self.may_be_new(*obj) && mutated(dst),
                     InstKind::MethodCall {
-                        recv, method, args, ..
-                    } => {
-                        helper(method)
-                            && (self.may_be_new(*recv) || args.iter().any(|a| self.may_be_new(*a)))
-                    }
+                        recv,
+                        method,
+                        args,
+                        kwargs,
+                        ..
+                    } => helper(method) && (self.may_be_new(*recv) || new_argument(args, kwargs)),
                     InstKind::Call {
                         callee,
                         args,
@@ -7226,11 +7232,7 @@ impl<'a> Extractor<'a> {
                         ..
                     } => {
                         let last = callee.rsplit('.').next().unwrap_or(callee);
-                        (helper(last) || last == "setattr")
-                            && args
-                                .iter()
-                                .chain(kwargs.iter().map(|(_, v)| v))
-                                .any(|a| self.may_be_new(*a))
+                        (helper(last) || last == "setattr") && new_argument(args, kwargs)
                     }
                     _ => false,
                 })

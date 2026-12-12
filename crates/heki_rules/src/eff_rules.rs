@@ -1849,7 +1849,10 @@ impl Boundary {
         if let Some((contract, refused)) = past
             && contract.counts(cx, site, callee, Facts::Body).is_none()
         {
-            refused.borrow_mut().push(callee.clone());
+            // Either the generator or the function iterating it can allow this write.
+            let mut refused = refused.borrow_mut();
+            refused.push(callee.clone());
+            refused.extend(d.via.cloned());
         }
         Some(d)
     }
@@ -4279,7 +4282,7 @@ impl<'a> Reach<'a> {
                 (None, EntryKey::Param(q)) => Passes::Param(q),
                 (key, _) => Passes::Values(vec![key]),
             },
-            |_, _, key| Some(key.clone()),
+            |_, _, key| [key.cloned()],
         );
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
             for &(ref key, state, _) in keys.get(i, p) {
@@ -4396,7 +4399,7 @@ impl<'a> Reach<'a> {
             cx.index
                 .construction_at_call((edge.call.site(), edge.bc(), &edge.delivery), p, own)
         };
-        let passes = |edge: &Followed<'a>, p: u8| {
+        let classes = |edge: &Followed<'a>, p: u8, owns_containers| {
             let bc = edge.bc();
             let origin = bc.params.get(usize::from(p));
             let callee = cx.index.summary(&bc.callee);
@@ -4419,8 +4422,7 @@ impl<'a> Reach<'a> {
                         PassedObject::Class {
                             name: Rc::from(class.as_str()),
                             via_protocol: protocol.filter(|&name| name != class).map(Rc::from),
-                            owns_containers: b.allow_fresh
-                                && construction(edge, p, true) == Construction::Yes,
+                            owns_containers,
                         }
                     } else {
                         PassedObject::Other
@@ -4431,13 +4433,25 @@ impl<'a> Reach<'a> {
                     classes.push(None);
                 }
             }
+            classes
+        };
+        let passes = |edge: &Followed<'a>, p: u8| {
+            // A typed relay can supply the class while its caller supplies the fresh
+            // object. Follow that parameter first, then bind the class on each route.
+            let owns = b.allow_fresh
+                && match construction(edge, p, true) {
+                    Construction::Param { param, .. } => return Passes::Param(param),
+                    other => other == Construction::Yes,
+                };
+            let classes = classes(edge, p, owns);
+            let origin = edge.bc().params.get(usize::from(p));
             match origin.and_then(|o| o.param.as_ref()) {
                 _ if !classes.is_empty() => Passes::Values(classes),
                 Some(&(q, None)) => Passes::Param(q),
                 _ => {
                     let new = b.allow_fresh && construction(edge, p, false) == Construction::Yes;
                     Passes::Values(vec![new.then(|| PassedObject::New {
-                        owns_containers: construction(edge, p, true) == Construction::Yes,
+                        owns_containers: owns,
                     })])
                 }
             }
@@ -4449,17 +4463,32 @@ impl<'a> Reach<'a> {
             self.nodes.len() + self.edges.len(),
         );
         self.passed_values(&wanted, budget, passes, |edge, p, value| {
+            let owns = matches!(
+                value,
+                Some(
+                    PassedObject::New {
+                        owns_containers: true
+                    } | PassedObject::Class {
+                        owns_containers: true,
+                        ..
+                    }
+                )
+            );
+            let mut rebound = classes(edge, p, owns);
+            if !rebound.is_empty() {
+                return rebound;
+            }
             // A helper retaining the object ends its freshness, but preserves its class.
-            match value.clone() {
-                value @ PassedObject::New { .. } => {
+            rebound.push(match value.cloned() {
+                Some(value @ PassedObject::New { .. }) => {
                     matches!(construction(edge, p, false), Construction::Param { .. })
                         .then_some(value)
                 }
-                PassedObject::Class {
+                Some(PassedObject::Class {
                     name,
                     via_protocol,
                     owns_containers: true,
-                } => Some(PassedObject::Class {
+                }) => Some(PassedObject::Class {
                     name,
                     via_protocol,
                     owns_containers: matches!(
@@ -4467,24 +4496,25 @@ impl<'a> Reach<'a> {
                         Construction::Param { .. }
                     ),
                 }),
-                value => Some(value),
-            }
+                value => value,
+            });
+            rebound
         })
     }
 
     /// The values the followed calls pass to parameter `p` of node `j`, for each `(j, p)` of
     /// `wanted`, as `passes` tells them by call and callee parameter: values of its own, or the
-    /// caller's parameter, which the calls into the caller pass in turn. A value a call does
-    /// not preserve becomes unknown at that call. `None` stands for a
+    /// caller's parameter, which the calls into the caller pass in turn. `forward` can bind
+    /// one incoming value to several classes at a typed relay. `None` stands for a
     /// value heki cannot tell, also what a parameter of the scope function holds. Each comes
     /// with the hops of a followed route from the scope function passing it on to `j`, one of
     /// the fewest calls handing it on. `owner` spends the walks' budget.
-    fn passed_values<V: Clone + Eq + std::hash::Hash>(
+    fn passed_values<V: Clone + Eq + std::hash::Hash, F: IntoIterator<Item = Option<V>>>(
         &self,
         wanted: &[(usize, u8)],
         budget: Budget,
         passes: impl Fn(&Followed<'a>, u8) -> Passes<V>,
-        forward: impl Fn(&Followed<'a>, u8, &V) -> Option<V>,
+        forward: impl Fn(&Followed<'a>, u8, Option<&V>) -> F,
     ) -> PassedValues<V> {
         let mut into: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
         let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
@@ -4549,12 +4579,13 @@ impl<'a> Reach<'a> {
                     if handing.contains(&(edge.to, r))
                         && matches!(passes(edge, r), Passes::Param(q) if q == p)
                     {
-                        let forwarded = values[id].as_ref().and_then(|v| forward(edge, r, v));
-                        let next = intern(&mut values, forwarded);
-                        let state = (edge.to, r, next);
-                        from.entry(state)
-                            .or_insert(RouteStep::HandedOn((j, p, id), e));
-                        out.push(state);
+                        for forwarded in forward(edge, r, values[id].as_ref()) {
+                            let next = intern(&mut values, forwarded);
+                            let state = (edge.to, r, next);
+                            from.entry(state)
+                                .or_insert(RouteStep::HandedOn((j, p, id), e));
+                            out.push(state);
+                        }
                     }
                 }
             }
