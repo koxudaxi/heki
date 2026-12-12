@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
+import os
 import subprocess
 import sys
 import time
@@ -237,6 +238,100 @@ class QueryListing(SearchListing):
     def set_query(self, query: str) -> None:
         # EXPECT: MUT101 (the instance runs the cached property, which reads the attribute)
         self.query = query
+
+
+class MaybeSearchableMixin:
+    if os.environ.get("SEARCH"):
+        is_searchable = True
+
+
+class MaybeSearchableListing(MaybeSearchableMixin, SearchListing):
+    def set_query(self, query: str) -> None:
+        # EXPECT: MUT101 (the mixin binds the class attribute on one path only)
+        self.query = query
+
+    def show(self) -> bool:
+        # EXPECT: MUT111 (the reader can still use the cached value)
+        return self.is_searchable
+
+
+class EitherSearchableMixin:
+    if os.environ.get("SEARCH"):
+        is_searchable = True
+    else:
+        is_searchable = False
+
+
+class EitherSearchableListing(EitherSearchableMixin, SearchListing):
+    def set_query(self, query: str) -> None:
+        # MUST NOT report MUT101: the mixin binds the class attribute on both paths
+        self.query = query
+
+    def show(self) -> bool:
+        # MUST NOT report MUT111: both paths replace the getter
+        return self.is_searchable
+
+
+class CountedListing:
+    def __init__(self, query: str) -> None:
+        self.query = query
+
+    @cached_property
+    def count(self) -> int:
+        return len(self.term)
+
+    @property
+    def term(self) -> str:
+        return self.query
+
+
+class FixedCount:
+    if os.environ.get("SEARCH"):
+        count = 0
+    else:
+        term = ""
+
+
+class FixedCountListing(FixedCount, CountedListing):
+    def set_query(self, query: str) -> None:
+        # MUST NOT report MUT101: every path replaces count or term
+        self.query = query
+
+    def show(self) -> int:
+        # MUST NOT report MUT111: count never reads the changed query
+        return self.count
+
+
+class ParentCount(CountedListing):
+    @cached_property
+    def count(self) -> int:
+        return len(super().term)
+
+
+class ParentCountListing(FixedCount, ParentCount):
+    def set_query(self, query: str) -> None:
+        # EXPECT: MUT101 (super starts after ParentCount and skips the mixin)
+        self.query = query
+
+    def show(self) -> int:
+        # EXPECT: MUT111 (the parent getter reads the query on the branch binding term)
+        return self.count
+
+
+class OptionalCount:
+    if os.environ.get("SEARCH"):
+        count = 0
+        term = ""
+
+
+class OptionalCountListing(OptionalCount, CountedListing):
+    def set_query(self, query: str) -> None:
+        # EXPECT: MUT101 (the branch can leave both getters in place)
+        self.query = query
+
+    def show(self) -> int:
+        # EXPECT: MUT111 (count still depends on the changed query on that path)
+        return self.count
 
 
 # ==============================================================================

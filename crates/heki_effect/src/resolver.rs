@@ -29,8 +29,8 @@ use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
-    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay,
-    Terminator, VarId,
+    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, Must,
+    PathReader, Paths, Progress, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
@@ -720,11 +720,29 @@ impl ClassDecl {
             .is_ok()
     }
 
-    /// Whether the class body binds `name` only to values that run no code when an instance reads
-    /// them (a constant, a display, a field specifier: not in `ClassDecl::code_attrs`), such as a
-    /// mixin's `is_searchable = True`: no definition of a class later along the MRO runs for it.
+    /// A value the class body always binds (a mixin's `is_searchable = True`) prevents a later
+    /// definition in the instance's MRO from running.
     pub fn binds_value(&self, name: &str) -> bool {
-        self.body_binds(name) && !self.code_attrs.contains(name)
+        self.value_attrs
+            .binary_search_by(|a| (**a).cmp(name))
+            .is_ok()
+    }
+
+    /// A live assignment or deletion can hide a method even in the class defining it.
+    pub fn may_replace_method(&self, name: &str) -> bool {
+        self.possible_replacements
+            .binary_search_by(|a| (**a).cmp(name))
+            .is_ok()
+    }
+
+    /// Whether a branch always replaces at least one of the two later definitions.
+    /// Reading the second from the first requires both to be visible on the same path.
+    pub fn replaces_one_of(&self, first: &str, second: &str) -> bool {
+        self.alternative_values.iter().any(|arms| {
+            let bound =
+                |arm: usize, name: &str| arms.0[arm].binary_search_by(|a| (**a).cmp(name)).is_ok();
+            bound(0, first) && bound(1, second) || bound(1, first) && bound(0, second)
+        })
     }
 
     /// What the class's methods store in `attr` (`ClassDecl::attr_stores`).
@@ -1301,6 +1319,18 @@ pub struct ClassDecl {
     /// instance whose own attribute is deleted finds ([`ProjectDecls::class_binding`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub body_attrs: Box<[Box<str>]>,
+    /// The sorted subset of `body_attrs` bound on every normal exit from the class body and
+    /// absent from `code_attrs`. Reading such an attribute finds a constant, a display, or a
+    /// literal field default before any later definition in the MRO ([`ClassDecl::binds_value`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub value_attrs: Box<[Box<str>]>,
+    /// Sorted names that a reachable assignment or deletion can hide, even if
+    /// the class also defines a method under that name.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub possible_replacements: Box<[Box<str>]>,
+    /// Each normal exit binds all the names in at least one arm of each branch.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    alternative_values: Box<[AlternativeValues]>,
     /// The names the class body annotates `ClassVar` (also through an alias, bare, or inside
     /// `Annotated`), sorted: attributes of the class that no instance sets
     /// ([`ProjectDecls::is_class_var`]).
@@ -13271,8 +13301,9 @@ const FIELD_SPECIFIERS: &[&str] = &[
     "attrs.field",
 ];
 
-/// `ClassDecl::code_attrs`, `ClassDecl::body_attrs`, `ClassDecl::class_vars` and
-/// `ClassDecl::body_value_kinds` of the module's classes, from their bodies.
+/// `ClassDecl::code_attrs`, `ClassDecl::body_attrs`, `ClassDecl::value_attrs`,
+/// `ClassDecl::class_vars` and `ClassDecl::body_value_kinds` of the module's classes, from their
+/// bodies.
 fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in input.ir.functions.iter().filter(|f| f.is_class_body) {
         let names = class_body_names(input, decls, f);
@@ -13287,6 +13318,9 @@ fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if let Some(class) = decls.classes.get_mut(&f.qualname) {
             class.code_attrs = names.code_attrs;
             class.body_attrs = names.bound.into_iter().map(Box::from).collect();
+            class.value_attrs = names.values.always;
+            class.possible_replacements = names.possible_replacements;
+            class.alternative_values = names.values.alternatives;
             class.class_vars = class_vars;
             class.body_value_kinds = names.value_kinds;
         }
@@ -13299,20 +13333,42 @@ struct BodyNames {
     code_attrs: BTreeSet<String>,
     /// The names it binds.
     bound: BTreeSet<String>,
+    possible_replacements: Box<[Box<str>]>,
+    /// The bindings that replace later definitions ([`ClassDecl::value_attrs`]).
+    values: BodyValues,
     /// The builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
     value_kinds: Box<[BuiltinKind]>,
 }
 
-/// The names a class body binds, those of them or of its loads that may run code when read on
-/// an instance, and the builtin classes of what it binds its names to.
+/// Collect possible bindings for namespace lookup and definite values for method lookup in
+/// the same pass over the class body.
 fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction) -> BodyNames {
     let mut code_attrs = BTreeSet::new();
     let mut bound = BTreeSet::new();
+    let mut points: BTreeMap<&str, Vec<(BlockId, usize)>> = BTreeMap::new();
     let mut kinds = Vec::new();
     // `vars()`, `exec` and the other frame introspection may bind any name of the namespace.
     let mut kinds_known = f.a1_hazards.is_empty();
-    let shape = heki_ir::walk::FnShape::new(f);
-    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+    let ix = FnIndex::new(f, &input.ir.constants);
+    let shape = &ix.shape;
+    let mut possible_replacements = BTreeSet::new();
+    let mut discarded_fields = BTreeSet::new();
+    let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
+    let insts = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter().enumerate().map(|(i, inst)| (b.id, i, inst)));
+    for (block, at, inst) in insts {
+        if let InstKind::Delete {
+            name,
+            global: false,
+            nonlocal: false,
+            ..
+        } = &inst.kind
+            && ix.decided().is_live(block)
+        {
+            possible_replacements.insert(name.as_str());
+        }
         let Some(name) = inst
             .kind
             .dst()
@@ -13331,7 +13387,25 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
                 | InstKind::AllocBuiltin { .. }
                 | InstKind::DictLiteral { .. },
             ) => true,
-            Some(InstKind::Call { callee, .. }) => FIELD_SPECIFIERS.contains(&callee.as_str()),
+            Some(InstKind::Call { callee, kwargs, .. })
+                if FIELD_SPECIFIERS.contains(&callee.as_str()) =>
+            {
+                // A dataclass removes the field specifier itself. Only a concrete
+                // default establishes a replacement in the class namespace.
+                let kept = dataclass == Some(Dataclass::Defaults)
+                    && decls.resolve_dotted(callee, false).as_deref() == Some("dataclasses.field")
+                    && kwargs.iter().any(|(key, v)| {
+                        key.as_deref() == Some("default")
+                            && matches!(
+                                shape.inst(shape.copy_root(*v)).map(|i| &i.kind),
+                                Some(InstKind::Const { .. })
+                            )
+                    });
+                if !kept {
+                    discarded_fields.insert(name);
+                }
+                true
+            }
             _ => false,
         };
         if !plain {
@@ -13344,6 +13418,23 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         );
         if binds && !matches!(inst.kind, InstKind::LoadName { .. }) {
             bound.insert(name.to_owned());
+            // The copy binding a private method under its mangled name shares the
+            // definition's span. An assignment of a method to an alias has its own.
+            let method = match value {
+                Some(InstKind::MakeClosure {
+                    func_id: Some(id), ..
+                }) => {
+                    let function = input.ir.function(*id);
+                    !function.is_class_body && function.span == inst.span
+                }
+                _ => false,
+            };
+            if !method && ix.decided().is_live(block) {
+                possible_replacements.insert(name);
+            }
+            if plain {
+                points.entry(name).or_default().push((block, at));
+            }
         }
         if kinds_known && binds {
             match member_value(input, decls, name, value) {
@@ -13360,10 +13451,87 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
             .collect(),
         false => Box::default(),
     };
+    // Another binding may install a descriptor. A `del` also leaves a load in `code_attrs`.
+    points.retain(|name, _| !code_attrs.contains(*name) && !discarded_fields.contains(*name));
+    let values = if points.is_empty() {
+        BodyValues::default()
+    } else {
+        bound_on_every_path(&ix, points)
+    };
     BodyNames {
         code_attrs,
         bound,
+        possible_replacements: possible_replacements.into_iter().map(Box::from).collect(),
+        values,
         value_kinds,
+    }
+}
+
+/// Two sorted groups of names, one per arm. Storing the arms keeps the number of
+/// names linear even if both arms bind many different attributes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AlternativeValues([Box<[Box<str>]>; 2]);
+
+#[derive(Default)]
+struct BodyValues {
+    always: Box<[Box<str>]>,
+    alternatives: Box<[AlternativeValues]>,
+}
+
+/// A single binding can dominate the normal exit, or several can cover it together (both
+/// sides of an `if`, or a `try` and its handler). If the class body's budget runs out, keep
+/// the later definition in scope.
+fn bound_on_every_path(
+    ix: &FnIndex<'_>,
+    points: BTreeMap<&str, Vec<(BlockId, usize)>>,
+) -> BodyValues {
+    let budget = Budget::of_function("heki_effect::resolver::bound_on_every_path", ix.f);
+    let paths = Paths::new(ix, &PathReader::ir(), &budget);
+    // All single-point queries share the body's dominators.
+    let one = |&at: &(BlockId, usize)| {
+        paths.on_every_return(at, Progress::Returned) == Answer::Known(Must::Every)
+    };
+    let every = |at: &[(BlockId, usize)]| {
+        paths
+            .on_every_return_passes_one_of(at, Progress::Returned)
+            .open_means(false)
+    };
+    let mut always = Vec::new();
+    let mut groups: FxHashMap<BlockId, (usize, Vec<Box<str>>)> = FxHashMap::default();
+    for (name, at) in points {
+        if at.iter().any(one) || at.len() > 1 && every(&at) {
+            always.push(Box::from(name));
+        } else if !budget.spent() {
+            for (block, i) in at {
+                let (last, names) = groups.entry(block).or_default();
+                *last = (*last).max(i);
+                names.push(Box::from(name));
+            }
+        }
+    }
+    let mut alternatives = Vec::new();
+    if groups.len() > 1 {
+        for block in ix.f.blocks.iter().take_while(|_| !budget.spent()) {
+            if let Terminator::Branch { then_bb, else_bb, .. } = block.terminator
+                && let Some((left, _)) = groups.get(&then_bb)
+                && let Some((right, _)) = groups.get(&else_bb)
+                // Passing the last store in a block passes every earlier store in it.
+                && every(&[(then_bb, *left), (else_bb, *right)])
+            {
+                let names = [then_bb, else_bb].map(|id| {
+                    groups
+                        .remove(&id)
+                        .expect("distinct branch arms")
+                        .1
+                        .into_boxed_slice()
+                });
+                alternatives.push(AlternativeValues(names));
+            }
+        }
+    }
+    BodyValues {
+        always: always.into_boxed_slice(),
+        alternatives: alternatives.into_boxed_slice(),
     }
 }
 

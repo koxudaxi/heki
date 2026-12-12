@@ -184,6 +184,7 @@ fn bind_pickled_copies(site: &mut CallSite) {
         return;
     }
     site.recv_is_self = false;
+    site.recv_is_super = false;
     site.returned = None;
     site.returned_flows = None;
     for bc in site.project_callees_mut().into_iter().flatten() {
@@ -10678,6 +10679,7 @@ impl<'a> Extractor<'a> {
                         span: call.span,
                         loop_depth,
                         recv_is_self: call.recv_is_self,
+                        recv_is_super: false,
                         drives_coroutine_manually: false,
                         constructs: Some(class),
                         role: SiteRole::Call,
@@ -11081,6 +11083,9 @@ impl<'a> Extractor<'a> {
                 }
                 self.sites.push(CallSite {
                     recv_is_self: call.recv_is_self,
+                    recv_is_super: call
+                        .recv_var
+                        .is_some_and(|v| matches!(self.val(v), Some(Val::Super(_)))),
                     // A builtin calling the callees per item uses what they return.
                     result_discarded: call.recv_is_self
                         && call.per_item.is_none()
@@ -12443,6 +12448,7 @@ impl<'a> Extractor<'a> {
             span,
             loop_depth: self.shape.loop_depth(bb),
             recv_is_self: false,
+            recv_is_super: false,
             drives_coroutine_manually: false,
             constructs: None,
             role: SiteRole::Call,
@@ -14622,6 +14628,7 @@ fn role_site(
         span,
         loop_depth: depth,
         recv_is_self: site.recv_is_self,
+        recv_is_super: site.recv_is_super,
         drives_coroutine_manually: drives,
         constructs: None,
         role,
@@ -15329,6 +15336,7 @@ impl CallSite {
             span,
             loop_depth,
             recv_is_self: false,
+            recv_is_super: false,
             drives_coroutine_manually: false,
             constructs,
             role: SiteRole::Call,

@@ -3386,6 +3386,9 @@ pub struct CallSite {
     pub loop_depth: u16,
     /// Receiver is the calling method's `self` (`self.helper()`, `super().m()`, `self.prop`).
     pub recv_is_self: bool,
+    /// A lookup through `super()` starts after the class defining the caller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recv_is_super: bool,
     /// The returned coroutine is driven by hand (`.send(None)` or a `run_sync` driver).
     pub drives_coroutine_manually: bool,
     /// Fqn of the project class the call constructs (`Model(...)`, `cls(...)` in a class

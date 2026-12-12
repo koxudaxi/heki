@@ -6758,8 +6758,8 @@ impl InstanceClasses {
 /// function it defines or installs under a name (`read = Source.read`, [`Binders`]). A definition
 /// of a class outside them (a sibling of the receiver) never runs there, and the summary of `prop`
 /// joins its reads too. One walk serves every instance. Nothing when `prop` is along the
-/// receiver's MRO and a class before it binds its name to a value, which the subclasses find
-/// first too.
+/// receiver's MRO and a class before it binds its name to a value, unless a subclass
+/// can reinstall the getter ahead of that class.
 fn reads_in<'s, 'k>(
     index: &'s ProjectIndex,
     decls: &ProjectDecls,
@@ -6769,20 +6769,32 @@ fn reads_in<'s, 'k>(
 ) -> FxHashSet<&'s str> {
     let InstanceClasses { mro, below } = classes;
     let binders = Binders::new(decls, mro.iter().chain(below));
-    let along = (binders.classes_of(prop)).any(|(class, _)| mro.iter().any(|m| *m == *class));
-    if along && binders.runs(decls, mro, |_| false, &[prop]).is_empty() {
+    let mut origins = binders
+        .classes_of(prop)
+        .filter(|(class, _)| binders.asked.contains(class.as_ref()));
+    let origin = origins.next();
+    if origin.is_some()
+        && binders
+            .runs(decls, mro, |c| below.contains(c), &[prop], None)
+            .is_empty()
+    {
         return FxHashSet::default();
     }
+    // A subclass can reinstall the getter before the mixin, even under the same name.
+    let required = origin
+        .as_ref()
+        .filter(|_| origins.next().is_none())
+        .and_then(|(class, name)| {
+            mro.iter()
+                .position(|m| *m == **class)
+                .map(|at| (at, name.as_ref()))
+        });
     let mut reads = FxHashSet::default();
     self_reads_through(
         index,
         sites,
         prop,
-        |site| {
-            let callees: Vec<&FuncKey> =
-                site.project_callees().iter().map(|bc| &bc.callee).collect();
-            binders.runs(decls, mro, |c| below.contains(c), &callees)
-        },
+        |site| binders.called(decls, classes, site, required),
         |local, _| reads.extend(local.reads_self_attrs.iter().map(|r| r.attr.as_str())),
     );
     reads
@@ -6849,6 +6861,40 @@ impl Binders {
         shared
     }
 
+    /// A lookup through `super()` skips the caller's class and all earlier classes.
+    /// A caller in a subclass outside this MRO has no known starting position here.
+    fn called<'k>(
+        &self,
+        decls: &ProjectDecls,
+        classes: &InstanceClasses,
+        site: &'k CallSite,
+        mut required: Option<(usize, &str)>,
+    ) -> Vec<&'k FuncKey> {
+        let callees: Vec<&FuncKey> = site.project_callees().iter().map(|bc| &bc.callee).collect();
+        let mut mro = classes.mro.as_slice();
+        if site.recv_is_super {
+            let owner = method_class(&site.caller);
+            let Some(at) = mro.iter().position(|c| Some(c) == owner.as_ref()) else {
+                return callees
+                    .into_iter()
+                    .filter(|key| {
+                        self.classes_of(key)
+                            .any(|(c, _)| self.asked.contains(c.as_ref()))
+                    })
+                    .collect();
+            };
+            mro = &mro[at + 1..];
+            required = required.and_then(|(i, name)| Some((i.checked_sub(at + 1)?, name)));
+        }
+        self.runs(
+            decls,
+            mro,
+            |c| classes.below.contains(c),
+            &callees,
+            required,
+        )
+    }
+
     /// The callees an instance whose MRO is `mro` runs, for each name the call may look up
     /// ([`Self::called_names`]): those the first class along the MRO binding one under the name
     /// binds, which binds more than one when its body binds the name differently on different
@@ -6862,6 +6908,7 @@ impl Binders {
         mro: &[String],
         in_below: impl Fn(&str) -> bool,
         callees: &[&'k FuncKey],
+        required: Option<(usize, &str)>,
     ) -> Vec<&'k FuncKey> {
         let mut out: Vec<&'k FuncKey> = Vec::new();
         for name in self.called_names(callees) {
@@ -6874,8 +6921,13 @@ impl Binders {
                 })
                 .collect();
             let first = at.iter().flatten().min().copied().filter(|&first| {
-                !(mro[..first].iter())
-                    .any(|c| decls.class_decl(c).is_some_and(|d| d.binds_value(&name)))
+                !mro[..first].iter().enumerate().any(|(i, c)| {
+                    decls.class_decl(c).is_some_and(|d| {
+                        d.binds_value(&name)
+                            || required
+                                .is_some_and(|(at, prop)| i < at && d.replaces_one_of(prop, &name))
+                    })
+                })
             });
             let found = (callees.iter().zip(&at))
                 .filter(|(_, at)| at.is_some() && **at == first)
@@ -6944,20 +6996,14 @@ fn self_reads_on<'s, 'k>(
     method: &'k FuncKey,
     receiver: &str,
 ) -> FxHashMap<&'s str, HashReads<'s>> {
-    let mro: Vec<String> = std::iter::once(receiver.to_owned())
-        .chain(decls.ancestors_of(receiver))
-        .collect();
-    let binders = Binders::new(decls, mro.iter());
+    let classes = InstanceClasses::along(decls, receiver);
+    let binders = Binders::new(decls, classes.mro.iter());
     let mut reads: FxHashMap<&str, HashReads<'_>> = FxHashMap::default();
     self_reads_through(
         index,
         sites,
         method,
-        |site| {
-            let callees: Vec<&FuncKey> =
-                site.project_callees().iter().map(|bc| &bc.callee).collect();
-            binders.runs(decls, &mro, |_| false, &callees)
-        },
+        |site| binders.called(decls, &classes, site, None),
         |local, caught| {
             for r in &local.reads_self_attrs {
                 let read = reads.entry(r.attr.as_str()).or_default();

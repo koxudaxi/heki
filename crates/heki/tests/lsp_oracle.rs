@@ -813,6 +813,8 @@ const INSTALL_TASK_PLAIN: &str =
 const SEARCH_BASE: &str = "from functools import cached_property\n\n\nclass BaseListing:\n    def __init__(self, query):\n        self.query = query\n\n    @cached_property\n    def is_searchable(self):\n        return bool(self.query)\n";
 const SEARCH_MIXIN: &str = "class PageListingMixin:\n    is_searchable = True\n";
 const SEARCH_MIXIN_PLAIN: &str = "class PageListingMixin:\n    pass\n";
+const SEARCH_MIXIN_ONE_PATH: &str = "import os\n\n\nclass PageListingMixin:\n    if os.environ.get(\"SEARCH\"):\n        is_searchable = True\n";
+const SEARCH_MIXIN_BOTH_PATHS: &str = "import os\n\n\nclass PageListingMixin:\n    if os.environ.get(\"SEARCH\"):\n        is_searchable = True\n    else:\n        is_searchable = False\n";
 const SEARCH_VIEWS: &str = "from pkg.search_base import BaseListing\nfrom pkg.search_mixin import PageListingMixin\n\n\nclass PageIndex(PageListingMixin, BaseListing):\n    def set_query(self, query):\n        self.query = query\n";
 const SEARCH_READER: &str = "from pkg.search_views import PageIndex\n\n\ndef searchable(index: PageIndex) -> bool:\n    return index.is_searchable\n";
 
@@ -10000,10 +10002,14 @@ fn steps_self_reads_on_instances() -> Vec<Step> {
     ]
 }
 
-/// A mixin in another module that binds a cached property's name replaces the property on the
-/// instances it is mixed into: the writer's `MUT101` and the reader's `MUT111` go away when it
-/// starts binding `is_searchable`, and come back when it stops.
+/// A mixin in another module that binds a cached property's name on every path through its body
+/// replaces the property on the instances it is mixed into: the writer's `MUT101` and the
+/// reader's `MUT111` go away when it starts binding `is_searchable`, come back when it binds it
+/// on one side of an `if` only, go away when it binds it on both, and come back when it stops.
 fn steps_replaced_cached_property() -> Vec<Step> {
+    let via_term = SEARCH_BASE.replace("class BaseListing:", "class Source:\n    @property\n    def term(self):\n        return self.query\n\n\nclass BaseListing(Source):")
+        .replace("return bool(self.query)", "return bool(self.term)");
+    let split = format!("{SEARCH_MIXIN_ONE_PATH}    else:\n        term = 'fixed'\n");
     vec![
         Step::new(
             "a writer and a reader of a cached property no class replaces",
@@ -10022,13 +10028,95 @@ fn steps_replaced_cached_property() -> Vec<Step> {
             ("pkg/search_reader.py", "MUT111"),
         ]),
         Step::new(
-            "the mixin stops binding it",
-            vec![save("pkg/search_mixin.py", SEARCH_MIXIN_PLAIN)],
+            "the mixin binds it on one side of an `if` only",
+            vec![save("pkg/search_mixin.py", SEARCH_MIXIN_ONE_PATH)],
         )
         .present(&[
             ("pkg/search_views.py", "MUT101"),
             ("pkg/search_reader.py", "MUT111"),
         ]),
+        Step::new(
+            "the mixin binds it on both sides of the `if`",
+            vec![save("pkg/search_mixin.py", SEARCH_MIXIN_BOTH_PATHS)],
+        )
+        .absent(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "the cached property and its dependency can both run",
+            vec![
+                save("pkg/search_base.py", &via_term),
+                save("pkg/search_mixin.py", &format!("{SEARCH_MIXIN_ONE_PATH}        term = 'fixed'\n")),
+            ],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "move the dependency's replacement to the opposite arm",
+            vec![save("pkg/search_mixin.py", &split)],
+        )
+        .absent(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "the getter uses super to skip the mixin",
+            vec![save("pkg/search_base.py", &via_term.replace("self.term", "super().term"))],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "the getter uses self again and a subclass restores it before the mixin",
+            vec![
+                save("pkg/search_base.py", &via_term),
+                save("pkg/search_reader.py", &format!("{SEARCH_READER}\n\nfrom pkg.search_base import BaseListing\n\n\nclass Restored(PageIndex):\n    is_searchable = BaseListing.is_searchable\n")),
+            ],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "removing the subclass leaves just the split bindings",
+            vec![save("pkg/search_reader.py", SEARCH_READER)],
+        )
+        .absent(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "the class discards a dataclass field with no default",
+            vec![save("pkg/search_mixin.py", &format!("from dataclasses import dataclass, field\n{}", split
+                .replace("class PageListingMixin", "@dataclass(init=False)\nclass PageListingMixin")
+                .replace("is_searchable = True", "is_searchable: bool = field(init=False)")))],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "the mixin stops binding it",
+            vec![save("pkg/search_mixin.py", SEARCH_MIXIN_PLAIN), save("pkg/search_base.py", SEARCH_BASE)],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
+            "an assignment can hide the writer under a runtime guard",
+            vec![save("pkg/search_views.py", &format!("import os\n{SEARCH_VIEWS}\n    if os.environ.get('SEARCH'):\n        set_query = None\n"))],
+        )
+        .present(&[("pkg/search_reader.py", "MUT111")]),
+        Step::new(
+            "the writer is only replaced for type checking",
+            vec![save("pkg/search_views.py", &format!("from typing import TYPE_CHECKING\n{SEARCH_VIEWS}\n    if TYPE_CHECKING:\n        set_query = None\n"))],
+        )
+        .present(&[("pkg/search_reader.py", "MUT111")]),
     ]
 }
 

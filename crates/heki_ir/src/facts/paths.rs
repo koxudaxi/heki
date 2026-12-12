@@ -821,6 +821,11 @@ impl<'p, 'a> Paths<'p, 'a> {
     /// block is `2k`, its tail `2k + 1`) and a sink last, as predecessor lists. `None` when the
     /// region's root is not its first block or past the budget.
     fn region_graph(&self, region: Region<'_>) -> Option<RegionGraph> {
+        // After one failed query, copying the whole block order for each remaining
+        // question would cost more than the shared budget permits.
+        if self.budget.spent() {
+            return None;
+        }
         let f = self.ix.f;
         let decided = self.ix.decided();
         let shape = &self.ix.shape;

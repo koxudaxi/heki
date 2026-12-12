@@ -27,7 +27,9 @@
 //! names from, the methods and parameters a private class's attributes are joined through, over a
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
-//! to them, the facts of thousands of class statements a module body runs, each class a scope, the receivers constructors inject, handed down a long chain of helpers, and the
+//! to them, the facts of thousands of class statements a module body runs, each class a scope, the
+//! attributes bound on both sides of hundreds of branches in a class body, the receivers
+//! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
 //! of a Python environment library types read, and the files a run restoring a kept analysis
 //! analyzes again.
@@ -4587,6 +4589,139 @@ fn the_class_bodies_of_a_module_are_searched_from_their_own_facts() {
     let all: BTreeSet<&str> = all.iter().map(String::as_str).collect();
     assert_eq!(classes("env:reads-environment"), all);
     assert_eq!(classes("env:unresolved-calls"), all);
+}
+
+/// Each attribute needs a walk to prove that its bindings together cover both branches.
+/// The whole class body shares one budget. By the last name, `size`, the budget is spent,
+/// so the cached property in the next base stays in scope for the write.
+#[test]
+fn class_attributes_bound_on_both_sides_of_many_branches_stay_within_one_budget() {
+    let module = |names: usize| {
+        let mut lines = vec![
+            "import os".to_owned(),
+            "from functools import cached_property".to_owned(),
+            String::new(),
+            "FLAG = os.environ.get(\"FLAG\") == \"1\"".to_owned(),
+            String::new(),
+            String::new(),
+            "class Base:".to_owned(),
+            "    def __init__(self, items):".to_owned(),
+            "        self.items = items".to_owned(),
+            String::new(),
+            "    @cached_property".to_owned(),
+            "    def size(self):".to_owned(),
+            "        return len(self.items)".to_owned(),
+            String::new(),
+            String::new(),
+            "class Mixin:".to_owned(),
+        ];
+        let named = (0..names).map(|k| format!("attr{k}"));
+        for name in named.chain(["size".to_owned()]) {
+            lines.extend([
+                "    if FLAG:".to_owned(),
+                format!("        {name} = 0"),
+                "    else:".to_owned(),
+                format!("        {name} = 1"),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "class Thing(Mixin, Base):".to_owned(),
+            "    def reset(self, items):".to_owned(),
+            "        self.items = items".to_owned(),
+        ]);
+        lines.join("\n") + "\n"
+    };
+    let owner = "heki_effect::resolver::bound_on_every_path";
+    let found = check_past_budgets(512, &[owner], |names| {
+        let p = Project::new(&format!("bounds_class_attributes_both_sides_{names}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT101\"]\n",
+        )
+        .write("m.py", &module(names));
+        p
+    });
+    let writes: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT101")
+        .map(|d| &d["qualname"])
+        .collect();
+    assert_eq!(writes, [&json!("Thing.reset")]);
+}
+
+/// The typed read considers every subclass. No method needs a record of the
+/// many unrelated class attributes the base can bind.
+#[test]
+fn a_wide_base_shares_conditional_attributes_among_its_subclasses() {
+    let ds = check_linear(1_000, |n| {
+        let p = Project::new(&format!("bounds_wide_class_bindings_{n}"));
+        let mut module = String::from("import os\n\nclass Wide:\n    if os.environ.get('FLAG'):\n");
+        for i in 0..n {
+            module.push_str(&format!("        attr{i} = 0\n"));
+        }
+        for i in 0..n {
+            module.push_str(&format!("\nclass Leaf{i}(Wide):\n    pass\n"));
+        }
+        module.push_str("\ndef show(obj: Wide):\n    return obj.attr0\n");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT111\"]\n",
+        )
+        .write("m.py", &module);
+        p
+    });
+    assert!(ds.is_empty(), "{ds:#?}");
+}
+
+/// Each arm writes many names, including one half of a getter chain. The declaration
+/// stores the two groups without comparing every name on one arm with every name on
+/// the other.
+#[test]
+fn a_wide_mixin_can_replace_either_end_of_a_getter_chain() {
+    let ds = check_linear(512, |n| {
+        let p = Project::new(&format!("bounds_alternative_bindings_{n}"));
+        let mut module = String::from(
+            r#"import os
+from functools import cached_property
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.key)
+
+    @property
+    def key(self):
+        return self.items
+
+class Mixin:
+    if os.environ.get("FLAG"):
+        size = 0
+"#,
+        );
+        for i in 0..n {
+            module.push_str(&format!("        left{i} = 0\n"));
+        }
+        module.push_str("    else:\n        key = 'fixed'\n");
+        for i in 0..n {
+            module.push_str(&format!("        right{i} = 0\n"));
+        }
+        module.push_str("\nclass Thing(Mixin, Base):\n    def reset(self, items):\n        self.items = items\n    def show(self):\n        return self.size\n");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT101\", \"MUT111\"]\n",
+        )
+        .write("m.py", &module);
+        p
+    });
+    assert!(
+        !ds.iter()
+            .any(|d| d["rule_code"] == "MUT101" || d["rule_code"] == "MUT111"),
+        "{ds:#?}"
+    );
 }
 
 /// A boundary's scopes handing a new object down a chain of a thousand public helpers, the last
