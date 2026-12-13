@@ -10658,7 +10658,8 @@ fn the_trial_of_library_names_without_an_entry_tries_a_bounded_number() {
 #[test]
 fn lambdas_passed_through_many_joins_are_decided_per_function() {
     let n = 500;
-    let mut source = String::from("def register(callback):\n    return callback\n\n\ndef f(flag):\n");
+    let mut source =
+        String::from("def register(callback):\n    return callback\n\n\ndef f(flag):\n");
     for i in 0..n {
         source += &format!(
             "    c{i} = (lambda x: x.run()) if flag else (lambda x: x.go())\n    register(c{i})\n"
