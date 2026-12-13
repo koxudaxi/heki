@@ -11098,17 +11098,16 @@ impl ProjectDecls {
     /// to a `functools.partial` or getter object (`KEY = attrgetter("name")`). No code may store
     /// the attribute on a class along the MRO up to that one or on an instance of one, in its
     /// module or another (`rebound_attrs`, what `stores::record` decides, attributes stored under
-    /// names heki cannot read, [`Self::attr_stored_elsewhere`]), through a receiver of no class
-    /// heki knows ([`Self::attr_stored_untyped`]), nor may another module rebind it, or a hook
-    /// run on the read (`__getattribute__`, a metaclass heki does not know). A field the class
-    /// body annotates is the instance's own. For a read in the code `asker` names.
+    /// names heki cannot read, [`Self::attr_stored_elsewhere`], [`Self::rebound_elsewhere`]), nor
+    /// may a hook run on the read (`__getattribute__`, a metaclass heki does not know). A field
+    /// the class body annotates is the instance's own. For a read in the code `asker` names.
     pub(crate) fn class_aliases(
         &self,
         class: &str,
         attr: &str,
         asker: Asker,
     ) -> Option<ClassAlias<'_>> {
-        if !self.binds_alias(attr) || self.attr_stored_untyped(attr) {
+        if !self.binds_alias(attr) {
             return None;
         }
         let class = self.canonical(class);
