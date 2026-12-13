@@ -540,10 +540,11 @@ deep = true
     check("MUT202");
 }
 
-/// Only the final property of a single path can supply the getter's result.
-/// An earlier property can return a cached object whose property constructs a fresh list.
+/// A getter of one name gives what the attribute chain gives: the first property on the path
+/// that returns a shared value supplies the result, and the names after it read below that value,
+/// as `root.child.fresh` and `root.child.values` do. Several names build a new tuple.
 #[test]
-fn getter_results_use_only_the_final_lookup_of_a_single_path() {
+fn getter_results_follow_the_reads_of_a_single_path() {
     let p = Project::new("getter-result");
     p.write(
         "app.py",
@@ -599,9 +600,19 @@ def subscript(root: Root):
         let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
         assert_eq!(code, 1, "{stdout}{stderr}");
         let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
-        let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-        assert_eq!(sites, ["direct", "dotted", "subscript"], "{stdout}");
-        assert!(ds.iter().all(|d| d["target"] == "app.shared"), "{stdout}");
+        let sites: Vec<_> = (ds.iter())
+            .map(|d| (d["qualname"].as_str().unwrap(), d["target"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                ("intermediate", "app.cached"),
+                ("direct", "app.shared"),
+                ("dotted", "app.cached"),
+                ("subscript", "app.shared"),
+            ],
+            "{stdout}"
+        );
     };
     check("MUT114");
     p.write("app.py", &p.read("app.py").replace("@cache\n", ""));
@@ -619,10 +630,11 @@ deep = true
     check("MUT202");
 }
 
-/// A deep contract protects fields stored below the property result. A later
-/// property or a lookup hook can supply a fresh object instead.
+/// A dotted getter reads what the attribute chain reads: below a property returning a deep
+/// producer's result, each name reads below the shared value, a later property or a lookup hook
+/// too, as `root.child.fresh.items` does. A shallow contract protects only the result itself.
 #[test]
-fn getter_results_keep_stored_fields_of_deep_producers() {
+fn dotted_getters_read_what_the_attribute_chain_reads() {
     let p = Project::new("getter-stored-result");
     p.write(
         "app.py",
@@ -665,18 +677,6 @@ def fresh(root: Root):
 
 def computed(root: Root):
     attrgetter("child.dynamic.field")(root).append(1)
-
-def both_stored(root: Root):
-    attrgetter("child.field", "child.fresh.items")(root)[0].append(1)
-
-def both_fresh(root: Root):
-    attrgetter("child.field", "child.fresh.items")(root)[1].append(1)
-
-def both_nested(root: Root):
-    attrgetter("child.dynamic.field", "child.inner.items")(root)[-1].append(1)
-
-def both_computed(root: Root):
-    attrgetter("child.dynamic.field", "child.inner.items")(root)[0].append(1)
 "#,
     );
     p.write(
@@ -695,11 +695,7 @@ deep = true
     assert_eq!(code, 1, "{stdout}{stderr}");
     let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-    assert_eq!(
-        sites,
-        ["stored", "nested", "both_stored", "both_nested"],
-        "{stdout}"
-    );
+    assert_eq!(sites, ["stored", "nested", "fresh", "computed"], "{stdout}");
     assert!(ds.iter().all(|d| d["target"] == "app.cached"), "{stdout}");
 
     p.write(
@@ -711,117 +707,10 @@ deep = true
     assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
-/// A tuple position gets only its own final lookup, including the key passed
-/// to that call when several positions run the same method.
+/// A getter of one key gives what `__getitem__` returns, as the subscript does: a position of a
+/// tuple it returns keeps its own origin, indexed or unpacked.
 #[test]
-fn getter_tuple_positions_keep_their_own_origin() {
-    let p = Project::new("getter-tuple-positions");
-    p.write(
-        "app.py",
-        r#"from functools import cache
-from operator import attrgetter, itemgetter
-
-@cache
-def shared() -> list:
-    return []
-
-class Row:
-    @property
-    def values(self) -> list:
-        return shared()
-
-    @property
-    def fresh(self) -> list:
-        return []
-
-    def __getitem__(self, key):
-        if key:
-            return shared()
-        return []
-
-class Root:
-    @property
-    def row(self) -> Row:
-        return Row()
-
-def select_shared(row: Row):
-    attrgetter("values", "fresh")(row)[0].append(1)
-
-def select_local(row: Row):
-    attrgetter("values", "fresh")(row)[1].append(1)
-
-def unpack(root: Root):
-    _, values = attrgetter("row.fresh", "row.values")(root)
-    values.append(1)
-
-def by_key(row: Row):
-    itemgetter(False, True)(row)[-1].append(1)
-
-def fresh_key(row: Row):
-    itemgetter(True, False)(row)[-1].append(1)
-
-def pair():
-    return shared(), []
-
-def mixed(row: Row, flag: bool):
-    items = pair() if flag else attrgetter("values", "fresh")(row)
-    items[1].append(1)
-"#,
-    );
-    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
-    let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-    assert_eq!(sites, ["select_shared", "unpack", "by_key"], "{stdout}");
-    assert!(ds.iter().all(|d| d["target"] == "app.shared"), "{stdout}");
-}
-
-/// Unpacking a value that can be a getter tuple still reaches the items of
-/// a cached list on another branch.
-#[test]
-fn unpacking_a_getter_tuple_keeps_a_cached_list_on_another_branch() {
-    let p = Project::new("getter-tuple-branch");
-    p.write(
-        "app.py",
-        r#"from functools import cache
-from operator import attrgetter
-
-@cache
-def shared():
-    return [[], []]
-
-class Row:
-    @property
-    def a(self):
-        return []
-
-    @property
-    def b(self):
-        return []
-
-def change(row: Row, flag: bool):
-    pair = shared() if flag else attrgetter("a", "b")(row)
-    x, y = pair
-    x.append(1)
-
-def fresh(row: Row, flag: bool):
-    pair = [[], []] if flag else attrgetter("a", "b")(row)
-    x, y = pair
-    x.append(1)
-"#,
-    );
-    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(ds.len(), 1, "{stdout}");
-    assert_eq!(ds[0]["qualname"], "change", "{stdout}");
-    assert_eq!(ds[0]["target"], "app.shared", "{stdout}");
-}
-
-/// Each itemgetter key can return a tuple of its own. Two such calls
-/// share a span, but their argument guards may select different returns.
-#[test]
-fn itemgetter_keeps_tuple_positions_returned_by_each_key() {
+fn itemgetter_keeps_tuple_positions_returned_by_its_key() {
     let p = Project::new("itemgetter-nested-tuples");
     p.write(
         "pyproject.toml",
@@ -845,38 +734,177 @@ class Row:
     def __getitem__(self, key):
         return protected_list(), []
 
-def multi(row: Row):
-    itemgetter("a", "b")(row)[0][0].append(1)
+def getter(row: Row):
+    itemgetter("a")(row)[0].append(1)
 
-def multi_fresh(row: Row):
-    itemgetter("a", "b")(row)[0][1].append(1)
+def getter_fresh(row: Row):
+    itemgetter("a")(row)[1].append(1)
 
-class ByKey:
-    def __getitem__(self, key):
-        if key:
-            return protected_list(), []
-        return [], []
+def plain(row: Row):
+    row["a"][0].append(1)
 
-def last(row: ByKey):
-    itemgetter(False, True)(row)[-1][0].append(1)
+def plain_fresh(row: Row):
+    row["a"][1].append(1)
 
-def unpack(row: ByKey):
-    _, (fresh, _) = itemgetter(True, False)(row)
+def unpack_fresh(row: Row):
+    shared, fresh = itemgetter("a")(row)
     fresh.append(1)
 
-def either(row: ByKey, flag: bool):
-    pair = itemgetter(False, True)(row)
-    inner = pair[0] if flag else pair[1]
-    inner[0].append(1)
+def unpack_shared(row: Row):
+    shared, fresh = itemgetter("a")(row)
+    shared.append(1)
 "#,
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT202", "--output-format", "json"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-    assert_eq!(sites, ["multi", "last", "either"], "{stdout}");
+    assert_eq!(sites, ["getter", "plain", "unpack_shared"], "{stdout}");
     assert!(
         ds.iter().all(|d| d["target"] == "app.protected_list"),
+        "{stdout}"
+    );
+}
+
+/// A getter called with a value a cached function returned reads below that value, as the plain
+/// read does: a key of a cached dict, a field or a property returning a stored list of a cached
+/// object, and a cached property kept on the shared object a dotted name reaches. The tuple a
+/// getter of several keys returns holds the values those keys read.
+#[test]
+fn getters_read_below_a_shared_value_as_the_plain_read() {
+    let p = Project::new("getter-shared-values");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "app.py",
+        r#"from functools import cache, cached_property
+from operator import attrgetter, itemgetter
+
+@cache
+def load_config() -> dict:
+    return {"hosts": [], "ports": []}
+
+class Settings:
+    def __init__(self) -> None:
+        self.hosts: list[str] = []
+        self._ports: list[int] = []
+
+    @property
+    def ports(self) -> list[int]:
+        return self._ports
+
+@cache
+def settings() -> Settings:
+    return Settings()
+
+class Child:
+    @cached_property
+    def kept(self) -> list:
+        return []
+
+@cache
+def cached() -> Child:
+    return Child()
+
+class Root:
+    @property
+    def child(self) -> Child:
+        return cached()
+
+def config_getter():
+    itemgetter("hosts")(load_config()).append("x")
+
+def config_plain():
+    load_config()["hosts"].append("x")
+
+def field_getter():
+    attrgetter("hosts")(settings()).append("x")
+
+def field_plain():
+    settings().hosts.append("x")
+
+def property_getter():
+    attrgetter("ports")(settings()).append(1)
+
+def property_plain():
+    settings().ports.append(1)
+
+def kept_getter(root: Root):
+    attrgetter("child.kept")(root).append(1)
+
+def kept_plain(root: Root):
+    root.child.kept.append(1)
+
+def several_getter():
+    hosts, ports = itemgetter("hosts", "ports")(load_config())
+    hosts.append("x")
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(ds.iter().all(|d| d["certainty"] == "heuristic"), "{stdout}");
+    let sites: Vec<_> = (ds.iter())
+        .map(|d| (d["qualname"].as_str().unwrap(), d["target"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            ("config_getter", "app.load_config"),
+            ("config_plain", "app.load_config"),
+            ("field_getter", "app.settings"),
+            ("field_plain", "app.settings"),
+            ("property_getter", "app.settings"),
+            ("property_plain", "app.settings"),
+            ("kept_getter", "app.cached"),
+            ("kept_plain", "app.cached"),
+            ("several_getter", "app.load_config"),
+        ],
+        "{stdout}"
+    );
+}
+
+/// A getter's call has the tier of the read it makes: through a `functools.cache` `__getitem__`
+/// of a module object, `itemgetter("a")(TABLE)` is as heuristic as `TABLE["a"]`, since which
+/// implementation a subscript runs is not established. The method's own call stays exact.
+#[test]
+fn an_itemgetter_has_the_tier_of_the_subscript() {
+    let p = Project::new("itemgetter-tier");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write(
+        "app.py",
+        r#"from functools import cache
+from operator import itemgetter
+
+class Table:
+    @cache
+    def __getitem__(self, key):
+        return [key]
+
+TABLE = Table()
+
+def by_getter():
+    itemgetter("a")(TABLE).append(1)
+
+def by_subscript():
+    TABLE["a"].append(1)
+
+def by_call():
+    TABLE.__getitem__("a").append(1)
+"#,
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let tiers: Vec<_> = (ds.iter())
+        .map(|d| (d["qualname"].as_str().unwrap(), d["certainty"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        tiers,
+        [
+            ("by_getter", "heuristic"),
+            ("by_subscript", "heuristic"),
+            ("by_call", "exact"),
+        ],
         "{stdout}"
     );
 }

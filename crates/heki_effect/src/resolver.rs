@@ -18092,6 +18092,18 @@ impl<'a> TypeCtx<'a> {
                 let recv = val(read.obj);
                 matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(recv, &read.attr, &keys))
             }
+            InstKind::Call {
+                callee_var: Some(getter),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } if kwargs.is_empty()
+                && let [obj] = args.as_slice()
+                && let Some(complete) = self.getter_call_complete(*getter, *obj, shape, types, &val) =>
+            {
+                complete
+            }
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
@@ -18101,12 +18113,85 @@ impl<'a> TypeCtx<'a> {
             InstKind::MakeGenExpr {
                 func_id: Some(_), ..
             } => true,
-            // A subscript of an object the code names (`numpy.r_[...]`) runs the library's
-            // `__getitem__`, unless the project binds the name to another object.
-            InstKind::SubscriptLoad { obj, .. } => {
-                matches!(val(*obj), Some(Val::Ref(fqn)) if !self.project.call_rebound(fqn, self.asker()))
-            }
+            InstKind::SubscriptLoad { obj, .. } => self.subscript_targets_complete(val(*obj)),
             _ => false,
+        }
+    }
+
+    /// A subscript of an object the code names (`numpy.r_[...]`) runs the library's
+    /// `__getitem__`, unless the project binds the name to another object.
+    fn subscript_targets_complete(&self, obj: Option<&Val>) -> bool {
+        matches!(obj, Some(Val::Ref(fqn)) if !self.project.call_rebound(fqn, self.asker()))
+    }
+
+    /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
+    /// the one argument `obj` runs what the reads it makes run: an item read what a subscript of
+    /// `obj` runs, a read of one name what that attribute read runs. `None` for a call of no
+    /// getter, and for a getter of one name that runs no property getter, which runs the
+    /// library's code alone. A dotted name or several names read objects no variable holds, so
+    /// what they run stays open.
+    fn getter_call_complete<'v>(
+        &self,
+        getter: VarId,
+        obj: VarId,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> Option<bool> {
+        let Callee::External(symbol) = self.resolve_call(val(getter)) else {
+            return None;
+        };
+        if Getter::class_called(&symbol)? == Getter::ITEMS {
+            return Some(self.subscript_targets_complete(val(obj)));
+        }
+        let Some(name) = self.getter_name(getter, shape, types, val) else {
+            return Some(false);
+        };
+        let getters = self.resolve_attr_load(val(obj), &name)?;
+        Some(matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)))
+    }
+
+    /// The one name an `attrgetter` object of one plain name reads, as a module global holds it
+    /// (`KEY = attrgetter("name")`) or a call in the function of `shape` makes it of constants
+    /// (neither class takes a keyword, and what `*` unpacks is no constant heki reads).
+    fn getter_name<'v>(
+        &self,
+        getter: VarId,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> Option<String> {
+        let made = match val(getter) {
+            Some(Val::Ref(fqn)) => self.global_getter(fqn)?,
+            _ => {
+                let InstKind::Call {
+                    callee_var: Some(class),
+                    args,
+                    kwargs,
+                    star_from: None,
+                    ..
+                } = &shape.inst(shape.copy_root(getter))?.kind
+                else {
+                    return None;
+                };
+                let Some(Val::Ref(class)) = val(*class) else {
+                    return None;
+                };
+                if !Getter::is_class(class) || !kwargs.is_empty() {
+                    return None;
+                }
+                let def = |v: VarId| shape.inst(v);
+                let names = args.iter().map(|a| {
+                    (self.str_constant_with(*a, &def, types)).map(heki_kb::LiteralValue::Str)
+                });
+                Getter::made(class, names)?
+            }
+        };
+        match made {
+            Getter::Attrs(paths) if let [path] = paths.as_slice() && let [name] = path.as_slice() => {
+                Some(name.clone())
+            }
+            _ => None,
         }
     }
 

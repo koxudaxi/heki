@@ -1826,6 +1826,9 @@ pub struct InvokedValue {
     pub item_methods: Vec<String>,
     /// The call calls the value itself.
     pub calls: bool,
+    /// The call returns what it reads of the value (`itemgetter(k)(obj)` returns `obj[k]`), or a
+    /// tuple of what it reads: what is below a value shared with other callers stays shared.
+    pub returns_read: bool,
 }
 
 impl InvokedValue {
