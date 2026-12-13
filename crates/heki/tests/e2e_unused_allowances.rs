@@ -818,6 +818,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     for (forbidden, reach, expected) in [
         ("yaml", "", &[][..]),
         ("yaml", "reach = \"all\"\n", &[][..]),
+        ("yaml.safe_load", "", &[][..]),
+        ("yaml.safe_load", "reach = \"all\"\n", &[][..]),
         ("pkg.db", "", &both[..]),
         // The pair stops the step of the walk, whatever lies past it, and the name entry is
         // judged past the step, where nothing breaks the contract.
@@ -882,7 +884,10 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     let rel_import = with_helper("import pkg.rel\n");
     let two_importers = "importers = [\"pkg.api\", \"pkg.sub.x\"]\n";
     let three_importers = "importers = [\"pkg.api\", \"pkg.cli\", \"pkg.sub.x\"]\n";
-    let cases: [(&str, String, Vec<(&str, &str)>, bool); 16] = [
+    // The shape, the contract keys, the files (`pkg/api.py` takes the name unless given), and
+    // whether the entry is used.
+    type Case<'c> = (&'c str, String, Vec<(&'c str, &'c str)>, bool);
+    let cases: [Case<'_>; 16] = [
         // Nothing past the step breaks the contract.
         (
             "nothing",

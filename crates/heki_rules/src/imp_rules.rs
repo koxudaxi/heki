@@ -1029,12 +1029,18 @@ impl<'c> ImportContracts<'c> {
             // Each entry clearing an import the contract breaks with its allowing keys empty is
             // used: the pairs accepting it and the `allowed-imports` entries allowing it, a name
             // entry too. A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site
-            // judged for the names it takes (`!loading`) has its pair marked already.
-            if (marks.ignored.is_on() || marks.allowed.is_on())
-                && loading
-                && self.breaks_without_allowances(c, module, &matched, absolute)
+            // judged for the names it takes (`!loading`) has its pair marked already, and its
+            // entries allowing a forbidden name it takes are marked here, as at a statement.
+            if loading {
+                if (marks.ignored.is_on() || marks.allowed.is_on())
+                    && self.breaks_without_allowances(c, module, &matched, absolute)
+                {
+                    pairs.iter().for_each(|&p| marks.ignored.set(p));
+                    self.allows(c, module, &matched);
+                }
+            } else if marks.allowed.is_on()
+                && (self.contracts[c].forbidden.patterns.iter()).any(|p| p.names(module))
             {
-                pairs.iter().for_each(|&p| marks.ignored.set(p));
                 self.allows(c, module, &matched);
             }
             return None;
