@@ -462,13 +462,14 @@ impl<'a> FnShape<'a> {
     /// The blocks of [`Self::repeats`] for loop `li`: one walk back from the loop's back edges
     /// over the edges inside its body.
     fn repeating_in(&self, li: usize) -> &[BlockId] {
-        let loops = self.repeating.get_or_init(|| {
-            (self.f.loops.iter()).map(|_| OnceCell::new()).collect()
-        });
+        let loops = self
+            .repeating
+            .get_or_init(|| (self.f.loops.iter()).map(|_| OnceCell::new()).collect());
         loops[li].get_or_init(|| {
             let header = self.f.loops[li].header;
             let inside = |b: &BlockId| self.in_loop(li, *b);
-            let mut stack: Vec<BlockId> = self.preds(header).iter().copied().filter(inside).collect();
+            let mut stack: Vec<BlockId> =
+                self.preds(header).iter().copied().filter(inside).collect();
             let mut seen: FxHashSet<BlockId> = FxHashSet::default();
             while let Some(b) = stack.pop() {
                 if seen.insert(b) {
