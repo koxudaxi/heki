@@ -18130,7 +18130,8 @@ impl<'a> TypeCtx<'a> {
     /// `obj` runs, a read of one name what that attribute read runs. `None` for a call of no
     /// getter, and for a getter of one name that runs no property getter, which runs the
     /// library's code alone. A dotted name or several names read objects no variable holds, so
-    /// what they run stays open.
+    /// what they run stays open, as it does for a getter whose name is not read here
+    /// ([`Self::getter_name`]).
     fn getter_call_complete<'v>(
         &self,
         getter: VarId,
@@ -18154,9 +18155,10 @@ impl<'a> TypeCtx<'a> {
         )
     }
 
-    /// The one name an `attrgetter` object of one plain name reads, as a module global holds it
-    /// (`KEY = attrgetter("name")`) or a call in the function of `shape` makes it of constants
-    /// (neither class takes a keyword, and what `*` unpacks is no constant heki reads).
+    /// The one name an `attrgetter` object of one plain name reads, when a call in the function of
+    /// `shape` makes it of constants (neither class takes a keyword, and what `*` unpacks is no
+    /// constant heki reads). A getter held elsewhere (a module global, an attribute, a parameter)
+    /// leaves what its call runs open.
     fn getter_name<'v>(
         &self,
         getter: VarId,
@@ -18165,16 +18167,14 @@ impl<'a> TypeCtx<'a> {
         val: &dyn Fn(VarId) -> Option<&'v Val>,
     ) -> Option<String> {
         let def = |v: VarId| shape.inst(v);
-        let made = match val(getter) {
-            Some(Val::Ref(fqn)) => self.global_getter(fqn)?,
-            _ if let Some(InstKind::Call {
+        let made = match def(shape.copy_root(getter)).map(|i| &i.kind) {
+            Some(InstKind::Call {
                 callee_var: Some(class),
                 args,
                 kwargs,
                 star_from: None,
                 ..
-            }) = def(shape.copy_root(getter)).map(|i| &i.kind)
-                && kwargs.is_empty()
+            }) if kwargs.is_empty()
                 && let Some(Val::Ref(class)) = val(*class)
                 && Getter::is_class(class) =>
             {
