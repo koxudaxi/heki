@@ -9367,7 +9367,7 @@ fn reads_on_every_path_through_a_long_chain_of_self_helpers_are_joined_once() {
 /// the write before it.
 #[test]
 fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
-    let keeping = "heki_effect::cache_flow::returns_keeping";
+    let keeping = "heki_effect::callgraph::returns_keeping";
     let found = kept_value_changes("bounds_removed_names", 1_000, &[keeping], |names| {
         let mut lines = vec![
             "from functools import cached_property".to_owned(),
