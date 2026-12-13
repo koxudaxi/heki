@@ -11095,26 +11095,32 @@ impl ProjectDecls {
     /// class along the MRO defining it binds it in its body to a module-level name
     /// (`ClassDecl::named_attrs`: `factory = Scope`, `REQUIRE: ClassVar[...] =
     /// staticmethod(require)`), or to different names, or its own `def`, on different paths, or
-    /// to a `functools.partial` or getter object (`KEY = attrgetter("name")`). None
-    /// of the module's code may store the attribute on the class or an instance (`rebound_attrs`,
-    /// what `stores::record` decides, attributes stored under names heki cannot read), another
-    /// module may rebind it, or a hook run on the read (`__getattribute__`, a metaclass heki
-    /// does not know); a field the class body annotates is the instance's own. For a read in the
-    /// code `asker` names.
+    /// to a `functools.partial` or getter object (`KEY = attrgetter("name")`). No code may store
+    /// the attribute on a class along the MRO up to that one or on an instance of one, in its
+    /// module or another (`rebound_attrs`, what `stores::record` decides, attributes stored under
+    /// names heki cannot read, [`Self::attr_stored_elsewhere`]), through a receiver of no class
+    /// heki knows ([`Self::attr_stored_untyped`]), nor may another module rebind it, or a hook
+    /// run on the read (`__getattribute__`, a metaclass heki does not know). A field the class
+    /// body annotates is the instance's own. For a read in the code `asker` names.
     pub(crate) fn class_aliases(
         &self,
         class: &str,
         attr: &str,
         asker: Asker,
     ) -> Option<ClassAlias<'_>> {
-        if !self.binds_alias(attr) {
+        if !self.binds_alias(attr) || self.attr_stored_untyped(attr) {
             return None;
         }
         let class = self.canonical(class);
         for c in self.mro(&class).iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
-            if decl.rebound_attrs.contains(attr) {
+            if decl.rebound_attrs.contains(attr)
+                || self.attr_store(c, decl, attr).is_some()
+                || self.stores_any_attr(c, decl)
+                || self.attr_stored_elsewhere(c, attr)
+                || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
+            {
                 return None;
             }
             if !decl.members.contains(attr) {
@@ -11140,11 +11146,8 @@ impl ProjectDecls {
                         getter,
                     }
                 })?;
-            let stored = self.attr_store(c, decl, attr).is_some() || self.stores_any_attr(c, decl);
-            if named.annotated || !named.held.is_empty() || stored {
-                return None;
-            }
-            if self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
+            if named.annotated
+                || !named.held.is_empty()
                 || self.attr_read(&class, attr).runs_hook(false)
             {
                 return None;
