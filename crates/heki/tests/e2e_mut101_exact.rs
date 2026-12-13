@@ -264,8 +264,9 @@ fn a_keyed_fill_is_exact_only_when_every_path_reads_its_key() {
 }
 
 /// `**raw` collects the keyword arguments into a new dict whatever its annotation says, so a
-/// lookup of it keeps the literal key. A parameter of unknown class may hold a mapping whose
-/// lookup reads another key (a case-insensitive one), so a lookup of it reads the whole value.
+/// lookup of it keeps the literal key, and rebinding the attribute is exact as for an annotated
+/// dict. A parameter of unknown class may hold a mapping whose lookup reads another key (a
+/// case-insensitive one), so a lookup of it reads the whole value.
 #[test]
 fn only_lookups_of_a_known_dict_keep_the_literal_key() {
     for (read, method) in [
@@ -276,7 +277,7 @@ fn only_lookups_of_a_known_dict_keep_the_literal_key() {
             for (write, expected) in [
                 (r#"self.raw["other"] = "v""#, vec![]),
                 (r#"self.raw["k"] = "v""#, vec![report("MUT101", 15, false)]),
-                (WRITE, vec![report("MUT101", 15, false)]),
+                (WRITE, vec![report("MUT101", 15, true)]),
             ] {
                 let source = holder(read, write, "return None", "\nfrom typing import Any\n")
                     .replace(
