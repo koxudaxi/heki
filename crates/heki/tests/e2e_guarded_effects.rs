@@ -90,7 +90,9 @@ fn check_marks(name: &str, files: &[(&str, &str)], args: &[&str], rules: &[&str]
 
 /// A connection opened only while it is unset, reached directly, through overriding subclasses,
 /// through an attribute of the receiver, through a pooled object, and through an early return
-/// whose handler re-raises in a `finally`; and the shapes that run per call.
+/// whose handler re-raises in a `finally`; and the shapes that run per call. The one that sets
+/// the connection back to `None` (`returns_unset`) has a loop of its own: in the others it
+/// would make the next lookup connect again.
 const LAZY: &str = r#"import sqlite3
 
 import requests
@@ -266,7 +268,6 @@ def run(conn: Conn, store: Store, client: Client, cmds: list[str], conns: list[C
         conn.send_packed(b"x")
         conn.always(cmd)  # EFF102
         conn.sometimes(cmd, True)  # EFF102
-        conn.returns_unset()  # EFF102
         Conn().send(cmd)  # EFF102
         send_to(conn, cmd)
         send_to(*conns)  # EFF102
@@ -286,6 +287,11 @@ def run(conn: Conn, store: Store, client: Client, cmds: list[str], conns: list[C
 def run_any(conn: Conn, cmds: list[str]) -> None:
     for cmd in cmds:
         conn.send(cmd)
+
+
+def run_unset(conn: Conn, cmds: list[str]) -> None:
+    for cmd in cmds:
+        conn.returns_unset()  # EFF102
 
 
 async def handler(conn: Conn) -> None:
@@ -1303,7 +1309,8 @@ fn keyed_lazy_initialization_runs_once_per_key() {
 /// A coroutine made and awaited later runs its body at the `await`, under the drops of the
 /// function there: a wrapper that unsets the attribute the body sets lazily makes the client
 /// again on every call, as it does around `await pool.session()`. One that drops nothing keeps
-/// it. A loop that unsets the attribute of an object `*args` collects makes it again too.
+/// it, unless the loop also calls such a wrapper. A loop that unsets the attribute of an object
+/// `*args` collects makes it again too.
 const DEFERRED_LAZY: &str = r#"import requests
 
 
@@ -1358,6 +1365,11 @@ async def renewed(pool: Pool, urls):
     for url in urls:
         (await fresh(pool)).get(url)  # EFF102
         (await fresh_directly(pool)).get(url)  # EFF102
+        (await shared(pool)).get(url)  # EFF102
+
+
+async def reused(pool: Pool, urls):
+    for url in urls:
         (await shared(pool)).get(url)
 "#;
 
@@ -1385,7 +1397,7 @@ fn deferred_lazy_initialization_keeps_its_drops() {
 /// set it, a loop that starts it unset in each iteration, a flag set again in each iteration,
 /// a global the branch does not set, and a global the function also sets back to `None` before
 /// the test or after the initialization (one set back before a `raise` undoes a failed
-/// initialization only).
+/// initialization only), which also makes a function keeping it in the same loop make it again.
 const LOCAL_LAZY: &str = r#"import sqlite3
 
 import requests
@@ -1638,13 +1650,18 @@ def connect_or_fail():
 
 def callers(urls):
     for u in urls:
-        session().get(u)
+        session().get(u)  # EFF102
         warn_once()
         connect_or_fail()
         unset_global()  # EFF102
         reset_before()  # EFF102
         reset_after()  # EFF102
         reset_sometimes(u)  # EFF102
+
+
+def kept_callers(urls):
+    for u in urls:
+        session().get(u)
 
 
 def cell_closed_after(urls):
@@ -2127,6 +2144,289 @@ fn lazy_initialization_reset_through_helpers() {
         ],
         &[],
         &["EFF102"],
+    );
+}
+
+/// A reset a project helper makes in a loop, which lasts until the helper returns, undoes the
+/// lazy initialization of the other calls in that loop on the same object or global: the next
+/// lookup makes the client again (`self._drop()` then `self.conn()`), also through a property,
+/// a helper calling the helper, a function passed the object, a cached property deleted, or a
+/// reset at the end of the iteration. Not reported: a helper that sets the slot again before
+/// it returns (`reopen()`) or raises after the reset, a flag that switches the reset off, a
+/// reset after the loop, of another object (another parameter, another local, an object reached
+/// through the receiver with an attribute of the same name, objects `*args` unpacks), and an
+/// object the loop constructs, whose freshness decides. A method that sets the attribute to
+/// `None` right before its own test makes the client on each call, as one of a global does.
+const LOOP_RESETS: &str = r#"import functools
+import sqlite3
+
+
+class Pool:
+    def __init__(self):
+        self._conn = None
+
+    def conn(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    @property
+    def current(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def _drop(self):
+        self._conn = None
+
+    def close(self):
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def reset(self, hard=False):
+        if hard:
+            self._conn = None
+
+    def disconnect(self):
+        self._drop()
+
+    def reopen(self):
+        self._conn = None
+        return self.conn()
+
+    def check(self, job):
+        if not job:
+            self._conn = None
+            raise ValueError
+
+    def ping(self):
+        try:
+            self._conn.execute("select 1")
+        except sqlite3.Error:
+            self._conn = None
+            raise
+
+    def fresh(self):
+        self._conn = None
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def run(self, jobs):
+        for job in jobs:
+            self._drop()
+            self.conn().execute(job)  # EFF102
+
+    def run_property(self, jobs):
+        for job in jobs:
+            self.current.execute(job)  # EFF102
+            self.close()
+
+    def run_deep(self, jobs):
+        for job in jobs:
+            self.disconnect()
+            self.conn().execute(job)  # EFF102
+
+    def run_hard(self, jobs):
+        for job in jobs:
+            self.reset(hard=True)
+            self.conn().execute(job)  # EFF102
+
+    def run_soft(self, jobs):
+        for job in jobs:
+            self.reset()
+            self.conn().execute(job)
+
+    def run_reopen(self, jobs):
+        for job in jobs:
+            self.reopen()  # EFF102
+            self.conn().execute(job)
+
+    def run_checked(self, jobs):
+        for job in jobs:
+            self.check(job)
+            self.conn().execute(job)
+
+    def run_pinged(self, jobs):
+        for job in jobs:
+            self.ping()
+            self.conn().execute(job)
+
+    def run_after(self, jobs):
+        for job in jobs:
+            self.conn().execute(job)
+        self._drop()
+
+    def run_fresh(self, jobs):
+        for job in jobs:
+            self.fresh().execute(job)  # EFF102
+
+
+class Cached:
+    @functools.cached_property
+    def conn(self):
+        return sqlite3.connect("data.db")
+
+    def invalidate(self):
+        del self.conn
+
+    def run(self, jobs):
+        for job in jobs:
+            self.invalidate()
+            self.conn.execute(job)  # EFF102
+
+
+class Wrapper:
+    def __init__(self):
+        self.inner = Pool()
+        self._conn = None
+
+    def conn(self):
+        return self.inner.conn()
+
+    def _drop(self):
+        self._conn = None
+
+    def run(self, jobs):
+        for job in jobs:
+            self._drop()
+            self.conn().execute(job)
+
+
+def drop(pool):
+    pool._conn = None
+
+
+def by_function(pool: Pool, jobs):
+    for job in jobs:
+        drop(pool)
+        pool.conn().execute(job)  # EFF102
+
+
+def unpacked(pool: Pool, pools: list, jobs):
+    for job in jobs:
+        drop(*pools)
+        pool.conn().execute(job)
+
+
+def other_parameter(pool: Pool, other: Pool, jobs):
+    for job in jobs:
+        other._drop()
+        pool.conn().execute(job)
+
+
+def local_pool(jobs):
+    pool = Pool()
+    for job in jobs:
+        pool._drop()
+        pool.conn().execute(job)  # EFF102
+
+
+def two_locals(jobs):
+    first = Pool()
+    second = Pool()
+    for job in jobs:
+        second._drop()
+        first.conn().execute(job)
+
+
+def made_in_loop(jobs):
+    for job in jobs:
+        pool = Pool()
+        pool._drop()
+        pool.conn().execute(job)  # EFF102
+
+
+def nested(pool: Pool, groups):
+    for group in groups:
+        pool._drop()
+        for job in group:
+            pool.conn().execute(job)  # EFF102
+"#;
+
+/// The module-global form of [`LOOP_RESETS`], the reset in another module.
+const LOOP_RESETS_GLOBAL: &str = r#"import sqlite3
+
+_conn = None
+
+
+def get_conn():
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect("data.db")
+    return _conn
+
+
+def dispose():
+    global _conn
+    _conn = None
+"#;
+
+const LOOP_RESETS_GLOBAL_USE: &str = r#"from pkg.conns import dispose, get_conn
+
+
+def run(jobs):
+    for job in jobs:
+        dispose()
+        get_conn().execute(job)  # EFF102
+
+
+def run_kept(jobs):
+    for job in jobs:
+        get_conn().execute(job)
+"#;
+
+#[test]
+fn lazy_initialization_reset_by_a_helper_in_the_loop() {
+    check_marks(
+        "guards_loop_resets",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/pool.py", LOOP_RESETS),
+            ("pkg/conns.py", LOOP_RESETS_GLOBAL),
+            ("pkg/jobs.py", LOOP_RESETS_GLOBAL_USE),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A query result kept lazily is queried again in each iteration of a loop that also calls a
+/// helper clearing it, not when the loop only reads it after a clear before the loop.
+#[test]
+fn lazy_query_reset_by_a_helper_in_the_loop() {
+    let source = r#"import sqlite3
+
+
+class Store:
+    def __init__(self, cur: sqlite3.Cursor):
+        self.cur = cur
+        self._columns = None
+
+    def clear(self):
+        self._columns = None
+
+    def columns(self):
+        if self._columns is None:
+            self._columns = self.cur.execute("SELECT * FROM meta")
+        return self._columns
+
+    def update(self, rows):
+        for row in rows:
+            self.clear()
+            self.columns()  # EFF103 [heuristic]
+
+    def read(self, rows):
+        self.clear()
+        for row in rows:
+            self.columns()
+"#;
+    check_marks(
+        "guards_query_reset",
+        &[("store.py", source)],
+        &[],
+        &["EFF103"],
     );
 }
 

@@ -3274,6 +3274,64 @@ fn conditions_sharing_a_forcing_flag_are_read_once_per_value() {
     assert_eq!(lines(check_linear(n, shape)), BTreeSet::from([forced_call]));
 }
 
+/// A chain of `n` tests, each calling a project function and then resetting one attribute, set
+/// again at the end: whether a reset or a call's drops last until the function returns is
+/// asked at each of them, and the walks behind the answers run once per function.
+#[test]
+fn resets_between_calls_share_the_search_for_a_later_store() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_resets_between_calls_{n}"));
+        let mut text = String::from("def set_value(k):\n    return k\n\ndef reset(obj, k):\n");
+        for j in 0..n {
+            text.push_str(&format!(
+                "    if k == {j}:\n        set_value({j})\n    obj.conn = None\n"
+            ));
+        }
+        text.push_str("    obj.conn = set_value(0)\n");
+        p.write("m.py", &text);
+        p
+    };
+    assert!(check_linear(400, shape).is_empty());
+}
+
+/// `n` pairs of objects in one loop, each pair's first reset by a helper: only the lookup on
+/// the reset object makes a connection on each iteration, and the loop's resets are indexed
+/// once.
+#[test]
+fn loop_resets_share_the_receiver_index() {
+    let source = |n: usize| {
+        let mut text = String::from(
+            "import sqlite3\n\nclass Pool:\n    def __init__(self):\n        self.conn = None\n    def reset(self):\n        self.conn = None\n    def get(self):\n        if self.conn is None:\n            self.conn = sqlite3.connect(':memory:')\n        return self.conn\n\ndef run(jobs):\n",
+        );
+        for i in 0..n {
+            text.push_str(&format!("    a{i} = Pool()\n    b{i} = Pool()\n"));
+        }
+        text.push_str("    for job in jobs:\n");
+        for i in 0..n {
+            text.push_str(&format!(
+                "        a{i}.reset()\n        b{i}.get().execute(job)\n        a{i}.get().execute(job)  # EFF102\n"
+            ));
+        }
+        text
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_loop_resets_{n}"));
+        p.write("m.py", &source(n));
+        p
+    };
+    let n = 400;
+    let clients: Vec<u64> = (check_linear(n, shape).iter())
+        .filter(|d| d["rule_code"] == "EFF102")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let marked: Vec<u64> = (source(n).lines().enumerate())
+        .filter(|(_, line)| line.ends_with("# EFF102"))
+        .map(|(i, _)| i as u64 + 1)
+        .collect();
+    assert_eq!(marked.len(), n);
+    assert_eq!(clients, marked);
+}
+
 /// A chain of `n` functions, each resetting a global of its own and calling the next, two
 /// lazy initializations keeping the second global and the last one, and forced calls resetting
 /// through the chain before calling each.
