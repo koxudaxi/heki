@@ -24,7 +24,8 @@ the allowed readers:
   literal or a string constant, as for `MUT201`;
 - through a call of an `operator.attrgetter` object made with constant names: inline
   (`attrgetter("children")(ref)`), held in a local or a module constant of any module
-  (`CHILDREN = attrgetter("children")`), or handed to a builtin that calls it on each item
+  (`CHILDREN = attrgetter("children")`) or in a class attribute its class body binds once and no
+  code stores again (`self.CHILDREN(ref)`), or handed to a builtin that calls it on each item
   (`sorted(refs, key=CHILDREN)`), including each value in `max(a, b, key=CHILDREN)`.
   A dotted name reads each attribute on the way
   (`attrgetter("parent.children")`);

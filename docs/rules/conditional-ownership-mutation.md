@@ -45,7 +45,9 @@ What a project function returns is part of its summary, through any number of wr
 function that returns its argument on one path and a new object on another makes its call's
 result both when the caller passes borrowed state, also when that state is what another call
 returns (`identity(identity(shared))`), and one returning an attribute it caches makes its
-call's result borrowed. Only the returns a run can reach count: a `return` after a
+call's result borrowed. A subscript `rows[key]` of an object whose class defines `__getitem__`
+is what that method returns, as `rows.__getitem__(key)` and `itemgetter(key)(rows)` are.
+Only the returns a run can reach count: a `return` after a
 `while True:` loop that no `break` leaves, or under `if False:`, returns nothing. Nor do the
 returns behind a test of a parameter that the call's argument decides against: a constant
 (`convert(data, ensure_copy=True)`, also through a local variable), the literal default of a
