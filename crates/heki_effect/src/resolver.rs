@@ -11132,11 +11132,13 @@ impl ProjectDecls {
             let partial = named.body_partial.as_deref();
             let getter = named.body_getter.as_deref();
             let alias =
-                (!names.is_empty() || partial.is_some() || getter.is_some()).then(|| ClassAlias {
-                    names,
-                    defined: named.body_defined.then(|| format!("{c}.{attr}")),
-                    partial,
-                    getter,
+                (!names.is_empty() || partial.is_some() || getter.is_some()).then(|| {
+                    ClassAlias {
+                        names,
+                        defined: named.body_defined.then(|| format!("{c}.{attr}")),
+                        partial,
+                        getter,
+                    }
                 })?;
             let stored = self.attr_store(c, decl, attr).is_some() || self.stores_any_attr(c, decl);
             if named.annotated || !named.held.is_empty() || stored {
@@ -18622,8 +18624,7 @@ impl<'a> TypeCtx<'a> {
         if Getter::class_called(symbol)? == Getter::ITEMS {
             return Some(self.subscript_targets_complete(val(obj)));
         }
-        let Some(name) = made.and_then(|getter| self.getter_name(getter, shape, types, val))
-        else {
+        let Some(name) = made.and_then(|getter| self.getter_name(getter, shape, types, val)) else {
             return Some(false);
         };
         let getters = self.resolve_attr_load(val(obj), &name)?;
