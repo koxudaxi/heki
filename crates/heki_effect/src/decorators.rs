@@ -17,6 +17,11 @@ pub(crate) struct Decorator {
     /// generator, an `async def` a coroutine, a plain `def` what its body returns
     /// (`FunctionDecl::called_as_defined`).
     pub keeps_call: bool,
+    /// Whenever the body runs, it is handed the arguments of the call as written: a call binds
+    /// the parameters as it binds those of the function itself (`contextmanager` calls the
+    /// generator function with them, a read of a property hands the getter the instance).
+    /// pytest hands a fixture other objects, by name.
+    pub keeps_arguments: bool,
     /// Every call runs the body and returns what it returns, a new object each time
     /// ([`keeps_returned_value`]); a cache hands out one object instead.
     pub keeps_return: bool,
@@ -58,6 +63,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "staticmethod",
         modules: Some(&["builtins"]),
         keeps_call: true,
+        keeps_arguments: true,
         keeps_return: true,
         getter: false,
         beside_cache: true,
@@ -69,6 +75,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "classmethod",
         modules: Some(&["builtins"]),
         keeps_call: true,
+        keeps_arguments: true,
         keeps_return: true,
         getter: false,
         beside_cache: true,
@@ -80,6 +87,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "abstractmethod",
         modules: Some(&["abc"]),
         keeps_call: true,
+        keeps_arguments: true,
         keeps_return: true,
         getter: false,
         beside_cache: false,
@@ -91,6 +99,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "override",
         modules: Some(TYPING),
         keeps_call: true,
+        keeps_arguments: true,
         keeps_return: true,
         getter: false,
         beside_cache: true,
@@ -102,6 +111,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "final",
         modules: Some(TYPING),
         keeps_call: true,
+        keeps_arguments: true,
         keeps_return: true,
         getter: false,
         beside_cache: true,
@@ -113,6 +123,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "property",
         modules: Some(&["builtins"]),
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: true,
         getter: true,
         beside_cache: false,
@@ -124,6 +135,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "cached_property",
         modules: Some(&["functools"]),
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: false,
         getter: true,
         beside_cache: false,
@@ -137,6 +149,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "cached_property",
         modules: None,
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: false,
         getter: true,
         beside_cache: false,
@@ -152,6 +165,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "dataclass",
         modules: Some(&["dataclasses"]),
         keeps_call: false,
+        keeps_arguments: false,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -163,6 +177,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "total_ordering",
         modules: Some(&["functools"]),
         keeps_call: false,
+        keeps_arguments: false,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -174,6 +189,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "unique",
         modules: Some(&["enum"]),
         keeps_call: false,
+        keeps_arguments: false,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -185,6 +201,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "contextmanager",
         modules: Some(&["contextlib"]),
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -196,6 +213,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "asynccontextmanager",
         modules: Some(&["contextlib"]),
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -209,6 +227,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "_agnosticcontextmanager",
         modules: Some(&["opentelemetry.util._decorator"]),
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -223,6 +242,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "wraps",
         modules: Some(&["functools"]),
         keeps_call: true,
+        keeps_arguments: true,
         keeps_return: true,
         getter: false,
         beside_cache: true,
@@ -237,6 +257,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "fixture",
         modules: Some(&["pytest", "_pytest.fixtures", "pytest_asyncio"]),
         keeps_call: false,
+        keeps_arguments: false,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -250,6 +271,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "as_safe_channel",
         modules: Some(&["trio"]),
         keeps_call: false,
+        keeps_arguments: true,
         keeps_return: false,
         getter: false,
         beside_cache: false,
@@ -276,6 +298,22 @@ pub(crate) fn resolved_entry(decorator: &str, symbol: &str) -> Option<&'static D
 /// the call; `None` for a decorator outside the table.
 pub(crate) fn entry_keeps_call(decorator: &str, decls: &ModuleDecls) -> Option<bool> {
     entry(decorator, decls).map(|d| d.keeps_call)
+}
+
+/// Whether `decorator` (its source text, on a function of the module `decls` describes) hands the
+/// function the arguments of each call as written: a decorator of the table that keeps them, or a
+/// `functools` cache, which calls the function with them when it holds no result for them.
+pub(crate) fn keeps_arguments(decorator: &str, decls: &ModuleDecls) -> bool {
+    is(decorator, decls, |d| d.keeps_arguments) || is_functools_cache(decorator, decls)
+}
+
+/// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
+/// with its options (`@lru_cache(maxsize=None)`).
+pub(crate) fn is_functools_cache(decorator: &str, decls: &ModuleDecls) -> bool {
+    matches!(
+        decls.decorator_symbol(decorator).as_deref(),
+        Some("functools.cache" | "functools.lru_cache")
+    )
 }
 
 /// The decorator of the table the object `symbol` names (`dataclasses.dataclass`).

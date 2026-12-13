@@ -228,10 +228,16 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
         forbid: vec!["blocking".into()],
         ..EffectBoundaryRule::default()
     });
+    config.effect_boundaries.push(EffectBoundaryRule {
+        name: "decorated".into(),
+        scopes: vec!["tests.semantic.fixtures.decorated_*".into()],
+        forbid_writes: vec!["FreshNode.flag".into()],
+        ..EffectBoundaryRule::default()
+    });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 48, "{tp:?}");
-    assert_eq!(tn.len(), 46, "{tn:?}");
+    assert_eq!(tp.len(), 49, "{tp:?}");
+    assert_eq!(tn.len(), 47, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(

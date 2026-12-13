@@ -53,6 +53,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 mod binding;
 mod chained_methods;
+mod decorated;
 mod fields;
 pub(crate) mod fixtures;
 mod forwarded;
@@ -66,6 +67,8 @@ pub(crate) mod stores;
 mod type_names;
 mod workspace;
 
+use decorated::ClassNames;
+pub use decorated::{CallArguments, DecoratorUse, HandsCallOn};
 pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
@@ -1847,6 +1850,14 @@ pub struct FunctionDecl {
     /// [`Self::offloading`] reads, so pass 1 tells another module's completion too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decorator_objects: Option<Box<[DecoratorObjects]>>,
+    /// Which arguments a call hands the definitions through their decorators, but those of
+    /// `typing.overload` signatures: what [`ProjectDecls::binds_call_arguments`] reads.
+    #[serde(default, skip_serializing_if = "CallArguments::is_as_written")]
+    pub call_arguments: CallArguments,
+    /// What every definition does as a decorator, when each hands the function it decorates the
+    /// arguments of every call ([`HandsCallOn`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands_call_on: Option<HandsCallOn>,
     /// An `@abstractmethod`: a call never runs it.
     pub is_abstract: bool,
     /// The return annotation of the getter of a property (`@property` / `cached_property`,
@@ -12539,6 +12550,19 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             _ => *slot = None,
         }
     }
+    // `FunctionDecl::call_arguments` and `hands_call_on`, joined over the definitions.
+    let mut call_arguments: FxHashMap<&str, CallArguments> = FxHashMap::default();
+    let mut hands_call_on: FxHashMap<&str, Option<HandsCallOn>> = FxHashMap::default();
+    let class_names = ClassNames::of(input.ir);
+    for f in (input.ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
+        let arguments = CallArguments::of(f, input.ir, &decls, &class_names);
+        let slot = call_arguments.entry(&f.qualname).or_default();
+        *slot = std::mem::take(slot).joined(arguments);
+        let hands = HandsCallOn::of(f, input.ir, &decls);
+        (hands_call_on.entry(&f.qualname))
+            .and_modify(|seen| *seen = seen.filter(|s| Some(*s) == hands))
+            .or_insert(hands);
+    }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
     let flags_differing = differing_flag_defaults(input.ir);
@@ -12621,6 +12645,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             offloaded_by: None,
             decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
                 .map(Vec::into_boxed_slice),
+            call_arguments: (call_arguments.get(f.qualname.as_str()).cloned()).unwrap_or_default(),
+            hands_call_on: hands_call_on.get(f.qualname.as_str()).copied().flatten(),
             is_abstract: crate::is_abstract_method(&f.decorators),
             property_type: getter_types.get(f.qualname.as_str()).cloned(),
             returns_param: match &returned_params[f.qualname.as_str()] {
@@ -14320,11 +14346,7 @@ fn returned_import(
 /// `functools` cache, which hands out the object a call returned.
 fn keeps_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
     f.decorators.iter().all(|d| {
-        decorators::is(d, decls, |k| k.keeps_call)
-            || matches!(
-                decls.decorator_symbol(d).as_deref(),
-                Some("functools.cache" | "functools.lru_cache")
-            )
+        decorators::is(d, decls, |k| k.keeps_call) || decorators::is_functools_cache(d, decls)
     })
 }
 
@@ -19227,17 +19249,8 @@ impl<'a> TypeCtx<'a> {
             binders.entry(&p.name).or_default().push(None);
         }
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            let name = match &inst.kind {
-                // A load names its variable after what it reads: no binding.
-                InstKind::LoadGlobal { .. }
-                | InstKind::LoadDeref { .. }
-                | InstKind::LoadCell { .. }
-                | InstKind::LoadName { .. } => continue,
-                InstKind::StoreDeref { name, .. } => name.as_str(),
-                kind => match kind.dst().and_then(|dst| f.var_name(dst)) {
-                    Some(name) => name,
-                    None => continue,
-                },
+            let Some(name) = bound_name(f, &inst.kind) else {
+                continue;
             };
             let spans = binders.entry(name).or_default();
             if !spans.contains(&Some(inst.span)) {
@@ -19253,6 +19266,19 @@ impl<'a> TypeCtx<'a> {
             names.0.insert(name.to_owned(), import);
         }
         names
+    }
+}
+
+/// The name the instruction `kind` of `f` binds in the scope of `f`.
+pub(crate) fn bound_name<'f>(f: &'f IrFunction, kind: &'f InstKind) -> Option<&'f str> {
+    match kind {
+        // A load names its variable after what it reads: no binding.
+        InstKind::LoadGlobal { .. }
+        | InstKind::LoadDeref { .. }
+        | InstKind::LoadCell { .. }
+        | InstKind::LoadName { .. } => None,
+        InstKind::StoreDeref { name, .. } => Some(name),
+        kind => kind.dst().and_then(|dst| f.var_name(dst)),
     }
 }
 

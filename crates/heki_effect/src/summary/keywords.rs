@@ -328,6 +328,7 @@ impl<'a> Extractor<'a> {
             keywords: keywords.collect(),
             unpacks: call.star_from.is_some() || passed.open,
             repeated: passed.repeated,
+            unknown: false,
         }
     }
 

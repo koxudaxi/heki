@@ -1067,6 +1067,50 @@ def build_aliased_node_tn() -> None:
 
 
 # ==============================================================================
+# EFF201: A decorator binds the call's arguments only where it hands them on
+# Scopes: decorated_* | Forbidden writes: FreshNode.flag
+# ==============================================================================
+class PlainNode:
+    flag = False
+
+
+def _logged(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def _with_plain_node(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(PlainNode(), *args, **kwargs)
+
+    return wrapper
+
+
+@_logged
+def _flag_logged(node) -> None:
+    node.flag = True
+
+
+@_with_plain_node
+def _flag_injected(node, other) -> None:
+    node.flag = True
+
+
+def decorated_logged_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the wrapper hands the node on to the function it decorates)
+    _flag_logged(node)
+
+
+def decorated_injected_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: the wrapper hands the function a node of its own first
+    _flag_injected(node)
+
+
+# ==============================================================================
 # EFF201: A blocking subscript waits on the thread running the getter
 # ==============================================================================
 class Lookup:
