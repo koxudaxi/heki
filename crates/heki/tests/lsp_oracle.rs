@@ -10224,7 +10224,7 @@ fn steps_replaced_cached_property() -> Vec<Step> {
         Step::new(
             "a decorator of another module wraps the writer",
             vec![
-                save("pkg/search_hooks.py", "def logged(method):\n    def run(self, *args):\n        return method(self, *args)\n    return run\n"),
+                Action::Create("pkg/search_hooks.py", "def logged(method):\n    def run(self, *args):\n        return method(self, *args)\n    return run\n".to_owned()),
                 save("pkg/search_views.py", &SEARCH_VIEWS.replace("    def set_query", "    @logged\n    def set_query").replace("from pkg.search_base", "from pkg.search_hooks import logged\nfrom pkg.search_base")),
             ],
         )
