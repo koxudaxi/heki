@@ -91,6 +91,7 @@ impl<'s> LoadReads<'s> {
         let ir = input.ir;
         let called = called_while_loading(ir, &input.module_name, calls);
         let mut loading = FxHashSet::default();
+        let mut applications_run = FxHashSet::default();
         for f in (ir.functions.iter()).filter(|f| !f.is_class_body) {
             let called_here = called.contains(f.qualname.as_str());
             if !called_here && !f.is_module_body {
@@ -131,21 +132,24 @@ impl<'s> LoadReads<'s> {
                                 }
                             }
                         }
-                        // A call running an application, which reads the annotations of the
-                        // functions registered on it.
                         _ if annotations.has_applications() => {
                             let shape = shape.get_or_init(|| FnShape::new(body));
-                            for name in annotations.run_by(shape, inst) {
-                                names.insert(name);
-                                if !body.is_module_body {
-                                    outside_body.insert(name);
-                                }
-                            }
+                            applications_run.extend(annotations.run_by(shape, inst));
                         }
                         _ => {}
                     }
                 }
             }
+        }
+        // An application reads the annotations of the functions registered on it in the
+        // library's code, through their globals, not in the module body: no binding of the body
+        // places such a read.
+        for name in applications_run
+            .into_iter()
+            .flat_map(|a| annotations.read_by_application(a))
+        {
+            names.insert(name);
+            outside_body.insert(name);
         }
         let binds_all =
             module.is_some_and(|m| scopes[m].bindings.iter().any(|b| b.name == "__all__"));
@@ -612,10 +616,12 @@ pub(super) struct AnnotationLoads {
     /// The module globals the annotations read of the functions that a decorator the catalog
     /// says reads them when the registered function is used (`when = "call"`) registers on a
     /// module global holding a library instance (`@app.command()` after `app = typer.Typer()`),
-    /// by that global and by each module global the module body binds to it (`runner = app`).
-    /// The application reads them when it runs, which a call of it or a call it is handed to
-    /// may do ([`Self::run_by`]).
+    /// by that global, the application. It reads them when it runs, which a call of it or a
+    /// call it is handed to may do ([`Self::run_by`]).
     by_application: FxHashMap<String, BTreeSet<String>>,
+    /// The module globals the module body binds to an application (`runner = app`), with the
+    /// application's global.
+    aliases: FxHashMap<String, String>,
     /// The values the module body stores into the global of an application, by their copy
     /// root, with that global: the module body reads its own globals back as these values.
     module_body_values: FxHashMap<VarId, String>,
@@ -715,7 +721,8 @@ impl AnnotationLoads {
                     match application {
                         Some(application) => {
                             let held = out.by_application.entry(application.to_owned());
-                            held.or_default().extend(names.into_iter().map(|(name, _)| name));
+                            held.or_default()
+                                .extend(names.into_iter().map(|(name, _)| name));
                         }
                         None => {
                             for (name, certain) in names {
@@ -740,7 +747,7 @@ impl AnnotationLoads {
 
     /// Adds what the module body binds to an application, in the order of its blocks: the
     /// values it stores into the global of one ([`Self::module_body_values`]), and the module
-    /// globals it binds to one (`runner = app`), which hold its registered functions too.
+    /// globals it binds to one ([`Self::aliases`]).
     fn bind_module_body_values(&mut self, ir: &ModuleIr) {
         let body = ir.function(ir.module_fn);
         let shape = FnShape::new(body);
@@ -750,8 +757,8 @@ impl AnnotationLoads {
             };
             match self.application(&shape, *value) {
                 Some(held) => {
-                    let reads = self.by_application[held].clone();
-                    self.by_application.entry(name.clone()).or_default().extend(reads);
+                    let held = held.to_owned();
+                    self.aliases.insert(name.clone(), held);
                 }
                 None if self.by_application.contains_key(name.as_str()) => {
                     (self.module_body_values).insert(shape.copy_root(*value), name.clone());
@@ -761,16 +768,18 @@ impl AnnotationLoads {
         }
     }
 
-    /// The module global holding an application that the value `v` of the function shaped
-    /// `shape` holds, if it holds one: read from the global, or, in the module body, the value
-    /// stored into it.
+    /// The module global of the application that the value `v` of the function shaped `shape`
+    /// holds, if it holds one: read from that global or an alias of it, or, in the module body,
+    /// the value stored into the global.
     fn application<'a>(&'a self, shape: &FnShape<'_>, v: VarId) -> Option<&'a str> {
         let root = shape.copy_root(v);
         let name = match shape.inst(root).map(|i| &i.kind) {
             _ if shape.f.is_module_body && self.module_body_values.contains_key(&root) => {
                 &self.module_body_values[&root]
             }
-            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => name,
+            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                self.aliases.get(name).unwrap_or(name)
+            }
             _ => return None,
         };
         (self.by_application.get_key_value(name.as_str())).map(|(name, _)| name.as_str())
@@ -781,11 +790,9 @@ impl AnnotationLoads {
         !self.by_application.is_empty()
     }
 
-    /// The module globals the annotations of the functions registered on applications may read
-    /// when the instruction `inst` of the function shaped `shape` runs: a call of an
-    /// application, or a call an application is handed to (`get_command(app)`,
-    /// `app.add_typer(users)`), which may run it. None is certain: heki does not establish that
-    /// the call runs after the registration or reaches the same object.
+    /// The applications the instruction `inst` of the function shaped `shape` may run, by
+    /// their globals: one it calls, and one it hands to a call (`get_command(app)`,
+    /// `app.add_typer(users)`).
     pub(super) fn run_by<'a>(
         &'a self,
         shape: &FnShape<'_>,
@@ -807,12 +814,17 @@ impl AnnotationLoads {
                 .collect(),
             _ => Vec::new(),
         };
-        let held: Vec<&str> = (operands.into_iter())
+        let run: Vec<&str> = (operands.into_iter())
             .filter_map(|v| self.application(shape, v))
             .collect();
-        (held.into_iter())
-            .flat_map(|name| &self.by_application[name])
-            .map(String::as_str)
+        run.into_iter()
+    }
+
+    /// The module globals the annotations of the functions registered on the application
+    /// `application` (its global) read when it runs. None is certain: heki does not establish
+    /// that the call runs after the registration or reaches the same object.
+    pub(super) fn read_by_application(&self, application: &str) -> impl Iterator<Item = &str> {
+        self.by_application[application].iter().map(String::as_str)
     }
 
     /// What the annotations of the definition `made` (its function or class body) read when it
@@ -855,8 +867,8 @@ fn function_readers<'f, 'm>(
     f: &'f IrFunction,
     functions: impl Fn() -> &'m FxHashMap<&'m str, Vec<&'m IrFunction>>,
 ) -> Vec<FunctionReader<'f>> {
-    let symbols = (f.decorators.iter())
-        .filter_map(|d| Some((d, decorator_symbol(cx, f, d, &functions)?)));
+    let symbols =
+        (f.decorators.iter()).filter_map(|d| Some((d, decorator_symbol(cx, f, d, &functions)?)));
     let symbols = symbols
         .filter(|(_, s)| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions));
     symbols
