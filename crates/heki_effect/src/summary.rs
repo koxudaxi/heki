@@ -10673,7 +10673,7 @@ impl<'a> Extractor<'a> {
             let name = p.name.clone();
             return match p.annotation {
                 None if self.f.name == "<lambda>" => {
-                    if crate::lambdas::is_call_argument(self.cx.ir(), self.f.id) {
+                    if self.cx.is_call_argument(self.f.id) {
                         UnresolvedReason::LambdaParameter { param, name }
                     } else {
                         UnresolvedReason::UnpassedLambdaParameter { param, name }

@@ -102,33 +102,36 @@ pub fn reaching<K: Copy + PartialEq>(
     out
 }
 
-/// Whether the lambda `id` is an argument of a call in the function that makes it, itself or
-/// through copies and the joins of branches (`(lambda x: x.a()) if debug else (lambda x: x.b())`).
-/// A lambda that is not (returned, stored, called in place) is passed to no callable, so neither
-/// the callable's parameter nor a `lambda-parameters` table can type it.
-pub fn is_call_argument(ir: &heki_ir::ModuleIr, id: FunctionId) -> bool {
-    ir.functions.iter().any(|f| {
+/// The lambdas of the module that are an argument of a call in the function that makes them,
+/// themselves or through copies and the joins of branches (`(lambda x: x.a()) if debug else
+/// (lambda x: x.b())`). A lambda that is not (returned, stored, called in place) is passed to no
+/// callable, so neither the callable's parameter nor a `lambda-parameters` table can type it.
+/// One walk per function answers for all its lambdas.
+pub fn call_argument_lambdas(ir: &heki_ir::ModuleIr) -> FxHashSet<FunctionId> {
+    let mut passed = FxHashSet::default();
+    for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let made = insts().filter_map(|inst| match &inst.kind {
             InstKind::MakeClosure {
                 dst,
-                func_id: Some(made_id),
+                func_id: Some(id),
                 ..
-            } if *made_id == id => Some((*dst, ())),
+            } if ir.function(*id).name == "<lambda>" => Some((*dst, *id)),
             _ => None,
         });
         let found = reaching(f, made);
         // A walk that ran out of steps does not know: the lambda counts as passed.
-        !found.open.is_empty()
-            || insts().any(|inst| match &inst.kind {
-                InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
-                    (args.iter())
-                        .chain(kwargs.iter().map(|(_, v)| v))
-                        .any(|v| found.at.contains_key(v))
-                }
-                _ => false,
-            })
-    })
+        passed.extend(found.open.iter().copied());
+        for inst in insts() {
+            if let InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } =
+                &inst.kind
+            {
+                let arguments = args.iter().chain(kwargs.iter().map(|(_, v)| v));
+                passed.extend(arguments.filter_map(|v| found.at.get(v)).flatten().copied());
+            }
+        }
+    }
+    passed
 }
 
 /// The fqns of the callables the passed-to tables `scopes` name.

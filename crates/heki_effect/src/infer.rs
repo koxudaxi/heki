@@ -595,6 +595,9 @@ pub(crate) struct Scopes {
     /// Each lambda of the module with the function making it, the variable holding it there,
     /// and the values it captures and keeps as defaults ([`crate::lambdas::context_params`]).
     lambda_sites: OnceCell<FxHashMap<FunctionId, LambdaSite>>,
+    /// The lambdas of the module that a call of the function making them takes as an argument
+    /// ([`crate::lambdas::call_argument_lambdas`]).
+    call_argument_lambdas: OnceCell<FxHashSet<FunctionId>>,
     /// The uses of the lambdas each function makes, from its final types.
     lambda_uses: RefCell<FxHashMap<FunctionId, Rc<crate::lambdas::LambdaUses>>>,
     /// The types of functions whose types nested scopes read.
@@ -1432,6 +1435,13 @@ impl<'a> TypeCtx<'a> {
             }
             sites
         })
+    }
+
+    /// Whether the lambda `id` is an argument of a call in the function making it.
+    pub(crate) fn is_call_argument(&self, id: FunctionId) -> bool {
+        (self.scopes.call_argument_lambdas)
+            .get_or_init(|| crate::lambdas::call_argument_lambdas(self.ir()))
+            .contains(&id)
     }
 
     /// The uses of the lambdas `creator` makes, whose types are `types`.
