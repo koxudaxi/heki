@@ -2761,6 +2761,292 @@ fn lazy_initialization_reset_before_leaving_the_loop() {
     );
 }
 
+/// A helper's reset lasts when the helper returns past it: a branch after it that only raises
+/// sets nothing again, nor does a store on the other arm of its `if`. A store that follows the
+/// reset on the way to the return keeps the connection.
+const RESETS_LASTING: &str = r#"import sqlite3
+
+
+class Pool:
+    def __init__(self):
+        self._conn = None
+
+    def conn(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def _drop_or_fail(self, fail):
+        self._conn = None
+        if fail:
+            raise ValueError("closed")
+
+    def _drop_unless_ready(self, ready):
+        if ready is not None:
+            self._conn = ready
+            return
+        self._conn = None
+
+    def _drop_then_restore(self, ready):
+        self._conn = None
+        if ready is not None:
+            self._conn = ready
+
+    def checked(self, jobs):
+        for job in jobs:
+            self._drop_or_fail(job is None)
+            self.conn().execute(job)  # EFF102
+
+    def unless_ready(self, jobs):
+        for job in jobs:
+            self._drop_unless_ready(None)
+            self.conn().execute(job)  # EFF102
+
+    def restored(self, jobs, ready):
+        for job in jobs:
+            self._drop_then_restore(ready)
+            self.conn().execute(job)
+"#;
+
+#[test]
+fn helper_resets_last_past_raising_branches_and_other_arms() {
+    check_marks(
+        "guards_resets_lasting",
+        &[("pkg/__init__.py", ""), ("pkg/pool.py", RESETS_LASTING)],
+        &[],
+        &["EFF102", "EFF103"],
+    );
+}
+
+/// A reset and a lookup on the two arms of a test of a parameter never run in one iteration:
+/// through a helper, written in the loop, or before the loop's own lazy initialization. A reset
+/// followed by `break` in a `with` block or in a `try` nested in another leaves the loop, as
+/// nothing between them raises into the handler that would go round. A reset that falls through,
+/// one under a test of an attribute, and one followed by a call before the `break` keep the
+/// report.
+const RESETS_APART: &str = r#"import sqlite3
+import threading
+
+
+class Pool:
+    def __init__(self):
+        self._conn = None
+        self.lock = threading.Lock()
+        self.paused = False
+
+    def conn(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def _drop(self):
+        self._conn = None
+
+    def clear_or_run(self, jobs, clear_only):
+        for job in jobs:
+            if clear_only:
+                self._drop()
+            else:
+                self.conn().execute(job)
+
+    def clear_or_run_inline(self, jobs, clear_only):
+        for job in jobs:
+            if clear_only:
+                self._conn = None
+            else:
+                self.conn().execute(job)
+
+    def clear_or_open(self, jobs, clear_only):
+        for job in jobs:
+            if clear_only:
+                self._conn = None
+            else:
+                if self._conn is None:
+                    self._conn = sqlite3.connect("data.db")
+                self._conn.execute(job)
+
+    def cleared_first(self, jobs, clear):
+        for job in jobs:
+            if clear:
+                self._drop()
+            self.conn().execute(job)  # EFF102
+
+    def paused_or_run(self, jobs):
+        for job in jobs:
+            if self.paused:
+                self._drop()
+            else:
+                self.conn().execute(job)  # EFF102
+
+    def stop_under_lock(self, jobs):
+        for job in jobs:
+            with self.lock:
+                if job is None:
+                    self._conn = None
+                    break
+            self.conn().execute(job)
+
+    def stop_under_lock_by_helper(self, jobs):
+        for job in jobs:
+            with self.lock:
+                if job is None:
+                    self._drop()
+                    break
+            self.conn().execute(job)
+
+    def stop_in_nested_try(self, jobs):
+        for job in jobs:
+            conn = self.conn()
+            try:
+                try:
+                    conn.execute(job)
+                except sqlite3.OperationalError:
+                    self._conn = None
+                    break
+            except sqlite3.Error:
+                continue
+
+    def open_until_stop_under_lock(self, jobs):
+        for job in jobs:
+            if self._conn is None:
+                self._conn = sqlite3.connect("data.db")
+            self._conn.execute(job)
+            with self.lock:
+                if job is None:
+                    self._conn = None
+                    break
+
+    def retried_under_lock(self, jobs):
+        for job in jobs:
+            with self.lock:
+                if job is None:
+                    self._conn = None
+            self.conn().execute(job)  # EFF102
+
+    def logged_stop_under_lock(self, jobs, log):
+        for job in jobs:
+            with self.lock:
+                if job is None:
+                    self._conn = None
+                    log(job)
+                    break
+            self.conn().execute(job)  # EFF102
+
+
+def reset(pool):
+    pool._conn = None
+
+
+def clear_or_run(pool: Pool, jobs, clear_only):
+    for job in jobs:
+        if clear_only:
+            reset(pool)
+        else:
+            pool.conn().execute(job)
+"#;
+
+#[test]
+fn resets_on_the_other_arm_or_leaving_the_loop_from_a_block() {
+    check_marks(
+        "guards_resets_apart",
+        &[("pkg/__init__.py", ""), ("pkg/pool.py", RESETS_APART)],
+        &[],
+        &["EFF102", "EFF103"],
+    );
+}
+
+/// The object a reset reaches is the one the call binds: a parameter through a bound method or a
+/// `functools.partial` object holding it, and an object constructed through a module attribute
+/// as one constructed by name. Another parameter's bound method and a partial holding another
+/// object leave the lookup alone.
+const RESETS_BOUND: &str = r#"import functools
+import sqlite3
+
+
+class Pool:
+    def __init__(self):
+        self._conn = None
+
+    def conn(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def _drop(self):
+        self._conn = None
+
+
+def reset(pool):
+    pool._conn = None
+
+
+def by_alias(pool: Pool, jobs):
+    drop = pool._drop
+    for job in jobs:
+        drop()
+        pool.conn().execute(job)  # EFF102
+
+
+def by_other_alias(pool: Pool, other: Pool, jobs):
+    drop = other._drop
+    for job in jobs:
+        drop()
+        pool.conn().execute(job)
+
+
+def by_partial(pool: Pool, jobs):
+    drop = functools.partial(reset, pool)
+    for job in jobs:
+        drop()
+        pool.conn().execute(job)  # EFF102
+
+
+def by_other_partial(pool: Pool, other: Pool, jobs):
+    drop = functools.partial(reset, other)
+    for job in jobs:
+        drop()
+        pool.conn().execute(job)
+
+
+def by_partial_method(pool: Pool, jobs):
+    drop = functools.partial(pool._drop)
+    for job in jobs:
+        drop()
+        pool.conn().execute(job)  # EFF102
+"#;
+
+const RESETS_MADE: &str = r#"from pkg import pool as pools
+from pkg.pool import Pool
+
+
+def made_by_module(jobs):
+    p = pools.Pool()
+    for job in jobs:
+        p._drop()
+        p.conn().execute(job)  # EFF102
+
+
+def made_by_name(jobs):
+    p = Pool()
+    for job in jobs:
+        p._drop()
+        p.conn().execute(job)  # EFF102
+"#;
+
+#[test]
+fn resets_bind_the_object_the_call_graph_binds() {
+    check_marks(
+        "guards_resets_bound",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/pool.py", RESETS_BOUND),
+            ("pkg/made.py", RESETS_MADE),
+        ],
+        &[],
+        &["EFF102", "EFF103"],
+    );
+}
+
 /// A global a callee keeps is its module's, also through a wrapper of another module: a reset
 /// of the wrapper's own global with the same name or of a third module's, of an attribute of an
 /// object a global holds, a local of that name, or emptying the wrapper's own container keeps

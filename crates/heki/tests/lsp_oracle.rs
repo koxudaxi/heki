@@ -14032,6 +14032,33 @@ fn steps_guarded_effects() -> Vec<Step> {
             vec![save("pkg/loop_clear.py", "def clear(pool):\n    del pool.conn\n")],
         )
         .present(&[("pkg/loop_pool.py", "EFF102")]),
+        Step::new(
+            "the helper raises after the reset only on a failure",
+            vec![
+                save(
+                    "pkg/loop_clear.py",
+                    "def clear(pool, failed=False):\n    pool._conn = None\n    if failed:\n        raise ValueError(failed)\n",
+                ),
+                save("pkg/loop_pool.py", LOOP_POOL),
+            ],
+        )
+        .present(&[("pkg/loop_pool.py", "EFF102")]),
+        Step::new(
+            "the helper stores a session only on the other arm",
+            vec![save(
+                "pkg/loop_clear.py",
+                "def clear(pool, ready=None):\n    if ready is not None:\n        pool._conn = ready\n        return\n    pool._conn = None\n",
+            )],
+        )
+        .present(&[("pkg/loop_pool.py", "EFF102")]),
+        Step::new(
+            "the helper stores a session after the reset",
+            vec![save(
+                "pkg/loop_clear.py",
+                "def clear(pool, ready=None):\n    pool._conn = None\n    if ready is not None:\n        pool._conn = ready\n",
+            )],
+        )
+        .absent(&[("pkg/loop_pool.py", "EFF102")]),
     ]
 }
 
