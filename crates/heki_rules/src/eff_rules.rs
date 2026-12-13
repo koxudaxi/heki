@@ -4727,10 +4727,7 @@ impl<'a> Reach<'a> {
             }
             return;
         }
-        if b.allow_fresh && w.construction == Construction::Yes {
-            return;
-        }
-        let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
+        let buckets = self.reported_buckets(cx, b, i, w);
         let (nodes, edges) = (&self.nodes, &self.edges);
         for (bucket, entry) in buckets {
             if let Some(len) = length
@@ -4750,6 +4747,22 @@ impl<'a> Reach<'a> {
             );
             found.entry = found.entry.or(entry);
         }
+    }
+
+    /// The buckets [`Self::judge_write`] records the write `w` of node `i` under: none for a
+    /// write an `allow-writes` entry names, or one constructing a new object the boundary allows.
+    fn reported_buckets(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        i: usize,
+        w: &TypedFieldWriteSite,
+    ) -> Vec<(WriteBucket, Option<(&'static str, usize)>)> {
+        let allowed = (b.allowances.allow_writes.iter()).any(|a| a.matches_write(w));
+        if allowed || b.allow_fresh && w.construction == Construction::Yes {
+            return Vec::new();
+        }
+        self.write_buckets(cx, b, i, w, &b.allowances.allow_writes)
     }
 
     /// The buckets the boundary `b` forbids the write `w` of node `i` by, each with the entry
@@ -4847,6 +4860,12 @@ impl<'a> Reach<'a> {
             let routes = write.key_param().map(|(i, p)| keys.get(i, p, None));
             let mut site = write.site;
             let write_key = site.key.take();
+            let receiver_keys = match routes {
+                _ if write.receiver.is_none() => Vec::new(),
+                None => vec![write_key],
+                Some([(key, ..)]) => vec![key.clone()],
+                Some(routes) => self.receiver_keys(cx, b, i, &site, routes),
+            };
             let mut judge = |key: Option<String>, len, chain: Chain<'_, 'a>| {
                 site.key_from = if key.is_some() {
                     EntryKey::Written
@@ -4857,16 +4876,11 @@ impl<'a> Reach<'a> {
                 self.judge_write(cx, b, i, &site, len, chain);
             };
             if let Some((state, length)) = write.receiver {
-                // Pairing different keys with every receiver could charge a write
-                // to a class passed only with an allowed key.
-                let key = match routes {
-                    None => write_key,
-                    Some([(key, ..)]) => key.clone(),
-                    Some(_) => None,
-                };
-                judge(key, Some(length), &|nodes, edges| {
-                    objects.route(nodes, edges, state)
-                });
+                for key in receiver_keys {
+                    judge(key, Some(length), &|nodes, edges| {
+                        objects.route(nodes, edges, state)
+                    });
+                }
             } else if let Some(routes) = routes.filter(|r| !r.is_empty()) {
                 for &(ref key, state, length) in routes {
                     judge(key.clone(), Some(length), &|nodes, edges| {
@@ -4878,6 +4892,41 @@ impl<'a> Reach<'a> {
                 judge(None, None, &|nodes, _| chain_to(nodes, i));
             }
         }
+    }
+
+    /// The keys a keyed write on the object one route passes (`site`, a receiver) is judged
+    /// under, when the calls pass its key by several `routes`. The walks do not pair a receiver
+    /// with the keys passed beside it, and pairing every key with every receiver could charge a
+    /// write to a class passed only with an allowed key, so the write is under one of them: each
+    /// key when all are known and none of them makes it a report, and otherwise a key heki cannot
+    /// tell.
+    fn receiver_keys(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        i: usize,
+        site: &TypedFieldWriteSite,
+        routes: &[Passed<String>],
+    ) -> Vec<Option<String>> {
+        let mut known: Vec<&String> = (routes.iter())
+            .filter_map(|(key, ..)| key.as_ref())
+            .collect();
+        // No route (a spent budget) or a route passing a key heki cannot tell.
+        let unknown = known.is_empty() || known.len() < routes.len();
+        known.sort_unstable();
+        known.dedup();
+        let reports = |key: &&String| {
+            let keyed = TypedFieldWriteSite {
+                key: Some((*key).clone()),
+                key_from: EntryKey::Written,
+                ..site.clone()
+            };
+            !self.reported_buckets(cx, b, i, &keyed).is_empty()
+        };
+        if unknown || known.iter().any(reports) {
+            return vec![None];
+        }
+        known.into_iter().cloned().map(Some).collect()
     }
 
     /// Judge the write `w` of node `i` under the name `name` a route `chain` passes it: a write
