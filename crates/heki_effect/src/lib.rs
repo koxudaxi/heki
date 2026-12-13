@@ -2405,18 +2405,15 @@ impl EffectSummary {
     /// either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
         let mut kept = self.kept.take().unwrap_or_default();
-        (kept.must_read_self_attrs, kept.must_invalidate_cached) = match other {
-            Some(other) => (
-                callgraph::must_reads_of_both(
-                    &kept.must_read_self_attrs,
-                    &other.must_read_self_attrs,
-                ),
-                callgraph::removed_by_both(
-                    &kept.must_invalidate_cached,
-                    &other.must_invalidate_cached,
-                ),
+        kept.must_invalidate_cached = other.map_or_else(BTreeSet::new, |other| {
+            callgraph::removed_by_both(&kept.must_invalidate_cached, &other.must_invalidate_cached)
+        });
+        kept.must_read_self_attrs = match other {
+            Some(other) => callgraph::must_reads_of_both(
+                &kept.must_read_self_attrs,
+                &other.must_read_self_attrs,
             ),
-            None => (BTreeSet::new(), BTreeSet::new()),
+            None => BTreeSet::new(),
         };
         if let Some(other) = other {
             kept.removes_kept.join(&other.removes_kept);

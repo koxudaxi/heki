@@ -1983,6 +1983,17 @@ class Settings:
         except AttributeError:
             pass
         return self.config
+
+    def close(self):
+        print(self.path)
+
+    def closed_first(self, path):
+        try:
+            self.close()
+            del self.config
+        except Exception:
+            pass
+        self.path = path
 "#;
 
 #[test]
@@ -1995,8 +2006,8 @@ fn a_handler_entered_when_the_removal_raised_holds_no_value() {
 }
 
 /// `self` calls of methods that remove a cached property's entry: one that removes it whenever
-/// it returns (by `pop`, `clear`, a `try` around `del`, or through another such call) covers the
-/// write before it. One that removes it on some paths only (`if force:`, after an early return)
+/// it returns (by `pop`, `clear`, a `try` around `del`, or through another such call, in every
+/// override it may run) covers the write before it. One that removes it on some paths only (`if force:`, after an early return)
 /// leaves the write reported, and a write after it is reported as one after `if force:` written
 /// inline is. A read after it may find the value from before, and one after a call that always
 /// removes it runs the getter.
@@ -2089,6 +2100,11 @@ class Viewer:
         self.__dict__.pop("other", None)
         self.reset()
         return self.config
+
+
+class Quiet(Settings):
+    def reset(self):
+        self.__dict__.clear()
 "#;
 
 #[test]

@@ -981,7 +981,12 @@ impl CacheEvents {
                     while let Some((_, p)) = points.next_if(|(i, _)| *i < raised) {
                         at = at.after(*p);
                     }
-                    enter(handler.0 as usize, at);
+                    // The instruction that raised may have done part of what it does: a call
+                    // may have changed what the getter reads before it raised.
+                    let partly = (points.peek())
+                        .filter(|(i, _)| *i == raised)
+                        .map_or(at, |(_, p)| at.join(at.after(*p)));
+                    enter(handler.0 as usize, partly);
                 }
             }
             let at_end = points.fold(at, |at, (_, p)| at.after(*p));
