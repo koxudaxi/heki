@@ -2869,3 +2869,59 @@ fn mut114_tuples_of_different_lengths_read_no_position_from_the_end() {
         .collect();
     assert_eq!(reported, ["first"], "{diags:#?}");
 }
+
+const SUBSCRIPT_TUPLES: &str = r#"def protected_list() -> list:
+    return []
+
+
+class Row:
+    def __getitem__(self, key):
+        return protected_list(), []
+
+
+def shared_position(row: Row):
+    row["a"][0].append(1)
+
+
+def fresh_position(row: Row):
+    row["a"][1].append(1)
+
+
+def bound_position(row: Row):
+    pair = row["a"]
+    pair[0].append(1)
+
+
+def as_call(row: Row):
+    row.__getitem__("a")[0].append(1)
+"#;
+
+/// A subscript of an object whose class defines `__getitem__` is the value that method returns,
+/// as its call is: each position of a tuple the method returns keeps its own origin.
+#[test]
+fn mut202_a_subscript_reads_the_tuple_positions_its_getitem_returns() {
+    let p = Project::new("mut202_subscript_tuples");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"readonly\"\nproducers = [\"app.protected_list\"]\ndeep = true\n",
+    )
+    .write("app.py", SUBSCRIPT_TUPLES);
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let reported: Vec<(u64, &str)> = diags
+        .iter()
+        .map(|d| (d["line"].as_u64().unwrap(), d["qualname"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (11, "shared_position"),
+            (20, "bound_position"),
+            (24, "as_call")
+        ],
+        "{diags:#?}"
+    );
+    assert!(
+        diags.iter().all(|d| d["target"] == "app.protected_list"),
+        "{diags:#?}"
+    );
+}

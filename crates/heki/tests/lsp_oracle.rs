@@ -5307,6 +5307,35 @@ def add_selected(root: Root):
     ]
 }
 
+/// `MUT114` through a subscript: the class whose `__getitem__` fills a memo lives in another
+/// module, and a subscript reads what the memo keeps as a call of that method does. The method
+/// starts building a new list, then fills its memo again.
+fn steps_subscript_memos() -> Vec<Step> {
+    const ROWS: &str = "class Rows:\n    def __init__(self):\n        self._cache = {}\n\n    def __getitem__(self, key):\n        if key not in self._cache:\n            self._cache[key] = [key]\n        return self._cache[key]\n";
+    const FRESH: &str = "class Rows:\n    def __getitem__(self, key):\n        return []\n";
+    const USE: &str = "from pkg.subscript_rows import Rows\n\n\ndef add(rows: Rows):\n    rows[\"a\"].append(1)\n";
+    vec![
+        Step::new(
+            "a subscript reads what a memo in another module keeps",
+            vec![
+                Action::Create("pkg/subscript_rows.py", ROWS.to_owned()),
+                Action::Create("pkg/subscript_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/subscript_use.py", &[(5, "MUT114")]),
+        Step::new(
+            "`__getitem__` builds a new list",
+            vec![save("pkg/subscript_rows.py", FRESH)],
+        )
+        .absent(&[("pkg/subscript_use.py", "MUT114")]),
+        Step::new(
+            "`__getitem__` fills its memo again",
+            vec![save("pkg/subscript_rows.py", ROWS)],
+        )
+        .reported("pkg/subscript_use.py", &[(5, "MUT114")]),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -16269,6 +16298,7 @@ sessions!(editing, Session::start, {
     stdlib_inherited_members: steps_stdlib_inherited_members,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
+    subscript_memos: steps_subscript_memos,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,

@@ -5768,7 +5768,8 @@ fn result_call<'i>(
         .find(|call| call.result_step().is_some())
 }
 
-/// A getter of several attributes can call several methods at the same instruction.
+/// A getter of several attributes can call several methods at the same instruction. A subscript
+/// `obj[k]` is the call `obj.__getitem__(k)` its own site records ([`CallSite::gives`]).
 fn site_calls<'s, 'i: 's>(
     def: &'s dyn Fn(VarId) -> Option<&'i Inst>,
     sites: FnSites<'s, 'i>,
@@ -5791,7 +5792,25 @@ fn site_calls<'s, 'i: 's>(
                 && !s.project_callees().is_empty()
         })
         .filter_map(move |site| {
-            let mut call = CallInst::of(&inst.kind)?;
+            let mut call = match &inst.kind {
+                InstKind::SubscriptLoad {
+                    obj,
+                    index,
+                    is_slice,
+                    ..
+                } if site.gives.is_some() => CallInst {
+                    callee_var: None,
+                    recv: Some((*obj, "__getitem__")),
+                    // A slice's bounds are not the argument.
+                    args: if *is_slice {
+                        &[]
+                    } else {
+                        std::slice::from_ref(index)
+                    },
+                    kwargs: &[],
+                },
+                kind => CallInst::of(kind)?,
+            };
             if wraps_call_at_own_span(def, inst, &call) {
                 return None;
             }
@@ -6569,14 +6588,17 @@ impl<'a> Mut202Fn<'a> {
     /// The tuples each value may be, from the project calls and property reads returning them,
     /// through copies, phis and reads of their positions: a fixpoint over the function's values
     /// ([`fixpoint`]) whose facts only grow, each value's to a bounded number. Past the budget the
-    /// tuples are unknown: no value's positions are known. A function with no call or getter read
-    /// has no tuple to find, and costs no step.
+    /// tuples are unknown: no value's positions are known. A function with no call, getter read or
+    /// subscript of a project `__getitem__` has no tuple to find, and costs no step.
     fn tuple_facts(&self) -> Answer<FxHashMap<VarId, TupleOrigins<'a>>> {
         let shape = &self.ix.shape;
         let f = self.f;
         let returns_tuples = |inst: &Inst| match &inst.kind {
             InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
             InstKind::AttrLoad { attr, .. } => self.returns.getters.contains(attr.as_str()),
+            InstKind::SubscriptLoad { .. } => {
+                (self.sites.at(inst.span).iter()).any(|s| s.gives.is_some())
+            }
             _ => false,
         };
         if !(f.blocks.iter()).any(|b| b.insts.iter().any(returns_tuples)) {
@@ -6646,31 +6668,36 @@ impl<'a> Mut202Fn<'a> {
     {
         match &inst.kind {
             InstKind::Copy { src, .. } => of(*src).cloned(),
+            // A position of the operand's tuples, else what a project `__getitem__` returns.
             InstKind::SubscriptLoad {
                 obj,
                 index,
                 is_slice,
                 ..
             } => (self.position(*index, *is_slice))
-                .and_then(|i| Some(of(*obj)?.nested_tuple_at(i, self))),
+                .and_then(|i| Some(of(*obj)?.nested_tuple_at(i, self)))
+                .or_else(|| self.call_tuples(inst)),
             InstKind::AttrLoad { obj, attr, .. }
                 if self.returns.getters.contains(attr.as_str()) =>
             {
                 (self.tcx.resolve_attr_load(self.types.get(obj), attr))
                     .map(|getter| self.returned_tuples(&getter, inst.span))
             }
-            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
-                let mut tuples = TupleOrigins::default();
-                let call = self
-                    .call_with_positions(inst, |site, at| tuples.add(TupleOrigin::Getter(site, at)))
-                    .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))?;
-                if tuples.is_empty() {
-                    tuples = self.returned_tuples(&call.callee, inst.span);
-                }
-                Some(tuples)
-            }
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => self.call_tuples(inst),
             _ => None,
         }
+    }
+
+    /// The tuples the project call `inst` makes may return.
+    fn call_tuples(&self, inst: &'a Inst) -> Option<TupleOrigins<'a>> {
+        let mut tuples = TupleOrigins::default();
+        let call = self
+            .call_with_positions(inst, |site, at| tuples.add(TupleOrigin::Getter(site, at)))
+            .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))?;
+        if tuples.is_empty() {
+            tuples = self.returned_tuples(&call.callee, inst.span);
+        }
+        Some(tuples)
     }
 
     /// The origin of what position `index` of a value that may be the tuples `tuples` holds, as
@@ -6704,45 +6731,51 @@ impl<'a> Mut202Fn<'a> {
             .reduce(|a, b| a.join(&b))
     }
 
+    /// The origin of what the subscript `inst` reads of its operand `obj`, as the operand's own
+    /// origin and the tuples it may be give it.
+    fn item_of_operand(&self, inst: &Inst, obj: VarId, index: VarId, is_slice: bool) -> Option<Ro> {
+        let class = match self.types.get(&obj) {
+            Some(Val::Inst(class, _)) => Some(class.as_str()),
+            _ => None,
+        };
+        let step = readonly::subscript_step(&self.ix.shape, inst, class);
+        let derived = || self.ro.get(&obj)?.derive(step);
+        let Some(index) = self.position(index, is_slice) else {
+            return derived();
+        };
+        // A value that may be a tuple: the tuple's position, and what the value is
+        // elsewhere as the read reaches it; unknown tuples hold nothing known.
+        let tuples = match &self.tuples {
+            Answer::Known(tuples) => match tuples.get(&obj) {
+                Some(t) => Some(t),
+                None => return derived(),
+            },
+            Answer::Open => None,
+        };
+        let at = tuples.and_then(|t| self.read_position(t, index));
+        let other = derived().filter(|_| {
+            readonly::position_reads_other_values(step)
+                || tuples.is_some_and(TupleOrigins::only_getters)
+        });
+        match (at, other) {
+            (Some(at), Some(other)) => Some(at.join(&other)),
+            (at, other) => at.or(other),
+        }
+    }
+
     /// Value produced by one instruction from read-only operands (the derivations of
     /// `heki_effect::readonly`, which the return flow applies backward).
     fn transfer(&self, inst: &Inst) -> Option<Ro> {
         match &inst.kind {
             InstKind::Copy { src, .. } => self.ro.get(src).cloned(),
+            // The operand's origin first, else what a project `__getitem__` returns.
             InstKind::SubscriptLoad {
                 obj,
                 index,
                 is_slice,
                 ..
-            } => {
-                let class = match self.types.get(obj) {
-                    Some(Val::Inst(class, _)) => Some(class.as_str()),
-                    _ => None,
-                };
-                let step = readonly::subscript_step(&self.ix.shape, inst, class);
-                let derived = || self.ro.get(obj)?.derive(step);
-                let Some(index) = self.position(*index, *is_slice) else {
-                    return derived();
-                };
-                // A value that may be a tuple: the tuple's position, and what the value is
-                // elsewhere as the read reaches it; unknown tuples hold nothing known.
-                let tuples = match &self.tuples {
-                    Answer::Known(tuples) => match tuples.get(obj) {
-                        Some(t) => Some(t),
-                        None => return derived(),
-                    },
-                    Answer::Open => None,
-                };
-                let at = tuples.and_then(|t| self.read_position(t, index));
-                let other = derived().filter(|_| {
-                    readonly::position_reads_other_values(step)
-                        || tuples.is_some_and(TupleOrigins::only_getters)
-                });
-                match (at, other) {
-                    (Some(at), Some(other)) => Some(at.join(&other)),
-                    (at, other) => at.or(other),
-                }
-            }
+            } => (self.item_of_operand(inst, *obj, *index, *is_slice))
+                .or_else(|| self.implicit_result(inst)),
             InstKind::AttrLoad { obj, attr, .. } => {
                 if let Some(r) = self.ro.get(obj) {
                     return r.derive(ReturnStep::ELEMENT);

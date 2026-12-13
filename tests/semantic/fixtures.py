@@ -775,6 +775,31 @@ def worker_fresh_row_tn(pool: ThreadPoolExecutor) -> None:
     pool.submit(itemgetter("key"), _CountingRow())
 
 
+class _RowCache:
+    def __init__(self) -> None:
+        self._cache: dict[str, list[str]] = {}
+
+    def __getitem__(self, key: str) -> list[str]:
+        if key not in self._cache:
+            self._cache[key] = [key]
+        return self._cache[key]
+
+
+class _NewRows:
+    def __getitem__(self, key: str) -> list[str]:
+        return [key]
+
+
+def subscript_cached_row_tp(rows: _RowCache) -> None:
+    # EXPECT: MUT114 (`__getitem__` hands out the list its memo keeps for the key)
+    rows["user"].append("corrupted")
+
+
+def subscript_new_row_tn(rows: _NewRows) -> None:
+    # MUST NOT report MUT114: `__getitem__` builds a new list for each subscript
+    rows["user"].append("extra")
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================
