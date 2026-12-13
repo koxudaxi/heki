@@ -1355,7 +1355,7 @@ pub struct ClassDecl {
     /// spans of the definitions the name may be bound to when the body finishes
     /// ([`ClassDecl::bound_definitions`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    bound_definitions: Box<[(Box<str>, Box<[Span]>)]>,
+    bound_definitions: BoundDefinitions,
     /// Each normal exit binds all the names in at least one arm of each branch.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     alternative_values: Box<[AlternativeValues]>,
@@ -13428,7 +13428,7 @@ struct BodyNames {
     /// The names it binds.
     bound: BTreeSet<String>,
     possible_replacements: Box<[Box<str>]>,
-    bound_definitions: Box<[(Box<str>, Box<[Span]>)]>,
+    bound_definitions: BoundDefinitions,
     /// The bindings that replace later definitions ([`ClassDecl::value_attrs`]).
     values: BodyValues,
     /// The builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
@@ -13595,6 +13595,10 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         value_kinds,
     }
 }
+
+/// By method name, sorted: the spans of the definitions a class body may leave bound
+/// ([`ClassDecl::bound_definitions`]).
+type BoundDefinitions = Box<[(Box<str>, Box<[Span]>)]>;
 
 /// Two sorted groups of names, one per arm. Storing the arms keeps the number of
 /// names linear even if both arms bind many different attributes.
