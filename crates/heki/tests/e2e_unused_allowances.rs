@@ -818,7 +818,12 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     for (forbidden, reach, expected) in [
         ("yaml", "", &[][..]),
         ("yaml", "reach = \"all\"\n", &[][..]),
+        ("yaml.safe_load", "", &[][..]),
+        ("yaml.safe_load", "reach = \"all\"\n", &[][..]),
         ("pkg.db", "", &both[..]),
+        // The pair stops the step of the walk, whatever lies past it, and the name entry is
+        // judged past the step, where nothing breaks the contract.
+        ("pkg.db", "reach = \"all\"\n", &both[..1]),
     ] {
         let p = contract_project(
             "unused_allowances_name_twice",
@@ -852,6 +857,232 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     assert!(!stdout.contains("IMP20"), "{stdout}");
     assert_eq!(unused(&stderr), Vec::<String>::new(), "{stderr}");
     assert_eq!(code, 0, "{stdout}{stderr}");
+}
+
+/// With `reach`, an `allowed-imports` entry naming the name a step of the walk imports stops the
+/// walk there, and is used only where the walk would go on past the step to an import the
+/// contract breaks with its allowing keys empty: a module it forbids, also through a parent
+/// package the step loads first, a forbidden name a module there takes, an open import with
+/// `unresolved = "report"`, or the step's module itself where the importer imports it.
+#[test]
+fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_contract() {
+    let helper = "def helper():\n    pass\n";
+    let takes = "from pkg.util import helper\n";
+    let with_helper = |head: &str| format!("{head}{helper}");
+    let unused_entry = |entry: &str| {
+        vec![format!(
+            "error: `allowed-imports` entry `{entry}` of import-boundaries `no-db` allowed no access"
+        )]
+    };
+    let db_import = with_helper("import pkg.db\n");
+    let in_function = with_helper("def load():\n    import pkg.db\n\n\n");
+    let open_import = with_helper("def load(name):\n    return __import__(name)\n\n\n");
+    let forbidden_name = with_helper("from pkg.db import secret\n");
+    let fine_import = with_helper("from pkg.rel import thing\n");
+    let back = with_helper("import pkg.api\n");
+    let base = "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.util.helper\"]\n";
+    let all = "reach = \"all\"\n";
+    let rel_import = with_helper("import pkg.rel\n");
+    let two_importers = "importers = [\"pkg.api\", \"pkg.sub.x\"]\n";
+    let three_importers = "importers = [\"pkg.api\", \"pkg.cli\", \"pkg.sub.x\"]\n";
+    // The shape, the contract keys, the files (`pkg/api.py` takes the name unless given), and
+    // whether the entry is used.
+    type Case<'c> = (&'c str, String, Vec<(&'c str, &'c str)>, bool);
+    let cases: [Case<'_>; 17] = [
+        // Nothing past the step breaks the contract.
+        (
+            "nothing",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", helper)],
+            false,
+        ),
+        // A name taken from another project module, which the contract does not forbid.
+        (
+            "fine import",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", &fine_import)],
+            false,
+        ),
+        (
+            "external",
+            format!(
+                "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"yaml.safe_load\"]\n{all}"
+            ),
+            vec![("pkg/api.py", "from yaml import safe_load\n")],
+            false,
+        ),
+        (
+            "back",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", &back)],
+            false,
+        ),
+        (
+            "relay",
+            format!("{base}{all}"),
+            vec![
+                ("pkg/api.py", "import pkg.mid\n"),
+                ("pkg/mid.py", takes),
+                ("pkg/util.py", helper),
+            ],
+            false,
+        ),
+        (
+            "function at import time",
+            format!("{base}reach = \"import-time\"\n"),
+            vec![("pkg/util.py", &in_function)],
+            false,
+        ),
+        // The importer's package, which the walk does not enter, leads to the forbidden
+        // module, from the module of the step and from that of a second step into it.
+        (
+            "the importer's package",
+            format!("{base}{all}"),
+            vec![
+                ("pkg/__init__.py", "import pkg.db\n"),
+                (
+                    "pkg/api.py",
+                    "from pkg.util import helper\nimport pkg.mid\n",
+                ),
+                ("pkg/mid.py", takes),
+                ("pkg/util.py", &rel_import),
+            ],
+            false,
+        ),
+        (
+            "open import not reported",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", &open_import)],
+            false,
+        ),
+        // A breach lies past the step.
+        (
+            "forbidden module",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", &db_import)],
+            true,
+        ),
+        (
+            "relayed forbidden module",
+            format!("{base}{all}"),
+            vec![
+                ("pkg/api.py", "import pkg.mid\n"),
+                ("pkg/mid.py", takes),
+                ("pkg/util.py", &db_import),
+            ],
+            true,
+        ),
+        (
+            "function",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", &in_function)],
+            true,
+        ),
+        (
+            "parent package",
+            format!(
+                "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"other.util.helper\"]\n{all}"
+            ),
+            vec![
+                ("pkg/api.py", "from other.util import helper\n"),
+                ("other/__init__.py", "import pkg.db\n"),
+                ("other/util.py", helper),
+            ],
+            true,
+        ),
+        (
+            "open import reported",
+            format!("{base}{all}unresolved = \"report\"\n"),
+            vec![("pkg/util.py", &open_import)],
+            true,
+        ),
+        (
+            "forbidden name",
+            format!(
+                "forbidden-imports = [\"pkg.db.secret\"]\nallowed-imports = [\"pkg.util.helper\"]\n{all}"
+            ),
+            vec![
+                ("pkg/db.py", "secret = 1\n"),
+                ("pkg/util.py", &forbidden_name),
+            ],
+            true,
+        ),
+        // A package holding another importer, which the walk enters: through it to the
+        // forbidden module, for each importer taking the name, or by an open import of its own.
+        (
+            "package of another importer",
+            format!(
+                "{three_importers}forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.sub.helper\"]\n{all}"
+            ),
+            vec![
+                ("pkg/api.py", "from pkg.sub import helper\n"),
+                ("pkg/cli.py", "from pkg.sub import helper\n"),
+                ("pkg/sub/__init__.py", &db_import),
+                ("pkg/sub/x.py", ""),
+            ],
+            true,
+        ),
+        (
+            "open import of a package of another importer",
+            format!(
+                "{two_importers}forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.sub.helper\"]\n{all}unresolved = \"report\"\n"
+            ),
+            vec![
+                ("pkg/api.py", "from pkg.sub import helper\n"),
+                ("pkg/sub/__init__.py", &open_import),
+                ("pkg/sub/x.py", ""),
+            ],
+            true,
+        ),
+        (
+            "private module of the importer",
+            format!(
+                "forbidden-imports = [\"<private>\"]\nallowed-imports = [\"pkg.other._impl.helper\"]\n{all}"
+            ),
+            vec![
+                ("pkg/api.py", "from pkg.other._impl import helper\n"),
+                ("pkg/other/__init__.py", ""),
+                ("pkg/other/_impl.py", helper),
+            ],
+            true,
+        ),
+    ];
+    for (shape, contract, files, used) in cases {
+        let mut files = files;
+        if !files.iter().any(|(path, _)| *path == "pkg/api.py") {
+            files.push(("pkg/api.py", takes));
+        }
+        let contract = if contract.starts_with("importers") {
+            contract
+        } else {
+            format!("importers = [\"pkg.api\"]\n{contract}")
+        };
+        let p = contract_project("unused_allowances_name_walk", &contract, &files);
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert!(!stdout.contains("IMP20"), "{shape}: {stdout}");
+        let entry = (contract.lines())
+            .find_map(|l| l.strip_prefix("allowed-imports = [\""))
+            .and_then(|l| l.strip_suffix("\"]"))
+            .unwrap();
+        let expected = if used {
+            Vec::new()
+        } else {
+            unused_entry(entry)
+        };
+        assert_eq!(unused(&stderr), expected, "{shape}: {stderr}");
+        assert_eq!(code, i32::from(!used), "{shape}: {stdout}{stderr}");
+        // Without the entry, the contract reports the import exactly where it was used.
+        let bare = contract.replace(&format!("allowed-imports = [\"{entry}\"]\n"), "");
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\", \"IMP202\"]\n\n\
+                 [[tool.heki.import-boundaries]]\nname = \"no-db\"\n{bare}\n"
+            ),
+        );
+        let (_, stdout, _) = p.heki(&["check"]);
+        assert_eq!(stdout.contains("IMP20"), used, "{shape}: {stdout}");
+    }
 }
 
 #[test]
