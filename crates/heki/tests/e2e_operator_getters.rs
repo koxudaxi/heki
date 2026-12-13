@@ -334,9 +334,16 @@ class Restocked(Kept):
 
 def restock(r: Restocked) -> None:
     r.KEY = attrgetter("name")
+
+
+FIELDS = ("size",)
+
+
+class Spread:
+    KEY = attrgetter(*FIELDS)
 "#;
 
-const CLASS_USE: &str = r#"from pkg.keys import Aged, Base, Fields, Rebound, Restocked, Shared, Sorter, StoredOnClass
+const CLASS_USE: &str = r#"from pkg.keys import Aged, Base, Fields, Rebound, Restocked, Shared, Sorter, Spread, StoredOnClass
 from pkg.model import Node, Table
 
 
@@ -394,6 +401,10 @@ def shadow(Sorter, row: Node) -> object:
 
 def restocked(r: Restocked, row: Node) -> object:
     return r.KEY(row)
+
+
+def spread(s: Spread, row: Node) -> object:
+    return s.KEY(row)
 "#;
 
 /// A getter a class body binds once, which nothing rebinds, reads what it names as a module
@@ -403,11 +414,11 @@ def restocked(r: Restocked, row: Node) -> object:
 /// the project class's `__getitem__`. A getter object is no descriptor, so an instance passes the
 /// row alone. What stays a call heki cannot resolve: an attribute a method stores on the
 /// instance, one the module stores on the class, one a function stores on an instance of a
-/// subclass inheriting it, one a subclass defines as a method, a dataclass field (each instance
-/// holds its own), and a parameter shadowing the class. A subclass binding another getter leaves
-/// the name it reads unknown, and an instance of that subclass reads what its getter names. A
-/// read-owners contract sees the same reads, except the item read, which `Table.__getitem__`
-/// makes inside the allowed module.
+/// subclass inheriting it, one a subclass defines as a method, a getter made of names `*`
+/// unpacks, a dataclass field (each instance holds its own), and a parameter shadowing the class.
+/// A subclass binding another getter leaves the name it reads unknown, and an instance of that
+/// subclass reads what its getter names. A read-owners contract sees the same reads, except the
+/// item read, which `Table.__getitem__` makes inside the allowed module.
 #[test]
 fn class_attribute_getters_read_what_they_name() {
     let p = Project::new("class-attribute-getters");
@@ -453,6 +464,7 @@ fn class_attribute_getters_read_what_they_name() {
             unresolved("pkg/use.py:50:12", "field", "key"),
             unresolved("pkg/use.py:54:12", "shadow", "KEY"),
             unresolved("pkg/use.py:58:12", "restocked", "KEY"),
+            unresolved("pkg/use.py:62:12", "spread", "KEY"),
         ],
     );
 
