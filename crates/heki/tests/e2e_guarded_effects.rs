@@ -3017,6 +3017,14 @@ class Pool:
     def _drop(self):
         self._conn = None
 
+    def _drop_with(self, *args):
+        self._conn = None
+
+    @property
+    def fresh(self):
+        self._conn = None
+        return True
+
 
 def reset(pool):
     pool._conn = None
@@ -3072,6 +3080,20 @@ def made_by_name(jobs):
     p = Pool()
     for job in jobs:
         p._drop()
+        p.conn().execute(job)  # EFF102
+
+
+def made_by_unpacked_call(jobs, extra):
+    p = Pool()
+    for job in jobs:
+        p._drop_with(*extra)
+        p.conn().execute(job)  # EFF102
+
+
+def made_by_property(jobs):
+    p = Pool()
+    for job in jobs:
+        _ = p.fresh
         p.conn().execute(job)  # EFF102
 
 
