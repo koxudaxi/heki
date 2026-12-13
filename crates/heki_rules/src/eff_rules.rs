@@ -45,7 +45,7 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::{LazyCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -1368,9 +1368,8 @@ pub(crate) struct BoundaryContract {
     nondeterminism: Option<usize>,
     /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
     report_unresolved: bool,
-    /// With `report_unresolved`, what the class families of the glob read and write entries
-    /// have of the names their globs may name on an object of unknown class, by list and place
-    /// ([`Self::glob_names_of`]).
+    /// What the class families of the glob read and write entries have of the names their globs
+    /// may name on an object of unknown class, by list and place ([`Self::glob_names_of`]).
     glob_names: BTreeMap<EntryPlace, GlobNames>,
 }
 
@@ -1422,6 +1421,56 @@ struct Boundary {
     /// scope functions, would otherwise start a search each over everything below them. Past
     /// it, a search stops, and the entries it would have judged count as used.
     search_budget: Option<Budget>,
+    /// The methods the calls on helpers' parameters run, resolved once for all its searches.
+    parameter_methods: ParameterMethods,
+}
+
+/// The call site of the method a call on a helper's parameter runs, by helper, call (its place
+/// among the helper's blind calls), and receiver class with whether a construction rules out subclass overrides
+/// ([`Reach::parameter_methods`]); `None` when the search cannot follow the method there. A scope
+/// passing several classes into a chain of helpers makes a node of each helper per class, and
+/// the scopes of a contract reach the same helpers: the method is resolved once per check, not
+/// once per node of each search.
+#[derive(Default)]
+struct ParameterMethods {
+    resolved: RefCell<FxHashMap<FuncKey, FxHashMap<(usize, Rc<str>, bool), Option<Rc<CallSite>>>>>,
+    /// One step per method resolved, in proportion to the project's callers, for all the searches
+    /// with the contract (made by the first).
+    steps: OnceCell<Budget>,
+}
+
+impl ParameterMethods {
+    /// The method the blind call `call` (the `k`th) of `func` runs on an instance of `class`
+    /// (`exact`: a construction rules out subclass overrides), when every function it may be is
+    /// summarized. `None` too once the steps of the project's `callers` are spent.
+    fn resolve(
+        &self,
+        cx: &CheckContext<'_>,
+        (func, k, call): (&FuncKey, usize, &BlindCall),
+        (class, exact): (&Rc<str>, bool),
+        callers: usize,
+    ) -> Option<Rc<CallSite>> {
+        let key = (k, Rc::clone(class), exact);
+        if let Some(site) = self.resolved.borrow().get(func).and_then(|by| by.get(&key)) {
+            return site.clone();
+        }
+        let steps = self.steps.get_or_init(|| {
+            Budget::of_graph("eff_rules::Reach::parameter_methods", callers)
+        });
+        if !steps.take(1) {
+            return None;
+        }
+        let site = call
+            .parameter_method(cx.decls, cx.kb, func, (class.as_ref(), exact))
+            .filter(|site| {
+                (site.project_callees().iter()).all(|bc| cx.index.summary(&bc.callee).is_some())
+            })
+            .map(Rc::new);
+        let mut resolved = self.resolved.borrow_mut();
+        let by_call = resolved.entry(func.clone()).or_default();
+        by_call.insert(key, site.clone());
+        site
+    }
 }
 
 impl std::ops::Deref for Boundary {
@@ -1713,6 +1762,7 @@ impl Boundary {
             bare: None,
             bare_finds: RefCell::default(),
             search_budget: None,
+            parameter_methods: ParameterMethods::default(),
         }
     }
 
@@ -1928,7 +1978,7 @@ impl Boundary {
     /// code ([`BoundaryContract::glob_names`]).
     fn membership(&self, place: EntryPlace, attr: &str) -> Membership {
         let names = self.glob_names.get(&place);
-        let names = names.expect("a boundary reporting what it cannot judge has its globs' names");
+        let names = names.expect("a boundary has the names of its globs");
         names.membership(attr)
     }
 
@@ -2284,10 +2334,10 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             )?,
             glob_names: BTreeMap::new(),
         };
-        if contract.report_unresolved {
-            let members = members.get_or_init(|| ClassMembers::new(cx.index));
-            contract.glob_names = contract.glob_names_of(members, cx.decls);
-        }
+        // Accesses on a helper's parameter are judged through the classes its callers pass
+        // under every `unresolved` setting, and they ask which names a glob may name.
+        let members = members.get_or_init(|| ClassMembers::new(cx.index));
+        contract.glob_names = contract.glob_names_of(members, cx.decls);
         Ok(ParsedBoundary {
             contract: Arc::new(contract),
             allowances: Arc::new(BoundaryAllowances {
@@ -2710,22 +2760,27 @@ type Nodes = Vec<(FuncKey, Facts, Option<(usize, Vec<CallHop>)>)>;
 /// The parameter classes on a route through helpers that call members of their parameters.
 /// Keep the class and whether a construction rules out subclass overrides.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
-struct Receivers(BTreeMap<u8, (String, bool)>);
+struct Receivers(BTreeMap<u8, (Rc<str>, bool)>);
 
 impl Receivers {
-    fn passed(&self, cx: &CheckContext<'_>, bc: &BoundCallee, budget: &Budget) -> Self {
+    fn passed(&self, cx: &CheckContext<'_>, bc: &BoundCallee) -> Self {
         let mut passed = Self::default();
+        let carries_class = |origin: &heki_effect::ArgOrigin| {
+            origin.typed_instance.is_some()
+                || matches!(origin.param, Some((q, None)) if self.0.contains_key(&q))
+        };
+        if !bc.params.iter().any(carries_class) {
+            return passed;
+        }
         let members = cx
             .decls
             .function_decl(&bc.callee)
             .and_then(|d| d.calls_members.as_deref());
-        if let Some(members) = members
-            && budget.take(members.len())
-        {
+        if let Some(members) = members {
             let bound = |p: u8| bc.params.get(usize::from(p)).map(|origin| (p, origin));
             for (p, origin) in members.iter().filter_map(|m| bound(m.param)) {
                 if let Some(class) = &origin.typed_instance {
-                    passed.0.insert(p, (class.clone(), origin.exact));
+                    passed.0.insert(p, (Rc::from(class.as_str()), origin.exact));
                 } else if let Some((q, None)) = origin.param
                     && let Some(receiver) = self.0.get(&q)
                 {
@@ -3240,7 +3295,7 @@ fn forbidden_text(entry: &str, attr: &str) -> String {
     }
 }
 
-/// A read the boundary may not judge ([`Reach::collect_unjudged_reads`]): the name read
+/// A read the boundary may not judge ([`Reach::collect_untyped_reads`]): the name read
 /// (`None`: a name heki cannot read), and the read entries it may be one of.
 struct UnjudgedRead<'t> {
     name: Option<&'t str>,
@@ -3678,7 +3733,6 @@ impl<'a> Reach<'a> {
                 .insert((start, start_facts, start_place, receivers), 0);
         }
         // By node: whether it runs its function's body.
-        let receiver_steps = Budget::of_graph("eff_rules::Reach::parameter_methods", sites.len());
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
         while i < reach.nodes.len() {
@@ -3700,7 +3754,7 @@ impl<'a> Reach<'a> {
             // The node's steps: itself, its call sites, and each project callee they may call,
             // checked whether the search follows it or not.
             let methods = if runs_body && !reach.receivers[i].0.is_empty() {
-                reach.parameter_methods(cx, i, &func, &receiver_steps)
+                reach.parameter_methods(cx, (i, &func), &b.parameter_methods, sites.len())
             } else {
                 Vec::new()
             };
@@ -3764,7 +3818,7 @@ impl<'a> Reach<'a> {
                     CallTarget::Project(callees) => {
                         for (target, bc) in callees.iter().enumerate() {
                             let place = reach.place[i].below(site);
-                            let receivers = reach.receivers[i].passed(cx, bc, &receiver_steps);
+                            let receivers = reach.receivers[i].passed(cx, bc);
                             let Some(d) = call.delivery_to(cx, b, &bc.callee, into) else {
                                 reach.note_refused(cx, b, (i, site), bc, (into, place, receivers));
                                 continue;
@@ -3814,21 +3868,19 @@ impl<'a> Reach<'a> {
                 reach.collect_unjudged(cx, b, i, &func, (bound[i], modules[i]));
             }
         }
-        let objects = if b.report_unresolved {
-            reach.passed_classes(cx, b, &bodies)
-        } else {
-            PassedValues::default()
-        };
+        // The classes the followed calls pass decide the accesses on untyped parameters under
+        // every `unresolved` setting: the setting only adds the reports of what they leave open.
+        let objects = reach.passed_classes(cx, b, &bodies);
         // A write constructs its receiver when every followed call passes a new object.
         if b.allow_fresh {
             reach.param_routes = reach.param_routes(cx, &bodies, &objects);
         }
         let mut entries = EntryWrites::default();
-        if b.report_unresolved && b.checks_writes() {
+        if b.checks_writes() {
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
                 if reach.place[i] != Place::Process {
                     let func = reach.nodes[i].0.clone();
-                    reach.collect_unjudged_writes(cx, b, (i, &func), &objects, &mut entries);
+                    reach.collect_untyped_writes(cx, b, (i, &func), &objects, &mut entries);
                 }
             }
         }
@@ -3842,8 +3894,8 @@ impl<'a> Reach<'a> {
                 reach.collect_writes(cx, sites, b, (i, &func), own, &entries);
                 reach.collect_name_writes(cx, b, i, &func);
             }
-            if b.report_unresolved && b.checks_reads() {
-                reach.collect_unjudged_reads(cx, b, (i, &func), &objects);
+            if b.checks_reads() {
+                reach.collect_untyped_reads(cx, b, (i, &func), &objects);
             }
         }
         reach.judge_keyed_writes(cx, b, &objects);
@@ -3855,27 +3907,20 @@ impl<'a> Reach<'a> {
     fn parameter_methods(
         &mut self,
         cx: &CheckContext<'a>,
-        i: usize,
-        func: &FuncKey,
-        steps: &Budget,
+        (i, func): (usize, &FuncKey),
+        methods: &ParameterMethods,
+        callers: usize,
     ) -> Vec<(&'a Path, ReachedSite<'a>)> {
         let path = cx.index.file_of(func).expect("summarized");
         let calls = cx.index.files[path].blind_calls_of(func);
         let mut resolved = Vec::new();
-        for call in calls {
-            if !steps.take(1) {
-                break;
-            }
+        for (k, call) in calls.iter().enumerate() {
             if let Ok(param) = u8::try_from(call.receiver_params.trailing_zeros())
                 && let Some((class, exact)) = self.receivers[i].0.get(&param)
-                && let Some(site) = call.parameter_method(cx.decls, cx.kb, func, (class, *exact))
-                && site
-                    .project_callees()
-                    .iter()
-                    .all(|bc| cx.index.summary(&bc.callee).is_some())
+                && let Some(site) = methods.resolve(cx, (func, k, call), (class, *exact), callers)
             {
                 self.judged_members.insert((i, site.span));
-                resolved.push((path, ReachedSite::Method(Rc::new(site))));
+                resolved.push((path, ReachedSite::Method(site)));
             }
         }
         resolved
@@ -4947,16 +4992,16 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// The reads the boundary cannot judge in node `i`'s own body (`unresolved = "report"`): a
-    /// read of a name its read entries name on an object of unknown class
+    /// The reads in node `i`'s own body heki cannot tie to a class from that body: a read of a
+    /// name the read entries name on an object of unknown class
     /// (`EffectSummary::unresolved_access_sites`, as `MUT206` reads them), and a read under a
     /// name heki cannot read on an object that may be of a class of the entries or of unknown
-    /// class (`EffectSummary::computed_reads`). A class's own initialization reading its
-    /// instance is none, as in `collect_reads`. A read of a parameter's object is judged on each
-    /// route the followed calls pass it on (`objects`, [`Self::passed_classes`]): as a read of
-    /// each class they tie it to, and as one heki cannot judge where it comes in of unknown
-    /// class.
-    fn collect_unjudged_reads<'c>(
+    /// class (`EffectSummary::computed_reads`). A read of a parameter's object is judged on each
+    /// route the followed calls pass it on (`objects`, [`Self::passed_classes`]) as a read of
+    /// each class they tie it to. With `unresolved = "report"`, the boundary reports the others
+    /// as reads it cannot judge (one of unknown class on a route, a computed name), except a
+    /// class's own initialization reading its instance, as in `collect_reads`.
+    fn collect_untyped_reads<'c>(
         &mut self,
         cx: &CheckContext<'c>,
         b: &Boundary,
@@ -5018,6 +5063,9 @@ impl<'a> Reach<'a> {
         for (site, state, length) in typed {
             let chain = |nodes: &Nodes, edges: &[Followed<'a>]| objects.route(nodes, edges, state);
             self.judge_read(cx, b, (i, func), &site, Some((length, &chain)));
+        }
+        if !b.report_unresolved {
+            return;
         }
         let all = (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter()));
         for c in self.facts(i, |m| &m.computed_reads, all, |c| c.span) {
@@ -5262,9 +5310,12 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// The writes the boundary cannot judge in node `i`'s own body (`unresolved = "report"`):
-    /// those heki cannot tie to a class, of an attribute `forbid-writes` names (`EffectSummary::unresolved_write_sites`, as `MUT205` reads them).
-    fn collect_unjudged_writes<'c>(
+    /// The writes in node `i`'s own body heki cannot tie to a class from that body, of an
+    /// attribute `forbid-writes` names (`EffectSummary::unresolved_write_sites`, as `MUT205`
+    /// reads them). A write on a parameter's object whose entry a target distinguishes is judged
+    /// on each route passing it a class ([`Self::passed_classes`]). With `unresolved = "report"`,
+    /// the boundary reports the others as writes it cannot judge.
+    fn collect_untyped_writes<'c>(
         &mut self,
         cx: &CheckContext<'c>,
         b: &Boundary,
@@ -5281,7 +5332,9 @@ impl<'a> Reach<'a> {
                 &w.what,
                 passed_objects(objects, i, w.obj_params, Some(&w.construction)),
             ) else {
-                self.judge_unjudged_write(cx, i, func, w, b, None);
+                if b.report_unresolved {
+                    self.judge_unjudged_write(cx, i, func, w, b, None);
+                }
                 continue;
             };
             // Only this site knows the key. Judge it here when a target distinguishes
@@ -5352,6 +5405,7 @@ impl<'a> Reach<'a> {
                         Some(PassedObject::New { owns_containers }),
                         Construction::Param { own, .. },
                     ) if !own || *owns_containers => continue,
+                    _ if !b.report_unresolved => continue,
                     _ => {}
                 }
                 let chain =
