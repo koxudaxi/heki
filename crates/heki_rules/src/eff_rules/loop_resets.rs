@@ -77,8 +77,10 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         out
     }
 
-    /// Notes that the loops around `block` reset `slot`. A loop past the budget is not indexed:
-    /// its resets mark nothing, and its lookups count as before.
+    /// Notes that the loops around `block` that go round again after it ([`FnShape::repeats`])
+    /// reset `slot`: a reset followed by `break`, `return`, or `raise` leaves nothing unset for
+    /// the next iteration. A loop past the budget is not indexed: its resets mark nothing, and
+    /// its lookups count as before.
     fn record(&mut self, block: BlockId, slot: Slot<'i>) {
         if self.around.is_empty() {
             let f = self.shape.f;
@@ -91,7 +93,8 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                 }
             }
         }
-        for lp in &self.around[block.0 as usize] {
+        let repeats = |lp: &&&NaturalLoop| self.shape.repeats(lp, block);
+        for lp in self.around[block.0 as usize].iter().filter(repeats) {
             // Each run of a constructor inside the loop makes an object of its own: whether a
             // lookup on it repeats is decided by its freshness.
             let made_inside = matches!(slot, Slot::Attr(root, _)

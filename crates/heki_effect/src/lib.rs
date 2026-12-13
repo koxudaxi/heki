@@ -2162,8 +2162,10 @@ pub enum KeptSlot {
 /// A drop of what a [`KeptSlot`] may hold, in the function of a call.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeptDrop {
-    /// The loops around the call whose body drops it (bit `d - 1`: the one at depth `d`). A drop
-    /// anywhere in the function makes each of its calls run a callee's kept effect again.
+    /// The loops around the call whose body drops it on a way that goes round the loop again
+    /// (bit `d - 1`: the one at depth `d`): one followed by `break`, `return`, or `raise` makes
+    /// no next iteration run the effect again. A drop anywhere in the function makes each of its
+    /// calls run a callee's kept effect again.
     pub loops: u64,
     /// The attribute or the global is set to `None` or deleted, which also undoes a lazy
     /// initialization. Otherwise it only drops the items of a container: emptied, an item

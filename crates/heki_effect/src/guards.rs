@@ -34,7 +34,8 @@
 //!   keeps is one as a whole, once per distinct arguments. A loop that drops what one of them
 //!   keeps runs it again in each iteration (`CallSite::kept_drops`, [`KeptSlot`]): it calls
 //!   `cache_clear()` on the cached function, empties, deletes from or rebinds the container
-//!   holding the items, or sets the attribute or global to `None` or deletes it. A container
+//!   holding the items, or sets the attribute or global to `None` or deletes it, on a way that
+//!   goes round the loop again (not right before `break`, `return`, or `raise`). A container
 //!   or an object heki cannot tell apart from the one kept counts as that one.
 //! - **Loop exits**: a call every way on from which leaves the loop (`break`, `return`,
 //!   `raise`) runs at most once per run of it.
@@ -1984,9 +1985,6 @@ pub(crate) struct LocalGuards {
     /// The steps of the walks of [`Self::ahead_of`].
     lasting: OnceCell<Budget>,
     classes: OnceCell<Classes>,
-    /// The blocks of each loop (by header) from which a path comes back to the header without
-    /// leaving the loop, along normal and exception edges.
-    repeating: OnceCell<FxHashMap<BlockId, FxHashSet<BlockId>>>,
     /// The steps of the walks over values (`origins`, `fresh_in_loops`). The lazy
     /// initializations spend their own [`Cells`].
     walks: OnceCell<Budget>,
@@ -2031,33 +2029,6 @@ impl LocalGuards {
                 regions.clear();
             }
             regions
-        })
-    }
-
-    /// The repeating blocks of every loop, computed on first use.
-    fn repeating(&self, shape: &FnShape<'_>) -> &FxHashMap<BlockId, FxHashSet<BlockId>> {
-        self.repeating.get_or_init(|| {
-            shape
-                .f
-                .loops
-                .iter()
-                .map(|lp| {
-                    let inside: FxHashSet<BlockId> = lp.body.iter().copied().collect();
-                    let mut back = FxHashSet::default();
-                    let mut stack: Vec<BlockId> = shape
-                        .preds(lp.header)
-                        .iter()
-                        .copied()
-                        .filter(|b| inside.contains(b))
-                        .collect();
-                    while let Some(b) = stack.pop() {
-                        if inside.contains(&b) && back.insert(b) {
-                            stack.extend(shape.preds(b).iter().copied());
-                        }
-                    }
-                    (lp.header, back)
-                })
-                .collect()
         })
     }
 
@@ -2224,9 +2195,8 @@ impl LocalGuards {
         let Some(handler) = handler.filter(|_| !loops.is_empty()) else {
             return 0;
         };
-        let repeating = self.repeating(cx.shape);
         (loops.iter())
-            .filter(|lp| repeating[&lp.header].contains(&handler))
+            .filter(|lp| cx.shape.repeats(lp, handler))
             .fold(0, |m, lp| m | loop_bit(lp))
     }
 
@@ -2242,9 +2212,8 @@ impl LocalGuards {
         }
         let mut out = 0;
         // Every way on from the site leaves the loop (`break`, `return`, `raise`).
-        let repeating = self.repeating(cx.shape);
         for lp in loops {
-            if !repeating[&lp.header].contains(&bb) {
+            if !cx.shape.repeats(lp, bb) {
                 out |= loop_bit(lp);
             }
         }
@@ -2272,8 +2241,10 @@ impl LocalGuards {
         out
     }
 
-    /// Whether the body of `lp` drops what the lazy initialization `kept` keeps. A local
-    /// variable the loop carries is dropped by no other statement than its own stores.
+    /// Whether the body of `lp` drops what the lazy initialization `kept` keeps on a way that
+    /// goes round the loop again ([`FnShape::repeats`]): a drop every way on from which leaves
+    /// the loop leaves nothing unset for a next iteration. A local variable the loop carries is
+    /// dropped by no other statement than its own stores.
     fn region_dropped(
         &self,
         cx: &GuardInputs<'_, '_>,
@@ -2281,7 +2252,7 @@ impl LocalGuards {
         lp: &NaturalLoop,
     ) -> bool {
         (self.function_drops(cx).iter())
-            .filter(|(b, _, _)| cx.shape.in_body(lp, *b))
+            .filter(|(b, _, _)| cx.shape.repeats(lp, *b))
             .any(|(_, _, d)| self.drops_kept(cx, kept, d))
     }
 
@@ -2330,7 +2301,8 @@ impl LocalGuards {
     }
 
     /// `CallSite::kept_drops` for a site inside `loops`: the drops of the function, one entry per
-    /// slot and kind, with the loops among `loops` whose body makes it.
+    /// slot and kind, with the loops among `loops` whose body makes it on a way that goes round
+    /// the loop again ([`FnShape::repeats`]).
     pub(crate) fn kept_drops(
         &self,
         cx: &GuardInputs<'_, '_>,
@@ -2339,7 +2311,7 @@ impl LocalGuards {
         let mut out: Vec<KeptDrop> = Vec::new();
         for (b, _, d) in self.function_drops(cx) {
             let around = (loops.iter())
-                .filter(|lp| cx.shape.in_body(lp, *b))
+                .filter(|lp| cx.shape.repeats(lp, *b))
                 .fold(0, |m, lp| m | loop_bit(lp));
             if around == 0 && d.rebinds {
                 continue;
