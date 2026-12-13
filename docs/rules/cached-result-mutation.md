@@ -66,7 +66,9 @@ set that a cached function returned:
     so no construction establishes its kind).
 - the changed object is the result of a direct call of that one function on every path to the
   line, through assignments, with no copy. A call through a name bound once to a bound method
-  (`translate = self.parts`, then `translate(v)`) is the call of the method on its receiver.
+  (`translate = self.parts`, then `translate(v)`) is the call of the method on its receiver. A
+  subscript `rows[key]`, and `itemgetter(key)(rows)`, is the call `rows.__getitem__(key)` of the
+  method the class of `rows` defines.
 - that function is every implementation the call can run: the receiver is not typed by a
   protocol, no base class heki knows nothing of may define the method, every member of a union
   resolves, and the project binds no name the call goes through to another object.
@@ -101,8 +103,7 @@ Mutations through attributes, subscripts, container methods, in-place operators,
 that mutate their argument are followed for the heuristic reports, with the same container
 methods, copies, and memo fills as `MUT202` (`readonly-return-mutation`).
 A subscript `rows[key]` of an object whose class defines `__getitem__` gives what that method
-returns, as `rows.__getitem__(key)` does. When the method fills a memo, a change of the object
-it hands out is a heuristic report: which implementation a subscript runs is not established.
+returns, as `rows.__getitem__(key)` does, with the tier of that call.
 In `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`, a thread calls
 `row.__getitem__("id")`. If this method changes the cached row, heki reports the change
 as heuristic. A process worker changes a copy.
