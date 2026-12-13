@@ -1277,7 +1277,9 @@ fn an_import_a_decorator_reads_is_not_named() {
 
 /// On Python 3.15 a `from` import of the module body may be made lazy, but not when the module
 /// reads its name while it loads, there or in a function it calls: the import would load at
-/// that read. An annotation is such a read before Python 3.14 only, where `def` evaluates it.
+/// that read. An annotation is such a read before Python 3.14 only, where `def` evaluates it,
+/// and where the module runs an application that reads the annotations of the functions
+/// registered on it (a Typer command).
 #[test]
 fn a_lazy_import_is_not_offered_for_a_name_read_while_the_module_loads() {
     let py315 = ["--target-version", "py315"];
@@ -1302,6 +1304,12 @@ fn a_lazy_import_is_not_offered_for_a_name_read_while_the_module_loads() {
         "every import cycle of these modules goes through the import of `pkg.b` in `pkg.a`: \
          move it into the functions of `pkg.a` that use it, or make it `lazy`"
     );
+    p.write(
+        "pkg/a.py",
+        "import typer\nfrom pkg.b import Base\n\napp = typer.Typer()\n\n\n@app.command()\ndef \
+         make(kind: Base) -> None:\n    pass\n\n\napp()\n",
+    );
+    assert_eq!(the_help(&p, &py315), GENERAL_CYCLE_HELP);
 }
 
 /// Another module that takes the name an import binds while it loads needs the import where

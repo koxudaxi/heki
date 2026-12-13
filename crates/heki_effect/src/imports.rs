@@ -537,6 +537,20 @@ impl<'m> Placements<'m> {
                                 certain: true,
                             })
                         }
+                        // A call running an application may read the annotations of the
+                        // functions registered on it there.
+                        _ if f.is_module_body && self.has_lazy && annotations.has_applications() => {
+                            let shape = class_shape.as_ref().unwrap_or(&shape);
+                            (self.lazy_reads).extend(annotations.run_by(shape, inst).map(|name| {
+                                LazyRead {
+                                    name,
+                                    at: (!in_class).then_some((bb.id, index)),
+                                    unconditional: !in_class && always(bb.id),
+                                    handled: outer.max(handlers.taken_at(bb.id)),
+                                    certain: false,
+                                }
+                            }))
+                        }
                         _ => {}
                     }
                 }

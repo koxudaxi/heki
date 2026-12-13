@@ -734,7 +734,7 @@ own = Own()
 
 
 @app.command()
-def sync(value: mod_a): ...
+def sync(value: mod_a.Text): ...
 
 
 @web.get(\"/\")
@@ -771,6 +771,135 @@ register(own)
             "6 import lazy always -> mod_d",
             "7 import lazy always -> mod_e",
         ])
+    );
+}
+
+/// A decorator the catalog says reads the annotations only when the registered function is used
+/// (`@app.command()` of Typer) reads them where code running while the module loads runs the
+/// application it is called on: a call of it, also under `if __name__ == "__main__":`, through
+/// a module global bound to it, or from a function the module body calls, and a call it is
+/// handed to, which may run it (`app.add_typer(users)`, `typer.main.get_command(tools)`). Such
+/// a read only may load the import: heki does not establish that the call runs after the
+/// registration. CPython 3.15 with Typer 0.27.2 loads `mod_a`, `mod_b` and `mod_d` of the first
+/// module and `mod_a` of the second, and runs no command of `other`: a different application, one
+/// only a function nothing calls runs, and a parameter of the same name read nothing.
+#[test]
+fn an_application_run_while_the_module_loads_reads_its_commands_annotations() {
+    let p = Project::new("imports_lazy_application_run");
+    p.write(
+        "cli.py",
+        "\
+import typer
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+lazy import mod_d
+
+app = typer.Typer()
+users = typer.Typer()
+other = typer.Typer()
+tools = typer.Typer()
+
+
+@app.command()
+def sync(value: mod_a.Text): ...
+
+
+@users.command()
+def create(value: mod_b.Text): ...
+
+
+@other.command()
+def plain(value: mod_c.Text): ...
+
+
+@tools.command()
+def build(value: mod_d.Text): ...
+
+
+app.add_typer(users)
+click_command = typer.main.get_command(tools)
+app(args=[\"sync\", \"x\"], standalone_mode=False)
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[1..],
+        strings(&[
+            "2 import open always -> mod_a",
+            "3 import open always -> mod_b",
+            "4 import lazy always -> mod_c",
+            "5 import open always -> mod_d",
+        ])
+    );
+    p.write(
+        "cli.py",
+        "\
+import typer
+lazy import mod_a
+lazy import mod_b
+
+app = typer.Typer()
+other = typer.Typer()
+runner = app
+
+
+@app.command()
+def sync(value: mod_a.Text): ...
+
+
+@other.command()
+def plain(value: mod_b.Text): ...
+
+
+def main():
+    runner()
+
+
+def later():
+    other()
+
+
+def run(other):
+    other()
+
+
+main()
+run(print)
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[1..],
+        strings(&[
+            "2 import open always -> mod_a",
+            "3 import lazy always -> mod_b",
+        ])
+    );
+    p.write(
+        "cli.py",
+        "\
+import typer
+lazy import mod_a
+
+app = typer.Typer()
+
+
+@app.command()
+def sync(value: mod_a.Text): ...
+
+
+if __name__ == \"__main__\":
+    app()
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[1..],
+        strings(&["2 import open always -> mod_a"])
     );
 }
 
