@@ -1201,7 +1201,10 @@ fn returns_keeping_through_self_calls(
     for flow in flows {
         let units = flow.blocks.iter().map(|b| 1 + b.events.len()).sum();
         let budget = Budget::of_graph("heki_effect::callgraph::returns_keeping", units);
-        keeping.extend(cache_flow::returns_keeping(flow, &budget, call_keeps));
+        let also = (s.invalidates_cached.iter())
+            .map(String::as_str)
+            .filter(|name| *name != "*");
+        keeping.extend(cache_flow::returns_keeping(flow, &budget, also, call_keeps));
     }
     if !keeping.is_empty() {
         s.kept_mut().returns_keeping_cached = keeping;
@@ -1210,7 +1213,7 @@ fn returns_keeping_through_self_calls(
 
 /// The targets of the `self` call `site` whose facts hold for the caller's instance once the call
 /// returned ([`must_reads_through_self_calls`], [`returns_keeping_through_self_calls`],
-/// [`ProjectIndex::self_call_may_keep_cached`]), one per target (`None` for a target whose
+/// [`ProjectIndex::self_call_keeps_cached`]), one per target (`None` for a target whose
 /// facts do not apply: a static or class method, a callee of `in_scc`, a generator or an
 /// unawaited coroutine function, one a decorator may replace), an abstract method left out as it
 /// never runs. `None` unless the targets are every implementation the call can run, called by

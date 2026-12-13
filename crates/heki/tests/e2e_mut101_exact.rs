@@ -2447,3 +2447,53 @@ fn a_deletion_guarded_by_the_entry_or_spelled_as_delattr_invalidates() {
         ]
     );
 }
+
+/// A helper that calls `reset()` only where a test finds another name's entry: where the test
+/// fails the property's entry may still be held, so the write before the helper stays reported
+/// and so does the read after it. Each name a method removes through its calls is decided on its
+/// own, not by what the edge says of the other name.
+const GUARD_ON_ANOTHER_NAME: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+        self.count = 0
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def reset(self):
+        self.__dict__.pop("data", None)
+
+    def maybe_reset(self):
+        self.count += 1
+        if "other" in self.__dict__:
+            self.reset()
+
+    def rename(self, path):
+        self.path = path
+        self.maybe_reset()
+
+    def fresh(self):
+        self.maybe_reset()
+        return self.data
+"#;
+
+#[test]
+fn a_guard_on_another_name_leaves_the_entry_a_call_removes_held() {
+    let p = project("mut101_guard_on_another_name", GUARD_ON_ANOTHER_NAME);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 15, true),
+            report("MUT101", 26, false),
+            report("MUT111", 31, true),
+        ]
+    );
+}

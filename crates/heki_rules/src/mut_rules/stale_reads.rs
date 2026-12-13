@@ -55,8 +55,9 @@ type HoldingAtReads = FxHashMap<Span, Holding>;
 /// later read gets that value, which a write or call between them may have made stale. The
 /// method's `MUT101` facts decide it ([`CacheEvents`]), joined over the definitions that make
 /// the read.
-fn holding_at_reads(
-    index: &ProjectIndex,
+fn holding_at_reads<'a>(
+    index: &'a ProjectIndex,
+    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
     path: &Path,
     reader: &FuncKey,
     attr: &str,
@@ -67,7 +68,8 @@ fn holding_at_reads(
         .get(path)
         .and_then(|f| f.cache_flows.get(reader));
     for flow in flows.into_iter().flatten() {
-        let events = CacheEvents::of(index, path, reader, flow, attr, OpenCall::MayInvalidate);
+        let method = (path, reader);
+        let events = CacheEvents::of(index, sites, method, flow, attr, OpenCall::MayInvalidate);
         for (b, block) in flow.blocks.iter().enumerate() {
             let b = BlockId(u32::try_from(b).unwrap_or(u32::MAX));
             let spans: FxHashMap<u32, Span> = (block.events.iter())
@@ -363,7 +365,10 @@ pub(super) struct CachedReads<'a> {
 }
 
 impl<'a> CachedReads<'a> {
-    pub(super) fn of(cx: &CheckContext<'a>) -> Self {
+    pub(super) fn of(
+        cx: &CheckContext<'a>,
+        by_caller: &std::cell::OnceCell<SitesByCaller<'a>>,
+    ) -> Self {
         let mut out = Self::default();
         let sites = cx
             .units
@@ -398,8 +403,9 @@ impl<'a> CachedReads<'a> {
             let before = Holding::of(Holds::Before);
             let at = if site.kind == ReadKind::DirectAttr && site.obj_params == 1 {
                 let path = unit.input.path.as_path();
-                let at = (after_removal.entry((reader, site.attr.as_str())))
-                    .or_insert_with(|| holding_at_reads(cx.index, path, reader, &site.attr));
+                let at = (after_removal.entry((reader, site.attr.as_str()))).or_insert_with(|| {
+                    holding_at_reads(cx.index, by_caller, path, reader, &site.attr)
+                });
                 at.get(&site.span).copied().unwrap_or(before)
             } else {
                 before

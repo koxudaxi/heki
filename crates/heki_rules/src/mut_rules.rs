@@ -347,7 +347,8 @@ fn stale_writes<'m, 'a>(
                 .iter()
                 .map(|flow| {
                     invalidates(ms, p_name).then(|| {
-                        CacheEvents::of(index, m.path, &m.key, flow, p_name, OpenCall::Invalidates)
+                        let method = (m.path, &m.key);
+                        CacheEvents::of(index, sites, method, flow, p_name, OpenCall::Invalidates)
                     })
                 })
                 .collect();
@@ -521,13 +522,13 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         return;
     }
     let classes = ClassMethods::new(cx.units, cx.index);
+    let sites = std::cell::OnceCell::new();
     let reads = if report_reads {
-        stale_reads::CachedReads::of(cx)
+        stale_reads::CachedReads::of(cx, &sites)
     } else {
         stale_reads::CachedReads::default()
     };
     let read_classes = reads.property_classes();
-    let sites = std::cell::OnceCell::new();
     let mut seen = FxHashSet::default();
     let mut stale: FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>> = FxHashMap::default();
     for (class, methods) in &classes.by_class {
@@ -688,9 +689,10 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 /// cannot list may store nothing, so a store adds to what may be there.
 struct CacheEvents {
     /// Per block, by instruction index in order, what the instruction does to the property:
-    /// `del self.prop`, removing `"prop"` from `self.__dict__` (`pop`, `del`, `clear`), and calls
-    /// on `self` of methods that invalidate it, whenever they return or on some paths only
-    /// ([`ProjectIndex::self_call_may_keep_cached`]); `self.prop`, and
+    /// `del self.prop` (also `delattr`), removing `"prop"` from `self.__dict__` (`pop`, `del`,
+    /// `clear`), and calls on `self` of methods that invalidate it, whenever they return, on some
+    /// paths only, or where heki cannot tell, as the rule reads it ([`OpenCall`],
+    /// [`ProjectIndex::self_call_keeps_cached`]); `self.prop`, and
     /// calls on `self` of methods whose summary reads it; `self.prop = v` and the stores in
     /// `self.__dict__` that may put a value under `prop` ([`CacheEvent::StoresEntry`],
     /// [`CacheEvent::StoresAnyEntry`]);
@@ -859,23 +861,29 @@ impl Default for SelfCallDoes {
 }
 
 impl CacheEvents {
-    fn of(
-        index: &ProjectIndex,
-        path: &Path,
-        method: &FuncKey,
+    /// The facts of `method` (its file and key) for `prop`, from its flow `flow` and the call
+    /// sites of the project by caller (`sites`, built once by the first method that makes a
+    /// `self` call).
+    fn of<'a>(
+        index: &'a ProjectIndex,
+        sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+        (path, method): (&Path, &FuncKey),
         flow: &CacheFlow,
         prop: &str,
         open_call: OpenCall,
     ) -> Self {
-        // What the `self` calls of the method do to the property, by span. The file's call sites
-        // are read once, and only for a method that makes such a call.
+        // What the `self` calls of the method do to the property, by span.
         let calls_on_self = (flow.blocks.iter().flat_map(|b| &b.events))
             .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_)));
         let mut self_calls: FxHashMap<Span, SelfCallDoes> = FxHashMap::default();
-        let file_sites = (index.files.get(path).into_iter())
-            .filter(|_| calls_on_self)
-            .flat_map(|file| &file.call_sites);
-        for site in file_sites.filter(|site| site.caller == *method && site.recv_is_self) {
+        let own_sites = (calls_on_self
+            .then(|| sites.get_or_init(|| crate::sites_by_caller(index))))
+        .and_then(|sites| sites.get(method))
+        .into_iter()
+        .flatten()
+        .filter(|(p, _)| *p == path)
+        .map(|(_, site)| *site);
+        for site in own_sites.filter(|site| site.recv_is_self) {
             let callees = site.project_callees().iter();
             let does = self_calls.entry(site.span).or_default();
             // The sites of one span (a `finally` body built once per way out of its `try`) keep

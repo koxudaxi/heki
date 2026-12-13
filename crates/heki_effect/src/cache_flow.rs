@@ -1193,12 +1193,14 @@ enum OwnRemoval {
 /// entry held (`None`: with every entry held). A point that may run code heki cannot follow
 /// ([`CacheEvent::MayRemoveAny`], such as the truth test of an object of unknown class) leaves
 /// the entry held, as `MUT101` takes it. A point that raised counts as passed: a removal raises
-/// only when the entry is absent, and a call may have removed it before raising. A reach over
-/// `(block, name)`, so each block is walked once per name. A name `budget` leaves undecided is
-/// left out.
-pub(crate) fn returns_keeping(
-    flow: &CacheFlow,
+/// only when the entry is absent, and a call may have removed it before raising. Each name the
+/// method removes itself and each of `also` (those it removes through its calls) is decided on
+/// its own: `*` only stands for the others. A reach over `(block, name)`, so each block is walked
+/// once per name. A name `budget` leaves undecided is left out.
+pub(crate) fn returns_keeping<'a>(
+    flow: &'a CacheFlow,
     budget: &Budget,
+    also: impl IntoIterator<Item = &'a str>,
     call_keeps: impl Fn(Span, Option<&str>) -> bool,
 ) -> BTreeSet<String> {
     /// Every name at once: a path that removes nothing.
@@ -1237,6 +1239,21 @@ pub(crate) fn returns_keeping(
         each.push(named);
         calls.push(on_self);
     }
+    // The names of `also` the flow does not name are numbered after the flow's own.
+    let index: FxHashMap<&str, u32> = (flow.names.iter().enumerate())
+        .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap_or(ALL)))
+        .collect();
+    let mut extra: Vec<&str> = Vec::new();
+    for name in also {
+        names.insert(index.get(name).copied().unwrap_or_else(|| {
+            extra.push(name);
+            u32::try_from(flow.names.len() + extra.len() - 1).unwrap_or(ALL)
+        }));
+    }
+    let name_of = |n: u32| match flow.names.get(n as usize) {
+        Some(name) => name.as_str(),
+        None => extra[n as usize - flow.names.len()],
+    };
     let removed_on_entry: FxHashMap<usize, FxHashSet<u32>> = (flow.blocks.iter().enumerate())
         .filter(|(_, b)| !b.removed_on_entry.is_empty())
         .map(|(b, block)| (b, block.removed_on_entry.iter().copied().collect()))
@@ -1261,7 +1278,7 @@ pub(crate) fn returns_keeping(
             (a, o) => a.or(o),
         };
         let mut at = earlier(every[b], one);
-        let named = (name != ALL).then(|| flow.name(name));
+        let named = (name != ALL).then(|| name_of(name));
         for &(i, span) in calls[b]
             .iter()
             .take_while(|(i, _)| at.is_none_or(|at| *i < at))
@@ -1303,7 +1320,7 @@ pub(crate) fn returns_keeping(
         Visit::Expand
     });
     (keeping.into_iter())
-        .map(|n| if n == ALL { "*" } else { flow.name(n) }.to_owned())
+        .map(|n| if n == ALL { "*" } else { name_of(n) }.to_owned())
         .collect()
 }
 
