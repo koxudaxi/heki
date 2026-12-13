@@ -74,7 +74,9 @@ another one of the name is replaced on every path: a `typing.overload` signature
 implementation, a property getter by its setter, an earlier `def reset` by a later one. Each
 arm of a version check may leave its definition bound. The write counts for the exact claim
 only when every definition the body may leave bound makes it. In a `try` block, evaluating a
-later definition's decorators or defaults can raise and leave the earlier one bound.
+later definition's decorators or defaults can raise and leave the earlier one bound. A subclass
+that defines the method more than once may leave bound a definition that does not call the next
+one through `super()`, so the writers after it along its MRO stay uncertain.
 
 The cached property reads the written
 attribute on an instance of a class that runs the reader, through the definitions that class's

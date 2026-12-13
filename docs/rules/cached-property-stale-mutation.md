@@ -84,8 +84,8 @@ Its premises:
   replace the kept value, exception edges into handlers included. The method returns to the code
   that ran it: every decorator of each of its definitions (past the `typing.overload`
   signatures) keeps the call (`typing.final`, `typing.override`, `abc.abstractmethod`,
-  `staticmethod`, `classmethod`), is a getter (`property`, a cached property), or is the
-  `setter`, `deleter`, or `getter` of the builtin `property` of its name. Any other decorator, the
+  `staticmethod`, `classmethod`), is the builtin `property` or `functools.cached_property`, or
+  is the `setter`, `deleter`, or `getter` of the builtin `property` of its name. Any other decorator, the
   project's own or a library's, may wrap the method in code that runs after it (a wrapper that
   removes the cached value). The write's own instruction
   counts: an in-place change runs code while it changes the attribute (it iterates its argument
