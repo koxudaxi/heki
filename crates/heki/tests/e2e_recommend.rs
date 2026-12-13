@@ -2063,6 +2063,58 @@ fn calls_heki_does_not_resolve_are_listed_with_why() {
     );
 }
 
+/// A lambda's parameter cannot be annotated: a call on it is `lambda-parameter`, whose advice
+/// names the callable the lambda is passed to and the `lambda-parameters` table, and it is no
+/// part of the "annotate the parameters" count.
+#[test]
+fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
+    let p = Project::new("recommend_lambda_parameter");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/m.py",
+        "from collections.abc import Callable\nfrom dataclasses import dataclass\n\n\n\
+         @dataclass(frozen=True)\nclass Loose:\n    when: Callable[..., bool]\n\n\n\
+         def table():\n    return (Loose(lambda q: q.go()),)\n\n\n\
+         def named(q):\n    return q.go()\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let blind = &report["blind_spots"];
+    let reasons: Vec<(&str, &str, &str)> = blind["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["function"].as_str().unwrap(),
+                g["reason"].as_str().unwrap(),
+                g["parameter"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("pkg.m.named", "unannotated-parameter", "q"),
+            ("pkg.m.table.<locals>.<lambda>", "lambda-parameter", "q"),
+        ]
+    );
+    assert_eq!(
+        blind["totals"]["unresolved_by_reason"],
+        json!({"unannotated-parameter": 1, "lambda-parameter": 1})
+    );
+    let (_, out, _) = p.heki(&["recommend"]);
+    assert!(
+        out.contains(
+            "parameter `q` of a lambda has no class: type the parameter of the callable the \
+             lambda is passed to, or name its classes in a `lambda-parameters` table (go)"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("Annotate the parameters behind 1 call(s)"),
+        "{out}"
+    );
+}
+
 /// A subdirectory application whose directories are imported as top-level packages.
 fn subdirectory_app(name: &str) -> Project {
     let p = Project::new(name);

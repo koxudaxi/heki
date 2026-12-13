@@ -76,6 +76,9 @@ pub enum Blind {
 pub enum UnresolvedReason {
     /// Parameter `param` (named `name`) of the calling function, which has no annotation.
     UnannotatedParameter { param: u8, name: String },
+    /// Parameter `param` (named `name`) of a lambda, which no annotation can type: the class
+    /// comes from the callable the lambda is passed to, or from a `lambda-parameters` table.
+    LambdaParameter { param: u8, name: String },
     /// Parameter `param` (named `name`), whose annotation gives heki no class (`type`, a type
     /// variable, a name heki does not find).
     UnresolvedAnnotation { param: u8, name: String },
@@ -113,6 +116,7 @@ impl UnresolvedReason {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::UnannotatedParameter { .. } => "unannotated-parameter",
+            Self::LambdaParameter { .. } => "lambda-parameter",
             Self::UnresolvedAnnotation { .. } => "unresolved-annotation",
             Self::AnyValue { .. } => "any-value",
             Self::CallableValue => "callable-value",
@@ -138,9 +142,9 @@ impl UnresolvedReason {
     /// The parameter's name, for a reason about a parameter.
     pub fn parameter(&self) -> Option<&str> {
         match self {
-            Self::UnannotatedParameter { name, .. } | Self::UnresolvedAnnotation { name, .. } => {
-                Some(name)
-            }
+            Self::UnannotatedParameter { name, .. }
+            | Self::LambdaParameter { name, .. }
+            | Self::UnresolvedAnnotation { name, .. } => Some(name),
             _ => None,
         }
     }

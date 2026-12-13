@@ -76,13 +76,15 @@ without `sites` stands for one site. A call has:
 - `callee`: the method or value called (`get` of `table.get(...)`), `null` for a value computed in
   place (`make()(...)`), or for a body heki does not follow, that function's full name.
 - `reason`: why heki does not follow it. For a call it resolves to no function, the reasons
-  `heki recommend` gives: `unannotated-parameter`, `unresolved-annotation`, `any-value`,
+  `heki recommend` gives: `unannotated-parameter`, `lambda-parameter` (a parameter of a lambda, which no
+  annotation can type: type the parameter of the callable it is passed to, or give its classes in a
+  `lambda-parameters` table), `unresolved-annotation`, `any-value`,
   `callable-value`, `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`,
   `computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`. For a call
   of a function whose body heki does not model (`eval`, a body too large), `unmodeled-body`. For
   one only a stub declares, `stub-body`. A scope function whose own body is one of these is
   listed at its definition, as its own `function` and `callee`.
-- `parameter`: the parameter a reason is about (`unannotated-parameter`, `unresolved-annotation`),
+- `parameter`: the parameter a reason is about (`unannotated-parameter`, `lambda-parameter`, `unresolved-annotation`),
   else `null`.
 
 A write has `attribute` (`null` for a name computed at run time, `setattr(obj, name, v)`) and

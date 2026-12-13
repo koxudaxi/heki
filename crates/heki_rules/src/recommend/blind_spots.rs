@@ -182,9 +182,9 @@ pub struct Site {
 pub struct UnresolvedCalls {
     pub function: String,
     pub path: String,
-    /// Why: `unannotated-parameter`, `unresolved-annotation`, `any-value`, `callable-value`,
-    /// `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`, `computed-name`,
-    /// `too-many-implementations`, `unknown-member`, or `untyped-value`.
+    /// Why: `unannotated-parameter`, `lambda-parameter`, `unresolved-annotation`, `any-value`,
+    /// `callable-value`, `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`,
+    /// `computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`.
     pub reason: String,
     /// The parameter, for a reason about one.
     pub parameter: Option<String>,
@@ -1465,6 +1465,10 @@ fn why(u: &UnresolvedCalls) -> String {
     let parameter = u.parameter.as_deref().unwrap_or_default();
     let why = match u.reason.as_str() {
         "unannotated-parameter" => format!("parameter `{parameter}` has no annotation"),
+        "lambda-parameter" => format!(
+            "parameter `{parameter}` of a lambda has no class: type the parameter of the \
+             callable the lambda is passed to, or name its classes in a `lambda-parameters` table"
+        ),
         "unresolved-annotation" => {
             format!("the annotation of parameter `{parameter}` names no class heki knows")
         }
@@ -1985,6 +1989,13 @@ mod tests {
                 Some("client"),
                 vec!["get", "post"],
                 "parameter `client` has no annotation (get, post)",
+            ),
+            (
+                "lambda-parameter",
+                Some("q"),
+                vec!["go"],
+                "parameter `q` of a lambda has no class: type the parameter of the callable the \
+                 lambda is passed to, or name its classes in a `lambda-parameters` table (go)",
             ),
             (
                 "unresolved-annotation",
