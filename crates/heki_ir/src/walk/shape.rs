@@ -4,7 +4,7 @@ use crate::{
     BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, NaturalLoop, Terminator,
     VarId,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 
 /// Where a value is defined.
@@ -41,6 +41,9 @@ pub struct FnShape<'a> {
     rpo: OnceCell<Rpo>,
     dominators: OnceCell<DominatorTree>,
     loops: OnceCell<Loops>,
+    /// Per loop (an index into `f.loops`), the blocks of [`Self::repeats`], sorted, each loop's
+    /// computed on first use.
+    repeating: OnceCell<Vec<OnceCell<Vec<BlockId>>>>,
     starred: OnceCell<Vec<(VarId, u32)>>,
     except_star: OnceCell<ExceptStarIndex>,
 }
@@ -110,6 +113,7 @@ impl<'a> FnShape<'a> {
             rpo: OnceCell::new(),
             dominators: OnceCell::new(),
             loops: OnceCell::new(),
+            repeating: OnceCell::new(),
             starred: OnceCell::new(),
             except_star: OnceCell::new(),
         }
@@ -445,6 +449,37 @@ impl<'a> FnShape<'a> {
             .get(b.0 as usize)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Whether some way from `b` along normal and exception edges comes back to the header of
+    /// `lp`, one of `f.loops`, without leaving its body: the loop goes round again after `b`.
+    /// Every way on from another block of the body leaves the loop (`break`, `return`, `raise`).
+    pub fn repeats(&self, lp: &NaturalLoop, b: BlockId) -> bool {
+        self.index_of(lp)
+            .is_some_and(|li| self.repeating_in(li).binary_search(&b).is_ok())
+    }
+
+    /// The blocks of [`Self::repeats`] for loop `li`: one walk back from the loop's back edges
+    /// over the edges inside its body.
+    fn repeating_in(&self, li: usize) -> &[BlockId] {
+        let loops = self
+            .repeating
+            .get_or_init(|| (self.f.loops.iter()).map(|_| OnceCell::new()).collect());
+        loops[li].get_or_init(|| {
+            let header = self.f.loops[li].header;
+            let inside = |b: &BlockId| self.in_loop(li, *b);
+            let mut stack: Vec<BlockId> =
+                self.preds(header).iter().copied().filter(inside).collect();
+            let mut seen: FxHashSet<BlockId> = FxHashSet::default();
+            while let Some(b) = stack.pop() {
+                if seen.insert(b) {
+                    stack.extend(self.preds(b).iter().copied().filter(inside));
+                }
+            }
+            let mut out: Vec<BlockId> = seen.into_iter().collect();
+            out.sort();
+            out
+        })
     }
 
     fn loops_table(&self) -> &Loops {

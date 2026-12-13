@@ -10,7 +10,6 @@ heki_effect::capacity::ParamCapacities::of  W2  worklist: fixpoint; stage-2 migr
 heki_effect::consumption::expand_through  W2  worklist: reach, Closure, or fixpoint
 heki_effect::guards::Facts::decompose_at  W1  recursion (calls itself): Memo or Closure
 heki_effect::guards::Facts::find_tests  W2  worklist: reach, Closure, or fixpoint
-heki_effect::guards::LocalGuards::repeating  W2  worklist: reach, Closure, or fixpoint
 heki_effect::guards::dominated  W2  worklist: reach, Closure, or fixpoint
 heki_effect::guards::returns_or_retests  W2  worklist: reach, Closure, or fixpoint
 heki_effect::guards::sets_on_every_way  W2  worklist: reach, Closure, or fixpoint

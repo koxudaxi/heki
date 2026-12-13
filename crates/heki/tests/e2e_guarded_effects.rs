@@ -2437,6 +2437,209 @@ class Store:
     );
 }
 
+/// A reset of what a lazy initialization keeps marks a loop only on a way that goes round it
+/// again: written in the loop, made by a helper, of a module global, or of the function's own
+/// lazy initialization in the loop. Followed by `break`, `return`, or `raise` (in an `except`
+/// clause or under an `if`), it leaves nothing unset for a next iteration. A reset that falls
+/// through to the next iteration, one followed by `continue`, and one that leaves only an inner
+/// loop while the outer loop goes round keep the report.
+const RESETS_LEAVING: &str = r#"import sqlite3
+
+_shared = None
+
+
+def get_shared():
+    global _shared
+    if _shared is None:
+        _shared = sqlite3.connect("data.db")
+    return _shared
+
+
+def shared_until_error(jobs):
+    global _shared
+    for job in jobs:
+        try:
+            get_shared().execute(job)
+        except sqlite3.Error:
+            _shared = None
+            break
+
+
+def shared_retried(jobs):
+    global _shared
+    for job in jobs:
+        try:
+            get_shared().execute(job)  # EFF102
+        except sqlite3.Error:
+            _shared = None
+
+
+class Pool:
+    def __init__(self):
+        self._conn = None
+
+    def conn(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def _drop(self):
+        self._conn = None
+
+    def until_error(self, jobs):
+        for job in jobs:
+            try:
+                self.conn().execute(job)
+            except sqlite3.Error:
+                self._conn = None
+                break
+
+    def until_error_returns(self, jobs):
+        for job in jobs:
+            try:
+                self.conn().execute(job)
+            except sqlite3.Error:
+                self._conn = None
+                return False
+        return True
+
+    def until_error_raises(self, jobs):
+        for job in jobs:
+            try:
+                self.conn().execute(job)
+            except sqlite3.Error:
+                self._conn = None
+                raise
+
+    def until_stop(self, jobs):
+        for job in jobs:
+            self.conn().execute(job)
+            if job == "stop":
+                self._conn = None
+                break
+
+    def drain_until_error(self, jobs):
+        while jobs:
+            try:
+                self.conn().execute(jobs.pop())
+            except sqlite3.Error:
+                self._conn = None
+                break
+
+    def helper_until_error(self, jobs):
+        for job in jobs:
+            try:
+                self.conn().execute(job)
+            except sqlite3.Error:
+                self._drop()
+                break
+
+    def helper_until_stop(self, jobs):
+        for job in jobs:
+            self.conn().execute(job)
+            if job == "stop":
+                self._drop()
+                return
+
+    def helper_until_error_raises(self, jobs):
+        for job in jobs:
+            try:
+                self.conn().execute(job)
+            except sqlite3.Error:
+                self._drop()
+                raise
+
+    def own_until_error(self, jobs):
+        for job in jobs:
+            if self._conn is None:
+                self._conn = sqlite3.connect("data.db")
+            try:
+                self._conn.execute(job)  # EFF103
+            except sqlite3.Error:
+                self._conn = None
+                break
+
+    def retried(self, jobs):
+        for job in jobs:
+            try:
+                self.conn().execute(job)  # EFF102
+            except sqlite3.Error:
+                self._conn = None
+
+    def skipped(self, jobs):
+        for job in jobs:
+            self.conn().execute(job)  # EFF102
+            if job == "again":
+                self._conn = None
+                continue
+
+    def batches_until_error(self, batches):
+        for batch in batches:
+            for job in batch:
+                try:
+                    self.conn().execute(job)  # EFF102
+                except sqlite3.Error:
+                    self._conn = None
+                    break
+
+    def helper_skipped(self, jobs):
+        for job in jobs:
+            self.conn().execute(job)  # EFF102
+            if job == "again":
+                self._drop()
+                continue
+
+    def helper_batches_until_error(self, batches):
+        for batch in batches:
+            for job in batch:
+                try:
+                    self.conn().execute(job)  # EFF102
+                except sqlite3.Error:
+                    self._drop()
+                    break
+
+    def own_retried(self, jobs):
+        for job in jobs:
+            if self._conn is None:
+                self._conn = sqlite3.connect("data.db")  # EFF102
+            try:
+                self._conn.execute(job)  # EFF103 [heuristic]
+            except sqlite3.Error:
+                self._conn = None
+
+
+class Store:
+    def __init__(self, cur: sqlite3.Cursor):
+        self.cur = cur
+        self._columns = None
+
+    def columns(self):
+        if self._columns is None:
+            self._columns = self.cur.execute("SELECT * FROM meta").fetchall()
+        return self._columns
+
+    def until_changed(self, rows):
+        for row in rows:
+            if row not in self.columns():
+                self._columns = None
+                break
+
+    def refreshed(self, rows):
+        for row in rows:
+            if row not in self.columns():  # EFF103 [heuristic]
+                self._columns = None
+"#;
+
+#[test]
+fn lazy_initialization_reset_before_leaving_the_loop() {
+    check_marks(
+        "guards_resets_leaving",
+        &[("pkg/__init__.py", ""), ("pkg/pool.py", RESETS_LEAVING)],
+        &[],
+        &["EFF102", "EFF103"],
+    );
+}
+
 /// A global a callee keeps is its module's, also through a wrapper of another module: a reset
 /// of the wrapper's own global with the same name or of a third module's, of an attribute of an
 /// object a global holds, a local of that name, or emptying the wrapper's own container keeps

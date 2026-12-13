@@ -883,6 +883,29 @@ def reused_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
         conn.reuse().execute(name)
 
 
+def retried_per_item_tp(conn: _ResetConnection, names: list[str]) -> None:
+    import sqlite3
+
+    for name in names:
+        try:
+            # EXPECT: EFF102 (the handler drops the connection and the loop goes on, so the next lookup connects again)
+            conn.conn().execute(name)
+        except sqlite3.Error:
+            conn.drop()
+
+
+def stopped_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
+    import sqlite3
+
+    for name in names:
+        try:
+            # MUST NOT report EFF102: the handler drops the connection only right before it leaves the loop
+            conn.conn().execute(name)
+        except sqlite3.Error:
+            conn.drop()
+            break
+
+
 class _DatabaseRow:
     def __getitem__(self, path: str):
         import sqlite3
