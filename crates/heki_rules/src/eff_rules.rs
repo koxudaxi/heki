@@ -4028,7 +4028,7 @@ impl<'a> Reach<'a> {
         // A write constructs its receiver when every followed call passes a new object. Only the
         // judgments of writes read it.
         if b.allow_fresh && b.checks_writes() {
-            let (routes, asked) = reach.param_routes(cx, &bodies, &objects);
+            let (routes, asked) = reach.param_routes(cx, b, &bodies, &objects);
             reach.param_routes = routes;
             asked.into_iter().for_each(|k| log.reads_inflow(k));
         }
@@ -4524,11 +4524,13 @@ impl<'a> Reach<'a> {
     }
 
     /// [`Handed`] for every parameter whose object the function of a node running its body
-    /// (`bodies`) writes, a write constructing it when it is new (`Construction::Param`), and
-    /// the nodes it asks for a typed write of.
+    /// (`bodies`) writes, a write constructing it when it is new (`Construction::Param`): the
+    /// writes heki ties to no class, and the typed writes `collect_writes` judges. Also the nodes
+    /// it asks for a typed write of.
     fn param_routes(
         &self,
         cx: &CheckContext<'_>,
+        b: &Boundary,
         bodies: &[bool],
         objects: &PassedValues<PassedObject>,
     ) -> (ParameterRoutes, Vec<usize>) {
@@ -4557,7 +4559,10 @@ impl<'a> Reach<'a> {
                     || passed_objects(objects, i, w.obj_params, Some(&w.construction)).is_none()
             });
             let routed = |c: &&Construction| matches!(c, Construction::Param { .. });
-            let typed: Vec<_> = typed.map(|w| &w.construction).filter(routed).collect();
+            let judged = |w: &&TypedFieldWriteSite| {
+                routed(&&w.construction) && self.judges_typed_write(cx, b, i, w)
+            };
+            let typed: Vec<_> = typed.filter(judged).map(|w| &w.construction).collect();
             if !typed.is_empty() {
                 asked.push(i);
             }
