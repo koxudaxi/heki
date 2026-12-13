@@ -476,13 +476,18 @@ fn stale_writes<'m, 'a>(
                                     (w.span, exact, exact_in_tests)
                                 }))
                                 .collect();
+                        // One write per definition, in source order: a definition's is the
+                        // first that does not start before it.
                         let every = |asker| {
                             bound.iter().all(|def| {
-                                writes.iter().any(|&(span, exact, exact_in_tests)| {
-                                    tier_for(asker, exact, exact_in_tests)
-                                        && def.start <= span.start
-                                        && span.end <= def.end
-                                })
+                                let at =
+                                    writes.partition_point(|(span, ..)| span.start < def.start);
+                                writes
+                                    .get(at)
+                                    .is_some_and(|&(span, exact, exact_in_tests)| {
+                                        span.end <= def.end
+                                            && tier_for(asker, exact, exact_in_tests)
+                                    })
                             })
                         };
                         (every(Asker::Production), every(Asker::Tests))

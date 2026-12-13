@@ -1994,7 +1994,8 @@ class Direct(Base):
 /// version check may be the one bound. The read is exact when every definition the body may
 /// leave bound makes the write: not when the bound definition or one arm clears the cached
 /// value first. In a `try` block, evaluating the later definition's default can raise and leave
-/// the earlier one bound.
+/// the earlier one bound. A subclass defining the method twice may leave bound a definition that
+/// does not reach the writer through `super()`.
 #[test]
 fn a_writer_defined_more_than_once_counts_every_bound_definition() {
     let p = Project::new("mut111_writer_definitions");
@@ -2002,27 +2003,43 @@ fn a_writer_defined_more_than_once_counts_every_bound_definition() {
     let clear = "def reset(self, items): self.__dict__.pop('size', None); self.items = items";
     let overload = "@overload\ndef reset(self, items: list[int]) -> None: ...\n@overload\ndef reset(self, items: tuple[int, ...]) -> None: ...";
     let condition = "if sys.version_info >= (3, 12):";
-    for (body, tier) in [
-        (format!("{overload}\n{write}"), "exact"),
+    let forward = "def reset(self, items): super().reset(items)";
+    let raising = write.replace("items)", "items=default())");
+    // The class body of `Base`, the one of `Direct`, and the tier of the read.
+    let cases = [
+        (format!("{overload}\n{write}"), String::new(), "exact"),
+        (
+            format!("{overload}\n{write}").replace("reset", "__reset"),
+            String::new(),
+            "exact",
+        ),
         (
             format!("{condition}\n    {write}\nelse:\n    {write}"),
+            String::new(),
             "exact",
         ),
         (
             format!("{condition}\n    {write}\nelse:\n    {clear}"),
+            String::new(),
             "heuristic",
         ),
-        (format!("{write}\n{clear}"), "heuristic"),
-        (format!("{clear}\n{write}"), "exact"),
+        (format!("{write}\n{clear}"), String::new(), "heuristic"),
+        (format!("{clear}\n{write}"), String::new(), "exact"),
         (
-            format!(
-                "try:\n    {clear}\n    {}\nexcept ImportError:\n    pass",
-                write.replace("items)", "items=default())")
-            ),
+            format!("try:\n    {clear}\n    {raising}\nexcept ImportError:\n    pass"),
+            String::new(),
             "heuristic",
         ),
-    ] {
+        (write.to_owned(), forward.to_owned(), "exact"),
+        (
+            write.to_owned(),
+            format!("{forward}\ndef reset(self, items): pass"),
+            "heuristic",
+        ),
+    ];
+    for (body, direct, tier) in cases {
         let body = body.replace('\n', "\n    ");
+        let direct = direct.replace('\n', "\n    ");
         let source = format!(
             r#"import sys
 from functools import cached_property
@@ -2043,6 +2060,8 @@ class Base:
 
 
 class Direct(Base):
+    {direct}
+
     def show(self):
         return self.size
 "#

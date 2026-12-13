@@ -162,6 +162,13 @@ impl MethodsRun {
                     }
                 }
             }
+            // A class body defining the name twice may leave bound a definition that does not
+            // call the next one through `super()`, which `may_chain_to_next` joins over both.
+            for name in decl.names_defined_more_than_once() {
+                if let Some(keys) = defs.get(name) {
+                    record(name, keys.len() + 1);
+                }
+            }
             for key in methods {
                 if decl.may_chain_to_next.contains(own_name(&key.qualname)) {
                     chains_to_next.insert(key.clone());

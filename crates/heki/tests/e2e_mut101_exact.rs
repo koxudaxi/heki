@@ -1837,8 +1837,9 @@ fn self_reads_through_a_method_a_class_installs() {
 /// removes the cached value after the method, so nothing stays stale, and an imported decorator
 /// heki does not read may do the same: both leave the reports heuristic. `typing.final` and
 /// `abc.abstractmethod` return the method itself, the builtin `property` calls its setter as
-/// written, and a getter stores nothing under another name. A setter of a descriptor heki does
-/// not know may run code of its own.
+/// written, and a getter of `builtins` or `functools` stores nothing under another name. A
+/// setter of a descriptor heki does not know, or a `cached_property` known only by its name, may
+/// run code of its own.
 #[test]
 fn a_decorated_writer_runs_as_written_only_through_known_decorators() {
     let write = "def reset(self, items):\n        self.items = items";
@@ -1853,13 +1854,15 @@ fn a_decorated_writer_runs_as_written_only_through_known_decorators() {
         (setter.to_owned(), 6, true),
         (setter.replace("@property", "@hybrid"), 6, false),
         (getter.to_owned(), 2, true),
+        (getter.replace("@property", "@cached_property"), 2, true),
+        (getter.replace("@property", "@cached"), 2, false),
     ];
     let template = r#"import functools
 from abc import abstractmethod
 from functools import cached_property
 from typing import final
 
-from vendor import hybrid, transactional
+from vendor import cached_property as cached, hybrid, transactional
 
 
 def clears(fn):

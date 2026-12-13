@@ -739,12 +739,18 @@ impl ClassDecl {
             .is_ok()
     }
 
-    /// The definitions of the method `name` that the class body may leave bound, when it defines
-    /// the name more than once: the summary of the name joins the facts of every definition, so
-    /// a fact of one that a later definition replaces describes no method an instance runs.
-    /// A definition followed in its block by another one of the name (a `typing.overload`
-    /// signature by the implementation, a property getter by its setter) is replaced on every
-    /// path, unless a handler of the block can finish the body before the later one binds.
+    /// The methods the class body defines more than once, whose summary joins the facts of every
+    /// definition: a fact of one that a later definition replaces describes no method an
+    /// instance runs. A definition followed in its block by another one of the name (a
+    /// `typing.overload` signature by the implementation, a property getter by its setter) is
+    /// replaced on every path, unless a handler of the block can finish the body before the
+    /// later one binds.
+    pub fn names_defined_more_than_once(&self) -> impl Iterator<Item = &str> {
+        self.bound_definitions.iter().map(|(name, _)| &**name)
+    }
+
+    /// [`Self::names_defined_more_than_once`]: the definitions of the method `name` that the
+    /// class body may leave bound.
     pub fn bound_definitions(&self, name: &str) -> Option<&[Span]> {
         let at = (self.bound_definitions)
             .binary_search_by(|(n, _)| (**n).cmp(name))
@@ -1788,8 +1794,9 @@ pub struct FunctionDecl {
     pub called_as_defined: bool,
     /// Every definition of the name past the `typing.overload` signatures runs its body as
     /// written and returns to the code that ran it: each decorator keeps the call, is a getter
-    /// (`decorators::Decorator::getter`: `property`, a `cached_property`, which stores no other
-    /// name of the instance), or is the `setter`, `deleter` or `getter` of the builtin
+    /// of a known module (`decorators::Decorator::getter`: `property`, `functools`'
+    /// `cached_property`, which stores no other name of the instance), or is the `setter`,
+    /// `deleter` or `getter` of the builtin
     /// `property` another definition of the name makes (`@x.setter def x`). A decorator outside
     /// these may run code around the body (a wrapper that clears a cached value after it).
     pub runs_as_written: bool,
@@ -13443,7 +13450,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     // conditional definition of the same name can make the writer uncertain.
     let mut possible_replacements = BTreeMap::new();
     // The live definitions of each method name, in order.
-    let mut definitions: BTreeMap<&str, Vec<(BlockId, usize, Span)>> = BTreeMap::new();
+    let mut definitions: BTreeMap<&str, Vec<(BlockId, Span)>> = BTreeMap::new();
     let mut discarded_fields = BTreeSet::new();
     let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
     let insts = f
@@ -13523,7 +13530,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
             };
             if let Some(method) = method {
                 if ix.decided().is_live(block) {
-                    (definitions.entry(name).or_default()).push((block, at, method.span));
+                    (definitions.entry(name).or_default()).push((block, method.span));
                 }
                 if let Some(replaced) = possible_replacements.get_mut(name) {
                     // Only the entry block precedes all branches. A local
@@ -13562,15 +13569,17 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     } else {
         bound_on_every_path(&ix, points)
     };
+    // The definitions of a name in one block are adjacent, in order: the last one of a block
+    // replaces the others there.
     let bound_definitions = (definitions.into_iter())
         .filter(|(_, defs)| defs.len() > 1)
         .map(|(name, defs)| {
-            let left_bound = |&&(block, at, _): &&(BlockId, usize, Span)| {
+            let left_bound = |&(i, &(block, ..)): &(usize, &(BlockId, Span))| {
                 f.block(block).exc_target.is_some()
-                    || !defs.iter().any(|&(b, later, _)| b == block && later > at)
+                    || defs.get(i + 1).is_none_or(|&(next, _)| next != block)
             };
-            let spans = defs.iter().filter(left_bound).map(|&(.., span)| span);
-            (Box::from(name), spans.collect())
+            let spans = defs.iter().enumerate().filter(left_bound);
+            (Box::from(name), spans.map(|(_, &(_, span))| span).collect())
         })
         .collect();
     BodyNames {
@@ -15703,7 +15712,9 @@ fn definitions_run_as_written<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHa
             } else if decorators::is(d, decls, |k| k.name == "property") {
                 *property = true;
             } else {
-                *kept &= decorators::is(d, decls, |k| k.keeps_call || k.getter);
+                *kept &= decorators::is(d, decls, |k| {
+                    k.keeps_call || k.getter && k.modules.is_some()
+                });
             }
         }
     }
