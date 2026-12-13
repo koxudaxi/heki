@@ -3142,8 +3142,8 @@ def gate_other():
 /// Scopes reaching one helper with the same classes share what heki learns of it: a helper
 /// state a scope found to hold nothing for the boundary is not walked again. Each scope still
 /// reports what it reaches: a site an earlier scope also reached through the helper with another
-/// class, a write whose class the calls into the helper pass, a body only a stub declares, and
-/// the allowances it uses.
+/// class, a write to the object of its parameter it hands the helper, a body only a stub
+/// declares, and the allowances it uses.
 #[test]
 fn scopes_sharing_helpers_each_report_what_they_reach() {
     let p = Project::new("unattributed_shared_helpers");
@@ -3221,11 +3221,11 @@ def first():
     helpers.look_on(Counted())
 
 
-def second():
+def second(target: Target):
     helpers.look_on(Plain())
     helpers.look_on(Counted())
     helpers.counts(Counted())  # EFF201
-    helpers.stores(Target())  # EFF201
+    helpers.stores(target)  # EFF201
     state.LIMIT = 2
 "#;
     let listed = r#"from pkg import helpers
@@ -3288,14 +3288,14 @@ def two():
         "{found:#?}"
     );
     assert!(
-        message("pkg/views.py", at(views, "stores(Target())"))
+        message("pkg/views.py", at(views, "stores(target)"))
             .contains("writes `pkg.model.Target.value`"),
         "{found:#?}"
     );
     for line in [6, 10] {
         assert!(
             message("pkg/listed.py", line)
-                .contains("reaches a body only a stub declares (via `pkg.stubbed.go`)"),
+                .contains("reaches a body only a stub declares (via `pkg.helpers.through_stub`)"),
             "{found:#?}"
         );
     }
