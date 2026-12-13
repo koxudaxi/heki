@@ -8499,11 +8499,12 @@ impl<'a> Extractor<'a> {
                 span: c.span,
             };
             let made = self.call(c.at.0, &c.callee, &call);
-            match (made, c.callback) {
-                (Some((site, _)), Some(callback)) => {
+            // No site when every callee runs on a worker (an offloading decorator on the
+            // method) or none resolves: there is no result to give.
+            if let Some((site, _)) = made {
+                if let Some(callback) = c.callback {
                     Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
-                }
-                (Some((site, _)), None) => {
+                } else {
                     if let Some(binding) = c.getter {
                         self.sites[site].handed_callable = Some(HandedCallable {
                             position: None,
@@ -8512,7 +8513,6 @@ impl<'a> Extractor<'a> {
                     }
                     self.give_result(site, c.gives, c.value);
                 }
-                (None, _) => {}
             }
         }
     }
