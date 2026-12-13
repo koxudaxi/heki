@@ -982,7 +982,7 @@ pub(crate) fn cache_flow(
     // The collection reuses the buffer of the larger tuples it maps from; the index keeps the
     // flow for the whole run.
     writes.shrink_to_fit();
-    let blocks = flow_blocks(shape, key, sites, tcx, types, kept, &own, &mut names);
+    let blocks = flow_blocks(shape, key, sites, tcx, kept, &own, &mut names);
     Some(CacheFlow {
         names: names.list,
         writes,
@@ -1044,16 +1044,18 @@ impl Names {
     }
 }
 
-/// The variables of a method that hold its own instance or that instance's `__dict__`.
-struct OwnInstance {
+/// The variables of a method that hold its own instance or that instance's `__dict__`, with the
+/// method's inferred values they were found by.
+struct OwnInstance<'t> {
     /// The method's `self` ([`self_vars`]).
     self_vars: FxHashSet<VarId>,
     /// `self.__dict__` and `vars(self)`, through copies.
     dicts: FxHashSet<VarId>,
+    types: &'t FxHashMap<VarId, Val>,
 }
 
-impl OwnInstance {
-    fn of(f: &IrFunction, types: &FxHashMap<VarId, Val>) -> Self {
+impl<'t> OwnInstance<'t> {
+    fn of(f: &IrFunction, types: &'t FxHashMap<VarId, Val>) -> Self {
         let self_vars = self_vars(f);
         let dicts = aliases_of(
             f,
@@ -1064,7 +1066,11 @@ impl OwnInstance {
                 .filter(|(_, obj)| self_vars.contains(obj))
                 .map(|(dst, _)| dst),
         );
-        Self { self_vars, dicts }
+        Self {
+            self_vars,
+            dicts,
+            types,
+        }
     }
 
     /// Whether `f` removes an entry of its instance's `__dict__`: `del self.<name>`, or `del`,
@@ -1630,7 +1636,7 @@ struct LoopRemovals<'a, 's> {
     shape: &'a FnShape<'s>,
     tcx: &'a TypeCtx<'a>,
     types: &'a FxHashMap<VarId, Val>,
-    own: &'a OwnInstance,
+    own: &'a OwnInstance<'a>,
     /// The spans of the calls with a `self` receiver.
     self_calls: &'a FxHashSet<Span>,
     /// Count the scan once per instruction examined across the function's loops.
@@ -1657,7 +1663,7 @@ enum EntryStore {
     Any,
 }
 
-impl OwnInstance {
+impl OwnInstance<'_> {
     /// The names the instruction `kind` may store a value under in the instance's `__dict__`
     /// through the namespace ([`stores::namespace_op`]): an item store or `setdefault` under a
     /// key, and `update` with keywords, a `**` mapping, or a mapping, whose keys
@@ -1666,10 +1672,9 @@ impl OwnInstance {
         &self,
         tcx: &TypeCtx<'_>,
         shape: &FnShape<'_>,
-        types: &FxHashMap<VarId, Val>,
         kind: &InstKind,
     ) -> Option<EntryStore> {
-        let f = shape.f;
+        let (f, types) = (shape.f, self.types);
         let def = |v: VarId| shape.inst(v);
         let listed = |name: stores::AttrName<'_>| match name {
             stores::AttrName::Named(n) => EntryStore::Named(vec![n.into_owned()]),
@@ -1841,7 +1846,7 @@ impl LoopRemovals<'_, '_> {
                 InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
                     on_self(&args[0]) && named(self.shape.str_const(args[1]))
                 }
-                kind => match self.own.entry_store(self.tcx, self.shape, self.types, kind) {
+                kind => match self.own.entry_store(self.tcx, self.shape, kind) {
                     Some(EntryStore::Named(keys)) => keys.iter().any(|k| named(Some(k))),
                     Some(EntryStore::Any) => true,
                     None => false,
@@ -1892,19 +1897,18 @@ struct RemovalLoop {
     stores_back: bool,
 }
 
-/// The blocks of `f` (whose variables have `types`) with the points that invalidate or read a
-/// cached property of its own instance.
+/// The blocks of `f` (whose variables have the inferred values of `own`) with the points that
+/// invalidate or read a cached property of its own instance.
 fn flow_blocks(
     shape: &FnShape<'_>,
     key: &FuncKey,
     sites: &[CallSite],
     tcx: &TypeCtx<'_>,
-    types: &FxHashMap<VarId, Val>,
     kept: Option<&[KeptPoint]>,
-    own: &OwnInstance,
+    own: &OwnInstance<'_>,
     names: &mut Names,
 ) -> Vec<FlowBlock> {
-    let f = shape.f;
+    let (f, types) = (shape.f, own.types);
     let (self_vars, dicts) = (&own.self_vars, &own.dicts);
     // A key naming a property: a string literal or a `Final` string constant.
     let key_name = |v: VarId| {
@@ -1996,7 +2000,7 @@ fn flow_blocks(
                 inst.kind,
                 InstKind::SubscriptStore { .. } | InstKind::MethodCall { .. }
             ) {
-                match own.entry_store(tcx, shape, types, &inst.kind) {
+                match own.entry_store(tcx, shape, &inst.kind) {
                     Some(EntryStore::Named(keys)) => events.extend(
                         (keys.iter()).map(|k| (at, CacheEvent::StoresEntry(names.index(k)))),
                     ),

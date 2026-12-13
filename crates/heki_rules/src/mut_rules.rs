@@ -700,7 +700,7 @@ impl CacheEvents {
             .filter(|_| calls_on_self)
             .flat_map(|file| &file.call_sites);
         for site in file_sites.filter(|site| site.caller == *method && site.recv_is_self) {
-            let callees = site.project_callees().into_iter();
+            let callees = site.project_callees().iter();
             let does = self_calls.entry(site.span).or_default();
             for s in callees.filter_map(|bc| index.summary(&bc.callee)) {
                 does.0 |= invalidates(s, prop);
@@ -775,10 +775,9 @@ impl CacheEvents {
     /// stores when it may have stored one back.
     fn brings_last(&self, b: BlockId, upto: Option<u32>, kept: Kept) -> Option<bool> {
         let i = b.0 as usize;
-        let points = self.points[i].iter();
-        (points.filter(|(index, _)| upto.is_none_or(|u| *index < u)))
-            .filter(|(_, p)| *p == Point::Invalidates || *p == kept.brought_by())
-            .next_back()
+        let mut points = self.points[i].iter();
+        let counts = |p: Point| p == Point::Invalidates || p == kept.brought_by();
+        (points.rfind(|(index, p)| upto.is_none_or(|u| *index < u) && counts(*p)))
             .map(|(_, p)| *p != Point::Invalidates)
             .or_else(|| {
                 if kept == Kept::Stored && self.stored_on_entry[i] {

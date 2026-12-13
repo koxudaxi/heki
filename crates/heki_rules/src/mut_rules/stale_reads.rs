@@ -43,6 +43,10 @@ struct CachedRead<'a> {
     stored_only: bool,
 }
 
+/// What the entry of a cached property may hold at each read of it, by the read's span, as
+/// `(held, stored)` ([`kept_at_reads`]).
+type KeptAtReads = FxHashMap<Span, (bool, bool)>;
+
 /// What the entry of `attr` may hold at each read of `self.<attr>` in the method `reader`
 /// (defined in `path`), by the read's span, as `(held, stored)`: a value the getter computed
 /// earlier, and a value a store put there. A read after the method removed the entry on every
@@ -50,13 +54,8 @@ struct CachedRead<'a> {
 /// either (`self.__dict__.pop("config", None)`, then `return self.config`): the getter computes
 /// the value at the read, from the attributes as they are then. The method's `MUT101` facts
 /// decide it ([`CacheEvents`]), joined over the definitions that make the read.
-fn kept_at_reads(
-    index: &ProjectIndex,
-    path: &Path,
-    reader: &FuncKey,
-    attr: &str,
-) -> FxHashMap<Span, (bool, bool)> {
-    let mut out: FxHashMap<Span, (bool, bool)> = FxHashMap::default();
+fn kept_at_reads(index: &ProjectIndex, path: &Path, reader: &FuncKey, attr: &str) -> KeptAtReads {
+    let mut out = KeptAtReads::default();
     let flows = index
         .files
         .get(path)
@@ -373,8 +372,7 @@ impl<'a> CachedReads<'a> {
             });
         // The reads of `self.<attr>` after the reader removed the entry, by reader and name:
         // each method's facts are read once, whatever number of reads it makes.
-        let mut after_removal: FxHashMap<(&FuncKey, &str), FxHashMap<Span, (bool, bool)>> =
-            FxHashMap::default();
+        let mut after_removal: FxHashMap<(&FuncKey, &str), KeptAtReads> = FxHashMap::default();
         for (unit, reader, site) in sites {
             let asker = Asker::of(unit.input.test_module);
             let classes = out.object_classes(cx, reader, site, asker);
