@@ -670,8 +670,9 @@ pub struct AttrRead {
     /// The classes whose body binds the name to something that may run code when read on an
     /// instance (`ClassDecl::code_attrs`): a method, a property, a call.
     pub code_binders: Vec<String>,
-    /// A class derives from a class outside the project that may bind the name
-    /// ([`unread_base`]): a mixin from a library before `dict` may replace `dict.get`.
+    /// A class derives from a class outside the project other than the one read on, which may
+    /// bind the name ([`unread_base`]): a mixin from a library before `dict` may replace
+    /// `dict.get`, while `asyncio.Lock` is the implementation a project subclass of it inherits.
     pub unread_bases: bool,
 }
 
@@ -8803,7 +8804,7 @@ impl ProjectDecls {
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
             read.unread_bases |= (d.bases.iter().map(|b| self.canonical(b)))
-                .any(|b| !self.is_project_class(&b) && unread_base(&b));
+                .any(|b| b != class && !self.is_project_class(&b) && unread_base(&b));
             read.getattribute |= d.members.contains("__getattribute__");
             read.getattr |= d.members.contains("__getattr__");
             if d.members.contains(attr) {

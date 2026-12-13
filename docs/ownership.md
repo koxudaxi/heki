@@ -157,7 +157,7 @@ extend-select = ["MUT113", "MUT115"]
 
 ### A read-only parameter changed by a helper
 
-A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. A change the helper makes only under a type test such as `isinstance` is reported too, since the type checker narrows the name tested there and accepts a change through it, though not through a copy bound before the test. Tier: exact, default ([`MUT110`](rules/readonly-param-mutation.md)).
+A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. A change the helper makes only under a type test such as `isinstance` is reported too, since the type checker narrows the name tested there and accepts a change through it, though not through a copy bound before the test. The parameter may hold a project subclass of the container, so the report is heuristic when one overrides the changing method or derives from a library's class that may define it. Tier: exact, default ([`MUT110`](rules/readonly-param-mutation.md)).
 
 ```python
 # app/stock.py
@@ -201,7 +201,7 @@ What a helper changes is the object the call hands it: a container method called
 
 ### A cached result changed in place
 
-A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. Tier: exact, default ([`MUT114`](rules/cached-result-mutation.md)).
+A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. When only the return annotation names the container, the result may be a project subclass of it, and the report is heuristic when one overrides the change or derives from a library's class that may define it. Tier: exact, default ([`MUT114`](rules/cached-result-mutation.md)).
 
 If a thread runs `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`,
 the lookup runs on `row`. A change of a cached row by its `__getitem__` method gives

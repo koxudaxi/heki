@@ -674,6 +674,44 @@ fn mut110_leaves_open_a_project_subclass_overriding_the_change() {
     assert_eq!(chain(&diags[0]), vec![("pkg/overridden.py".into(), 15)]);
 }
 
+/// A base from a library of a project subclass of `list` may define `reverse`, while
+/// `typing.Generic` defines no list method: only the first leaves the change open.
+#[test]
+fn mut110_leaves_open_a_subclass_with_a_library_base() {
+    for (name, subclass, certainty) in [
+        (
+            "library",
+            "from vendor_mixins import NoReverse\n\n\nclass Frozen(NoReverse, list):\n    pass\n",
+            "heuristic",
+        ),
+        (
+            "generic",
+            "from typing import Generic, TypeVar\n\nT = TypeVar(\"T\")\n\n\nclass Frozen(list, Generic[T]):\n    pass\n",
+            "exact",
+        ),
+    ] {
+        let source = OVERRIDDEN.replace(
+            "class Frozen(list):\n    def reverse(self):\n        pass\n",
+            subclass,
+        );
+        let p = Project::new(&format!("mut110_base_{name}"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/overridden.py", &source);
+        let diags = diagnostics(&p, &[]);
+        let line = source
+            .lines()
+            .position(|l| l == "    reverse_lists(xs)")
+            .unwrap() as u64
+            + 1;
+        assert_eq!(
+            found(&diags),
+            vec![d("pkg/overridden.py", line, "use", "xs")],
+            "{source}"
+        );
+        assert_eq!(diags[0]["certainty"], certainty, "{source}");
+    }
+}
+
 #[test]
 fn mut110_does_not_follow_a_change_through_annotated_helpers() {
     let p = Project::new("mut110_through_annotated");

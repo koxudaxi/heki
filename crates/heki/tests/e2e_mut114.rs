@@ -524,6 +524,33 @@ fn mut114_leaves_open_a_project_subclass_overriding_the_change() {
     }
 }
 
+/// A base from a library of a project subclass of `list` may define `sort`, while
+/// `typing.Generic` defines no list method: only the first leaves the claim open.
+#[test]
+fn mut114_leaves_open_a_subclass_with_a_library_base() {
+    for (name, subclass, exact) in [
+        (
+            "library",
+            "from vendor_mixins import NoSort\n\n\nclass Mixed(NoSort, list):\n    pass\n",
+            false,
+        ),
+        (
+            "generic",
+            "from typing import Generic, TypeVar\n\nT = TypeVar(\"T\")\n\n\nclass Mixed(list, Generic[T]):\n    pass\n",
+            true,
+        ),
+    ] {
+        let p = Project::new(&format!("mut114_base_{name}"));
+        let source = format!(
+            "from functools import lru_cache\n\n\n{subclass}\n\n@lru_cache\ndef get(name) -> list:\n    return Mixed([name]) if name else [name]\n\n\ndef use(name):\n    result = get(name)\n    result.sort()\n"
+        );
+        p.write("m.py", &source);
+        let diags = diagnostics(&p, &["--select", "MUT114"]);
+        let line = source.lines().count() as u64;
+        assert_eq!(claims(&diags), vec![(line, exact)], "{name}: {diags:#?}");
+    }
+}
+
 /// `__getattribute__` does not decide the method an operator calls (`result += [...]` calls
 /// `list.__iadd__` directly), and a list the cached function builds itself is no subclass's, so
 /// its `append` and item delete stay the builtin's.

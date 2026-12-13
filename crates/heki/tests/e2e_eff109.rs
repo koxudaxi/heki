@@ -1858,13 +1858,11 @@ fn eff109_is_exact_only_where_every_premise_is_established() {
 }
 
 /// A project class deriving from `asyncio.Lock` binds `acquire`, so under R2 a value of
-/// `asyncio.Lock` may take it otherwise: no report on such a lock is exact.
+/// `asyncio.Lock` may take it otherwise: no report on such a lock is exact. So may a base from a
+/// library before `asyncio.Lock`, while a subclass binding nothing takes `asyncio.Lock`'s own.
 #[test]
 fn eff109_is_heuristic_for_a_lock_class_the_project_derives_from() {
-    let p = Project::new("eff109_derived_lock");
-    p.write(
-        "board.py",
-        r#"import asyncio
+    let source = r#"import asyncio
 
 
 class Traced(asyncio.Lock):
@@ -1883,14 +1881,29 @@ class Board:
     async def beat(self) -> None:
         async with self._lock:
             await self.update()
-"#,
+"#;
+    let plain = source.replace(
+        "    async def acquire(self) -> bool:\n        return await super().acquire()\n",
+        "    pass\n\n",
     );
-    let diags = diagnostics(&p, SELECT);
-    assert_eq!(
-        tiers(&diags, "board.py"),
-        vec![tier(19, "heuristic")],
-        "{diags:#?}"
+    let mixin = plain.replace(
+        "import asyncio\n\n\nclass Traced(asyncio.Lock):",
+        "import asyncio\nfrom vendor_mixins import Tracing\n\nclass Traced(Tracing, asyncio.Lock):",
     );
+    for (name, text, certainty) in [
+        ("overrides", source.to_owned(), "heuristic"),
+        ("plain", plain, "exact"),
+        ("mixin", mixin, "heuristic"),
+    ] {
+        let p = Project::new(&format!("eff109_derived_lock_{name}"));
+        p.write("board.py", &text);
+        let diags = diagnostics(&p, SELECT);
+        assert_eq!(
+            tiers(&diags, "board.py"),
+            vec![tier(19, certainty)],
+            "{text}{diags:#?}"
+        );
+    }
 }
 
 /// A helper in another module that gives its caller's lock back before taking it again does not
