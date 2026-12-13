@@ -3103,6 +3103,16 @@ enum RouteStep<P = u8> {
     HandedOn(RouteState<P>, usize),
 }
 
+/// A step of the walk handing the values down ([`Reach::passed_values`]), one per hop: a state,
+/// the middle of a call two hops long (`delivery.via`, [`call_hops`]) on the way to a state, or
+/// the walk reaching a route length, where the values passed on routes of that length enter it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DownStep<P> {
+    At(RouteState<P>),
+    Halfway(RouteState<P>),
+    Length(usize),
+}
+
 /// The node, parameter and stores preceding a write. Earlier writes may still construct
 /// the object when a later one through the same parameter does not.
 type ParameterWrite = (usize, u8, NewCond);
@@ -5345,12 +5355,23 @@ impl<'a> Reach<'a> {
                 values.len() - 1
             })
         };
-        let mut from = FxHashMap::default();
+        // Nodes are in parent-first order, each at the depth of its route from the scope.
+        let mut depths = Vec::with_capacity(self.nodes.len());
+        for (_, _, parent) in &self.nodes {
+            let depth = parent
+                .as_ref()
+                .map_or(0, |(j, hops)| depths[*j] + hops.len());
+            depths.push(depth);
+        }
+        let hops = |e: usize| 1 + usize::from(self.edges[e].delivery.via.is_some());
+        // Every route a value enters the walk down by, with its length: a state may be passed a
+        // value by several calls, and the walk down may hand it the same value on.
+        let mut seeds = Vec::new();
         let mut below: FxHashMap<RouteState<P>, Vec<(RouteState<P>, usize)>> = FxHashMap::default();
         let mut up = |state @ (j, p, id): RouteState<P>, out: &mut Vec<RouteState<P>>| {
             if j == 0 {
                 let value = intern(&mut values, id, None);
-                from.entry((j, p, value)).or_insert(RouteStep::ScopeParam);
+                seeds.push((0, (j, p, value), RouteStep::ScopeParam));
             }
             for &e in into[j].iter().take_while(|_| budget.take(1)) {
                 let edge = &self.edges[e];
@@ -5363,7 +5384,8 @@ impl<'a> Reach<'a> {
                     Passes::Values(passed) => {
                         for value in passed {
                             let value = intern(&mut values, id, value);
-                            from.entry((j, p, value)).or_insert(RouteStep::Passed(e));
+                            let length = depths[edge.from] + hops(e);
+                            seeds.push((length, (j, p, value), RouteStep::Passed(e)));
                         }
                     }
                 }
@@ -5371,28 +5393,58 @@ impl<'a> Reach<'a> {
         };
         let _ =
             walk::reach(budget, queries, &mut up, |_| walk::Visit::<()>::Expand).open_means(None);
-        let mut starts: Vec<_> = from.keys().copied().collect();
-        starts.sort_unstable();
-        let mut down = |state @ (j, p, value): RouteState<P>, out: &mut Vec<RouteState<P>>| {
-            let query = (j, p, values[value].0);
-            let calls = below.get(&query).into_iter().flatten();
-            for &((to, r, id), e) in calls.take_while(|_| budget.take(1)) {
-                let passed = forward(
-                    &self.edges[e],
-                    r,
-                    &stores.conditions[id],
-                    values[value].1.as_ref(),
-                );
-                for forwarded in passed.into_iter().take_while(|_| budget.take(1)) {
-                    let next = (to, r, intern(&mut values, id, forwarded));
-                    from.entry(next).or_insert(RouteStep::HandedOn(state, e));
-                    out.push(next);
+        // The walk down is breadth first, one step per hop, and keeps the first route it lists a
+        // state by. Each seed enters it when the walk reaches the seed's length, so that first
+        // route is one of the fewest calls, whether a call passes the value or hands it on.
+        seeds.sort_by_key(|&(length, state, _)| (length, state));
+        let longest = seeds.last().map_or(0, |&(length, ..)| length);
+        let mut seeds = seeds.into_iter().peekable();
+        let mut from = FxHashMap::default();
+        let mut halfway = FxHashMap::default();
+        let mut down = |step: DownStep<P>, out: &mut Vec<DownStep<P>>| match step {
+            DownStep::Length(length) => {
+                if length < longest {
+                    out.push(DownStep::Length(length + 1));
+                }
+                while let Some((_, state, first)) = seeds.next_if(|&(l, ..)| l == length) {
+                    from.entry(state).or_insert(first);
+                    out.push(DownStep::At(state));
+                }
+            }
+            DownStep::Halfway(next) => {
+                from.entry(next).or_insert(halfway[&next]);
+                out.push(DownStep::At(next));
+            }
+            DownStep::At(state @ (j, p, value)) => {
+                let query = (j, p, values[value].0);
+                let calls = below.get(&query).into_iter().flatten();
+                for &((to, r, id), e) in calls.take_while(|_| budget.take(1)) {
+                    let passed = forward(
+                        &self.edges[e],
+                        r,
+                        &stores.conditions[id],
+                        values[value].1.as_ref(),
+                    );
+                    for forwarded in passed.into_iter().take_while(|_| budget.take(1)) {
+                        let next = (to, r, intern(&mut values, id, forwarded));
+                        let handed = RouteStep::HandedOn(state, e);
+                        if hops(e) == 1 {
+                            from.entry(next).or_insert(handed);
+                            out.push(DownStep::At(next));
+                        } else {
+                            halfway.entry(next).or_insert(handed);
+                            out.push(DownStep::Halfway(next));
+                        }
+                    }
                 }
             }
         };
         let mut reached: Vec<RouteState<P>> = Vec::new();
-        let _ = walk::reach_breadth_first(budget, starts, &mut down, |state| {
-            reached.push(state);
+        let start = [DownStep::Length(0)];
+        let _ = walk::reach_breadth_first(budget, start, &mut down, |step| {
+            if let DownStep::At(state) = step {
+                reached.push(state);
+            }
             walk::Visit::<()>::Expand
         })
         .open_means(None);
@@ -5403,17 +5455,9 @@ impl<'a> Reach<'a> {
         // Each access uses every value reaching its parameter. A single helper with
         // many stores can otherwise retain a site for each store and receiver pair.
         let mut by_param: FxHashMap<RouteState<P>, Vec<Passed<V, P>>> = FxHashMap::default();
-        // Nodes and route states are both in parent-first order. Keep lengths so a
-        // shorter inferred access can displace a typed one without rebuilding each path.
-        let mut depths = Vec::with_capacity(self.nodes.len());
-        for (_, _, parent) in &self.nodes {
-            let depth = parent
-                .as_ref()
-                .map_or(0, |(j, hops)| depths[*j] + hops.len());
-            depths.push(depth);
-        }
+        // Route states are in parent-first order. Keep lengths so a shorter inferred
+        // access can displace a typed one without rebuilding each path.
         let mut lengths = FxHashMap::default();
-        let hops = |e: usize| 1 + usize::from(self.edges[e].delivery.via.is_some());
         for state @ (j, p, id) in reached {
             let length = match from[&state] {
                 RouteStep::ScopeParam => 0,

@@ -1873,6 +1873,113 @@ forbid-writes = ['m.Extras.values["init"]', 'm.Cache.values["init"]']
     assert_eq!(actual, expected, "{out}");
 }
 
+const ROUTES: &str = r#"class Parser:
+    results: dict[str, int]
+
+
+DEFAULT = Parser()
+
+
+def store(x: Parser, k: str):
+    x.results[k] = 1
+
+
+def store_key(k: str):
+    store(DEFAULT, k)
+
+
+def r2():
+    store(DEFAULT, "locked")
+
+
+def r1():
+    r2()
+
+
+def relay():
+    store(DEFAULT, "locked")
+
+
+def fill(x: Parser, k: str):
+    x.results[k] = 1
+    yield k
+
+
+def drain(items):
+    for _ in items:
+        pass
+
+
+def gate_seeded(p: Parser):
+    store_key("locked")
+    r1()
+
+
+def gate_direct(p: Parser):
+    store(p, "locked")
+    relay()
+
+
+def gate_drained(p: Parser):
+    drain(fill(p, "locked"))
+"#;
+
+/// A scope reaching one forbidden store through several chains of calls is reported with a
+/// chain of the fewest calls, whether a call passes the key or hands its caller's parameter
+/// on, and a call iterating a generator another call made counts as two.
+#[test]
+fn a_store_reached_through_several_chains_names_one_of_the_fewest_calls() {
+    let p = Project::new("unattributed_shortest_routes");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate_*"]
+forbid-writes = ['m.Parser.results["locked"]']
+"#,
+    );
+    p.write("m.py", ROUTES);
+    let (rc, out, err) = p.check(&["--output-format", "json", "--no-cache"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let line = |text: &str| ROUTES.lines().position(|l| l == text).unwrap() as u64 + 1;
+    let mut actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            let related = (d["related"].as_array().unwrap().iter())
+                .map(|r| (r["line"].as_u64().unwrap(), r["message"].as_str().unwrap()))
+                .map(|(l, m)| format!("{l}: {m}"))
+                .collect::<Vec<_>>();
+            (d["line"].as_u64().unwrap(), related)
+        })
+        .collect();
+    actual.sort();
+    let at = |text: &str, message: &str| format!("{}: {message}", line(text));
+    let expected = vec![
+        (
+            line("    store_key(\"locked\")"),
+            vec![
+                at("    store_key(\"locked\")", "`gate_seeded` calls `m.store_key`"),
+                at("    store(DEFAULT, k)", "`store_key` calls `m.store`"),
+            ],
+        ),
+        (
+            line("    store(p, \"locked\")"),
+            vec![at("    store(p, \"locked\")", "`gate_direct` calls `m.store`")],
+        ),
+        (
+            line("    drain(fill(p, \"locked\"))"),
+            vec![
+                at("    drain(fill(p, \"locked\"))", "`gate_drained` calls `m.drain`"),
+                at("    drain(fill(p, \"locked\"))", "`drain` calls `m.fill`"),
+            ],
+        ),
+    ];
+    assert_eq!(actual, expected, "{out}");
+}
+
 const DECORATED_MODEL: &str = r#"class Parser:
     results: list[int] = []
 
