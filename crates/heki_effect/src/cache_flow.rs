@@ -1494,9 +1494,11 @@ pub(crate) fn returns_keeping<'a>(
     let leaves: RefCell<FxHashMap<(Span, u32), CallLeaves>> = RefCell::default();
     let leaves_at = |span: Span, name: u32| {
         *(leaves.borrow_mut().entry((span, name))).or_insert_with(|| {
-            (budget.take(1))
-                .then(|| call_leaves(span, (name != ALL).then(|| name_of(name))))
-                .unwrap_or(CallLeaves::REMOVES)
+            if budget.take(1) {
+                call_leaves(span, (name != ALL).then(|| name_of(name)))
+            } else {
+                CallLeaves::REMOVES
+            }
         })
     };
     // What a step leaves of the entry of `name`. Every name at once is only followed while
