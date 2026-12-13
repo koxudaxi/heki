@@ -17216,6 +17216,46 @@ fn lsp_diagnostics_equal_a_full_check_through_lazy_imports_annotations_read() {
     run_steps(s, &steps);
 }
 
+const COMMAND_A: &str = "import typer\nfrom pkg.b import Base\n\napp = typer.Typer()\n\n\n@app.command()\ndef make(kind: Base) -> None:\n    pass\n";
+
+/// A Typer application reads the annotations of its commands when it runs: a module that starts
+/// running its application while it loads needs the import a command's annotation names, so the
+/// help of the cycle `IMP101` reports in another module no longer names that import, and names it
+/// again once the module stops.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_an_application_run_while_loading() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/a.py", COMMAND_A.to_owned()),
+        (
+            "pkg/b.py",
+            "import pkg.a\n\n\nclass Base:\n    pass\n\n\nOWNER = pkg.a\n".to_owned(),
+        ),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_application_run_cycles",
+        LAZY_CYCLES_CONFIG,
+        files,
+        false,
+    );
+    let ran = format!("{COMMAND_A}\n\napp()\n");
+    let steps = [
+        Step::new("a command's annotation names the import", Vec::new())
+            .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the module runs the application while it loads",
+            vec![save("pkg/a.py", &ran)],
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the module no longer runs it",
+            vec![save("pkg/a.py", COMMAND_A)],
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+    ];
+    run_steps(s, &steps);
+}
+
 const CYCLES_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\n";
 const TYPED_F: &str = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.g\n";
 
