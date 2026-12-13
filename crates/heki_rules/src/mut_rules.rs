@@ -688,11 +688,11 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 struct CacheEvents {
     /// Per block, by instruction index in order, what the instruction does to the property:
     /// `del self.prop`, removing `"prop"` from `self.__dict__` (`pop`, `del`, `clear`), and calls
-    /// on `self` of methods that invalidate it whenever they return
-    /// ([`ProjectIndex::self_call_invalidates_cached`]); calls on `self` of methods that
-    /// invalidate it on some paths only; `self.prop`, and calls on `self` of
-    /// methods whose summary reads it; `self.prop = v` and the stores in `self.__dict__` that may
-    /// put a value under `prop` ([`CacheEvent::StoresEntry`], [`CacheEvent::StoresAnyEntry`]);
+    /// on `self` of methods that invalidate it, whenever they return
+    /// ([`ProjectIndex::self_call_invalidates_cached`]) or on some paths only; `self.prop`, and
+    /// calls on `self` of methods whose summary reads it; `self.prop = v` and the stores in
+    /// `self.__dict__` that may put a value under `prop` ([`CacheEvent::StoresEntry`],
+    /// [`CacheEvent::StoresAnyEntry`]);
     /// the writes of other attributes, the stores and removals under other names, and the other
     /// calls.
     points: Vec<Vec<(u32, Point)>>,
