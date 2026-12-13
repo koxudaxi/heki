@@ -26,7 +26,7 @@ use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
-    Access, AccessKind, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
+    Access, AccessKind, Asker, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
     CallSite, CallTarget, ClassOwner, ComputedRead, Construction, Delivery, EffectSummary,
     EntryKey, ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewCond, PerItem, ReadKind, Runner,
     SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
@@ -3069,16 +3069,19 @@ enum PassedObject {
 
 impl PassedObject {
     /// Whether the object may be an instance of the project class `class`, the class of a typed
-    /// site (one member of a union annotation): a class deriving from it or a protocol typing it
-    /// as `class`, or a new object of a class the walk does not tell. An object of another class
-    /// is in no family of the boundary's targets, so it is no instance of a class a target names.
+    /// site (a member of a union annotation, or a class a test in the helper narrows to). The
+    /// class an object is passed as holds it or a subclass, so it may be of `class` where a class
+    /// derives from both. A protocol `class` may be implemented by any class, and a new object
+    /// is of a class the walk does not tell. An object of another class shares no subclass with
+    /// a class a target names ([`object_classes`]).
     fn may_be(&self, decls: &ProjectDecls, class: &str) -> bool {
-        match self {
-            Self::Class {
-                name, via_protocol, ..
-            } => decls.derives_from(name, class) || via_protocol.as_deref() == Some(class),
-            other => matches!(other, Self::New { .. }),
-        }
+        decls.is_protocol(class)
+            || match self {
+                Self::Class { name, .. } => (std::iter::once(class.to_owned()))
+                    .chain(decls.subclasses_of(class, Asker::Tests))
+                    .any(|both| decls.derives_from(&both, name)),
+                other => matches!(other, Self::New { .. }),
+            }
     }
 }
 
@@ -3233,8 +3236,8 @@ impl Followed<'_> {
 
 /// The objects the call `edge` binds to parameter `p` of its callee where the callee does not
 /// type it ([`EffectSummary::untyped_param_classes`]), and with `annotated` also where it does: a
-/// class the boundary `b` names or a protocol declares, or another object, which owns its
-/// containers when `owns_containers`.
+/// class the boundary `b` names, a base of one, or a protocol declares, or another object, which
+/// owns its containers when `owns_containers`.
 fn object_classes(
     cx: &CheckContext<'_>,
     b: &Boundary,
@@ -3260,12 +3263,14 @@ fn object_classes(
         } else {
             s.untyped_param_classes(p, o).collect()
         };
+        let named = |class: &str| {
+            (b.forbid_reads.iter().chain(&b.forbid_writes)).any(|t| t.classes.contains(class))
+        };
         for class in held {
+            // An object passed as a base of a named class may be an instance of the named one.
             let relevant = protocol.is_some()
-                || b.forbid_reads
-                    .iter()
-                    .chain(&b.forbid_writes)
-                    .any(|t| t.classes.contains(class));
+                || named(class)
+                || (cx.decls.subclasses_of(class, Asker::Tests).iter()).any(|sub| named(sub));
             let object = if relevant {
                 PassedObject::Class {
                     name: Rc::from(class.as_str()),
@@ -5197,8 +5202,8 @@ impl<'a> Reach<'a> {
                     )
                 });
             }
-            for &(ref pair, state, length) in paired
-                .filter(|(pair, ..)| !built(pair, &construction) && held_as(pair, &class))
+            for &(ref pair, state, length) in
+                paired.filter(|(pair, ..)| !built(pair, &construction) && held_as(pair, &class))
             {
                 judge(key_of(pair), Some(length), &|nodes, edges| {
                     keys.route(nodes, edges, state)

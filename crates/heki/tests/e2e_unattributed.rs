@@ -1693,7 +1693,10 @@ def put_two(e: Extras):
     assert!(unused[0].contains(r#"values["foo"]"#), "{out}{err}");
 }
 
-const UNION_HELPERS: &str = r#"class Extras:
+const UNION_HELPERS: &str = r#"from typing import Protocol
+
+
+class Extras:
     def __init__(self):
         self.values = {}
         self.init = 0
@@ -1801,12 +1804,48 @@ def both_cache(e: Extras):
 
 def both_sub(e: Extras):
     set_value(SUB, "init", 1)
+
+
+class Entries(Protocol):
+    values: dict[str, int]
+
+
+class Table:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+
+
+class Base:
+    pass
+
+
+class Child(Base):
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+
+
+def store_entries(x: Entries, k: str):
+    x.values[k] = 1
+
+
+def store_child(x: Base, k: str):
+    if isinstance(x, Child):
+        x.values[k] = 1
+
+
+def narrow_protocol(t: Table):
+    store_entries(t, "locked")
+
+
+def narrow_child(x: Base):
+    store_child(x, "locked")
 "#;
 
 /// A helper parameter annotated with a union of classes stores into the member the object passed
 /// beside each key is, where heki knows the object's class: a module-level instance, a
 /// parameter annotated with one class, an untyped relay passing it on. An object of unknown
-/// class keeps the store under every member.
+/// class keeps the store under every member, and so does an object passed as a base of the
+/// member (a test in the helper narrowing it) or to a protocol, which other classes implement.
 #[test]
 fn a_union_annotation_takes_the_class_of_the_object_passed_beside_each_key() {
     let p = Project::new("unattributed_union_keys");
@@ -1830,6 +1869,11 @@ forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
 name = "both"
 scopes = ["m.both_*"]
 forbid-writes = ['m.Extras.values["init"]', 'm.Cache.values["init"]']
+
+[[tool.heki.effect-boundaries]]
+name = "narrow"
+scopes = ["m.narrow_*"]
+forbid-writes = ['m.Entries.values["locked"]', 'm.Child.values["locked"]']
 "#,
     );
     p.write("m.py", UNION_HELPERS);
@@ -1867,8 +1911,18 @@ forbid-writes = ['m.Extras.values["init"]', 'm.Cache.values["init"]']
             expected.push((line(scope), format!("{name}:{target}")));
         }
     }
-    expected.push((line("both_cache"), r#"both:m.Cache.values["init"]"#.to_owned()));
+    expected.push((
+        line("both_cache"),
+        r#"both:m.Cache.values["init"]"#.to_owned(),
+    ));
     expected.push((line("both_sub"), format!("both:{values}")));
+    let narrowed = [
+        ("narrow_protocol", r#"m.Entries.values["locked"]"#),
+        ("narrow_child", r#"m.Child.values["locked"]"#),
+    ];
+    for (scope, target) in narrowed {
+        expected.push((line(scope), format!("narrow:{target}")));
+    }
     expected.sort();
     assert_eq!(actual, expected, "{out}");
 }
@@ -1961,18 +2015,27 @@ forbid-writes = ['m.Parser.results["locked"]']
         (
             line("    store_key(\"locked\")"),
             vec![
-                at("    store_key(\"locked\")", "`gate_seeded` calls `m.store_key`"),
+                at(
+                    "    store_key(\"locked\")",
+                    "`gate_seeded` calls `m.store_key`",
+                ),
                 at("    store(DEFAULT, k)", "`store_key` calls `m.store`"),
             ],
         ),
         (
             line("    store(p, \"locked\")"),
-            vec![at("    store(p, \"locked\")", "`gate_direct` calls `m.store`")],
+            vec![at(
+                "    store(p, \"locked\")",
+                "`gate_direct` calls `m.store`",
+            )],
         ),
         (
             line("    drain(fill(p, \"locked\"))"),
             vec![
-                at("    drain(fill(p, \"locked\"))", "`gate_drained` calls `m.drain`"),
+                at(
+                    "    drain(fill(p, \"locked\"))",
+                    "`gate_drained` calls `m.drain`",
+                ),
                 at("    drain(fill(p, \"locked\"))", "`drain` calls `m.fill`"),
             ],
         ),
