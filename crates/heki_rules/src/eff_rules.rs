@@ -2805,8 +2805,9 @@ type ReachNode = (FuncKey, Facts, Place, Receivers);
 /// What a search keeps of each node for [`Reach::keep_quiet`].
 #[derive(Default)]
 struct NodeFacts {
-    /// Whether its steps or the judgments at it made a fact ([`facts_made`]), or followed a call
-    /// binding one object to several parameters.
+    /// Whether its steps or the judgments at it made a fact ([`facts_made`]), followed a call
+    /// binding one object to several parameters, or judged a write by what the calls into it
+    /// pass ([`Self::reads_inflow`]).
     made: Vec<bool>,
     /// What its steps took of `receiver_steps`, or, skipped, the most its closure takes.
     taken: Vec<usize>,
@@ -2829,6 +2830,12 @@ impl NodeFacts {
     /// Note whether judging node `i` made a fact since the count was `before`.
     fn judged(&mut self, i: usize, before: u64) {
         self.made[i] |= facts_made() != before;
+    }
+
+    /// Note that a judgment at node `i` reads what the followed calls into it pass, which the
+    /// state of node `i` does not decide.
+    fn reads_inflow(&mut self, i: usize) {
+        self.made[i] = true;
     }
 }
 
@@ -4021,7 +4028,9 @@ impl<'a> Reach<'a> {
         // A write constructs its receiver when every followed call passes a new object. Only the
         // judgments of writes read it.
         if b.allow_fresh && b.checks_writes() {
-            reach.param_routes = reach.param_routes(cx, &bodies, &objects);
+            let (routes, asked) = reach.param_routes(cx, &bodies, &objects);
+            reach.param_routes = routes;
+            asked.into_iter().for_each(|k| log.reads_inflow(k));
         }
         let mut entries = EntryWrites::default();
         if b.checks_writes() {
@@ -4040,7 +4049,9 @@ impl<'a> Reach<'a> {
                 reach.collect_keyed_names(cx, i, &func);
                 let all = sites.get(&func).map_or(&[][..], Vec::as_slice);
                 let own = reach.own_sites(i, all, |m| &m.sites);
-                reach.collect_writes(cx, sites, b, (i, &func), own, &entries);
+                if reach.collect_writes(cx, sites, b, (i, &func), own, &entries) {
+                    log.reads_inflow(i);
+                }
                 reach.collect_name_writes(cx, b, i, &func);
             }
             if b.checks_reads() {
@@ -4145,24 +4156,15 @@ impl<'a> Reach<'a> {
     }
 
     /// Whether a judgment at node `k`, which runs its body, depends on what the followed calls
-    /// into it pass, not on its state alone: a typed write `collect_writes` judges (the calls
-    /// may hand it a new object), any write, under `fresh-objects = "allow"`, of an object a
-    /// parameter holds (the walk of the new objects goes up from it), a write or read heki ties
-    /// to no class (the classes the calls pass), a call heki cannot resolve that the node did
-    /// not resolve on a receiver's class (the callables the calls bind), and a change of a
-    /// parameter (what the scope's parameters hold there).
+    /// into it pass, not on its state alone: a write or read heki ties to no class (the classes
+    /// the calls pass), a call heki cannot resolve that the node did not resolve on a receiver's
+    /// class (the callables the calls bind), and a change of a parameter (what the scope's
+    /// parameters hold there). The typed writes whose judgment reads the calls are noted where
+    /// they are judged ([`NodeFacts::reads_inflow`]).
     fn judges_by_inflow(&self, cx: &CheckContext<'_>, b: &Boundary, k: usize) -> bool {
         let (func, facts, _) = &self.nodes[k];
         let summary = cx.index.summary(func);
-        let routed = |w: &TypedFieldWriteSite| {
-            b.allow_fresh && matches!(w.construction, Construction::Param { .. })
-        };
-        let writes = |s: &EffectSummary| {
-            !s.unresolved_write_sites.is_empty()
-                || (s.typed_field_write_sites.iter())
-                    .any(|w| routed(w) || self.judges_typed_write(cx, b, k, w))
-        };
-        b.checks_writes() && summary.is_some_and(writes)
+        b.checks_writes() && summary.is_some_and(|s| !s.unresolved_write_sites.is_empty())
             || b.checks_reads() && summary.is_some_and(|s| !s.unresolved_access_sites.is_empty())
             || b.report_unresolved && self.makes_open_calls(cx, k, func)
             || b.mutates_params.is_some()
@@ -4405,7 +4407,8 @@ impl<'a> Reach<'a> {
     /// call sites (a helper whose effects count mutating the field it is handed). Writes
     /// propagated from callees are left to the callees' own nodes, and an item write keyed by a
     /// parameter to the calls the search follows ([`Self::judge_keyed_writes`]). A write is
-    /// forbidden when it matches `forbid-writes` and `allow-writes` does not name it.
+    /// forbidden when it matches `forbid-writes` and `allow-writes` does not name it. Returns
+    /// whether it judged a helper's write.
     fn collect_writes(
         &mut self,
         cx: &CheckContext<'_>,
@@ -4414,49 +4417,62 @@ impl<'a> Reach<'a> {
         (i, func): (usize, &FuncKey),
         own: &[(&Path, &CallSite)],
         entries: &EntryWrites,
-    ) {
+    ) -> bool {
         debug_assert!(
             cx.index.propagates_typed_writes(),
             "`typed_writes` decides for EFF201"
         );
+        let mut helpers = false;
         let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites);
         for w in self.facts(i, |m| &m.field_writes, all, |w| w.place.span) {
-            if !self.judges_typed_write(cx, b, i, w) {
-                continue;
-            }
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::NoWitness) => continue,
                 Some(Handed::OtherBy(from, state)) => Some((Rc::clone(from), *state)),
                 Some(Handed::Other) | None => None,
             };
-            let extra = if w.via_chain.is_empty() {
-                if matches!(w.key_from, EntryKey::Param(_)) {
-                    count_fact();
-                    self.keyed_writes.push(KeyedWrite {
-                        node: i,
-                        site: w.clone(),
-                        receiver: None,
-                    });
-                    continue;
+            let extra = match (w.via_chain.as_slice(), w.kind) {
+                // A copy of a callee's item write with the key a call passes stands for routes
+                // the search follows itself, through allowed callees too.
+                _ if w.passed => continue,
+                ([], _) => {
+                    if matches!(w.key_from, EntryKey::Param(_)) {
+                        count_fact();
+                        self.keyed_writes.push(KeyedWrite {
+                            node: i,
+                            site: w.clone(),
+                            receiver: None,
+                        });
+                        continue;
+                    }
+                    Vec::new()
                 }
-                Vec::new()
-            } else if changes_through_helper(cx, (sites, own), w, b, entries, None) {
-                // A helper of the scopes counts too: it cannot see the type of the field it is
-                // handed, so the function handing it over reports the write. The helper's summary
-                // also holds what its callees change, so the write counts only when the helper
-                // changes the argument outside `allow-calls`.
-                heki_effect::owned_chain(&w.via_chain)
-            } else {
-                // Without the allowances, the entries refusing the helper or its callees on the
-                // way to the change allowed the write.
-                if let Some(bare) = b.bare.as_deref() {
-                    let refused = RefCell::new(Vec::new());
-                    let past = Some((b, &refused));
-                    if changes_through_helper(cx, (sites, own), w, bare, entries, past) {
-                        refused.borrow().iter().for_each(|k| b.mark_callee(k));
+                ([_] | [_, _], kind) if kind.through_helper() => {
+                    if !self.judges_typed_write(cx, b, i, w) {
+                        continue;
+                    }
+                    // Whether the helper changes the field reads the writes the search judges
+                    // as entries, in other nodes.
+                    helpers = true;
+                    // A helper of the scopes counts too: it cannot see the type of the field it
+                    // is handed, so the function handing it over reports the write. The helper's
+                    // summary also holds what its callees change, so the write counts only when
+                    // the helper changes the argument outside `allow-calls`.
+                    if changes_through_helper(cx, (sites, own), w, b, entries, None) {
+                        heki_effect::owned_chain(&w.via_chain)
+                    } else {
+                        // Without the allowances, the entries refusing the helper or its callees
+                        // on the way to the change allowed the write.
+                        if let Some(bare) = b.bare.as_deref() {
+                            let refused = RefCell::new(Vec::new());
+                            let past = Some((b, &refused));
+                            if changes_through_helper(cx, (sites, own), w, bare, entries, past) {
+                                refused.borrow().iter().for_each(|k| b.mark_callee(k));
+                            }
+                        }
+                        continue;
                     }
                 }
-                continue;
+                _ => continue,
             };
             self.judge_write(cx, b, i, w, None, &|nodes, edges| {
                 let mut chain = route.as_ref().map_or_else(
@@ -4467,6 +4483,7 @@ impl<'a> Reach<'a> {
                 chain
             });
         }
+        helpers
     }
 
     /// Whether [`Self::collect_writes`] judges the typed write `w` of node `i`: its own write or
@@ -4507,14 +4524,16 @@ impl<'a> Reach<'a> {
     }
 
     /// [`Handed`] for every parameter whose object the function of a node running its body
-    /// (`bodies`) writes, a write constructing it when it is new (`Construction::Param`).
+    /// (`bodies`) writes, a write constructing it when it is new (`Construction::Param`), and
+    /// the nodes it asks for a typed write of.
     fn param_routes(
         &self,
         cx: &CheckContext<'_>,
         bodies: &[bool],
         objects: &PassedValues<PassedObject>,
-    ) -> ParameterRoutes {
+    ) -> (ParameterRoutes, Vec<usize>) {
         let mut wanted: [Vec<ParameterWrite>; 2] = [Vec::new(), Vec::new()];
+        let mut asked = Vec::new();
         for (i, (func, _, _)) in self.nodes.iter().enumerate() {
             let Some(s) = cx.index.summary(func).filter(|_| bodies[i]) else {
                 continue;
@@ -4537,8 +4556,13 @@ impl<'a> Reach<'a> {
                 !matches!(w.what, Unresolved::Receiver(_))
                     || passed_objects(objects, i, w.obj_params, Some(&w.construction)).is_none()
             });
-            let typed = typed.map(|w| &w.construction);
-            for construction in typed.chain(unresolved.map(|w| &w.construction)) {
+            let routed = |c: &&Construction| matches!(c, Construction::Param { .. });
+            let typed: Vec<_> = typed.map(|w| &w.construction).filter(routed).collect();
+            if !typed.is_empty() {
+                asked.push(i);
+            }
+            let unresolved = unresolved.map(|w| &w.construction).filter(routed);
+            for construction in typed.into_iter().chain(unresolved) {
                 if let Construction::Param { param, own, cond } = construction {
                     wanted[usize::from(*own)].push((i, *param, cond.clone()));
                 }
@@ -4552,7 +4576,7 @@ impl<'a> Reach<'a> {
                 out.insert((i, p, own, cond), handed);
             }
         }
-        out
+        (out, asked)
     }
 
     /// Note whether the walk with `budget` spent it ([`Self::walk_spent`]).
