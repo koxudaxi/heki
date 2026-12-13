@@ -18114,15 +18114,33 @@ impl<'a> TypeCtx<'a> {
             InstKind::MakeGenExpr {
                 func_id: Some(_), ..
             } => true,
-            InstKind::SubscriptLoad { obj, .. } => self.subscript_targets_complete(val(*obj)),
+            // An unpacking (`a, b = obj`, lowered to subscripts) runs `__iter__` when the class of
+            // `obj` has one, which the targets of a subscript leave out.
+            InstKind::SubscriptLoad {
+                dst, obj, index, ..
+            } => {
+                let unpacks = (shape.inst(*dst))
+                    .is_some_and(|i| crate::consumption::is_unpacking(shape, *index, i.span));
+                !unpacks && self.subscript_targets_complete(val(*obj))
+            }
             _ => false,
         }
     }
 
     /// A subscript of an object the code names (`numpy.r_[...]`) runs the library's
-    /// `__getitem__`, unless the project binds the name to another object.
+    /// `__getitem__`, unless the project binds the name to another object. A subscript of an
+    /// instance whose class has a project `__getitem__` runs what the method's own call
+    /// `obj.__getitem__(key)` runs ([`Self::method_targets_complete`]). Python looks the method up
+    /// on the class alone, and so does the call unless the instance holds a value of the name,
+    /// which leaves the call open: the call's targets are every one the subscript can run when
+    /// they are every one the call can.
     fn subscript_targets_complete(&self, obj: Option<&Val>) -> bool {
-        matches!(obj, Some(Val::Ref(fqn)) if !self.project.call_rebound(fqn, self.asker()))
+        if let Some(Val::Ref(fqn)) = obj {
+            return !self.project.call_rebound(fqn, self.asker());
+        }
+        let callee = self.resolve_method(obj, "__getitem__");
+        matches!(callee, Callee::Project(..))
+            && self.method_targets_complete(obj, "__getitem__", &callee)
     }
 
     /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
