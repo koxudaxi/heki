@@ -1492,11 +1492,14 @@ pub struct KeptFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
     /// By name among [`EffectSummary::invalidates_cached`] (`*`: every name, of which only
-    /// [`ReturnsHolding::kept`] and [`ReturnsHolding::open`] are kept), what the entry in the
-    /// function's own instance's `__dict__` may hold when it returns normally, as its cache flows
-    /// decide once the facts of the `self` methods it calls are known
-    /// ([`cache_flow::returns_keeping`]). A name left out holds nothing at any normal return, as
-    /// does every name of a function without cache flows.
+    /// [`ReturnsHolding::kept`], [`ReturnsHolding::open`] and [`ReturnsHolding::stored`] are
+    /// kept), what the entry in the function's own instance's `__dict__` may hold when it returns
+    /// normally, as its cache flows decide once the facts of the `self` methods it calls are known
+    /// ([`cache_flow::returns_keeping`]), and each other name it may store a value under, itself
+    /// or through those calls ([`cache_flow::CacheFlow::stored_names`], `*` for keys heki cannot
+    /// list), as [`ReturnsHolding::stored`]. A name of the first kind left out holds nothing at
+    /// any normal return, and one of neither kind what it held
+    /// ([`EffectSummary::returns_holding_cached`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub returns_holding_cached: BTreeMap<String, ReturnsHolding>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
@@ -1528,8 +1531,9 @@ pub struct ReturnsHolding {
     /// Such a value with a write or call since, which may have changed what the getter reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
-    /// A value a store under the name put there after the removal (`self.prop = v`,
-    /// `self.__dict__["prop"] = v`, `self.__dict__.update(other)`), which no getter computed.
+    /// A value a store under the name put there (`self.prop = v`, `self.__dict__["prop"] = v`,
+    /// `self.__dict__.update(other)`), after the removal where the function removes the entry,
+    /// which no getter computed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stored: bool,
     /// heki cannot tell whether the value from before the call is kept on some path: it passes a
@@ -2430,24 +2434,31 @@ impl EffectSummary {
 
     /// What the entry of the cached property `prop` in the function's own instance may hold
     /// when it returns normally ([`KeptFacts::returns_holding_cached`]): what it held when the
-    /// function removes no entry named so.
+    /// function removes no entry named so, beside a value it may store there. The answer for a
+    /// name it removes by name is its own: a store under keys heki cannot list may come before
+    /// that removal.
     pub fn returns_holding_cached(&self, prop: &str) -> ReturnsHolding {
-        let named = |set: &BTreeSet<String>| set.contains(prop) || set.contains("*");
-        if !named(&self.invalidates_cached) {
-            return ReturnsHolding::KEPT;
-        }
         let of = |name: &str| {
             (self.kept.as_ref())
                 .and_then(|k| k.returns_holding_cached.get(name).copied())
                 .unwrap_or_default()
         };
         let every = of("*");
-        ReturnsHolding {
-            kept: every.kept,
-            open: every.open,
-            ..ReturnsHolding::default()
-        }
-        .join(of(prop))
+        let before = if self.invalidates_cached.contains(prop) {
+            ReturnsHolding {
+                kept: every.kept,
+                open: every.open,
+                ..ReturnsHolding::default()
+            }
+        } else if self.invalidates_cached.contains("*") {
+            every
+        } else {
+            ReturnsHolding {
+                stored: every.stored,
+                ..ReturnsHolding::KEPT
+            }
+        };
+        before.join(of(prop))
     }
 
     /// [`KeptFacts::removes_kept`] (nothing while the facts are not computed).

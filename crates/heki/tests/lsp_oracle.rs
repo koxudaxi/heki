@@ -1514,6 +1514,11 @@ const RESET_BASE_WRAPPED: &str = "from functools import cached_property\n\n\ndef
 const REBASE_BASE_HELPER: &str =
     "\n    def _rebase(self, path: str) -> None:\n        self.path = path\n";
 const RELOAD_READER: &str = "from pkg.reset_base import Base\n\n\nclass Reloader(Base):\n    def reload(self, path: str) -> str:\n        self.__dict__.pop(\"config\", None)\n        first = self.config\n        self._rebase(path)\n        return first\n";
+/// A base-class helper that stores another attribute, and a subclass in another file whose writer
+/// rebinds the path the property reads after calling it.
+const PRIME_BASE_HELPER: &str =
+    "\n    def prime(self, value: str) -> None:\n        self.primed = value\n";
+const PRIME_CHILD: &str = "from pkg.reset_base import Base\n\n\nclass Primed(Base):\n    def load(self, path: str, value: str) -> None:\n        self.prime(value)\n        self.path = path\n";
 
 // A dict built in a set's order in one module and written in another (`EFF112`): the builder
 // sorts and stops, the writer sorts the keys and stops.
@@ -2304,7 +2309,9 @@ impl Step {
 /// method of a base class in another file that removes the entry on every path or on some, reads
 /// the property again after its removal, or removes it through a call heki cannot follow
 /// (`KeptFacts::returns_holding_cached`), called by a writer or before a read, and a reader in
-/// another file that calls a private base-class writer holding a value it computed again.
+/// another file that calls a private base-class writer holding a value it computed again, and a
+/// base-class helper that stores a value under the property's name, called before a write in
+/// another file.
 fn steps_kept_values() -> Vec<Step> {
     const BOTH: &[(&str, &str)] = &[
         ("pkg/kept_holder.py", "MUT101"),
@@ -2532,6 +2539,39 @@ fn steps_kept_values() -> Vec<Step> {
             )],
         )
         .absent(&[("pkg/reset_base.py", "MUT101")]),
+        Step::new(
+            "a subclass's writer in another file rebinds the path after a base-class helper that \
+             stores another attribute",
+            vec![
+                save(
+                    "pkg/reset_base.py",
+                    &format!("{RESET_BASE}{REBASE_BASE_HELPER}{PRIME_BASE_HELPER}"),
+                ),
+                Action::Create("pkg/prime_child.py", PRIME_CHILD.to_owned()),
+            ],
+        )
+        .present(&[("pkg/prime_child.py", "MUT101")]),
+        Step::new(
+            "the helper stores a value under the property's name: the write may find that value, \
+             which no getter computed",
+            vec![save(
+                "pkg/reset_base.py",
+                &format!(
+                    "{RESET_BASE}{REBASE_BASE_HELPER}{}",
+                    PRIME_BASE_HELPER.replace("self.primed", "self.__dict__[\"config\"]")
+                ),
+            )],
+        )
+        .present(&[("pkg/prime_child.py", "MUT101 [heuristic]")])
+        .absent(&[("pkg/prime_child.py", "MUT101")]),
+        Step::new(
+            "the helper stores the other attribute again",
+            vec![save(
+                "pkg/reset_base.py",
+                &format!("{RESET_BASE}{REBASE_BASE_HELPER}{PRIME_BASE_HELPER}"),
+            )],
+        )
+        .present(&[("pkg/prime_child.py", "MUT101")]),
     ]
 }
 

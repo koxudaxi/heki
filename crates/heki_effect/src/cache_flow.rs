@@ -25,9 +25,9 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The `MUT101` facts of one definition of a method that writes a `self` attribute itself or
+/// The `MUT101` facts of one definition of a method that writes a `self` attribute itself,
 /// removes an entry of its own instance's `__dict__` (a read after the removal computes the
-/// value again, which `MUT111` reads).
+/// value again, which `MUT111` reads), stores one there, or makes a `self` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheFlow {
     /// The attribute and property names the writes and events refer to, by index.
@@ -959,6 +959,42 @@ impl CacheFlow {
             .filter(move |w| self.name(w.attr) == attr)
     }
 
+    /// The names the method may store a value under in its own instance's `__dict__`, which no
+    /// getter computed (`*`: keys heki cannot list): a store in the namespace, a write that
+    /// rebinds the attribute ([`Self::storing`]), and a removal loop that may store a value back
+    /// ([`FlowBlock::stored_on_entry`]).
+    pub fn stored_names(&self) -> impl Iterator<Item = &str> {
+        let stores =
+            (self.blocks.iter().flat_map(|b| &b.events)).filter_map(|&(_, event)| match event {
+                CacheEvent::StoresEntry(name) => Some(self.name(name)),
+                CacheEvent::StoresAnyEntry => Some("*"),
+                _ => None,
+            });
+        let stored_back =
+            (self.blocks.iter().flat_map(|b| &b.stored_on_entry)).map(|&name| self.name(name));
+        let rebinds = (self.writes.iter().zip(self.storing()))
+            .filter(|(_, stores)| *stores)
+            .map(|(w, _)| self.name(w.attr));
+        stores.chain(stored_back).chain(rebinds)
+    }
+
+    /// For each of [`Self::writes`], whether it may put a value under its attribute's name: it
+    /// rebinds the attribute and deletes nothing (`del self.<name>` rebinds it too, and leaves
+    /// its entry absent).
+    fn storing(&self) -> Vec<bool> {
+        let deletes: FxHashSet<(BlockId, u32, u32)> = (self.blocks.iter().zip(0..))
+            .flat_map(|(block, b)| {
+                (block.events.iter()).filter_map(move |&(index, event)| match event {
+                    CacheEvent::DeleteAttr(name) => Some((BlockId(b), index, name)),
+                    _ => None,
+                })
+            })
+            .collect();
+        (self.writes.iter())
+            .map(|w| w.rebinds && !deletes.contains(&(w.block, w.index, w.attr)))
+            .collect()
+    }
+
     /// The attributes the method initializes lazily (a write of
     /// [`SelfAttrWrite::lazy_init`]).
     pub fn lazily_initialized(&self) -> impl Iterator<Item = &str> {
@@ -969,8 +1005,9 @@ impl CacheFlow {
     }
 }
 
-/// The `MUT101` facts of `f` (`None` for a function that is no method or writes no `self`
-/// attribute itself). `sites` are the function's call sites, `types` its inferred values, and
+/// The `MUT101` facts of `f` (`None` for a function that is no method, or that writes no `self`
+/// attribute, removes or stores no entry of its own instance's `__dict__`, and makes no `self`
+/// call). `sites` are the function's call sites, `types` its inferred values, and
 /// `kept` the points of it that may remove a kept value (`None` unless
 /// [`crate::OptInFacts::kept_values`]).
 pub(crate) fn cache_flow(
@@ -992,6 +1029,7 @@ pub(crate) fn cache_flow(
     if writes.is_empty()
         && !own.removes_an_entry(f, key_names(shape, tcx, types))
         && !calls_on_self()
+        && !own.stores_an_entry(tcx, shape)
     {
         return None;
     }
@@ -1102,6 +1140,14 @@ impl<'t> OwnInstance<'t> {
     /// Whether `f` removes an entry of its instance's `__dict__` ([`Self::removal`]).
     fn removes_an_entry(&self, f: &IrFunction, key_name: impl Fn(VarId) -> Option<String>) -> bool {
         (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| self.removal(&i.kind, &key_name).is_some())
+    }
+
+    /// Whether `shape`'s function stores a value in its instance's `__dict__`
+    /// ([`Self::entry_store`]).
+    fn stores_an_entry(&self, tcx: &TypeCtx<'_>, shape: &FnShape<'_>) -> bool {
+        !self.dicts.is_empty()
+            && (shape.f.blocks.iter().flat_map(|b| &b.insts))
+                .any(|i| self.entry_store(tcx, shape, &i.kind).is_some())
     }
 
     /// What `kind` removes from the instance's `__dict__`: the entry of a name, however the
@@ -1448,12 +1494,8 @@ pub(crate) fn returns_keeping<'a>(
         names.extend(&block.removed_on_entry);
         steps.push(std::mem::take(&mut own));
     }
-    for w in &flow.writes {
-        // `del self.<name>` rebinds the attribute and removes its entry, which it leaves absent.
-        let events = &flow.blocks[w.block.0 as usize].events;
-        let deletes = events.contains(&(w.index, CacheEvent::DeleteAttr(w.attr)));
-        let write = Step::Changes(Some((w.attr, w.rebinds && !deletes)));
-        steps[w.block.0 as usize].push((w.index, write));
+    for (w, stores) in flow.writes.iter().zip(flow.storing()) {
+        steps[w.block.0 as usize].push((w.index, Step::Changes(Some((w.attr, stores)))));
     }
     for block in &mut steps {
         block.sort_by_key(|(i, _)| *i);
@@ -1509,14 +1551,18 @@ pub(crate) fn returns_keeping<'a>(
             .filter(followed)
             .fold(Holds::default(), Holds::with)
     };
-    // What a path entering `block` holding `at` holds at its start.
+    // What a path entering `block` holding `at` holds at its start: after the removal it starts
+    // with, nothing, or a value its loop stored back.
     let entering = |block: usize, at: Holds, name: u32| -> Holds {
-        let gone = &flow.blocks[block].removed_on_entry;
+        let block = &flow.blocks[block];
+        let gone = &block.removed_on_entry;
         let removed = (name == ALL && !gone.is_empty()) || gone.contains(&name);
-        if removed {
-            after(at, Step::Removes(name), name)
-        } else {
+        if !removed {
             at
+        } else if block.stored_on_entry.contains(&name) {
+            after(at, Step::Removes(name), name).with(Hold::Stored)
+        } else {
+            after(at, Step::Removes(name), name)
         }
     };
     let mut holding: FxHashMap<u32, ReturnsHolding> = FxHashMap::default();
