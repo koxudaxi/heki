@@ -17,11 +17,11 @@ use heki_effect::readonly::{
 use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
     CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass, ContractSharing,
-    DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey,
-    ITEMS_ATTR, ProjectDecls, ProjectIndex, ResultCache, ReturnStep,
-    ReturnsHolding, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
-    TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
-    container_call_receiver, initializes_own_self, is_initializer, self_attr_writes,
+    DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR,
+    ProjectDecls, ProjectIndex, ResultCache, ReturnStep, ReturnsHolding, SelfAttrWrite, Shared,
+    SiteRole, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook,
+    WriteKind, attr_writes, container_call_receiver, initializes_own_self, is_initializer,
+    self_attr_writes,
 };
 use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
