@@ -2925,3 +2925,47 @@ fn mut202_a_subscript_reads_the_tuple_positions_its_getitem_returns() {
         "{diags:#?}"
     );
 }
+
+const OFFLOADED_SUBSCRIPT: &str = r#"from asgiref.sync import sync_to_async
+
+
+def protected_list() -> list:
+    return []
+
+
+class Row:
+    def __getitem__(self, key):
+        return protected_list()
+
+
+class OffloadedRow:
+    @sync_to_async
+    def __getitem__(self, key):
+        return protected_list()
+
+
+def direct(row: Row):
+    row["a"].append(1)
+
+
+def offloaded(row: OffloadedRow):
+    row["a"].append(1)
+"#;
+
+/// A `__getitem__` an offloading decorator runs on a worker gives no result to the subscript:
+/// only the plain method's subscript reads the protected list.
+#[test]
+fn mut202_an_offloaded_getitem_gives_the_subscript_no_result() {
+    let p = Project::new("mut202_offloaded_getitem");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"readonly\"\nproducers = [\"app.protected_list\"]\n",
+    )
+    .write("app.py", OFFLOADED_SUBSCRIPT);
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["direct"], "{diags:#?}");
+}
