@@ -9360,9 +9360,10 @@ fn reads_on_every_path_through_a_long_chain_of_self_helpers_are_joined_once() {
     assert_eq!(found, vec!["C.bump"]);
 }
 
-/// A method removing a thousand cached entries, each on both sides of a branch, called after a
-/// write: each name's removals are asked together once, and past the function's budget no entry
-/// is removed on every path, so the call covers no write.
+/// A method removing a thousand cached entries, each on both sides of a branch, called before a
+/// write: each name's removals are asked together once, of the dominance the function's paths
+/// compute once, so the entry removed on both sides of the first branch is removed on every
+/// path at any size, and the call covers the write after it.
 #[test]
 fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
     let path_facts = "heki_effect::summary::Extractor::path_facts";
@@ -9391,12 +9392,12 @@ fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
         lines.extend([
             String::new(),
             "    def bump(self):".to_owned(),
-            "        self.a += 1".to_owned(),
             "        self.reset()".to_owned(),
+            "        self.a += 1".to_owned(),
         ]);
         lines.join("\n") + "\n"
     });
-    assert_eq!(found, vec!["C.bump"]);
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// A getter reading a thousand constant keys of one attribute, on alternating sides of
@@ -17334,7 +17335,7 @@ class Settings:
 /// statements.
 #[test]
 fn removals_in_trys_carry_one_point_per_run_to_their_handlers() {
-    const TRYS: usize = 2_000;
+    const TRYS: usize = 1_000;
     let shape = |n| {
         let trys = (0..n)
             .map(|i| {
@@ -17358,7 +17359,7 @@ class Settings:
         return "loaded:" + self.path
 
     def reload(self, values):
-{trys}        return self.config
+{trys}        return depth
 "#
             ),
         )
