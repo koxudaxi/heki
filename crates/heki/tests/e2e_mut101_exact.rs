@@ -2257,7 +2257,7 @@ fn a_caller_or_an_override_covers_a_write_only_when_it_removes_the_entry_on_ever
 /// tier the read has without the call, while `MUT101` takes that call as an invalidation of a
 /// write before it (`rename`). A second read after a call that may change what the getter reads
 /// may return the value the first one computed, which the call made stale: heuristic.
-const REMOVED_BY_CALLS: &str = r#"from functools import cached_property
+const READ_AFTER_REMOVING_CALLS: &str = r#"from functools import cached_property
 
 
 def logged(method):
@@ -2344,7 +2344,7 @@ class Logged:
 
 #[test]
 fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fresh() {
-    let p = project("mut111_removed_by_calls", REMOVED_BY_CALLS);
+    let p = project("mut111_removed_by_calls", READ_AFTER_REMOVING_CALLS);
     assert_eq!(
         tiers(&p),
         vec![
