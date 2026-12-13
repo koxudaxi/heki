@@ -13637,13 +13637,14 @@ select = ["EFF201"]
 [[tool.heki.effect-boundaries]]
 name = "top"
 scopes = ["m.gate*"]
-forbid-writes = ["m.A0.value"]
+forbid = ["blocking"]
 "#,
         );
-        let mut code = String::new();
+        let mut code = "import time\n\n\n".to_owned();
         for c in 0..CLASSES {
+            let body = if c == 0 { "time.sleep(1)" } else { "return self" };
             code.push_str(&format!(
-                "class A{c}:\n    value = 0\n\n    def step(self):\n        self.value = 1\n\n\n"
+                "class A{c}:\n    def step(self):\n        {body}\n\n\n"
             ));
         }
         code.push_str("def h0(x):\n    x.step()\n");

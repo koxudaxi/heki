@@ -140,7 +140,7 @@ pub(crate) struct ConfigContracts {
     /// only then may a function have [`Contracts::override_roles`].
     function_tables: bool,
     /// The attribute patterns of the `read-owners` targets with `unresolved = "report"`, and of
-    /// the read entries of the effect boundaries with it ([`Contracts::unresolved_read`]).
+    /// the read entries of every effect boundary ([`Contracts::unresolved_read`]).
     unresolved_reads: Vec<MemberPattern>,
     /// The attribute and name patterns of the `read-owners` targets with `guarded-by`
     /// ([`Contracts::guarded_read`]).
@@ -410,12 +410,19 @@ impl ConfigContracts {
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
         // A bad pattern is the boundary's configuration error (`EFF201` parses its entries),
         // left out here.
-        let boundary_reads: Vec<MemberPattern> = (config.effect_boundaries.iter())
-            .filter(|b| b.unresolved.as_deref() == Some("report"))
-            .flat_map(|b| &b.forbid_reads)
-            .filter_map(|t| last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok())
-            .flatten()
-            .collect();
+        // A read on an object of unknown class is judged through the classes the calls pass to a
+        // helper's parameter under every `unresolved` setting. A name computed at run time is
+        // only reported as one the boundary cannot judge.
+        let boundary_reads = |reporting: bool| -> Vec<MemberPattern> {
+            (config.effect_boundaries.iter())
+                .filter(|b| !reporting || b.unresolved.as_deref() == Some("report"))
+                .flat_map(|b| &b.forbid_reads)
+                .filter_map(|t| {
+                    last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok()
+                })
+                .flatten()
+                .collect()
+        };
         let read_names = last_names(
             reads.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
             "read-owners.targets",
@@ -440,8 +447,8 @@ impl ConfigContracts {
             writer_contexts: NameMasks::default(),
             function_tables,
             guarded_reads,
-            computed_reads: !boundary_reads.is_empty(),
-            unresolved_reads: (read_names.into_iter()).chain(boundary_reads).collect(),
+            computed_reads: !boundary_reads(true).is_empty(),
+            unresolved_reads: (read_names.into_iter()).chain(boundary_reads(false)).collect(),
             unresolved_calls,
             references: counts_references(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).
