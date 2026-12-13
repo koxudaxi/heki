@@ -1083,30 +1083,35 @@ class _TableNames:
         self.cur = cur
         self._names = None
 
-    def names(self):
-        if self._names is None:
-            self._names = self.cur.execute("SELECT name FROM sqlite_master").fetchall()
-        return self._names
-
     def forget(self) -> None:
         self._names = None
 
+    def print_names_tp(self, keys: list[str]) -> None:
+        for key in keys:
+            self.forget()
+            if self._names is None:
+                # EXPECT: EFF103 (the helper clears the names the loop keeps, so the loop queries them again)
+                self._names = self.cur.execute("SELECT name FROM sqlite_master").fetchall()
+            print(key, self._names)
 
-def forgotten_per_name_tp(tables: _TableNames, names: list[str]) -> None:
-    for name in names:
-        tables.forget()
-        # EXPECT: EFF103 (the helper clears the kept table names, so the next lookup queries again)
-        if name in tables.names():
-            print(name)
 
+class _Columns:
+    def __init__(self, cur: sqlite3.Cursor) -> None:
+        self.cur = cur
 
-def first_known_name_tn(tables: _TableNames, names: list[str]) -> str | None:
-    for name in names:
-        # MUST NOT report EFF103: the helper clears the table names only right before the loop returns
-        if name in tables.names():
-            tables.forget()
-            return name
-    return None
+    @cached_property
+    def names(self):
+        return self.cur.execute("SELECT name FROM sqlite_master").fetchall()
+
+    def disable(self) -> None:
+        self.names = None
+
+    def print_rows_tn(self, rows: list[str]) -> None:
+        for row in rows:
+            if not row:
+                self.disable()
+            # MUST NOT report EFF103: the None stored in the cached property stays, so no read queries again
+            print(row, self.names)
 
 
 class _DatabaseRow:
