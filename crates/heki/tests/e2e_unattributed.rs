@@ -1488,6 +1488,11 @@ const KEYED_HELPERS: &str = r#"class Extras:
         self.init = 0
 
 
+class Cache:
+    def __init__(self):
+        self.values = {}
+
+
 def set_value(x: X, key: K, value):
     x.values[key] = value
 
@@ -1506,6 +1511,10 @@ def relay_value(x, key, value):
 
 def store_new(key):
     set_value(Extras(), key, 1)
+
+
+def store_new_for(key):
+    store_new(key)
 
 
 def put_both(e: Extras):
@@ -1543,6 +1552,16 @@ def put_inner_object(e: Extras):
     set_value(e, "bar", 2)
 
 
+def put_inner_object_relayed(e: Extras):
+    store_new_for("init")
+    set_value(e, "bar", 2)
+
+
+def put_cache(e: Extras):
+    relay_value(Cache(), "init", 1)
+    relay_value(e, "bar", 2)
+
+
 def put_attrs(e: Extras):
     set_attr(Extras(), "init", 1)
     set_attr(e, "bar", 2)
@@ -1556,7 +1575,8 @@ def put_attrs_own(e: Extras):
 /// A helper's store on the objects several calls pass beside several keys is judged under each
 /// key with the object the same calls pass beside it, also when one call fixes the key and its
 /// caller the object, or the other way round. A key passed only beside a new object is part of
-/// constructing it, whether the helper types its parameters or not, under either setting.
+/// constructing it, whether the helper types its parameters or not, under either setting, also
+/// when an untyped relay passes it an object of a class the boundary does not name.
 #[test]
 fn a_helpers_store_takes_each_key_with_the_object_passed_beside_it() {
     let p = Project::new("unattributed_entry_keys");
@@ -1590,7 +1610,7 @@ forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
     };
     for typed in [false, true] {
         let (x, k) = if typed {
-            (": Extras", ": str")
+            (": Extras | Cache", ": str")
         } else {
             ("", "")
         };

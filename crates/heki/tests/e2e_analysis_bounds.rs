@@ -13520,7 +13520,7 @@ fn classes_passed_into_a_chain_share_one_graph_budget() {
 /// must still report the store, with its key open.
 #[test]
 fn keys_passed_into_a_chain_share_one_graph_budget() {
-    let shape = |n, target: &str| {
+    let shape = |n, target: &str, params: &str| {
         let p = Project::new(&format!("bounds_helper_keys_{n}"));
         p.write(
             "pyproject.toml",
@@ -13536,8 +13536,9 @@ unresolved = "report"
 "#
             ),
         );
-        let mut source =
-            "class Parser:\n    results: dict[str, int]\n\ndef h0(x, k):\n    x.results[k] = 1\n    setattr(x, k, 1)\n".to_owned();
+        let mut source = format!(
+            "class Parser:\n    results: dict[str, int]\n\ndef h0({params}):\n    x.results[k] = 1\n    setattr(x, k, 1)\n"
+        );
         for i in 1..n {
             source.push_str(&format!("\ndef h{i}(x, k):\n    h{}(x, k)\n", i - 1));
         }
@@ -13555,15 +13556,25 @@ unresolved = "report"
             .map(|d| d["target"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let reads = check_linear(600, |n| shape(n, r#"forbid-reads = ["m.Parser.results"]"#));
-    assert_eq!(targets(reads), ["gate:reads:m.Parser.results"]);
-    let writes = check_past_budgets(600, &["eff_rules::Reach::passed_keys"], |n| {
-        shape(n, r#"forbid-writes = ['m.Parser.results["locked"]']"#)
+    let reads = check_linear(600, |n| {
+        shape(n, r#"forbid-reads = ["m.Parser.results"]"#, "x, k")
     });
-    assert_eq!(
-        targets(writes),
-        ["gate:m.Parser.results[?]", "gate:unresolved-writes:*"]
-    );
+    assert_eq!(targets(reads), ["gate:reads:m.Parser.results"]);
+    // A typed helper's store past the budget is under a key heki cannot tell as well.
+    for params in ["x, k", "x: Parser, k: str"] {
+        let writes = check_past_budgets(600, &["eff_rules::Reach::passed_keys"], |n| {
+            shape(
+                n,
+                r#"forbid-writes = ['m.Parser.results["locked"]']"#,
+                params,
+            )
+        });
+        assert_eq!(
+            targets(writes),
+            ["gate:m.Parser.results[?]", "gate:unresolved-writes:*"],
+            "{params}"
+        );
+    }
 }
 
 /// Each relay fixes one key and passes its own parameter on as the object, which the scope
