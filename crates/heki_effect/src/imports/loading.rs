@@ -2,6 +2,7 @@
 //! ([`super::ImportSite::read_while_loading`]).
 
 use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing, class_bodies};
+use crate::lambdas::dotted_name;
 use crate::resolver::TypeCtx;
 use crate::resolver::stores::exported_names;
 use crate::{CallSite, CallTarget, ModuleInput};
@@ -9,9 +10,9 @@ use heki_ast::Span;
 use heki_ast::raw_ast::Expr;
 use heki_ast::raw_ast::visitor::{Visitor, walk_expr};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{FunctionId, Inst, InstKind, IrFunction, ModuleIr, Terminator, VarId};
+use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_kb::{AnnotationsRead, StringAnnotations};
-use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeKind};
+use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeId, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,12 +43,18 @@ pub(super) struct LoadReads<'s> {
     /// The IR functions that may run while the module loads: the module body, the functions
     /// of `called`, and the class bodies these run.
     loading: FxHashSet<FunctionId>,
+    /// The module globals the annotations of the functions read that code running while the
+    /// module loads hands to a library function reading the annotations of what it is passed
+    /// ([`handed_to_reader`]). Library code reads them through the functions' globals, not the
+    /// module body: no binding of the body places such a read.
+    handed: FxHashSet<String>,
 }
 
 impl<'s> LoadReads<'s> {
     /// Of `input`, whose call sites are `calls`.
     pub(super) fn of(
         input: &'s ModuleInput<'_>,
+        cx: &TypeCtx<'_>,
         calls: &'s [CallSite],
         annotations: &'s AnnotationLoads,
     ) -> Self {
@@ -92,6 +99,7 @@ impl<'s> LoadReads<'s> {
         let called = called_while_loading(ir, &input.module_name, calls);
         let mut loading = FxHashSet::default();
         let mut applications_run = FxHashSet::default();
+        let mut handed = FxHashSet::default();
         for f in (ir.functions.iter()).filter(|f| !f.is_class_body) {
             let called_here = called.contains(f.qualname.as_str());
             if !called_here && !f.is_module_body {
@@ -101,6 +109,9 @@ impl<'s> LoadReads<'s> {
             for body in bodies {
                 loading.insert(body.id);
                 let shape = std::cell::OnceCell::new();
+                // The global each value of the module body is stored into, for a value handed to
+                // a reader.
+                let stored = std::cell::OnceCell::new();
                 let insts = (body.blocks.iter()).flat_map(|b| &b.insts);
                 for inst in insts {
                     match &inst.kind {
@@ -132,9 +143,38 @@ impl<'s> LoadReads<'s> {
                                 }
                             }
                         }
-                        _ if annotations.has_applications() => {
+                        InstKind::Call {
+                            callee_var,
+                            args,
+                            kwargs,
+                            ..
+                        } => {
                             let shape = shape.get_or_init(|| FnShape::new(body));
-                            applications_run.extend(annotations.run_by(shape, inst));
+                            if annotations.has_applications() {
+                                let operands = (callee_var.iter().chain(args).copied())
+                                    .chain(kwargs.iter().map(|(_, v)| *v));
+                                applications_run.extend(annotations.run_by(shape, operands));
+                            }
+                            let callee =
+                                callee_var.and_then(|c| dotted_name(shape, body.is_module_body, c));
+                            handed.extend(handed_to_reader(cx, shape, callee, args, &stored));
+                        }
+                        InstKind::MethodCall {
+                            recv,
+                            method,
+                            args,
+                            kwargs,
+                            ..
+                        } => {
+                            let shape = shape.get_or_init(|| FnShape::new(body));
+                            if annotations.has_applications() {
+                                let operands =
+                                    (args.iter().copied()).chain(kwargs.iter().map(|(_, v)| *v));
+                                applications_run.extend(annotations.run_by(shape, operands));
+                            }
+                            let callee = dotted_name(shape, body.is_module_body, *recv)
+                                .map(|recv| format!("{recv}.{method}"));
+                            handed.extend(handed_to_reader(cx, shape, callee, args, &stored));
                         }
                         _ => {}
                     }
@@ -151,6 +191,7 @@ impl<'s> LoadReads<'s> {
             names.insert(name);
             outside_body.insert(name);
         }
+        let handed = handed_annotation_reads(cx, input.source, handed);
         let binds_all =
             module.is_some_and(|m| scopes[m].bindings.iter().any(|b| b.name == "__all__"));
         let listed = binds_all.then(|| exported_names(input));
@@ -164,6 +205,7 @@ impl<'s> LoadReads<'s> {
             outside_body,
             called,
             loading,
+            handed,
         }
     }
 
@@ -176,6 +218,7 @@ impl<'s> LoadReads<'s> {
             || self.any
             || self.names.contains(name)
             || self.exports.contains(name)
+            || self.handed.contains(name)
     }
 }
 
@@ -186,7 +229,8 @@ impl LoadReads<'_> {
     /// runs, or a function that runs meanwhile. The module body's own reads are placed by
     /// their bindings ([`super::lazy_loads`]).
     pub(super) fn read_outside_the_body(&self, import: &ModuleImport) -> bool {
-        self.outside_body.contains(import.bound_name.as_str())
+        let name = import.bound_name.as_str();
+        self.outside_body.contains(name) || self.handed.contains(name)
     }
 
     /// When `statement`, at `site`, reads the module it names: while the module loads for a
@@ -592,6 +636,111 @@ fn called_while_loading<'c>(
     called
 }
 
+/// The module global naming the function that a call in the function shaped `shape`, of the
+/// value whose dotted name is `callee`, hands first (`args`) to a library function the catalog
+/// says reads the annotations of what it is passed (`typer.run(main)`,
+/// `typing.get_type_hints(f)`): one read as a global, or in the module body, the value stored
+/// into one (`stored`, built once). A callee or an argument a parameter or a local holds names
+/// no such function.
+fn handed_to_reader<'a>(
+    cx: &TypeCtx<'_>,
+    shape: &FnShape<'a>,
+    callee: Option<String>,
+    args: &[VarId],
+    stored: &std::cell::OnceCell<FxHashMap<VarId, &'a str>>,
+) -> Option<String> {
+    let symbol = cx.module.resolve_dotted(&callee?, false)?;
+    if !cx.kb.reads_passed_annotations(&symbol) {
+        return None;
+    }
+    let root = shape.copy_root(*args.first()?);
+    match shape.inst(root).map(|i| &i.kind) {
+        Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+            Some(name.clone())
+        }
+        _ if shape.f.is_module_body => {
+            let stored = stored.get_or_init(|| stored_globals(shape));
+            stored.get(&root).map(|name| (*name).to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// The module global each value of the module body shaped `shape` is stored into, by its copy
+/// root: the first, for a value stored into several.
+fn stored_globals<'a>(shape: &FnShape<'a>) -> FxHashMap<VarId, &'a str> {
+    let mut out = FxHashMap::default();
+    for inst in (shape.f.blocks.iter()).flat_map(|b| &b.insts) {
+        if let InstKind::StoreGlobal { name, value } = &inst.kind {
+            out.entry(shape.copy_root(*value)).or_insert(name.as_str());
+        }
+    }
+    out
+}
+
+/// The module globals the annotations of the functions the module defines at its top level as
+/// `handed` may read, where a library function reads them ([`handed_to_reader`]): any name they
+/// spell, since the catalog does not say when nor how such a function reads them
+/// (`fastapi.Depends` reads none as it is called).
+fn handed_annotation_reads(
+    cx: &TypeCtx<'_>,
+    source: &str,
+    handed: FxHashSet<String>,
+) -> FxHashSet<String> {
+    let ir = cx.ir();
+    let definitions = Definitions::new(cx, source);
+    let functions = (ir.functions.iter())
+        .filter(|g| !g.is_class_body && !g.is_module_body && handed.contains(&g.qualname));
+    let mut out = FxHashSet::default();
+    for g in functions {
+        let scope = definitions.scope(g);
+        let bound = |name: &str| definitions.binds(g, scope, name);
+        for text in Definitions::texts(g) {
+            let names =
+                annotation_reads(cx, text, ir.has_future_annotations, Reader::Maybe, &bound);
+            out.extend(names.into_iter().map(|(name, _)| name));
+        }
+    }
+    out
+}
+
+/// Which of `names`, module globals, the annotations of the module's definitions outside its
+/// functions read, also in the strings nested in them: of the module body's variables, of its
+/// classes' fields, and of the parameters and returns of its functions and their methods.
+/// Something may evaluate such an annotation from the module's globals at any time, after the
+/// module has loaded too (`typing.get_type_hints`, the `__annotate__` of PEP 649, a Typer
+/// application running a command), and its annotation scope sees no local of a function. The
+/// annotations of a function or class nested in a function see that function's locals.
+pub(super) fn read_by_annotations(
+    cx: &TypeCtx<'_>,
+    source: &str,
+    names: &FxHashSet<&str>,
+) -> FxHashSet<String> {
+    let ir = cx.ir();
+    let definitions = Definitions::new(cx, source);
+    // A text spelling none of the names as a word reads none of them.
+    let spells = |text: &str| {
+        (text.split(|c: char| !(c.is_alphanumeric() || c == '_'))).any(|w| names.contains(w))
+    };
+    let mut out = FxHashSet::default();
+    for g in (ir.functions.iter()).filter(|g| !g.qualname.contains("<locals>")) {
+        let scope = std::cell::OnceCell::new();
+        for text in Definitions::texts(g)
+            .into_iter()
+            .filter(|text| spells(text))
+        {
+            let scope = *scope.get_or_init(|| definitions.scope(g));
+            let bound = |name: &str| definitions.binds(g, scope, name);
+            let read = annotation_reads(cx, text, ir.has_future_annotations, Reader::Maybe, &bound);
+            out.extend(
+                (read.into_iter())
+                    .filter_map(|(name, _)| names.contains(name.as_str()).then_some(name)),
+            );
+        }
+    }
+    out
+}
+
 /// A module global that the annotations of one definition may read when a decorator or base
 /// reads them as the definition runs ([`AnnotationLoads`]).
 pub(super) struct AnnotationRead {
@@ -658,8 +807,7 @@ impl AnnotationLoads {
                 by_name
             })
         };
-        let lines = std::cell::OnceCell::new();
-        let scopes = std::cell::OnceCell::new();
+        let definitions = Definitions::new(cx, source);
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
             let readers = if g.is_class_body {
                 let fields = field_readers(cx, g).into_iter();
@@ -675,40 +823,9 @@ impl AnnotationLoads {
             if readers.is_empty() {
                 continue;
             }
-            let texts: Vec<&str> = if g.is_class_body {
-                // The annotations of the names the class body binds: its fields.
-                let fields = g.local_annotations.iter();
-                let fields = fields.filter(|a| !a.target.contains(['.', '[', '(']));
-                fields.map(|a| a.annotation.as_str()).collect()
-            } else {
-                let params = g.params.iter().filter_map(|p| p.annotation.as_deref());
-                params.chain(g.return_annotation.as_deref()).collect()
-            };
-            // A name the definition's annotation scope sees bound short of the module: the class
-            // body for its fields, the block running a `def` for its annotations (found from the
-            // function's own scope, by its name and the line of the `def` it shares), and the
-            // functions around them.
-            let scope = if g.is_class_body {
-                (g.owner_class)
-                    .and_then(|c| cx.semantic.classes.get(c.0 as usize))
-                    .map(|c| c.scope)
-            } else {
-                let lines = lines.get_or_init(|| heki_ast::LineIndex::from_source(source));
-                let scopes = scopes.get_or_init(|| cx.semantic.function_scopes());
-                scopes.get(&g.name, lines.line(g.undecorated.start))
-            };
-            let bound = |name: &str| {
-                scope.is_some_and(|scope| {
-                    if !g.is_class_body {
-                        return cx.semantic.annotation_binder(scope, name).is_some();
-                    }
-                    // A bare annotation (`uuid: uuid.UUID`) binds no class attribute: the class
-                    // body binds the name where it stores a value into it.
-                    let stores = || g.var_names.iter().flatten().any(|v| v == name);
-                    (cx.semantic.class_annotation_binder(scope, name))
-                        .is_some_and(|binder| binder.id != scope || stores())
-                })
-            };
+            let texts = Definitions::texts(g);
+            let scope = definitions.scope(g);
+            let bound = |name: &str| definitions.binds(g, scope, name);
             let mut read: BTreeMap<String, bool> = BTreeMap::new();
             for FunctionReader {
                 reader,
@@ -790,31 +907,15 @@ impl AnnotationLoads {
         !self.by_application.is_empty()
     }
 
-    /// The applications the instruction `inst` of the function shaped `shape` may run, by
-    /// their globals: one it calls, and one it hands to a call (`get_command(app)`,
-    /// `app.add_typer(users)`).
+    /// The applications a call in the function shaped `shape` may run, by their globals,
+    /// `operands` the values it calls and hands over: one it calls, and one it hands to a call
+    /// (`get_command(app)`, `app.add_typer(users)`).
     pub(super) fn run_by<'a>(
         &'a self,
         shape: &FnShape<'_>,
-        inst: &Inst,
+        operands: impl Iterator<Item = VarId>,
     ) -> impl Iterator<Item = &'a str> {
-        let operands: Vec<VarId> = match &inst.kind {
-            InstKind::Call {
-                callee_var,
-                args,
-                kwargs,
-                ..
-            } => (callee_var.iter().chain(args))
-                .chain(kwargs.iter().map(|(_, v)| v))
-                .copied()
-                .collect(),
-            InstKind::MethodCall { args, kwargs, .. } => (args.iter())
-                .chain(kwargs.iter().map(|(_, v)| v))
-                .copied()
-                .collect(),
-            _ => Vec::new(),
-        };
-        let run: Vec<&str> = (operands.into_iter())
+        let run: Vec<&str> = operands
             .filter_map(|v| self.application(shape, v))
             .collect();
         run.into_iter()
@@ -831,6 +932,72 @@ impl AnnotationLoads {
     /// runs.
     pub(super) fn read_by(&self, made: FunctionId) -> &[AnnotationRead] {
         self.by_definition.get(&made).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The definitions of a module, with what the annotation scope of each sees bound short of the
+/// module ([`Self::binds`]).
+struct Definitions<'a, 'c> {
+    cx: &'a TypeCtx<'c>,
+    source: &'a str,
+    lines: std::cell::OnceCell<heki_ast::LineIndex>,
+    scopes: std::cell::OnceCell<heki_semantic::FunctionScopes<'a>>,
+}
+
+impl<'a, 'c> Definitions<'a, 'c> {
+    fn new(cx: &'a TypeCtx<'c>, source: &'a str) -> Self {
+        Self {
+            cx,
+            source,
+            lines: std::cell::OnceCell::new(),
+            scopes: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The annotations of the definition `g`: of a class or the module body, those of the names
+    /// it binds (a class's fields), and of a function, those of its parameters and return.
+    fn texts(g: &IrFunction) -> Vec<&str> {
+        if g.is_class_body || g.is_module_body {
+            let fields = g.local_annotations.iter();
+            let fields = fields.filter(|a| !a.target.contains(['.', '[', '(']));
+            fields.map(|a| a.annotation.as_str()).collect()
+        } else {
+            let params = g.params.iter().filter_map(|p| p.annotation.as_deref());
+            params.chain(g.return_annotation.as_deref()).collect()
+        }
+    }
+
+    /// The scope whose names the annotation scope of `g` sees first: the class body for its
+    /// fields, and for a function its own scope, found by its name and the line of the `def` it
+    /// shares, whose parent runs the `def`. None for the module body, which sees the module.
+    fn scope(&self, g: &IrFunction) -> Option<ScopeId> {
+        if g.is_module_body {
+            None
+        } else if g.is_class_body {
+            (g.owner_class)
+                .and_then(|c| self.cx.semantic.classes.get(c.0 as usize))
+                .map(|c| c.scope)
+        } else {
+            let lines = (self.lines).get_or_init(|| heki_ast::LineIndex::from_source(self.source));
+            let scopes = (self.scopes).get_or_init(|| self.cx.semantic.function_scopes());
+            scopes.get(&g.name, lines.line(g.undecorated.start))
+        }
+    }
+
+    /// Whether the annotation scope of `g`, which sees `scope` ([`Self::scope`]), finds `name`
+    /// bound short of the module: in the class body, the block running the `def`, or a function
+    /// around them.
+    fn binds(&self, g: &IrFunction, scope: Option<ScopeId>, name: &str) -> bool {
+        scope.is_some_and(|scope| {
+            if !g.is_class_body {
+                return self.cx.semantic.annotation_binder(scope, name).is_some();
+            }
+            // A bare annotation (`uuid: uuid.UUID`) binds no class attribute: the class body
+            // binds the name where it stores a value into it.
+            let stores = || g.var_names.iter().flatten().any(|v| v == name);
+            (self.cx.semantic.class_annotation_binder(scope, name))
+                .is_some_and(|binder| binder.id != scope || stores())
+        })
     }
 }
 

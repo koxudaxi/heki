@@ -17256,6 +17256,52 @@ fn lsp_diagnostics_equal_a_full_check_through_an_application_run_while_loading()
     run_steps(s, &steps);
 }
 
+const ANNOTATED_A: &str = "from pkg.b import Base\n\n\ndef make(kind: Base) -> None:\n    pass\n";
+
+/// An annotation outside a module's functions needs the name it reads as a global, read later
+/// too, and a function handed to `typing.get_type_hints` while the module loads has its
+/// annotations read then: the help of the cycle `IMP101` reports in another module offers only
+/// `lazy` for the import the annotation names, then neither change, then the move once the
+/// annotation no longer names it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_annotations_read_from_the_globals() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/a.py", ANNOTATED_A.to_owned()),
+        (
+            "pkg/b.py",
+            "import pkg.a\n\n\nclass Base:\n    pass\n\n\nOWNER = pkg.a\n".to_owned(),
+        ),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_annotations_read_cycles",
+        LAZY_CYCLES_CONFIG,
+        files,
+        false,
+    );
+    let hinted = format!("import typing\n{ANNOTATED_A}\n\nHINTS = typing.get_type_hints(make)\n");
+    let steps = [
+        Step::new("a parameter annotation names the import", Vec::new())
+            .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the module hands the function to a reader while it loads",
+            vec![save("pkg/a.py", &hinted)],
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "no annotation names the import",
+            vec![save("pkg/a.py", &ANNOTATED_A.replace("kind: Base", "kind"))],
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the annotation names it again",
+            vec![save("pkg/a.py", ANNOTATED_A)],
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+    ];
+    run_steps(s, &steps);
+}
+
 const CYCLES_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\n";
 const TYPED_F: &str = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.g\n";
 

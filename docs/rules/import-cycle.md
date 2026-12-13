@@ -124,9 +124,16 @@ where Python rejects the keyword (a class body, a `try` statement). Of several s
 names the one closing the reported cycle, else the first on it. It names no import whose name
 code running while its module loads may read: the module body with its class bodies,
 decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple`, `TypedDict`, the `register` of a `singledispatch` function), the
-module's functions these call or apply as decorators, and its `__all__`, which a star import of
-the module reads. Moved into a function, such an import leaves that read unbound, and made
-`lazy`, it loads at the read, still while its module loads. Nor does it name one whose name
+annotations of a function of the module such code hands to a library function reading them
+(`typer.run(main)`, `typing.get_type_hints(main)`), the module's functions these call or apply as
+decorators, and its `__all__`, which a star import of the module reads. Moved into a function,
+such an import leaves that read unbound, and made `lazy`, it loads at the read, still while its
+module loads. An annotation outside the module's functions (a parameter or return of a function
+or method, a class field, a module variable, also in a string or under `from __future__ import
+annotations`) is evaluated from the module's globals whenever something reads it, after the module
+has loaded too, as `typing.get_type_hints` or a Typer application running a command do: an import
+whose name it names is not moved into a function, which would leave it unbound, and only `lazy` is
+offered. Nor does it name one whose name
 another project module takes while that module loads: by `from m import name`, a star import
 of the module (for a public name), an attribute read off the module object (`import m`, then
 `m.name`), or the module object passed anywhere else (for any name, private ones too), also

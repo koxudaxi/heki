@@ -1278,8 +1278,10 @@ fn an_import_a_decorator_reads_is_not_named() {
 /// On Python 3.15 a `from` import of the module body may be made lazy, but not when the module
 /// reads its name while it loads, there or in a function it calls: the import would load at
 /// that read. An annotation is such a read before Python 3.14 only, where `def` evaluates it,
-/// and where the module runs an application that reads the annotations of the functions
-/// registered on it (a Typer command).
+/// where the module runs an application that reads the annotations of the functions registered
+/// on it (a Typer command), and where it hands the function to a library function reading them
+/// (`typing.get_type_hints`). Read later, the annotation still needs the name as a global, so the
+/// import is not moved into the function.
 #[test]
 fn a_lazy_import_is_not_offered_for_a_name_read_while_the_module_loads() {
     let py315 = ["--target-version", "py315"];
@@ -1299,17 +1301,76 @@ fn a_lazy_import_is_not_offered_for_a_name_read_while_the_module_loads() {
         the_help(&p, &["--target-version", "py313"]),
         GENERAL_CYCLE_HELP
     );
-    assert_eq!(
-        the_help(&p, &py315),
-        "every import cycle of these modules goes through the import of `pkg.b` in `pkg.a`: \
-         move it into the functions of `pkg.a` that use it, or make it `lazy`"
+    assert_eq!(the_help(&p, &py315), LAZY_CUT_HELP);
+    p.write(
+        "pkg/a.py",
+        "import typing\n\nfrom pkg.b import Base\n\n\ndef make(kind: Base) -> None:\n    \
+         pass\n\n\nHINTS = typing.get_type_hints(make)\n",
     );
+    assert_eq!(the_help(&p, &py315), GENERAL_CYCLE_HELP);
     p.write(
         "pkg/a.py",
         "import typer\nfrom pkg.b import Base\n\napp = typer.Typer()\n\n\n@app.command()\ndef \
          make(kind: Base) -> None:\n    pass\n\n\napp()\n",
     );
     assert_eq!(the_help(&p, &py315), GENERAL_CYCLE_HELP);
+}
+
+const LAZY_CUT_HELP: &str = "every import cycle of these modules goes through the import of \
+    `pkg.b` in `pkg.a`: make it `lazy`";
+
+/// An annotation of a definition outside the module's functions is evaluated from the module's
+/// globals whenever something reads it, after the module has loaded too: a Typer application
+/// running its command, `typing.get_type_hints`, the `__annotate__` of Python 3.14. Moved into
+/// the function, the import leaves it unbound (CPython 3.15 raises `NameError`), so only `lazy`
+/// is offered: for a parameter of a function, a Typer command nothing runs while the module
+/// loads, a method, a field, a module variable, and a string or postponed annotation, which
+/// before Python 3.15 leaves no change to offer. The annotations of a function nested in
+/// another one see that function's locals, so the move stays.
+#[test]
+fn a_move_is_not_offered_for_a_name_an_annotation_reads() {
+    let py313 = ["--target-version", "py313"];
+    let py315 = ["--target-version", "py315"];
+    let p = cycle_through(
+        "import typer\nfrom pkg.b import Base\n\napp = typer.Typer()\n\n\n@app.command()\ndef \
+         make(kind: Base) -> None:\n    pass\n",
+    );
+    assert_eq!(the_help(&p, &py315), LAZY_CUT_HELP);
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import Base\n\n\nclass A:\n    def make(self, kind: Base) -> None:\n        \
+         pass\n",
+    );
+    assert_eq!(the_help(&p, &py315), LAZY_CUT_HELP);
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import Base\n\n\nclass A:\n    kind: Base\n",
+    );
+    assert_eq!(the_help(&p, &py315), LAZY_CUT_HELP);
+    p.write("pkg/a.py", "from pkg.b import Base\n\nkind: Base\n");
+    assert_eq!(the_help(&p, &py315), LAZY_CUT_HELP);
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import Base\n\n\ndef make(kind: \"Base\") -> None:\n    pass\n",
+    );
+    assert_eq!(the_help(&p, &py313), GENERAL_CYCLE_HELP);
+    assert_eq!(the_help(&p, &py315), LAZY_CUT_HELP);
+    p.write(
+        "pkg/a.py",
+        "from __future__ import annotations\n\nfrom pkg.b import Base\n\n\ndef make(kind: Base) \
+         -> None:\n    pass\n",
+    );
+    assert_eq!(the_help(&p, &py313), GENERAL_CYCLE_HELP);
+    p.write(
+        "pkg/a.py",
+        "from pkg.b import Base\n\n\ndef outer() -> object:\n    def inner(kind: Base) -> \
+         None:\n        pass\n\n    return inner\n",
+    );
+    assert_eq!(
+        the_help(&p, &py315),
+        "every import cycle of these modules goes through the import of `pkg.b` in `pkg.a`: \
+         move it into the functions of `pkg.a` that use it, or make it `lazy`"
+    );
 }
 
 /// Another module that takes the name an import binds while it loads needs the import where

@@ -705,6 +705,7 @@ impl Extractor<'_> {
             lazy_allowed: false,
             read_while_loading: false,
             binds: None,
+            read_by_annotations: false,
         });
     }
 

@@ -903,6 +903,153 @@ if __name__ == \"__main__\":
     );
 }
 
+/// A library function the catalog says reads the annotations of what it is passed
+/// (`typing.get_type_hints`, `inspect.signature`, `typer.run`), called while the module loads,
+/// reads those of the function the module defines that it is handed first: in the module body,
+/// also a decorated one, under `if __name__ == "__main__":`, and in a function the module body
+/// calls. Such a read only may load the import. A function nothing calls while the module loads,
+/// a reader or a function a parameter holds, and a function of another module read nothing of
+/// the module. CPython 3.15 with Typer 0.27.2 loads `mod_a`, `mod_b` and `mod_d` of the first
+/// module, `mod_b` of the second, and nothing of the third on import (`mod_a` run as a script).
+#[test]
+fn a_function_handed_to_a_reader_while_the_module_loads_has_its_annotations_read() {
+    let p = Project::new("imports_lazy_handed_to_reader");
+    p.write("helpers.py", "def main(value: str): ...\n");
+    p.write(
+        "cli.py",
+        "\
+import inspect
+import typing
+
+import typer
+
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+lazy import mod_d
+
+
+def logged(f):
+    return f
+
+
+def hinted(value: mod_a.Text): ...
+
+
+@logged
+def signed(value: mod_b.Text): ...
+
+
+def plain(value: mod_c.Text): ...
+
+
+def main(value: mod_d.Text): ...
+
+
+HINTS = typing.get_type_hints(hinted)
+SIGNATURE = inspect.signature(signed)
+typer.run(main)
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[3..],
+        strings(&[
+            "6 import open always -> mod_a",
+            "7 import open always -> mod_b",
+            "8 import lazy always -> mod_c",
+            "9 import open always -> mod_d",
+        ])
+    );
+    p.write(
+        "cli.py",
+        "\
+import typing
+
+from typer import run
+
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+
+
+def main(value: mod_a.Text): ...
+
+
+def plain(value: mod_b.Text): ...
+
+
+def unused(value: mod_c.Text): ...
+
+
+def other(value: str): ...
+
+
+def describe():
+    return typing.get_type_hints(plain)
+
+
+def stop(run):
+    run(unused)
+
+
+def later():
+    run(unused)
+
+
+def start(main):
+    run(main)
+
+
+HINTS = describe()
+stop(print)
+start(other)
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[2..],
+        strings(&[
+            "5 import lazy always -> mod_a",
+            "6 import open always -> mod_b",
+            "7 import lazy always -> mod_c",
+        ])
+    );
+    p.write(
+        "cli.py",
+        "\
+import typer
+
+from helpers import main
+
+lazy import mod_a
+lazy import mod_b
+
+
+def command(value: mod_a.Text): ...
+
+
+def tool(value: mod_b.Text): ...
+
+
+if __name__ == \"__main__\":
+    typer.run(command)
+typer.run(main)
+",
+    );
+    let (code, report, err) = imports(&p, "cli", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "cli")[2..],
+        strings(&[
+            "5 import open always -> mod_a",
+            "6 import lazy always -> mod_b",
+        ])
+    );
+}
+
 /// `NamedTuple` reads the fields only of a class naming it among its bases: the class it makes
 /// is a plain `tuple` subclass, so a class deriving from that one has no fields read (CPython
 /// 3.15 leaves `mod_a` unloaded). A typed dict's metaclass reads those of every class deriving
