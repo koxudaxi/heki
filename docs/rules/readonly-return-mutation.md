@@ -24,6 +24,11 @@ of a shared value. If `root.child` returns the producer's result, appending to
 `attrgetter("child.items")(root)` changes the shared list stored as `items`.
 A property that returns a newly allocated list gives the caller its own list.
 
+A subscript `row["a"]` of an object whose class defines `__getitem__` gives what that method
+returns, as `row.__getitem__("a")` does, and each position of a tuple the method returns keeps
+its own origin: if it returns a pair whose first member is a shared list, `row["a"][0].append(1)`
+changes the shared list and `row["a"][1].append(1)` changes a new one.
+
 This also applies to a field selected from a tuple of lookups. For example,
 `attrgetter("child.items", "child.fresh")(root)[0]` selects the stored list.
 If `row["a"]` returns a pair whose first member is a shared list and whose second

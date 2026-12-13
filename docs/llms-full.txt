@@ -3050,6 +3050,8 @@ app/settings.py:12:5: MUT114 (cached-result-mutation) [error] `debug_settings` c
 
 Such a report is exact when every return of the memo function hands out what a builtin `dict` holds under one key when it returns, and its return annotation names `list`, `dict`, or `set`. It is heuristic when some return hands out a value the memo may not hold (a new object returned without storing it, a default of `.get`), removes or changes the entry before it returns, or keeps the memo in a class attribute. A memo that clears or drops the key before every read keeps nothing and gives no report. The name decides because the code does not: a get-or-create registry of the same shape whose dict is named otherwise (`_sessions`, `_BY_NAME`) is not taken for a cache.
 
+A subscript `rows[key]` of an object whose class defines `__getitem__` reads what that method returns, as `rows.__getitem__(key)` does. A `__getitem__` that fills a memo gives heuristic reports for changes of what it hands out, because which implementation a subscript runs is not established.
+
 A call such as `shared, fresh = attrgetter("values", "fresh")(row)` selects two
 attributes. When only `values` returns a cached list and `fresh` builds a new one,
 `MUT114` reports an append to `shared` and allows an append to `fresh`.
@@ -3065,6 +3067,7 @@ Suppose `root.child` is a property that returns a shared object. With `deep = tr
 `attrgetter("child.items")(root).append(1)` changes the list stored on that object.
 `MUT202` follows the stored field through the dotted lookup. A property that creates
 a new list for each call gives the caller a separate list.
+A subscript `row["a"]` reads what the `__getitem__` of `row`'s class returns, as its call does, and keeps the origin of each position of a tuple it returns.
 When a getter selects several fields, `MUT202` checks the one the caller uses.
 For example, `attrgetter("child.items", "child.fresh")(root)[0]` still reaches
 the shared list. If an `itemgetter` lookup returns a pair, a second index selects
