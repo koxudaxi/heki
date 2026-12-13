@@ -1435,8 +1435,11 @@ struct Boundary {
 /// before it.
 #[derive(Default)]
 struct ParameterMethods {
-    resolved: RefCell<FxHashMap<FuncKey, FxHashMap<(usize, Arc<str>, bool), Option<Rc<CallSite>>>>>,
+    resolved: RefCell<FxHashMap<FuncKey, ResolvedMethods>>,
 }
+
+/// The methods of one helper's blind calls ([`ParameterMethods`]), by call and receiver class.
+type ResolvedMethods = FxHashMap<(usize, Arc<str>, bool), Option<Rc<CallSite>>>;
 
 impl ParameterMethods {
     /// The method the blind call `call` (the `k`th) of `func` runs on an instance of `class`
