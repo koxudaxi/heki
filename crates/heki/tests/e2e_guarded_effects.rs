@@ -2469,7 +2469,7 @@ def shared_retried(jobs):
     global _shared
     for job in jobs:
         try:
-            get_shared().execute(job)  # EFF102 [heuristic]
+            get_shared().execute(job)  # EFF102
         except sqlite3.Error:
             _shared = None
 
@@ -2562,13 +2562,13 @@ class Pool:
     def retried(self, jobs):
         for job in jobs:
             try:
-                self.conn().execute(job)  # EFF102 [heuristic]
+                self.conn().execute(job)  # EFF102
             except sqlite3.Error:
                 self._conn = None
 
     def skipped(self, jobs):
         for job in jobs:
-            self.conn().execute(job)  # EFF102 [heuristic]
+            self.conn().execute(job)  # EFF102
             if job == "again":
                 self._conn = None
                 continue
@@ -2577,14 +2577,14 @@ class Pool:
         for batch in batches:
             for job in batch:
                 try:
-                    self.conn().execute(job)  # EFF102 [heuristic]
+                    self.conn().execute(job)  # EFF102
                 except sqlite3.Error:
                     self._conn = None
                     break
 
     def helper_skipped(self, jobs):
         for job in jobs:
-            self.conn().execute(job)  # EFF102 [heuristic]
+            self.conn().execute(job)  # EFF102
             if job == "again":
                 self._drop()
                 continue
@@ -2593,7 +2593,7 @@ class Pool:
         for batch in batches:
             for job in batch:
                 try:
-                    self.conn().execute(job)  # EFF102 [heuristic]
+                    self.conn().execute(job)  # EFF102
                 except sqlite3.Error:
                     self._drop()
                     break
@@ -2601,7 +2601,7 @@ class Pool:
     def own_retried(self, jobs):
         for job in jobs:
             if self._conn is None:
-                self._conn = sqlite3.connect("data.db")  # EFF102 [heuristic]
+                self._conn = sqlite3.connect("data.db")  # EFF102
             try:
                 self._conn.execute(job)  # EFF103 [heuristic]
             except sqlite3.Error:

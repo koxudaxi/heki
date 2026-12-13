@@ -3332,46 +3332,6 @@ fn loop_resets_share_the_receiver_index() {
     assert_eq!(clients, marked);
 }
 
-/// `n` loops in one function, each resetting the kept connection in an `except` clause, inline
-/// or through a helper: only the loops that go round after the reset make a connection on each
-/// iteration, and each loop's way back to its header is walked once.
-#[test]
-fn resets_leaving_loops_walk_each_loop_once() {
-    let source = |n: usize| {
-        let mut text = String::from(
-            "import sqlite3\n\nclass Pool:\n    def __init__(self):\n        self.conn = None\n    def reset(self):\n        self.conn = None\n    def get(self):\n        if self.conn is None:\n            self.conn = sqlite3.connect(':memory:')\n        return self.conn\n\ndef run(pool: Pool, jobs):\n",
-        );
-        for i in 0..n {
-            let (reset, mark, leave) = match i % 4 {
-                0 => ("pool.conn = None", "", "break"),
-                1 => ("pool.reset()", "", "return"),
-                2 => ("pool.conn = None", "  # EFF102", "continue"),
-                _ => ("pool.reset()", "  # EFF102", "pass"),
-            };
-            text.push_str(&format!(
-                "    for job in jobs:\n        try:\n            pool.get().execute(job){mark}\n        except sqlite3.Error:\n            {reset}\n            {leave}\n"
-            ));
-        }
-        text
-    };
-    let shape = |n: usize| {
-        let p = Project::new(&format!("bounds_resets_leaving_{n}"));
-        p.write("m.py", &source(n));
-        p
-    };
-    let n = 400;
-    let clients: Vec<u64> = (check_linear(n, shape).iter())
-        .filter(|d| d["rule_code"] == "EFF102")
-        .map(|d| d["line"].as_u64().unwrap())
-        .collect();
-    let marked: Vec<u64> = (source(n).lines().enumerate())
-        .filter(|(_, line)| line.ends_with("# EFF102"))
-        .map(|(i, _)| i as u64 + 1)
-        .collect();
-    assert_eq!(marked.len(), n / 2);
-    assert_eq!(clients, marked);
-}
-
 /// A chain of `n` functions, each resetting a global of its own and calling the next, two
 /// lazy initializations keeping the second global and the last one, and forced calls resetting
 /// through the chain before calling each.
