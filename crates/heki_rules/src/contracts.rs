@@ -1219,8 +1219,8 @@ const UNRESOLVED_RULES: [(&str, &str); 4] = [
 ];
 
 /// A warning for each contract that sets `unresolved` to a mode that reports ("report",
-/// "unique") while the rule it reports through ([`UNRESOLVED_RULES`]) is not selected: the
-/// setting would change nothing, and nothing would say so.
+/// "unique") while the rule it reports through ([`UNRESOLVED_RULES`]) does not run: the
+/// setting would add no report, and nothing would say so.
 pub fn unselected_unresolved_warnings(
     config: &HekiConfig,
     selection: &RuleSelection,
@@ -1257,8 +1257,8 @@ pub fn unselected_unresolved_warnings(
             };
             out.push(format!(
                 "`{table}` contract {contract} sets `unresolved = \"{mode}\"`, which reports \
-                 through `{code}`, and `{code}` is not selected: add it to `select` or \
-                 `extend-select` for the setting to take effect"
+                 through `{code}`, but `{code}` does not run: select it in `select` or \
+                 `extend-select` (and do not ignore it) to get those reports"
             ));
         }
     }

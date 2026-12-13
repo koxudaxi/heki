@@ -2803,7 +2803,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 | Nobody changes a shared value that a producer returns | `readonly-returns` | [`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/) | heuristic, contract |
 | Every change of an attribute is followed by a call that announces it | `invalidation` | [`MUT208`](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | heuristic, contract |
 
-The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too, and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
+The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too, and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). A contract that sets it while its rule does not run (not in `select`, or in `ignore`) makes `heki check` warn, naming the code to select.
 
 A contract rule is on as soon as a contract table exists. Its reports fail the run unless the table sets `fail = false`. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
 A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
@@ -3847,7 +3847,7 @@ app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic]
 Found 1 error(s) in 5 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
+The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`.
 
 With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 
@@ -6398,7 +6398,7 @@ gives every key with its default and the cases it covers.
 
 | Key | Kinds | Default | What it changes |
 | --- | ----- | ------- | --------------- |
-| `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`; a run that sets `"report"` (or `"unique"`) without selecting that rule warns, naming the code to select. |
+| `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`; an owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select; an `effect-boundaries` contract reports through `EFF201` itself. |
 | `attribution` | owners | `"call-graph"` | `"lexical"` judges an access in the function whose code holds it, whoever calls that function. With the default, a private helper's access is judged at its callers, and a helper that only allowed functions call is allowed through them ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
@@ -7632,8 +7632,10 @@ one before, never by a weight: the keys of each list are given with it below.
 - **Names heki's catalog lacks in packages it covers**: the same, for the names the trial shows
   heki would report through. If such a call waits or sends a query, report it at heki's issue
   tracker: the catalog should list it.
-- **Calls heki does not resolve**, by function and reason: a parameter without annotation, an
-  annotation that names no class heki knows, a value annotated `Any`, `object`, or `Callable`, a
+- **Calls heki does not resolve**, by function and reason: a parameter without annotation, a
+  parameter of a lambda (`lambda-parameter`: no annotation can type it, so the advice is to type the
+  parameter of the callable the lambda is passed to or to give its classes in a `lambda-parameters`
+  table, and the annotation line above does not count it), an annotation that names no class heki knows, a value annotated `Any`, `object`, or `Callable`, a
   name nothing heki sees binds, a protocol whose implementations heki cannot list, a call's
   result or an attribute heki gives no class, a method named at run time, more implementations
   than heki follows, or a member heki does not find. An annotation would resolve most of them;

@@ -832,10 +832,10 @@ fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
     assert_eq!(
         warnings,
         [
-            "warning: `write-owners` contract `w` sets `unresolved = \"unique\"`, which reports through `MUT205`, and `MUT205` is not selected: add it to `select` or `extend-select` for the setting to take effect",
-            "warning: `read-owners` contract `r` sets `unresolved = \"report\"`, which reports through `MUT206`, and `MUT206` is not selected: add it to `select` or `extend-select` for the setting to take effect",
-            "warning: `call-owners` contract #1 sets `unresolved = \"report\"`, which reports through `MUT207`, and `MUT207` is not selected: add it to `select` or `extend-select` for the setting to take effect",
-            "warning: `import-boundaries` contract `i` sets `unresolved = \"report\"`, which reports through `IMP202`, and `IMP202` is not selected: add it to `select` or `extend-select` for the setting to take effect",
+            "warning: `write-owners` contract `w` sets `unresolved = \"unique\"`, which reports through `MUT205`, but `MUT205` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
+            "warning: `read-owners` contract `r` sets `unresolved = \"report\"`, which reports through `MUT206`, but `MUT206` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
+            "warning: `call-owners` contract #1 sets `unresolved = \"report\"`, which reports through `MUT207`, but `MUT207` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
+            "warning: `import-boundaries` contract `i` sets `unresolved = \"report\"`, which reports through `IMP202`, but `IMP202` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
         ],
         "{err}"
     );
@@ -847,6 +847,6 @@ fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
     ] {
         p.write("pyproject.toml", &toml(select));
         let (_, _, err) = p.check(&["--no-cache"]);
-        assert!(!err.contains("is not selected"), "{select}: {err}");
+        assert!(!err.contains("does not run"), "{select}: {err}");
     }
 }
