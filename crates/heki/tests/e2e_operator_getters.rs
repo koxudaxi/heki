@@ -265,6 +265,179 @@ fn read_owners_through_getters() {
     );
 }
 
+/// Classes whose bodies bind getters (`KEY = attrgetter("size")`), in another module than the
+/// code calling them.
+const CLASS_KEYS: &str = r#"import operator
+from collections.abc import Callable
+from dataclasses import dataclass
+from operator import attrgetter, itemgetter
+
+from pkg.model import Node
+
+
+class Sorter:
+    KEY = attrgetter("size")
+    ITEM = itemgetter("a")
+    MOD = operator.attrgetter("size")
+
+    def label(self, row: Node) -> object:
+        return self.KEY(row)
+
+    @classmethod
+    def first(cls, rows: list[Node]) -> object:
+        return min(rows, key=cls.KEY)
+
+
+class Rebound:
+    KEY = attrgetter("size")
+
+    def reset(self) -> None:
+        self.KEY = attrgetter("name")
+
+
+class StoredOnClass:
+    KEY = attrgetter("size")
+
+
+StoredOnClass.KEY = attrgetter("name")
+
+
+class Base:
+    KEY = attrgetter("size")
+
+
+class Override(Base):
+    def KEY(self, row: Node) -> object:
+        return row.name
+
+
+class Shared:
+    KEY = attrgetter("size")
+
+
+class Aged(Shared):
+    KEY = attrgetter("age")
+
+
+@dataclass
+class Fields:
+    key: Callable[[Node], int] = attrgetter("size")
+"#;
+
+const CLASS_USE: &str = r#"from pkg.keys import Aged, Base, Fields, Rebound, Shared, Sorter, StoredOnClass
+from pkg.model import Node, Table
+
+
+def on_instance(s: Sorter, row: Node) -> object:
+    return s.KEY(row)
+
+
+def through_class(row: Node) -> object:
+    return Sorter.KEY(row)
+
+
+def handed(s: Sorter, rows: list[Node]) -> object:
+    return max(rows, key=s.KEY)
+
+
+def handed_class(rows: list[Node]) -> object:
+    return sorted(rows, key=Sorter.KEY)
+
+
+def item(s: Sorter, t: Table) -> object:
+    return s.ITEM(t)
+
+
+def module_form(s: Sorter, row: Node) -> object:
+    return s.MOD(row)
+
+
+def rebound(r: Rebound, row: Node) -> object:
+    return r.KEY(row)
+
+
+def stored_on_class(row: Node) -> object:
+    return StoredOnClass.KEY(row)
+
+
+def overridden(b: Base, row: Node) -> object:
+    return b.KEY(row)
+
+
+def either_getter(s: Shared, row: Node) -> object:
+    return s.KEY(row)
+
+
+def subclass_getter(a: Aged, row: Node) -> object:
+    return a.KEY(row)
+
+
+def field(f: Fields, row: Node) -> object:
+    return f.key(row)
+
+
+def shadow(Sorter, row: Node) -> object:
+    return Sorter.KEY(row)
+"#;
+
+/// A getter a class body binds once, which nothing rebinds, reads what it names as a module
+/// constant does: called on an instance (`self.KEY(row)`, also through `self` in the class), on
+/// the class object (`Sorter.KEY(row)`, `cls.KEY` in a class method), or handed to `max` and
+/// `sorted` as the key; made through the `operator` module too, and an `itemgetter` runs the
+/// project class's `__getitem__`. A getter object is no descriptor, so an instance passes the
+/// row alone. What stays a call heki cannot resolve: an attribute a method stores on the
+/// instance, one the module stores on the class, one a subclass defines as a method, a
+/// dataclass field (each instance holds its own), and a parameter shadowing the class. A
+/// subclass binding another getter leaves the name it reads unknown, and an instance of that
+/// subclass reads what its getter names.
+#[test]
+fn class_attribute_getters_read_what_they_name() {
+    let p = Project::new("class-attribute-getters");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/model.py", "class Node:\n    size: int\n    name: str\n    age: int\n\n\nclass Table:\n    size: int\n\n    def __getitem__(self, key: str) -> int:\n        return self.size\n")
+        .write("pkg/keys.py", CLASS_KEYS)
+        .write("pkg/use.py", CLASS_USE)
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"g\"\nscopes = [\"pkg.use.*\", \"pkg.keys.*\"]\nforbid-reads = [\"pkg.model.Node.size\", \"pkg.model.Node.age\", \"pkg.model.Table.size\"]\nunresolved = \"report\"\n",
+        );
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<&str> = (stdout.lines())
+        .filter(|l| l.contains(": EFF201 ["))
+        .collect();
+    let forbids = |at: &str, function: &str, target: &str| {
+        format!(
+            "{at}: EFF201 [error, heuristic] `{function}` reads `pkg.model.{target}` (with `getattr`), which effect boundary `g` forbids"
+        )
+    };
+    let unresolved = |at: &str, function: &str, name: &str| {
+        format!(
+            "{at}: EFF201 [error, heuristic] `{function}` reaches a call heki cannot resolve (`{name}`), so effect boundary `g` cannot tell what it does there"
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            forbids("pkg/keys.py:15:16", "Sorter.label", "Node.size"),
+            forbids("pkg/keys.py:19:16", "Sorter.first", "Node.size"),
+            forbids("pkg/use.py:6:12", "on_instance", "Node.size"),
+            forbids("pkg/use.py:10:12", "through_class", "Node.size"),
+            forbids("pkg/use.py:14:12", "handed", "Node.size"),
+            forbids("pkg/use.py:18:12", "handed_class", "Node.size"),
+            "pkg/use.py:22:12: EFF201 [error, heuristic] `item` reads `pkg.model.Table.size` (by attribute via `pkg.model.Table.__getitem__`), which effect boundary `g` forbids".to_owned(),
+            forbids("pkg/use.py:26:12", "module_form", "Node.size"),
+            unresolved("pkg/use.py:30:12", "rebound", "KEY"),
+            unresolved("pkg/use.py:34:12", "stored_on_class", "KEY"),
+            unresolved("pkg/use.py:38:12", "overridden", "KEY"),
+            "pkg/use.py:42:12: EFF201 [error, heuristic] `either_getter` reads an attribute under a name heki cannot read (with `getattr`), so effect boundary `g` cannot tell what it does there".to_owned(),
+            forbids("pkg/use.py:46:12", "subclass_getter", "Node.age"),
+            unresolved("pkg/use.py:50:12", "field", "key"),
+            unresolved("pkg/use.py:54:12", "shadow", "KEY"),
+        ],
+    );
+}
+
 /// An `itemgetter` called on a library mapping runs the library's `__getitem__`, as the
 /// subscript does, so the effect the catalog gives it is reached.
 #[test]
@@ -905,7 +1078,9 @@ def several_getter():
 /// local instance. A parameter whose class has a subclass defining its own `__getitem__` may run
 /// either method, so its subscript and its getter are heuristic. A value of no known class runs
 /// no method heki knows, and a getter of several keys returns a new tuple. An unpacking runs
-/// `__iter__` when the class has one, not the cached `__getitem__`.
+/// `__iter__` when the class has one, not the cached `__getitem__`. A getter a class attribute
+/// holds has the subscript's tier too, called on the class or on an instance, unless a subclass
+/// binds the name to a method, which leaves the call unresolved.
 #[test]
 fn an_itemgetter_has_the_tier_of_the_subscript() {
     let p = Project::new("itemgetter-tier");
@@ -976,6 +1151,25 @@ def by_unpacking():
     grid = Grid()
     top, bottom = grid
     top.append(1)
+
+class Shop:
+    BOOKS = itemgetter("books")
+
+class Stall:
+    BOOKS = itemgetter("books")
+
+class EmptyStall(Stall):
+    def BOOKS(self, catalog):
+        return []
+
+def by_class_getter():
+    Shop.BOOKS(Catalog()).append("sale")
+
+def by_member_getter(shop: Shop):
+    shop.BOOKS(Catalog()).append("sale")
+
+def by_overridden_member_getter(stall: Stall):
+    stall.BOOKS(Catalog()).append("sale")
 "#,
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
@@ -998,6 +1192,8 @@ def by_unpacking():
             ("by_held_getter", "exact"),
             ("by_overridden_getter", "heuristic"),
             ("by_overridden_subscript", "heuristic"),
+            ("by_class_getter", "exact"),
+            ("by_member_getter", "exact"),
         ],
         "{stdout}"
     );

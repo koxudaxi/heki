@@ -5547,7 +5547,10 @@ fn steps_subscript_cached_getitem() -> Vec<Step> {
             "a subclass in a third module defines its own `__getitem__`",
             vec![Action::Create("pkg/cached_empty.py", EMPTY.to_owned())],
         )
-        .present(&[("pkg/cached_use.py", "MUT114")]),
+        .reported(
+            "pkg/cached_use.py",
+            &[(7, "MUT112"), (7, "MUT114"), (11, "MUT112"), (11, "MUT114")],
+        ),
         Step::new(
             "the subclass is gone",
             vec![Action::Delete("pkg/cached_empty.py")],
@@ -5655,6 +5658,52 @@ fn steps_own_get_forwarding() -> Vec<Step> {
             vec![save("pkg/forwarding_headers.py", HEADERS)],
         )
         .reported("pkg/forwarding_use.py", REPORTED),
+    ]
+}
+
+/// A getter object a class body binds (`BOOKS = itemgetter("books")`) runs the cached
+/// `__getitem__` of the instance a caller in another module hands it: the class binding an
+/// attribute getter instead, and a subclass in a third module defining the name as a method,
+/// change what the caller reaches.
+fn steps_class_attribute_getters() -> Vec<Step> {
+    const CATALOG: &str = "from functools import cache\n\n\nclass Catalog:\n    tags = {\"books\": \"fiction,new\"}\n\n    @cache\n    def __getitem__(self, category: str) -> list[str]:\n        return self.tags[category].split(\",\")\n";
+    const KEYS: &str =
+        "from operator import itemgetter\n\n\nclass Shop:\n    BOOKS = itemgetter(\"books\")\n";
+    const KEYS_ATTR: &str =
+        "from operator import attrgetter\n\n\nclass Shop:\n    BOOKS = attrgetter(\"books\")\n";
+    const USE: &str = "from pkg.shop_catalog import Catalog\nfrom pkg.shop_keys import Shop\n\n\ndef add(shop: Shop):\n    shop.BOOKS(Catalog()).append(\"sale\")\n";
+    const EMPTY: &str = "from pkg.shop_keys import Shop\n\n\nclass EmptyShop(Shop):\n    def BOOKS(self, catalog):\n        return []\n";
+    const REPORTED: Reported = &[(6, "MUT114")];
+    vec![
+        Step::new(
+            "a class attribute holds an item getter, called in another module",
+            vec![
+                Action::Create("pkg/shop_catalog.py", CATALOG.to_owned()),
+                Action::Create("pkg/shop_keys.py", KEYS.to_owned()),
+                Action::Create("pkg/shop_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/shop_use.py", REPORTED),
+        Step::new(
+            "the class binds an attribute getter instead",
+            vec![save("pkg/shop_keys.py", KEYS_ATTR)],
+        )
+        .reported("pkg/shop_use.py", &[]),
+        Step::new(
+            "the item getter is back",
+            vec![save("pkg/shop_keys.py", KEYS)],
+        )
+        .reported("pkg/shop_use.py", REPORTED),
+        Step::new(
+            "a subclass in a third module defines the name as a method",
+            vec![Action::Create("pkg/shop_empty.py", EMPTY.to_owned())],
+        )
+        .reported("pkg/shop_use.py", &[]),
+        Step::new(
+            "the subclass is gone",
+            vec![Action::Delete("pkg/shop_empty.py")],
+        )
+        .reported("pkg/shop_use.py", REPORTED),
     ]
 }
 
@@ -16788,6 +16837,7 @@ sessions!(editing, Session::start, {
     iterated_cached_getitem: steps_iterated_cached_getitem,
     pattern_stored_values: steps_pattern_stored_values,
     own_get_forwarding: steps_own_get_forwarding,
+    class_attribute_getters: steps_class_attribute_getters,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
