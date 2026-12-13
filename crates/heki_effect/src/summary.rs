@@ -10891,8 +10891,14 @@ impl<'a> Extractor<'a> {
                         }
                     }
                     // A position binds its parameter, and a keyword too unless it lands in
-                    // `**kwargs`.
-                    let passing = self.bindings(call, decl, offset);
+                    // `**kwargs`. A decorator that may hand the definition other arguments than
+                    // the call's (`fn(Session(), *args, **kwargs)`) binds none of them.
+                    let as_written = cx.project.binds_call_arguments(decl);
+                    let passing = if as_written {
+                        self.bindings(call, decl, offset)
+                    } else {
+                        Bindings::unknown()
+                    };
                     let mut bound: Vec<(u8, VarId)> = Vec::new();
                     // What the call hands the callee, by parameter: the arguments bound exactly
                     // and, at the position of `*args`, those the tuple holds; the callee keeps
@@ -10997,7 +11003,7 @@ impl<'a> Extractor<'a> {
                         }
                         params[pos].binding = Some(joined);
                     }
-                    if let Some(items) = call.per_item {
+                    if let Some(items) = call.per_item.filter(|_| as_written) {
                         items.bind(
                             &mut params,
                             offset + call.args.len(),
@@ -14537,9 +14543,22 @@ struct Bindings<'c> {
     unpacks: bool,
     /// Two keywords share a name: the call raises `TypeError`.
     repeated: bool,
+    /// The callee is handed arguments heki does not know ([`Self::unknown`]).
+    unknown: bool,
 }
 
 impl Bindings<'_> {
+    /// The bindings of a call whose arguments a decorator may replace
+    /// ([`ProjectDecls::binds_call_arguments`]): no argument binds a known parameter, and any
+    /// parameter may be bound or left to its default.
+    fn unknown() -> Self {
+        Self {
+            unpacks: true,
+            unknown: true,
+            ..Self::default()
+        }
+    }
+
     /// Whether the call raises `TypeError` instead of running `decl` (whose first positional
     /// argument binds parameter `offset`, the receiver taking the slots before it): two keywords
     /// share a name, a keyword binds a parameter a position binds too, a keyword binds no
@@ -14615,9 +14634,11 @@ impl Bindings<'_> {
     ) -> impl Iterator<Item = (u8, &'d str)> {
         let passed =
             offset + call.args.len() + call.per_item.and_then(|p| p.positions).unwrap_or(0);
-        let exact = call
-            .star_from
-            .map_or(passed, |s| passed.min(offset + usize::from(s)));
+        // A call whose arguments a decorator may replace may leave any parameter to its default.
+        let known = if self.unknown { offset } else { usize::MAX };
+        let exact = (call.star_from)
+            .map_or(passed, |s| passed.min(offset + usize::from(s)))
+            .min(known);
         let by_keyword: Vec<usize> = self.keywords.iter().filter_map(|k| k.2).collect();
         (defaults.iter())
             .filter(move |(p, _)| {

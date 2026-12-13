@@ -7662,6 +7662,11 @@ scopes = ["pkg.glue"]
 forbid-reads = ["pkg.knob_model.Knob.level"]
 unresolved = "report"
 "#;
+    let wrap = |passed: &str| {
+        format!(
+            "import functools\n\ndef wrap(fn):\n    @functools.wraps(fn)\n    def wrapper(*args, **kwargs):\n        return fn({passed}, **kwargs)\n\n    return wrapper\n"
+        )
+    };
     let keyed = strict.replace(
         r#"forbid-reads = ["pkg.knob_model.Knob.level"]"#,
         r#"forbid-writes = ['pkg.knob_model.Knob.settings["locked"]']"#,
@@ -7815,6 +7820,29 @@ unresolved = "report"
             vec![save("pkg/knob_store.py", "seen = []\n\ndef store(knob, other):\n    knob.settings['locked'] = 1\n    seen.append(other)\n")],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "a decorator of another module hands the writing helper the scope's arguments",
+            vec![
+                Action::Configure(
+                    (strict.replace("forbid-reads", "forbid-writes"))
+                        .replace("unresolved = \"report\"\n", ""),
+                ),
+                Action::Create("pkg/knob_wrap.py", wrap("*args")),
+                save("pkg/knob_peek.py", "from pkg.knob_wrap import wrap\n\n@wrap\ndef peek(knob, *rest):\n    knob.level = 1\n"),
+                save("pkg/glue.py", "from pkg.knob_model import Knob\nfrom pkg.knob_peek import peek\n\ndef look(knob: Knob):\n    peek(knob)\n"),
+            ],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the decorator changes to hand the helper an object of its own first",
+            vec![Action::Save("pkg/knob_wrap.py", wrap("object(), *args"))],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the decorator hands the arguments on again",
+            vec![Action::Save("pkg/knob_wrap.py", wrap("*args"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
     ]
 }
 

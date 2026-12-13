@@ -1390,6 +1390,594 @@ unresolved = "report"
     assert!(calls[0].2.contains("`call_it` calls `reset`"), "{calls:?}");
 }
 
+const DECORATED_MODEL: &str = r#"class Parser:
+    results: list[int] = []
+
+    def reset(self) -> None:
+        self.results = []
+
+
+class Session:
+    results: list[int] = []
+
+
+def current_session() -> Session:
+    return Session()
+"#;
+
+/// Decorators of the project: some hand the function they decorate the arguments of each call
+/// as the call wrote them, others hand it other arguments.
+const DECORATORS: &str = r#"import functools
+
+from pkg.model import Session, current_session
+
+DEBUG = False
+REGISTRY = []
+
+
+def logged(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        print("calling", fn.__name__, args, kwargs)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def retry(times=3):
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            for _ in range(times - 1):
+                try:
+                    return fn(*args, **kwargs)
+                except ValueError:
+                    pass
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+def register(fn):
+    REGISTRY.append(fn)
+    return fn
+
+
+def method_logged(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
+if DEBUG:
+
+    def traced(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            print(fn.__qualname__)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+else:
+
+    def traced(fn):
+        return fn
+
+
+def with_session(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(Session(), *args, **kwargs)
+
+    return wrapper
+
+
+def pass_session(f):
+    def new_func(*args, **kwargs):
+        return f(current_session(), *args, **kwargs)
+
+    return functools.update_wrapper(new_func, f)
+
+
+def provide_session(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        if "session" not in kwargs:
+            kwargs["session"] = Session()
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def with_timeout(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        timeout = kwargs.pop("timeout", None)
+        print(timeout)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def with_deadline(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, deadline=None, **kwargs):
+        print(deadline)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+class Counted:
+    def __init__(self, fn):
+        self.fn = fn
+        self.calls = 0
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        return self.fn(*args, **kwargs)
+"#;
+
+const DECORATED_HELPERS: &str = r#"import functools
+from contextlib import contextmanager
+
+from external import outside
+from pkg.model import Session
+from pkg.decorators import (
+    DEBUG,
+    Counted,
+    logged,
+    method_logged,
+    pass_session,
+    provide_session,
+    register,
+    retry,
+    traced,
+    with_deadline,
+    with_session,
+    with_timeout,
+)
+
+
+def swap(fn):
+    @functools.wraps(fn)
+    def wrapper(a, b):
+        return fn(b, a)
+
+    return wrapper
+
+
+@logged
+def read_logged(item):
+    return item.results
+
+
+@logged
+def write_logged(item):
+    item.results = []
+
+
+@retry(times=2)
+def read_retried(item):
+    return item.results
+
+
+@register
+def read_registered(item):
+    return item.results
+
+
+@traced
+def read_traced(item):
+    return item.results
+
+
+@functools.lru_cache(maxsize=None)
+def read_cached(item):
+    return item.results
+
+
+@contextmanager
+def reading(item):
+    yield item.results
+
+
+@with_session
+def read_session(session, item):
+    return session.results
+
+
+@with_session
+def write_session(session, item):
+    session.results = [1]
+
+
+@pass_session
+def read_passed(session, item):
+    return session.results
+
+
+@provide_session
+def read_provided(item, session=None):
+    return item.results
+
+
+@with_timeout
+def read_timed(item):
+    return item.results
+
+
+@with_deadline
+def read_deadline(item):
+    return item.results
+
+
+@swap
+def read_swapped(x, y):
+    return x.results
+
+
+@outside
+def read_outside(item):
+    return item.results
+
+
+@retry
+def read_retry_uncalled(item):
+    return item.results
+
+
+audited = retry(times=1)
+
+
+@audited
+def read_audited(item):
+    return item.results
+
+
+if DEBUG:
+
+    @traced
+    def read_twice(item):
+        return item.results
+
+else:
+
+    @logged
+    def read_twice(item):
+        return item.results
+
+
+@Counted
+def read_counted(item):
+    return item.results
+
+
+class Store:
+    def logged(fn):
+        def wrapper(self, *args, **kwargs):
+            return fn(self, Session(), *args, **kwargs)
+
+        return wrapper
+
+    @logged
+    def look(self, item, *rest):
+        return item.results
+
+
+class Tool:
+    @method_logged
+    def look(self, item):
+        return item.results
+"#;
+
+const DECORATED_SCOPES: &str = r#"from pkg.helpers import (
+    Store,
+    Tool,
+    logged,
+    read_counted,
+    read_audited,
+    read_cached,
+    read_deadline,
+    read_logged,
+    read_outside,
+    read_passed,
+    read_provided,
+    read_registered,
+    read_retried,
+    read_retry_uncalled,
+    read_session,
+    read_swapped,
+    read_timed,
+    read_traced,
+    read_twice,
+    reading,
+    write_logged,
+    write_session,
+)
+from pkg.model import Parser, Session
+
+
+def gate_logged(p: Parser):
+    return read_logged(p)
+
+
+def gate_retried(p: Parser):
+    return read_retried(p)
+
+
+def gate_registered(p: Parser):
+    return read_registered(p)
+
+
+def gate_traced(p: Parser):
+    return read_traced(p)
+
+
+def gate_cached(p: Parser):
+    return read_cached(p)
+
+
+def gate_reading(p: Parser):
+    with reading(p) as results:
+        return results
+
+
+def gate_method(p: Parser, t: Tool):
+    return t.look(p)
+
+
+def gate_write_logged(p: Parser):
+    write_logged(p)
+
+
+def gate_session_read(p: Parser):
+    return read_session(p)
+
+
+def gate_session_write(p: Parser):
+    write_session(p)
+
+
+def gate_passed(p: Parser):
+    return read_passed(p)
+
+
+def gate_provided(p: Parser):
+    return read_provided(p)
+
+
+def gate_timed(p: Parser):
+    return read_timed(p)
+
+
+def gate_deadline(p: Parser):
+    return read_deadline(p)
+
+
+def gate_swapped(p: Parser, s: Session):
+    return read_swapped(p, s)
+
+
+def gate_outside(p: Parser):
+    return read_outside(p)
+
+
+def gate_retry_uncalled(p: Parser):
+    return read_retry_uncalled(p)
+
+
+def gate_audited(p: Parser):
+    return read_audited(p)
+
+
+def gate_twice(p: Parser):
+    return read_twice(p)
+
+
+def gate_counted(p: Parser):
+    return read_counted(p)
+
+
+def gate_store(p: Parser, s: Store):
+    return s.look(p)
+
+
+@logged
+def _look_logged(item):
+    return item.results
+
+
+def gate_reexported(p: Parser):
+    return _look_logged(p)
+
+
+def _kept(fn):
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_kept
+def _look_kept(item):
+    return item.results
+
+
+def gate_same_module(p: Parser):
+    return _look_kept(p)
+"#;
+
+#[test]
+fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_hands_them_on() {
+    let p = Project::new("unattributed_decorated_helpers");
+    p.write("pyproject.toml", PASSED_BOUNDARY);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", DECORATED_MODEL);
+    p.write("pkg/decorators.py", DECORATORS);
+    p.write("pkg/helpers.py", DECORATED_HELPERS);
+    p.write("pkg/gates.py", DECORATED_SCOPES);
+    // The first line of the body of `scope`, where it calls the helper.
+    let line = |scope: &str| {
+        let def = format!("def {scope}(");
+        DECORATED_SCOPES
+            .lines()
+            .position(|l| l.starts_with(&def))
+            .unwrap() as u64
+            + 2
+    };
+    let report = |scope: &str, text: String| {
+        (
+            line(scope),
+            "EFF201".to_owned(),
+            format!("`{scope}` {text}"),
+        )
+    };
+    let forbids = |scope: &str, does: &str, helper: &str| {
+        let how = if does == "reads" {
+            "by attribute"
+        } else {
+            "through a helper"
+        };
+        let text = format!(
+            "{does} `pkg.model.Parser.results` ({how} via `pkg.{helper}`), which effect boundary `parse` forbids"
+        );
+        report(scope, text)
+    };
+    let unknown = |scope: &str, does: &str, helper: &str| {
+        let text = format!(
+            "{does} `results` on an object of unknown class (by attribute via `pkg.{helper}`), so effect boundary `parse` cannot tell what it does there"
+        );
+        report(scope, text)
+    };
+    let mut expected = vec![
+        // Each decorator hands the helper the call's arguments: the object is the `Parser`.
+        forbids("gate_logged", "reads", "helpers.read_logged"),
+        forbids("gate_write_logged", "writes", "helpers.write_logged"),
+        forbids("gate_retried", "reads", "helpers.read_retried"),
+        forbids("gate_registered", "reads", "helpers.read_registered"),
+        forbids("gate_traced", "reads", "helpers.read_traced"),
+        forbids("gate_twice", "reads", "helpers.read_twice"),
+        forbids("gate_cached", "reads", "helpers.read_cached"),
+        forbids("gate_reading", "reads", "helpers.reading"),
+        forbids("gate_method", "reads", "helpers.Tool.look"),
+        forbids("gate_reexported", "reads", "gates._look_logged"),
+        forbids("gate_same_module", "reads", "gates._look_kept"),
+        // A decorator may hand it other arguments: the class of the object is unknown.
+        unknown("gate_session_read", "reads", "helpers.read_session"),
+        unknown("gate_session_write", "writes", "helpers.write_session"),
+        unknown("gate_passed", "reads", "helpers.read_passed"),
+        unknown("gate_provided", "reads", "helpers.read_provided"),
+        unknown("gate_timed", "reads", "helpers.read_timed"),
+        unknown("gate_deadline", "reads", "helpers.read_deadline"),
+        unknown("gate_swapped", "reads", "helpers.read_swapped"),
+        unknown("gate_outside", "reads", "helpers.read_outside"),
+        unknown(
+            "gate_retry_uncalled",
+            "reads",
+            "helpers.read_retry_uncalled",
+        ),
+        unknown("gate_audited", "reads", "helpers.read_audited"),
+        unknown("gate_counted", "reads", "helpers.read_counted"),
+        unknown("gate_store", "reads", "helpers.Store.look"),
+    ];
+    expected.sort();
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
+
+    // Without `unresolved = "report"` the boundary judges the writes through an untyped parameter
+    // alone: the write the decorator hands on stays, the injector's write is no report.
+    p.write(
+        "pyproject.toml",
+        &PASSED_BOUNDARY.replace("unresolved = \"report\"\n", ""),
+    );
+    expected.retain(|r| r.2.contains("writes `pkg.model.Parser.results`"));
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
+}
+
+/// A decorator of the catalog that offloads the call, and decorators of `def`s in a function,
+/// which the function evaluates: a local binding of the name is not the module's decorator.
+const DECORATOR_SCOPES: &str = r#"from asgiref.sync import sync_to_async
+
+from pkg.model import Parser, Session
+
+
+def register(fn):
+    return fn
+
+
+def inject(fn):
+    def wrapper(*args, **kwargs):
+        return fn(Session(), *args, **kwargs)
+
+    return wrapper
+
+
+@sync_to_async
+def touch_offloaded(m):
+    m.results = []
+
+
+async def gate_offloaded(p: Parser):
+    await touch_offloaded(p)
+
+
+def gate_nested(p: Parser):
+    @register
+    def touch(m):
+        m.results = []
+
+    touch(p)
+
+
+def gate_nested_local(p: Parser):
+    register = inject
+
+    @register
+    def touch(m, *rest):
+        m.results = []
+
+    touch(p)
+"#;
+
+#[test]
+fn a_decorator_is_the_object_the_scope_holding_the_def_reads() {
+    let p = Project::new("unattributed_decorator_scopes");
+    let boundary = PASSED_BOUNDARY.replace("unresolved = \"report\"\n", "");
+    p.write("pyproject.toml", &boundary);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", DECORATED_MODEL);
+    p.write("pkg/gates.py", DECORATOR_SCOPES);
+    // The line `k` lines below the definition of `scope`.
+    let line = |scope: &str, k: u64| {
+        let def = format!("def {scope}(");
+        DECORATOR_SCOPES
+            .lines()
+            .position(|l| l.contains(&def))
+            .unwrap() as u64
+            + 1
+            + k
+    };
+    let writes = |scope: &str, k: u64, helper: &str| {
+        (
+            line(scope, k),
+            "EFF201".to_owned(),
+            format!(
+                "`{scope}` writes `pkg.model.Parser.results` (through a helper via `pkg.gates.{helper}`), which effect boundary `parse` forbids"
+            ),
+        )
+    };
+    let expected = vec![
+        writes("gate_offloaded", 1, "touch_offloaded"),
+        writes("gate_nested", 5, "gate_nested.<locals>.touch"),
+    ];
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
+}
+
 fn check_helper_entries(p: &Project, targets: &str, expected: &[(u64, &str)]) -> Vec<Value> {
     p.write(
         "pyproject.toml",
