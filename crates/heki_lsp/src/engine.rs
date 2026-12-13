@@ -607,12 +607,10 @@ fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> Cont
             || !cfg.call_owners.is_empty()
             || !cfg.invalidation.is_empty(),
         calls: !cfg.call_owners.is_empty()
-            || cfg.effect_boundaries.iter().any(|b| {
-                !b.forbid_calls.is_empty()
-                    || b.unresolved.as_deref() == Some("report")
-                    || !b.forbid_reads.is_empty()
-                    || !b.forbid_writes.is_empty()
-            }),
+            || cfg
+                .effect_boundaries
+                .iter()
+                .any(|b| !b.forbid_calls.is_empty() || b.unresolved.as_deref() == Some("report")),
         ecosystem_calls: !cfg.effect_boundaries.is_empty(),
         import_walks: heki_rules::walks_imports(cfg, selection),
     }
@@ -803,9 +801,7 @@ struct ContractReach {
     /// A contract on calls (`call-owners`, an effect boundary forbidding `calls`): a call of a
     /// target is reported at the callers of the private helper making it, or at a scope function
     /// any number of calls above it, and a call of a function without effects changes no
-    /// summary. A strict boundary, and one forbidding reads or writes under any setting, also
-    /// reads which objects those calls hand to helpers: their classes decide the accesses on a
-    /// helper's untyped parameter.
+    /// summary. A strict boundary also reads which objects those calls hand to helpers.
     calls: bool,
     /// An effect boundary: a scope function's report names the ecosystem calls and the
     /// accesses outside the project it reaches any number of calls below (which
@@ -2120,17 +2116,25 @@ impl Workspace {
         if self.reach.calls {
             affected.extend(self.above_files(&changed));
         } else if self.reach.ecosystem_calls && self.selection.is_enabled("EFF201") {
-            // A boundary that skips unknown calls can still reach a method on a helper's
-            // parameter. Compare only calls to those helpers, so a change to an unrelated
-            // call in the same function leaves its callers alone.
+            // A boundary that skips unknown calls still judges what a helper does to an
+            // object of the class a call hands it: the methods it calls on its parameter, the
+            // attributes it reads or writes there, and the helpers it hands the object on to.
+            // Compare only calls to those helpers, so a change to an unrelated call in the same
+            // function leaves its callers alone.
             let decls = self.decls.completed();
+            let index = &self.index;
+            let uses_class = |callee: &FuncKey| {
+                decls
+                    .function_decl(callee)
+                    .is_some_and(|d| d.calls_members.is_some() || d.passes_params != 0)
+                    || index.summary(callee).is_some_and(|s| {
+                        (s.unresolved_access_sites.iter()).any(|a| a.obj_params != 0)
+                            || (s.unresolved_write_sites.iter()).any(|w| w.obj_params != 0)
+                    })
+            };
             let hands_receiver = |site: &&CallSite| {
-                site.project_callees().iter().any(|bc| {
-                    !bc.params.is_empty()
-                        && decls
-                            .function_decl(&bc.callee)
-                            .is_some_and(|d| d.calls_members.is_some())
-                })
+                (site.project_callees().iter())
+                    .any(|bc| !bc.params.is_empty() && uses_class(&bc.callee))
             };
             let changed_receiver = |k: &&FuncKey| {
                 let [before, after] = [callers.0, callers.1].map(|view| {
