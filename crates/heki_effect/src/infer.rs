@@ -3358,9 +3358,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)?.map(Ty::through_open) {
                 recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
                     Some(declared) => return self.cx.attribute_step(&declared, attr),
-                    None => Some(self.named_attribute(fqn, false, attr)),
+                    None => self.named_attribute(fqn, false, attr),
                 },
-                Some(Ty::Class(fqn)) => Some(self.named_attribute(fqn, true, attr)),
+                Some(Ty::Class(fqn)) => self.named_attribute(fqn, true, attr),
                 Some(recv) => return self.cx.attribute_step(recv, attr),
                 None => None,
             },
@@ -4085,7 +4085,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     Some(Ty::Ref(fqn))
                         if args.len() == 2 && !self.cx.project.is_project_class(fqn) =>
                     {
-                        Ok(name().map(|name| self.named_attribute(fqn, false, &name)))
+                        Ok(name().and_then(|name| self.named_attribute(fqn, false, &name)))
                     }
                     Some(recv @ (Ty::Inst(_) | Ty::Union(_))) => match name() {
                         Some(name) => self.got_attribute(recv, &name, args.get(2).copied()),
@@ -4240,20 +4240,26 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What reading `attr` on the named object `fqn`, or on the class object `fqn` when
     /// `subclasses` (it may be a subclass), gives: a member of an enumeration is an instance of
-    /// it, a class attribute the catalog types an instance of its class, and any other name the
-    /// object it names.
-    fn named_attribute(&self, fqn: &str, subclasses: bool, attr: &str) -> Ty {
+    /// it, a class attribute the catalog types an instance of its class, one bound to a getter
+    /// object that object ([`TypeCtx::class_object_getter`]), and any other name the object it
+    /// names.
+    fn named_attribute(&self, fqn: &str, subclasses: bool, attr: &str) -> Option<Ty> {
         let cx = self.cx;
         if cx.project.enum_member(fqn, attr) {
-            return Ty::inst(fqn);
+            return Some(Ty::inst(fqn));
         }
-        match cx
-            .project
-            .class_object_attribute(fqn, attr, subclasses, cx.kb, cx.asker())
-        {
-            Some(class) => Ty::inst(class),
-            None => cx.named(&format!("{fqn}.{attr}")),
+        if let Some(getter) = cx.class_object_getter(fqn, attr, subclasses) {
+            return getter;
         }
+        Some(
+            match cx
+                .project
+                .class_object_attribute(fqn, attr, subclasses, cx.kb, cx.asker())
+            {
+                Some(class) => Ty::inst(class),
+                None => cx.named(&format!("{fqn}.{attr}")),
+            },
+        )
     }
 
     /// What `getattr(obj, "name"[, default])` gives on an instance of type `recv`: what reading
@@ -4534,9 +4540,13 @@ impl TypeCtx<'_> {
         let Some((class, skip_self, self_ty)) = self.static_receiver(recv) else {
             return Ok(None);
         };
-        if let Ty::Inst(_) = recv
-            && let Some(value) = cx.instance_alias(class, attr)
-        {
+        let alias = match recv {
+            Ty::Inst(_) => cx.instance_alias(class, attr),
+            Ty::Ref(_) => cx.class_object_getter(class, attr, false),
+            Ty::Class(_) => cx.class_object_getter(class, attr, true),
+            _ => None,
+        };
+        if let Some(value) = alias {
             return Ok(value);
         }
         if let Ty::Inst(obj) = recv
