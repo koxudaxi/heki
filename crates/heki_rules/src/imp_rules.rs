@@ -957,12 +957,24 @@ impl<'c> ImportContracts<'c> {
     /// them, whatever lies there. `Some` holds the `allowed-imports` entries naming the name: one
     /// is used only where the walk past the step reaches an import that breaks the contract with
     /// its allowing keys empty ([`Run::mark_named`]), as at a statement.
-    fn cuts(&self, c: usize, importer: &str, module: Imported<'_>) -> Option<Vec<usize>> {
+    fn cuts(
+        &self,
+        c: usize,
+        importer: &str,
+        module: Imported<'_>,
+        collect: bool,
+    ) -> Option<Vec<usize>> {
         let pairs = self.ignoring(c, importer, |p| p.matches(module) || p.names(module));
         let marks = &self.contracts[c].marks;
         pairs.iter().for_each(|&p| marks.ignored.set(p));
-        let named: Vec<usize> = self.naming(c, module).collect();
-        (!pairs.is_empty() || !named.is_empty()).then_some(named)
+        // The entries are listed only for a caller that judges them; the others ask whether
+        // one names the import.
+        if collect {
+            let named: Vec<usize> = self.naming(c, module).collect();
+            (!pairs.is_empty() || !named.is_empty()).then_some(named)
+        } else {
+            (!pairs.is_empty() || self.naming(c, module).next().is_some()).then(Vec::new)
+        }
     }
 
     /// The places of the `allowed-imports` entries of contract `c` naming the name that the
@@ -1762,7 +1774,13 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             [ModuleRef::Project(m)],
             |k, next| {
                 steps.clear();
-                self.steps(c, k, |w| !graph.holds(w, m), &mut steps, Some(&mut named));
+                self.steps(
+                    c,
+                    k,
+                    |w| !graph.holds(w, m),
+                    &mut steps,
+                    past.is_some().then_some(&mut named),
+                );
                 for &(hop, w) in &steps {
                     into.entry(w).or_insert(hop);
                     next.push(w);
@@ -2053,7 +2071,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let imported = Imported::of(graph, t).at(site);
-            if let Some(entries) = contracts.cuts(c, from_name, imported) {
+            if let Some(entries) = contracts.cuts(c, from_name, imported, named.is_some()) {
                 if let Some(named) = named.as_deref_mut()
                     && !entries.is_empty()
                 {
