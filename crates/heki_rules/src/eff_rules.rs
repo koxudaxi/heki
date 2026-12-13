@@ -5118,8 +5118,8 @@ impl<'a> Reach<'a> {
 
     /// Judge the deferred writes and names under each key their calls pass beside an object the
     /// write does not construct and that may be of the write's class (`keys`), or under the
-    /// literal key the helper uses on an object passed by the caller. A write heki ties to a class only on one route of `objects` takes
-    /// the keys passed beside that route's object.
+    /// literal key the helper uses on an object passed by the caller. A write heki ties to a
+    /// class only on one route of `objects` takes the keys passed beside that route's object.
     fn judge_keyed_writes(
         &mut self,
         cx: &CheckContext<'_>,
