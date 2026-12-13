@@ -45,7 +45,7 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::{LazyCell, OnceCell, RefCell};
+use std::cell::{LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -1426,39 +1426,31 @@ struct Boundary {
 }
 
 /// The call site of the method a call on a helper's parameter runs, by helper, call (its place
-/// among the helper's blind calls), and receiver class with whether a construction rules out subclass overrides
-/// ([`Reach::parameter_methods`]); `None` when the search cannot follow the method there. A scope
-/// passing several classes into a chain of helpers makes a node of each helper per class, and
-/// the scopes of a contract reach the same helpers: the method is resolved once per check, not
-/// once per node of each search.
+/// among the helper's blind calls), and receiver class with whether a construction rules out
+/// subclass overrides ([`Reach::parameter_methods`]); `None` when the search cannot follow the
+/// method there. A scope passing several classes into a chain of helpers makes a node of each
+/// helper per class, and the scopes of a contract reach the same helpers: the method is resolved
+/// once per check, not once per node of each search. Each search still counts every call it
+/// asks about against its own budget, so where a search stops does not depend on the searches
+/// before it.
 #[derive(Default)]
 struct ParameterMethods {
     resolved: RefCell<FxHashMap<FuncKey, FxHashMap<(usize, Arc<str>, bool), Option<Rc<CallSite>>>>>,
-    /// One step per method resolved, in proportion to the project's callers, for all the searches
-    /// with the contract (made by the first).
-    steps: OnceCell<Budget>,
 }
 
 impl ParameterMethods {
     /// The method the blind call `call` (the `k`th) of `func` runs on an instance of `class`
     /// (`exact`: a construction rules out subclass overrides), when every function it may be is
-    /// summarized. `None` too once the steps of the project's `callers` are spent.
+    /// summarized.
     fn resolve(
         &self,
         cx: &CheckContext<'_>,
         (func, k, call): (&FuncKey, usize, &BlindCall),
         (class, exact): (&Arc<str>, bool),
-        callers: usize,
     ) -> Option<Rc<CallSite>> {
         let key = (k, Arc::clone(class), exact);
         if let Some(site) = self.resolved.borrow().get(func).and_then(|by| by.get(&key)) {
             return site.clone();
-        }
-        let steps = self
-            .steps
-            .get_or_init(|| Budget::of_graph("eff_rules::Reach::parameter_methods", callers));
-        if !steps.take(1) {
-            return None;
         }
         let site = call
             .parameter_method(cx.decls, cx.kb, func, (class.as_ref(), exact))
@@ -2763,7 +2755,10 @@ type Nodes = Vec<(FuncKey, Facts, Option<(usize, Vec<CallHop>)>)>;
 struct Receivers(BTreeMap<u8, (Arc<str>, bool)>);
 
 impl Receivers {
-    fn passed(&self, cx: &CheckContext<'_>, bc: &BoundCallee) -> Self {
+    /// The classes `bc` binds to the parameters its callee calls members of: the instances the
+    /// call constructs, and the classes of this node's parameters it hands on. Each callee
+    /// calling members takes their count of `budget`: past it, the search binds no more classes.
+    fn passed(&self, cx: &CheckContext<'_>, bc: &BoundCallee, budget: &Budget) -> Self {
         let mut passed = Self::default();
         let carries_class = |origin: &heki_effect::ArgOrigin| {
             origin.typed_instance.is_some()
@@ -2776,7 +2771,9 @@ impl Receivers {
             .decls
             .function_decl(&bc.callee)
             .and_then(|d| d.calls_members.as_deref());
-        if let Some(members) = members {
+        if let Some(members) = members
+            && budget.take(members.len())
+        {
             let bound = |p: u8| bc.params.get(usize::from(p)).map(|origin| (p, origin));
             for (p, origin) in members.iter().filter_map(|m| bound(m.param)) {
                 if let Some(class) = &origin.typed_instance {
@@ -3729,6 +3726,9 @@ impl<'a> Reach<'a> {
             module,
         };
         let mut index_of = NodeIndex::default();
+        // The classes this search binds to helpers' parameters, and the methods it resolves
+        // on them, in proportion to the project's callers.
+        let receiver_steps = Budget::of_graph("eff_rules::Reach::parameter_methods", sites.len());
         if matches!(reach.root, RootCode::Whole) {
             index_of
                 .plain
@@ -3756,7 +3756,7 @@ impl<'a> Reach<'a> {
             // The node's steps: itself, its call sites, and each project callee they may call,
             // checked whether the search follows it or not.
             let methods = if runs_body && !reach.receivers[i].0.is_empty() {
-                reach.parameter_methods(cx, (i, &func), &b.parameter_methods, sites.len())
+                reach.parameter_methods(cx, (i, &func), &b.parameter_methods, &receiver_steps)
             } else {
                 Vec::new()
             };
@@ -3820,7 +3820,7 @@ impl<'a> Reach<'a> {
                     CallTarget::Project(callees) => {
                         for (target, bc) in callees.iter().enumerate() {
                             let place = reach.place[i].below(site);
-                            let receivers = reach.receivers[i].passed(cx, bc);
+                            let receivers = reach.receivers[i].passed(cx, bc, &receiver_steps);
                             let Some(d) = call.delivery_to(cx, b, &bc.callee, into) else {
                                 reach.note_refused(cx, b, (i, site), bc, (into, place, receivers));
                                 continue;
@@ -3905,21 +3905,25 @@ impl<'a> Reach<'a> {
     }
 
     /// A method on a parameter is resolved at its call inside the helper. Following it at
-    /// the outer call would bypass any allowance on the route through the helper.
+    /// the outer call would bypass any allowance on the route through the helper. Each blind
+    /// call takes a step of `steps`, the search's budget for the classes it binds.
     fn parameter_methods(
         &mut self,
         cx: &CheckContext<'a>,
         (i, func): (usize, &FuncKey),
         methods: &ParameterMethods,
-        callers: usize,
+        steps: &Budget,
     ) -> Vec<(&'a Path, ReachedSite<'a>)> {
         let path = cx.index.file_of(func).expect("summarized");
         let calls = cx.index.files[path].blind_calls_of(func);
         let mut resolved = Vec::new();
         for (k, call) in calls.iter().enumerate() {
+            if !steps.take(1) {
+                break;
+            }
             if let Ok(param) = u8::try_from(call.receiver_params.trailing_zeros())
                 && let Some((class, exact)) = self.receivers[i].0.get(&param)
-                && let Some(site) = methods.resolve(cx, (func, k, call), (class, *exact), callers)
+                && let Some(site) = methods.resolve(cx, (func, k, call), (class, *exact))
             {
                 self.judged_members.insert((i, site.span));
                 resolved.push((path, ReachedSite::Method(site)));
@@ -5018,18 +5022,24 @@ impl<'a> Reach<'a> {
             let Access::Read(kind) = a.access else {
                 continue;
             };
-            let entries = b.reads_on_unknown(&a.name);
-            let read = |route| UnjudgedRead {
-                name: Some(&a.name),
-                class: None,
-                entries: entries.clone(),
-                kind,
-                span: a.span,
-                obj_params: a.obj_params,
-                route,
+            // What the classes leave open is kept only for the reports of what the boundary
+            // cannot judge.
+            let entries = b.report_unresolved.then(|| b.reads_on_unknown(&a.name));
+            let mut leave_open = |route| {
+                if let Some(entries) = &entries {
+                    unjudged.push(UnjudgedRead {
+                        name: Some(&a.name),
+                        class: None,
+                        entries: entries.clone(),
+                        kind,
+                        span: a.span,
+                        obj_params: a.obj_params,
+                        route,
+                    });
+                }
             };
             let Some(routes) = passed_objects(objects, i, a.obj_params, None) else {
-                unjudged.push(read(None));
+                leave_open(None);
                 continue;
             };
             for &(ref object, state, length) in routes {
@@ -5042,7 +5052,7 @@ impl<'a> Reach<'a> {
                     ..
                 }) = object
                 else {
-                    unjudged.push(read(Some(state)));
+                    leave_open(Some(state));
                     continue;
                 };
                 let site = TypedFieldReadSite {
