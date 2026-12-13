@@ -110,6 +110,7 @@ pub fn reaching<K: Copy + PartialEq>(
 pub fn call_argument_lambdas(ir: &heki_ir::ModuleIr) -> FxHashSet<FunctionId> {
     let mut passed = FxHashSet::default();
     for f in &ir.functions {
+        let mut expanded = FxHashSet::default();
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let made = insts().filter_map(|inst| match &inst.kind {
             InstKind::MakeClosure {
@@ -127,7 +128,8 @@ pub fn call_argument_lambdas(ir: &heki_ir::ModuleIr) -> FxHashSet<FunctionId> {
                 &inst.kind
             {
                 let arguments = args.iter().chain(kwargs.iter().map(|(_, v)| v));
-                passed.extend(arguments.filter_map(|v| found.at.get(v)).flatten().copied());
+                let new = arguments.filter(|v| expanded.insert(**v));
+                passed.extend(new.filter_map(|v| found.at.get(v)).flatten().copied());
             }
         }
     }

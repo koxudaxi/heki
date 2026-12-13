@@ -10721,6 +10721,27 @@ fn lambdas_joined_many_times_are_typed_by_the_callable_parameter() {
     );
 }
 
+/// One function chaining `n` lambdas through joins (`g = (lambda ...) if flag else g`) and
+/// returning the last: a walk from each lambda crosses every join after it, so the function's
+/// budget runs out before the walks of the first ones end. A lambda whose walk ran out of steps
+/// may be passed anywhere (`lambdas::reaching`), so it is not reported as passed to nothing:
+/// only the lambdas whose walks ended are.
+#[test]
+fn lambdas_chained_through_more_joins_than_the_budget_covers_count_as_passed() {
+    let n = 3000;
+    let mut source = String::from("def f(flag):\n    g = lambda x: x.go()\n");
+    for _ in 0..n {
+        source += "    g = (lambda x: x.go()) if flag else g\n";
+    }
+    source += "    return g\n";
+    let p = Project::new("bounds_recommend_chained_lambdas");
+    p.write("m.py", &source);
+    let report = recommend(&p);
+    let by_reason = &report["blind_spots"]["totals"]["unresolved_by_reason"];
+    let unpassed = by_reason["unpassed-lambda-parameter"].as_u64().unwrap();
+    assert!(0 < unpassed && unpassed < n + 1, "{by_reason:#}");
+}
+
 /// A file of 5,000 lines with 200 groups, every twentieth changing a fact: the annotation trial
 /// analyzes the file with every group's edits, then without the ten it withholds, and checks its
 /// reports once, not once per group.
