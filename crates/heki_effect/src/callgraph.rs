@@ -1212,7 +1212,7 @@ fn returns_keeping_through_self_calls(
 /// holding ([`EffectSummary::returns_holding_cached`]), joined. Open when heki cannot list the
 /// targets, or one has no facts that hold for the caller's instance. A callee of `in_scc`, the
 /// caller's own call-graph component whose facts are not final yet, counts as removing the
-/// entry whenever it returns ([`CallLeaves::REMOVES`]).
+/// entry whenever it returns, as `MUT101` takes an undecided call.
 fn self_call_leaves(
     index: &ProjectIndex,
     site: &CallSite,

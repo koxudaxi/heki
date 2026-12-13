@@ -1212,8 +1212,7 @@ fn called_holding_recomputed<'a>(
     caller: &FuncKey,
     prop: &str,
 ) -> FxHashSet<&'a FuncKey> {
-    let mut out = FxHashSet::default();
-    if let Some(path) = index.file_of(caller) {
+    let called = |path| {
         let flows = (index
             .files
             .get(path)
@@ -1234,11 +1233,10 @@ fn called_holding_recomputed<'a>(
         .into_iter()
         .flatten()
         .filter(|(p, site)| *p == path && site.recv_is_self && spans.contains(&site.span));
-        out.extend(
-            own_sites.flat_map(|(_, site)| site.project_callees().iter().map(|bc| &bc.callee)),
-        );
-    }
-    out
+        (own_sites.flat_map(|(_, site)| site.project_callees().iter().map(|bc| &bc.callee)))
+            .collect()
+    };
+    index.file_of(caller).map(called).unwrap_or_default()
 }
 
 fn filter1_init(m: &Method<'_>, init_called: &FxHashSet<FuncKey>) -> bool {

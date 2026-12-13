@@ -1202,20 +1202,6 @@ pub(crate) struct CallLeaves {
 }
 
 impl CallLeaves {
-    /// A call taken as removing the entry whenever it returns, as `MUT101` takes an undecided
-    /// one: one heki stopped deciding (a spent budget, a callee whose facts are not final yet).
-    pub(crate) const REMOVES: Self = Self {
-        holding: ReturnsHolding {
-            kept: false,
-            computed: false,
-            changed: false,
-            stored: false,
-            open: false,
-        },
-        removes: true,
-        reads: false,
-    };
-
     pub(crate) fn join(self, other: Self) -> Self {
         Self {
             holding: self.holding.join(other.holding),
@@ -1416,8 +1402,8 @@ enum Step {
 /// removal leaves nothing again. Each name the method removes itself and each of `also` (those
 /// it removes through its calls) is decided on its own, and so are the names it reads when it
 /// clears its namespace, itself or through a call (`every`): `*` only stands for the others.
-/// Where the budget runs out, the paths not walked hold nothing, as for a `self` call of the
-/// function's own call-graph component ([`CallLeaves::REMOVES`]).
+/// Where the budget runs out, the paths not walked hold nothing, as after a `self` call of the
+/// function's own call-graph component ([`CallLeaves::removes`]).
 pub(crate) fn returns_keeping<'a>(
     flow: &'a CacheFlow,
     budget: &Budget,
@@ -1492,14 +1478,10 @@ pub(crate) fn returns_keeping<'a>(
     };
     // What the `self` calls at a span leave, once per pair.
     let leaves: RefCell<FxHashMap<(Span, u32), CallLeaves>> = RefCell::default();
+    // Each visit of a block pays for its steps, its `self` calls included.
     let leaves_at = |span: Span, name: u32| {
-        *(leaves.borrow_mut().entry((span, name))).or_insert_with(|| {
-            if budget.take(1) {
-                call_leaves(span, (name != ALL).then(|| name_of(name)))
-            } else {
-                CallLeaves::REMOVES
-            }
-        })
+        *(leaves.borrow_mut().entry((span, name)))
+            .or_insert_with(|| call_leaves(span, (name != ALL).then(|| name_of(name))))
     };
     // What a step leaves of the entry of `name`. Every name at once is only followed while
     // each entry may be kept.
