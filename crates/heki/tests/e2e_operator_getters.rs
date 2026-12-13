@@ -383,8 +383,8 @@ def shadow(Sorter, row: Node) -> object:
 /// A getter a class body binds once, which nothing rebinds, reads what it names as a module
 /// constant does: called on an instance (`self.KEY(row)`, also through `self` in the class), on
 /// the class object (`Sorter.KEY(row)`, `cls.KEY` in a class method), or handed to `max` and
-/// `sorted` as the key; made through the `operator` module too, and an `itemgetter` runs the
-/// project class's `__getitem__`. A getter object is no descriptor, so an instance passes the
+/// `sorted` as the key. It may be made through the `operator` module, and an `itemgetter` runs
+/// the project class's `__getitem__`. A getter object is no descriptor, so an instance passes the
 /// row alone. What stays a call heki cannot resolve: an attribute a method stores on the
 /// instance, one the module stores on the class, one a subclass defines as a method, a
 /// dataclass field (each instance holds its own), and a parameter shadowing the class. A
