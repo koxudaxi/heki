@@ -214,17 +214,19 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         }
         // An object the function constructs is found through the call's own operands.
         let value = if let InstKind::AttrLoad { obj, .. } = kind {
-            // A property read runs the getter on its object.
-            (param == 0).then_some(*obj)?
+            // A property read runs the getter on its object: `bc.params` holds only the
+            // receiver, so `param` is 0 here.
+            *obj
         } else {
             let call = CallInst::of(kind)?;
             // Past an argument unpacked with `*`, heki cannot tell which parameter one binds.
             let starred = (kind.dst()).is_some_and(|d| self.shape.first_starred(d).is_some());
-            let args = if starred || !as_written {
-                &[][..]
+            let shown = if starred || !as_written {
+                0
             } else {
-                call.args
+                call.args.len()
             };
+            let args = &call.args[..shown];
             let kwargs = if as_written { call.kwargs } else { &[][..] };
             self.budget
                 .take(1 + args.len() + kwargs.len())
@@ -239,11 +241,8 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         let root = self.shape.copy_root(value);
         let made = self.shape.inst(root)?;
         let constructs = |s: &&CallSite| s.constructs.is_some();
-        (matches!(
-            made.kind,
-            InstKind::Call { .. } | InstKind::MethodCall { .. }
-        ) && self.sites.at(made.span).iter().any(constructs))
-        .then_some(root)
+        (CallInst::of(&made.kind).is_some() && self.sites.at(made.span).iter().any(constructs))
+            .then_some(root)
     }
 }
 

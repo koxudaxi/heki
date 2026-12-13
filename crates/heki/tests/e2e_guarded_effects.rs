@@ -2977,6 +2977,14 @@ def clear_or_run(pool: Pool, jobs, clear_only):
             reset(pool)
         else:
             pool.conn().execute(job)
+
+
+def clear_or_run_by_attribute(pool: Pool, jobs):
+    for job in jobs:
+        if hasattr(pool, "extra"):
+            reset(pool)
+        else:
+            pool.conn().execute(job)  # EFF102
 "#;
 
 #[test]
@@ -3065,6 +3073,17 @@ def made_by_name(jobs):
     for job in jobs:
         p._drop()
         p.conn().execute(job)  # EFF102
+
+
+def make_pool():
+    return Pool()
+
+
+def made_by_factory(jobs):
+    p = make_pool()
+    for job in jobs:
+        p._drop()
+        p.conn().execute(job)
 "#;
 
 #[test]
