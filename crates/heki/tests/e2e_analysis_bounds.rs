@@ -9402,9 +9402,9 @@ fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
 }
 
 /// A chain of three thousand `self` helpers, each storing its own name in the instance
-/// namespace and calling the next: a helper records as many stored names as its blocks and
-/// events, and past that a value stored under any name, so the names do not pile up along the
-/// chain. The write after the chain's first call may find a stored value, and is heuristic.
+/// namespace and calling the next: a helper records a bounded number of stored names, and past
+/// that a value stored under any name, so the names do not pile up along the chain. The write
+/// after the chain's first call may find a stored value, and is heuristic.
 #[test]
 fn names_stored_along_a_chain_of_self_helpers_stay_linear() {
     let found = check_linear(3_000, |helpers| {

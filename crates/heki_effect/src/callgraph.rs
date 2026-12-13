@@ -292,6 +292,12 @@ pub(crate) fn propagate_with_budget(
 /// facts: enough for every thread, and few enough that the facts it holds stay small.
 const SOLVED_AT_ONCE: usize = 256;
 
+/// The names a function records as possibly stored in its instance's `__dict__`
+/// ([`crate::ReturnsHolding::stored`]) when its flows have fewer blocks and events. Past both, it
+/// records a value stored under any name (`*`), as for keys heki cannot list, so a chain of
+/// `self` helpers each storing a name of its own keeps a bounded set per helper.
+const STORED_NAMES_KEPT: usize = 64;
+
 /// A lone component solved: its function, and its new summary and fresh return where they
 /// changed.
 type Solved = (usize, Option<EffectSummary>, Option<Option<FreshReturn>>);
@@ -1217,13 +1223,10 @@ fn returns_keeping_through_self_calls(
         .filter(|(_, held)| held.stored)
         .map(|(name, _)| name.as_str());
     let walked = |name: &str| name != "*" && s.invalidates_cached.contains(name);
-    // As many names as the flows have blocks and events: past that, a value may be stored under
-    // any name, as heki says of keys it cannot list. A chain of `self` calls stays linear.
-    let limit: usize = flows
-        .iter()
-        .flat_map(|f| &f.blocks)
+    let size: usize = (flows.iter().flat_map(|f| &f.blocks))
         .map(|b| 1 + b.events.len())
         .sum();
+    let limit = size.max(STORED_NAMES_KEPT);
     let mut stored: BTreeSet<&str> = BTreeSet::new();
     for name in own.chain(through_calls).filter(|name| !walked(name)) {
         stored.insert(name);

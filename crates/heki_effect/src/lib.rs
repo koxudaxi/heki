@@ -1497,7 +1497,7 @@ pub struct KeptFacts {
     /// normally, as its cache flows decide once the facts of the `self` methods it calls are known
     /// ([`cache_flow::returns_keeping`]), and each other name it may store a value under, itself
     /// or through those calls ([`cache_flow::CacheFlow::stored_names`], `*` for keys heki cannot
-    /// list, and for any name past as many as its flows have blocks and events), as
+    /// list, and for any name past a count that grows with the function), as
     /// [`ReturnsHolding::stored`]. A name of the first kind left out holds nothing at
     /// any normal return, and one of neither kind what it held
     /// ([`EffectSummary::returns_holding_cached`]).
