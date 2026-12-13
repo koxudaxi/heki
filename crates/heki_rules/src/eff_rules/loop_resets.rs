@@ -56,17 +56,17 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                         else {
                             continue;
                         };
+                        // Only a reset of a global or of an attribute lasts.
                         for drop in facts.drops().iter().filter(|d| d.lasts_at(site, bc)) {
-                            let slot = match &drop.slot {
-                                DroppedSlot::Attr(attr) => {
-                                    let p = drop.params.trailing_zeros() as usize;
-                                    match out.root(&inst.kind, site, bc, p) {
-                                        Some(root) => Slot::Attr(root, attr),
-                                        None => continue,
-                                    }
-                                }
-                                DroppedSlot::Global(name) => Slot::Global(name),
-                                DroppedSlot::Container | DroppedSlot::Cache(_) => continue,
+                            let p = drop.params.trailing_zeros() as usize;
+                            let slot = if let DroppedSlot::Global(name) = &drop.slot {
+                                Slot::Global(name)
+                            } else if let DroppedSlot::Attr(attr) = &drop.slot
+                                && let Some(root) = out.root(&inst.kind, site, bc, p)
+                            {
+                                Slot::Attr(root, attr)
+                            } else {
+                                continue;
                             };
                             out.record(bb.id, slot);
                         }

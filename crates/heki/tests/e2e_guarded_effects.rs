@@ -2156,7 +2156,8 @@ fn lazy_initialization_reset_through_helpers() {
 /// reset after the loop, of another object (another parameter, another local, an object reached
 /// through the receiver with an attribute of the same name, objects `*args` unpacks), and an
 /// object the loop constructs, whose freshness decides. A method that sets the attribute to
-/// `None` right before its own test makes the client on each call, as one of a global does.
+/// `None` right before its own test makes the client on each call, as one of a global does, also
+/// with a store of another attribute between them.
 const LOOP_RESETS: &str = r#"import functools
 import sqlite3
 
@@ -2209,6 +2210,7 @@ class Pool:
 
     def fresh(self):
         self._conn = None
+        self._used = 0
         if self._conn is None:
             self._conn = sqlite3.connect("data.db")
         return self._conn
@@ -2292,6 +2294,11 @@ class Wrapper:
         for job in jobs:
             self._drop()
             self.conn().execute(job)
+
+    def run_inner(self, jobs):
+        for job in jobs:
+            self._drop()
+            self.inner.conn().execute(job)
 
 
 def drop(pool):
