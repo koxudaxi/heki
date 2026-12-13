@@ -19,7 +19,8 @@ use heki_ir::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 /// The `MUT101` facts of one definition of a method that writes a `self` attribute itself or
 /// removes an entry of its own instance's `__dict__` (a read after the removal computes the
@@ -882,12 +883,13 @@ pub struct FlowBlock {
     /// Where an exception raised in the block continues.
     pub exc_target: Option<BlockId>,
     /// Where an exception may leave the block for [`Self::exc_target`], each as the index of
-    /// the first instruction it has not run: an instruction that may raise, the block's end for
-    /// a `raise`, and the instruction after a removal of an entry (`del self.<name>`, a removal
-    /// from `self.__dict__`), which raises only when the entry is absent, so that the entry is
-    /// gone after it either way. Loading the instance's own `__dict__` does not raise: the class
-    /// keeps its cached values there. Of points with no event or write of the method between
-    /// them, only the first is kept: the entry holds the same at each.
+    /// the first instruction it has not run, in order: an instruction that may raise (a call
+    /// also the one after it, as it may raise after doing part of what it does), the block's end
+    /// for a `raise`, and the instruction after a removal of an entry (`del self.<name>`, a
+    /// removal from `self.__dict__`), which raises only when the entry is absent, so that the
+    /// entry is gone after it either way. Loading the instance's own `__dict__` does not raise:
+    /// the class keeps its cached values there. Of points with no event or write of the method
+    /// between them, only the first is kept: the entry holds the same at each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<u32>,
     pub events: Vec<(u32, CacheEvent)>,
@@ -1083,34 +1085,6 @@ impl<'t> OwnInstance<'t> {
         }
     }
 
-    /// What the instruction `kind` removes from the instance's `__dict__`, with `key_name` the
-    /// name a key holds.
-    fn removal<'k>(
-        &self,
-        kind: &'k InstKind,
-        key_name: impl Fn(VarId) -> Option<String>,
-    ) -> Option<OwnRemoval<'k>> {
-        match kind {
-            InstKind::AttrDelete { obj, attr } if self.self_vars.contains(obj) => {
-                Some(OwnRemoval::Attr(attr))
-            }
-            InstKind::SubscriptDelete { obj, index, .. } if self.dicts.contains(obj) => {
-                key_name(*index).map(OwnRemoval::Entry)
-            }
-            InstKind::MethodCall {
-                recv, method, args, ..
-            } if self.dicts.contains(recv) => match method.as_str() {
-                "clear" => Some(OwnRemoval::All),
-                "pop" | "__delitem__" => args
-                    .first()
-                    .and_then(|a| key_name(*a))
-                    .map(OwnRemoval::Entry),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// Whether `f` removes an entry of its instance's `__dict__`: `del self.<name>`, or `del`,
     /// `pop`, `__delitem__`, or `clear` on the namespace.
     fn removes_an_entry(&self, f: &IrFunction) -> bool {
@@ -1129,99 +1103,119 @@ impl<'t> OwnInstance<'t> {
     }
 }
 
-/// What an instruction of a method removes from its own instance's `__dict__`.
-enum OwnRemoval<'k> {
-    /// `del self.<name>`.
-    Attr(&'k str),
-    /// The entry of a constant key (`del self.__dict__[k]`, `.pop(k)`, `.__delitem__(k)`).
-    Entry(String),
-    /// Every entry (`self.__dict__.clear()`).
-    All,
-}
-
-/// The name a key of the instance's `__dict__` holds: a string literal or a `Final` string
-/// constant.
-fn entry_key(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    types: &FxHashMap<VarId, Val>,
-    v: VarId,
-) -> Option<String> {
-    shape
-        .str_const(v)
-        .map(str::to_owned)
-        .or_else(|| tcx.str_constant_in(shape, v, types))
-}
-
-/// The points of the method `shape` that remove an entry of its own instance's `__dict__`, with
-/// the name of the entry (`None`: every entry), for
-/// [`crate::KeptFacts::must_invalidate_cached`].
-pub(crate) fn own_removals(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    types: &FxHashMap<VarId, Val>,
-) -> Vec<((BlockId, usize), Option<String>)> {
-    let f = shape.f;
-    let may_remove = |i: &heki_ir::Inst| match &i.kind {
-        InstKind::AttrDelete { .. } | InstKind::SubscriptDelete { .. } => true,
-        InstKind::MethodCall { method, .. } => {
-            matches!(method.as_str(), "pop" | "__delitem__" | "clear")
-        }
-        _ => false,
-    };
-    if f.is_class_body
-        || f.owner_class_qualname.is_none()
-        || !f.blocks.iter().flat_map(|b| &b.insts).any(may_remove)
-    {
-        return Vec::new();
-    }
-    let own = OwnInstance::of(f, types);
-    let key_name = |v: VarId| entry_key(shape, tcx, types, v);
-    let mut out = Vec::new();
-    for bb in &f.blocks {
-        for (index, inst) in bb.insts.iter().enumerate() {
-            let name = match own.removal(&inst.kind, key_name) {
-                Some(OwnRemoval::Attr(attr)) => Some(attr.to_owned()),
-                Some(OwnRemoval::Entry(key)) => Some(key),
-                Some(OwnRemoval::All) => None,
-                None => continue,
-            };
-            out.push(((bb.id, index), name));
-        }
-    }
-    out
-}
-
-/// The names whose entry every path on which the method returns normally removes, among its
-/// `removals` ([`own_removals`]; `*` when it clears the whole `__dict__` on every such path).
-/// A removal is passed also where it raised: it raises only when the entry is absent, so the
-/// entry is gone after it either way.
-pub(crate) fn removed_on_every_return(
-    paths: &heki_ir::Paths<'_, '_>,
-    removals: &[((BlockId, usize), Option<String>)],
+/// [`crate::KeptFacts::returns_keeping_cached`] of a method from its cache flow: the names
+/// (`*`: every name) of which some path on which it returns normally passes no removal under the
+/// name (its own, or one that may be another object's), no `self.__dict__.clear()`, no project
+/// call on another receiver, and no `self` call but one `call_keeps` says may return with the
+/// entry held (`None`: with every entry held). A point that may run code heki cannot follow
+/// ([`CacheEvent::MayRemoveAny`], such as the truth test of an object of unknown class) leaves
+/// the entry held, as `MUT101` takes it. A point that raised counts as passed: a removal raises
+/// only when the entry is absent, and a call may have removed it before raising. A reach over
+/// `(block, name)`, so each block is walked once per name; a name `budget` leaves undecided is
+/// left out.
+pub(crate) fn returns_keeping(
+    flow: &CacheFlow,
+    budget: &Budget,
+    call_keeps: impl Fn(Span, Option<&str>) -> bool,
 ) -> BTreeSet<String> {
-    let removed = |at: &[(BlockId, usize)]| {
-        paths.on_every_return_passes_one_of(at, Progress::Called) == Answer::Known(true)
-    };
-    let clears: Vec<(BlockId, usize)> = (removals.iter())
-        .filter(|(_, name)| name.is_none())
-        .map(|(at, _)| *at)
-        .collect();
-    if !clears.is_empty() && removed(&clears) {
-        return BTreeSet::from(["*".to_owned()]);
-    }
-    let mut by_name: BTreeMap<&str, Vec<(BlockId, usize)>> = BTreeMap::new();
-    for (at, name) in removals {
-        if let Some(name) = name {
-            by_name
-                .entry(name)
-                .or_insert_with(|| clears.clone())
-                .push(*at);
+    /// Every name at once: a path that removes nothing.
+    const ALL: u32 = u32::MAX;
+    // Per block: the first point that removes every name, the first that removes one, the first
+    // that removes each, and the `self` calls.
+    let mut every: Vec<Option<u32>> = Vec::with_capacity(flow.blocks.len());
+    let mut some: Vec<Option<u32>> = Vec::with_capacity(flow.blocks.len());
+    let mut each: Vec<FxHashMap<u32, u32>> = Vec::with_capacity(flow.blocks.len());
+    let mut calls: Vec<Vec<(u32, Span)>> = Vec::with_capacity(flow.blocks.len());
+    let mut names: BTreeSet<u32> = BTreeSet::new();
+    for block in &flow.blocks {
+        let (mut all, mut one, mut named, mut on_self) = (None, None, FxHashMap::default(), vec![]);
+        for &(i, event) in &block.events {
+            match event {
+                CacheEvent::ClearDict | CacheEvent::Calls(_) => {
+                    all.get_or_insert(i);
+                }
+                CacheEvent::SelfCall(span) => on_self.push((i, span)),
+                CacheEvent::DeleteAttr(n)
+                | CacheEvent::RemoveEntry(n)
+                | CacheEvent::MayRemove(n) => {
+                    one.get_or_insert(i);
+                    named.entry(n).or_insert(i);
+                    names.insert(n);
+                }
+                CacheEvent::LoadAttr(..)
+                | CacheEvent::StoresEntry(_)
+                | CacheEvent::StoresAnyEntry
+                | CacheEvent::MayRemoveAny => {}
+            }
         }
+        names.extend(&block.removed_on_entry);
+        every.push(all);
+        some.push(one);
+        each.push(named);
+        calls.push(on_self);
     }
-    (by_name.into_iter())
-        .filter(|(_, at)| removed(at))
-        .map(|(name, _)| name.to_owned())
+    let removed_on_entry: FxHashMap<usize, FxHashSet<u32>> = (flow.blocks.iter().enumerate())
+        .filter(|(_, b)| !b.removed_on_entry.is_empty())
+        .map(|(b, block)| (b, block.removed_on_entry.iter().copied().collect()))
+        .collect();
+    let gone_at_start = |b: usize, name: u32| {
+        (removed_on_entry.get(&b)).is_some_and(|gone| name == ALL || gone.contains(&name))
+    };
+    // The index of the first point of the block that removes the entry, once per pair: a
+    // `self` call costs a step.
+    let first_removal: RefCell<FxHashMap<(usize, u32), Option<u32>>> = RefCell::default();
+    let removed_at = |b: usize, name: u32| {
+        if let Some(&at) = first_removal.borrow().get(&(b, name)) {
+            return at;
+        }
+        let one = if name == ALL {
+            some[b]
+        } else {
+            each[b].get(&name).copied()
+        };
+        let earlier = |a: Option<u32>, o: Option<u32>| match (a, o) {
+            (Some(a), Some(o)) => Some(a.min(o)),
+            (a, o) => a.or(o),
+        };
+        let mut at = earlier(every[b], one);
+        let named = (name != ALL).then(|| flow.name(name));
+        for &(i, span) in calls[b]
+            .iter()
+            .take_while(|(i, _)| at.is_none_or(|at| *i < at))
+        {
+            if !budget.take(1) || !call_keeps(span, named) {
+                at = Some(i);
+                break;
+            }
+        }
+        first_removal.borrow_mut().insert((b, name), at);
+        at
+    };
+    let mut keeping: BTreeSet<u32> = BTreeSet::new();
+    let starts = names.iter().chain([&ALL]).map(|&n| (0usize, n));
+    let next = |(b, name): (usize, u32), out: &mut Vec<(usize, u32)>| {
+        let block = &flow.blocks[b];
+        let removed = removed_at(b, name);
+        if let (Some(handler), Some(&raised)) = (block.exc_target, block.raises.first())
+            && removed.is_none_or(|r| r > raised)
+        {
+            out.push((handler.0 as usize, name));
+        }
+        if removed.is_none() {
+            out.extend(block.succs.iter().map(|s| (s.0 as usize, name)));
+        }
+    };
+    let _ = walk::reach(budget, starts, next, |(b, name)| {
+        if gone_at_start(b, name) {
+            return Visit::<()>::Prune;
+        }
+        if flow.blocks[b].returns && removed_at(b, name).is_none() {
+            keeping.insert(name);
+        }
+        Visit::Expand
+    });
+    (keeping.into_iter())
+        .map(|n| if n == ALL { "*" } else { flow.name(n) }.to_owned())
         .collect()
 }
 
@@ -2045,12 +2039,18 @@ fn first_raise_of_each_run(blocks: &mut [FlowBlock], writes: &[SelfAttrWrite]) {
             block.push(w.index);
         }
     }
-    for (block, marks) in blocks.iter_mut().zip(&marks) {
-        let mut last: Option<u32> = None;
+    for (block, marks) in blocks.iter_mut().zip(&mut marks) {
+        marks.sort_unstable();
+        // The entry holds at `r` what the points before `r` leave: a new value only when a
+        // point lies between the last kept one and `r`. Both move forward only.
+        let (mut last, mut mark): (Option<u32>, usize) = (None, 0);
         block.raises.retain(|&r| {
-            // The entry holds at `r` what the points before `r` leave: a new value only when a
-            // point lies between the last kept one and `r`.
-            let keep = last.is_none_or(|l| marks.iter().any(|&m| l <= m && m < r));
+            let keep = last.is_none_or(|l| {
+                while marks.get(mark).is_some_and(|&m| m < l) {
+                    mark += 1;
+                }
+                marks.get(mark).is_some_and(|&m| m < r)
+            });
             if keep {
                 last = Some(r);
             }
@@ -2072,8 +2072,14 @@ fn flow_blocks(
     names: &mut Names,
 ) -> Vec<FlowBlock> {
     let (f, types) = (shape.f, own.types);
-    let self_vars = &own.self_vars;
-    let key_name = |v: VarId| entry_key(shape, tcx, types, v);
+    let (self_vars, dicts) = (&own.self_vars, &own.dicts);
+    // A key naming a property: a string literal or a `Final` string constant.
+    let key_name = |v: VarId| {
+        shape
+            .str_const(v)
+            .map(str::to_owned)
+            .or_else(|| tcx.str_constant_in(shape, v, types))
+    };
     let self_calls: FxHashSet<Span> = sites
         .iter()
         .filter(|s| s.recv_is_self && &s.caller == key)
@@ -2127,21 +2133,29 @@ fn flow_blocks(
             if kept.is_some() && !self_call && project_calls.contains(&inst.span) {
                 events.push((at, CacheEvent::Calls(inst.span)));
             }
-            let removal = own.removal(&inst.kind, key_name);
-            let event = match (&inst.kind, &removal) {
-                (_, Some(OwnRemoval::Attr(attr))) => {
+            let event = match &inst.kind {
+                InstKind::AttrDelete { obj, attr } if self_vars.contains(obj) => {
                     Some(CacheEvent::DeleteAttr(names.index(attr)))
                 }
-                (_, Some(OwnRemoval::Entry(key))) => {
-                    Some(CacheEvent::RemoveEntry(names.index(key)))
-                }
-                (_, Some(OwnRemoval::All)) => Some(CacheEvent::ClearDict),
-                (InstKind::AttrLoad { obj, attr, .. }, None)
+                InstKind::AttrLoad { obj, attr, .. }
                     if self_vars.contains(obj) && attr != "__dict__" =>
                 {
                     Some(CacheEvent::LoadAttr(names.index(attr), inst.span))
                 }
-                (InstKind::MethodCall { .. } | InstKind::Call { .. }, None)
+                InstKind::SubscriptDelete { obj, index, .. } if dicts.contains(obj) => {
+                    key_name(*index).map(|k| CacheEvent::RemoveEntry(names.index(&k)))
+                }
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if dicts.contains(recv) => match method.as_str() {
+                    "clear" => Some(CacheEvent::ClearDict),
+                    "pop" | "__delitem__" => args
+                        .first()
+                        .and_then(|a| key_name(*a))
+                        .map(|k| CacheEvent::RemoveEntry(names.index(&k))),
+                    _ => None,
+                },
+                InstKind::MethodCall { .. } | InstKind::Call { .. }
                     if self_calls.contains(&inst.span) =>
                 {
                     Some(CacheEvent::SelfCall(inst.span))
@@ -2149,11 +2163,26 @@ fn flow_blocks(
                 _ => None,
             };
             if raises_from {
-                raises.push(if removal.is_some() {
-                    at.saturating_add(1)
-                } else {
-                    at
-                });
+                // A removal raises only when the entry is absent: it is gone after it either
+                // way. A call may raise after doing part of what it does, or before.
+                let removes = matches!(
+                    event,
+                    Some(
+                        CacheEvent::DeleteAttr(_)
+                            | CacheEvent::RemoveEntry(_)
+                            | CacheEvent::ClearDict
+                    )
+                );
+                let calls = matches!(
+                    inst.kind,
+                    InstKind::MethodCall { .. } | InstKind::Call { .. }
+                );
+                if !removes {
+                    raises.push(at);
+                }
+                if removes || calls {
+                    raises.push(at.saturating_add(1));
+                }
             }
             if let Some(event) = event {
                 events.push((at, event));

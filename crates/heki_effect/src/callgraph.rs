@@ -767,8 +767,15 @@ fn recompute(
         );
     }
     if index.opt_in.kept_values {
-        must_through_self_calls(
+        must_reads_through_self_calls(
             index,
+            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
+            in_scc,
+            &mut s,
+        );
+        returns_keeping_through_self_calls(
+            index,
+            func,
             out.get(func).map(Vec::as_slice).unwrap_or(&[]),
             in_scc,
             &mut s,
@@ -1109,15 +1116,14 @@ fn through_hand_ons(
     joined
 }
 
-/// [`crate::KeptFacts::must_read_self_attrs`] and [`crate::KeptFacts::must_invalidate_cached`]
-/// the function gets from the `self` methods it has called and the properties it has read, and
-/// that returned, whenever it returns normally: the attributes every target reads, and the
-/// entries every target removes, on every path, when the targets are every implementation the
+/// [`crate::KeptFacts::must_read_self_attrs`] the function gets from the `self` methods it has
+/// called and the properties it has read, and that returned, whenever it returns normally: the
+/// attributes every target reads on every path, when the targets are every implementation the
 /// call can run and each runs its body at every call (a cached property or function may hand
-/// out what an earlier call computed). A callee of the function's own call-graph component adds
-/// nothing, so the facts need no fixpoint of their own. A name bound to two definitions gains
-/// nothing: each site's paths are its own definition's, and a call runs one of them.
-fn must_through_self_calls(
+/// out what an earlier call computed). A callee of the function's own call-graph component adds nothing, so the fact
+/// needs no fixpoint of its own. A name bound to two definitions gains nothing: each site's
+/// paths are its own definition's, and a call runs one of them.
+fn must_reads_through_self_calls(
     index: &ProjectIndex,
     sites: &[(PathBuf, usize)],
     in_scc: &dyn Fn(&FuncKey) -> bool,
@@ -1127,7 +1133,6 @@ fn must_through_self_calls(
         return;
     }
     let mut gained: BTreeSet<AttrKeyPath> = BTreeSet::new();
-    let mut removed: BTreeSet<String> = BTreeSet::new();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
         if !site.on_every_return.returned {
@@ -1136,35 +1141,74 @@ fn must_through_self_calls(
         let Some(targets) = self_call_targets(index, site, in_scc) else {
             continue;
         };
-        let mut common: Option<(BTreeSet<AttrKeyPath>, BTreeSet<String>)> = None;
-        for facts in targets {
-            let facts = facts.and_then(|callee| callee.kept.as_deref());
-            let reads = facts.map(|k| k.must_read_self_attrs.clone());
-            let removes = facts.map(|k| k.must_invalidate_cached.clone());
-            let (reads, removes) = (reads.unwrap_or_default(), removes.unwrap_or_default());
+        let mut common: Option<BTreeSet<AttrKeyPath>> = None;
+        for callee in targets {
+            let reads = callee.map(EffectSummary::must_read_self_attrs);
+            let reads: BTreeSet<AttrKeyPath> = reads.into_iter().flatten().cloned().collect();
             common = Some(match common {
-                None => (reads, removes),
-                Some((r, m)) => (
-                    must_reads_of_both(&r, &reads),
-                    removed_by_both(&m, &removes),
-                ),
+                None => reads,
+                Some(c) => must_reads_of_both(&c, &reads),
             });
         }
-        if let Some((reads, removes)) = common {
-            gained.extend(reads);
-            removed.extend(removes);
+        gained.extend(common.into_iter().flatten());
+    }
+    if gained.is_empty() {
+        return;
+    }
+    s.kept_mut().must_read_self_attrs.extend(gained);
+}
+
+/// [`crate::KeptFacts::returns_keeping_cached`] of the function from its cache flows, one per
+/// definition bound to its name: a `self` call passes with the entry held when one of its targets
+/// may return so ([`self_call_targets`], [`EffectSummary::may_return_holding_cached`]; with every
+/// entry held: one that removes none, or may return keeping them all). A call of the function's
+/// own call-graph component, or one whose targets heki cannot list, removes it.
+fn returns_keeping_through_self_calls(
+    index: &ProjectIndex,
+    func: &FuncKey,
+    sites: &[(PathBuf, usize)],
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+    s: &mut EffectSummary,
+) {
+    let Some(flows) =
+        (index.func_files.get(func)).and_then(|path| index.files[path].cache_flows.get(func))
+    else {
+        return;
+    };
+    let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        if site.recv_is_self && site.caller == *func {
+            by_span.entry(site.span).or_default().push(site);
         }
     }
-    if !gained.is_empty() {
-        s.kept_mut().must_read_self_attrs.extend(gained);
+    let keeps = |t: &EffectSummary, name: Option<&str>| match name {
+        Some(name) => t.may_return_holding_cached(name),
+        None => {
+            t.invalidates_cached.is_empty()
+                || (t.kept.as_ref()).is_some_and(|k| k.returns_keeping_cached.contains("*"))
+        }
+    };
+    let call_keeps = |span: Span, name: Option<&str>| {
+        (by_span.get(&span).into_iter().flatten()).any(|site| {
+            self_call_targets(index, site, in_scc)
+                .is_some_and(|targets| targets.iter().any(|t| t.is_some_and(|t| keeps(t, name))))
+        })
+    };
+    let mut keeping: BTreeSet<String> = BTreeSet::new();
+    for flow in flows {
+        let units = flow.blocks.iter().map(|b| 1 + b.events.len()).sum();
+        let budget = Budget::of_graph("heki_effect::callgraph::returns_keeping", units);
+        keeping.extend(cache_flow::returns_keeping(flow, &budget, call_keeps));
     }
-    if !removed.is_empty() {
-        s.kept_mut().must_invalidate_cached.extend(removed);
+    if !keeping.is_empty() {
+        s.kept_mut().returns_keeping_cached = keeping;
     }
 }
 
-/// The targets of the `self` call `site` whose must-facts hold for the caller's instance once
-/// the call returned ([`must_through_self_calls`]), one per target (`None` for a target whose
+/// The targets of the `self` call `site` whose facts hold for the caller's instance once the call
+/// returned ([`must_reads_through_self_calls`], [`returns_keeping_through_self_calls`],
+/// [`ProjectIndex::self_call_may_keep_cached`]), one per target (`None` for a target whose
 /// facts do not apply: a static or class method, a callee of `in_scc`, a generator or an
 /// unawaited coroutine function, one a decorator may replace), an abstract method left out as it
 /// never runs. `None` unless the targets are every implementation the call can run, called by
@@ -1199,27 +1243,16 @@ fn self_call_targets<'i>(
 }
 
 impl ProjectIndex {
-    /// Whether the `self` call `site` removes the entry of the cached property `prop` from the
-    /// instance whenever it returns: every target does on every path on which it returns
-    /// normally ([`crate::KeptFacts::must_invalidate_cached`]).
-    pub fn self_call_invalidates_cached(&self, site: &CallSite, prop: &str) -> bool {
+    /// Whether the `self` call `site` may return with the instance still holding the entry of
+    /// the cached property `prop`: one of its targets ([`self_call_targets`]) removes no entry
+    /// named so, or leaves it on some path on which it returns normally
+    /// ([`EffectSummary::may_return_holding_cached`]). A call whose targets heki cannot list
+    /// keeps nothing heki can name.
+    pub fn self_call_may_keep_cached(&self, site: &CallSite, prop: &str) -> bool {
         self_call_targets(self, site, &|_| false).is_some_and(|targets| {
-            !targets.is_empty()
-                && (targets.iter())
-                    .all(|t| t.is_some_and(|t| t.invalidates_cached_on_every_return(prop)))
+            (targets.iter()).any(|t| t.is_some_and(|t| t.may_return_holding_cached(prop)))
         })
     }
-}
-
-/// The entries both `a` and `b` remove on every path
-/// ([`crate::KeptFacts::must_invalidate_cached`]): `*` removes each of them.
-pub(crate) fn removed_by_both(a: &BTreeSet<String>, b: &BTreeSet<String>) -> BTreeSet<String> {
-    let removes = |set: &BTreeSet<String>, name: &String| set.contains(name) || set.contains("*");
-    a.iter()
-        .chain(b)
-        .filter(|name| removes(a, name) && removes(b, name))
-        .cloned()
-        .collect()
 }
 
 /// The reads both `a` and `b` make on every path ([`crate::KeptFacts::must_read_self_attrs`]): an

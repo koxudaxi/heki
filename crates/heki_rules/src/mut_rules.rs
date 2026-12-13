@@ -688,8 +688,8 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 struct CacheEvents {
     /// Per block, by instruction index in order, what the instruction does to the property:
     /// `del self.prop`, removing `"prop"` from `self.__dict__` (`pop`, `del`, `clear`), and calls
-    /// on `self` of methods that invalidate it, whenever they return
-    /// ([`ProjectIndex::self_call_invalidates_cached`]) or on some paths only; `self.prop`, and
+    /// on `self` of methods that invalidate it, whenever they return or on some paths only
+    /// ([`ProjectIndex::self_call_may_keep_cached`]); `self.prop`, and
     /// calls on `self` of methods whose summary reads it; `self.prop = v` and the stores in
     /// `self.__dict__` that may put a value under `prop` ([`CacheEvent::StoresEntry`],
     /// [`CacheEvent::StoresAnyEntry`]);
@@ -830,9 +830,9 @@ impl CacheEvents {
         flow: &CacheFlow,
         prop: &str,
     ) -> Self {
-        // What the `self` calls of the method do to the property, by span: `(invalidate somewhere,
-        // invalidate whenever it returns, read)`. The file's call sites are read once, and only
-        // for a method that makes such a call.
+        // What the `self` calls of the method do to the property, by span: `(invalidate, may
+        // return with it held, read)`. The file's call sites are read once, and only for a method
+        // that makes such a call.
         let calls_on_self = (flow.blocks.iter().flat_map(|b| &b.events))
             .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_)));
         let mut self_calls: FxHashMap<Span, (bool, bool, bool)> = FxHashMap::default();
@@ -842,7 +842,7 @@ impl CacheEvents {
         for site in file_sites.filter(|site| site.caller == *method && site.recv_is_self) {
             let callees = site.project_callees().iter();
             let does = self_calls.entry(site.span).or_default();
-            does.1 |= index.self_call_invalidates_cached(site, prop);
+            does.1 |= index.self_call_may_keep_cached(site, prop);
             for s in callees.filter_map(|bc| index.summary(&bc.callee)) {
                 does.0 |= invalidates(s, prop);
                 does.2 |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
@@ -877,10 +877,10 @@ impl CacheEvents {
                     CacheEvent::StoresEntry(name) => Some(named(name, Point::Stores)),
                     CacheEvent::StoresAnyEntry => Some(Point::Stores),
                     CacheEvent::SelfCall(span) => Some(match self_call(span) {
-                        (_, true, _) => Point::Invalidates,
-                        (true, false, _) => Point::MayInvalidate,
-                        (false, false, true) => Point::Reads,
-                        (false, false, false) => Point::Changes,
+                        (true, false, _) => Point::Invalidates,
+                        (true, true, _) => Point::MayInvalidate,
+                        (false, _, true) => Point::Reads,
+                        (false, _, false) => Point::Changes,
                     }),
                     // Points that may remove the value are no invalidation the code states,
                     // and they may change what the getter reads.
@@ -981,12 +981,7 @@ impl CacheEvents {
                     while let Some((_, p)) = points.next_if(|(i, _)| *i < raised) {
                         at = at.after(*p);
                     }
-                    // The instruction that raised may have done part of what it does: a call
-                    // may have changed what the getter reads before it raised.
-                    let partly = (points.peek())
-                        .filter(|(i, _)| *i == raised)
-                        .map_or(at, |(_, p)| at.join(at.after(*p)));
-                    enter(handler.0 as usize, partly);
+                    enter(handler.0 as usize, at);
                 }
             }
             let at_end = points.fold(at, |at, (_, p)| at.after(*p));

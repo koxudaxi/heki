@@ -1911,9 +1911,10 @@ def show(bag: Bag):
 /// A cached property's entry removed in a `try` whose handler takes the error of an absent entry,
 /// before the write: the handler runs only when the removal raised, that is when the instance
 /// held no value, so no path leaves one behind, also through `contextlib.suppress` and a removal
-/// from `self.__dict__`. An exception from code before the removal brings the value the getter
-/// computed before to the handler, and the write after it stays reported. A read after such a
-/// removal runs the getter.
+/// from `self.__dict__`. An exception from code before the removal (a conversion, a `raise`, a
+/// call) brings the value the getter computed before to the handler, and the write after it
+/// stays reported. A store after the removal has not run when the removal raised. A read after
+/// such a removal runs the getter.
 const REMOVED_IN_A_TRY: &str = r#"import contextlib
 from functools import cached_property
 
@@ -1994,6 +1995,13 @@ class Settings:
         except Exception:
             pass
         self.path = path
+
+    def swap(self, path, value):
+        try:
+            del self.config
+            self.__dict__["config"] = value
+        except AttributeError:
+            self.path = path
 "#;
 
 #[test]
@@ -2001,16 +2009,21 @@ fn a_handler_entered_when_the_removal_raised_holds_no_value() {
     let p = project("mut101_removed_in_a_try", REMOVED_IN_A_TRY);
     assert_eq!(
         tiers(&p),
-        vec![report("MUT101", 52, false), report("MUT101", 62, false)]
+        vec![
+            report("MUT101", 52, false),
+            report("MUT101", 62, false),
+            report("MUT101", 80, false),
+        ]
     );
 }
 
 /// `self` calls of methods that remove a cached property's entry: one that removes it whenever
-/// it returns (by `pop`, `clear`, a `try` around `del`, or through another such call, in every
-/// override it may run) covers the write before it. One that removes it on some paths only (`if force:`, after an early return)
-/// leaves the write reported, and a write after it is reported as one after `if force:` written
-/// inline is. A read after it may find the value from before, and one after a call that always
-/// removes it runs the getter.
+/// it returns (by `pop`, `clear`, a `try` around `del` or around `del self.__dict__[k]`, or
+/// through another such call, in every override it may run) covers the write before it and
+/// after it. One that removes it on some paths only (`if force:`, after an early return, a
+/// `clear()` under a condition) leaves the write reported, and a write after it is reported as
+/// one after `if force:` written inline is. A read after it may find the value from before, and
+/// one after a call that always removes it runs the getter.
 const REMOVED_BY_CALLS: &str = r#"from functools import cached_property
 
 
@@ -2105,6 +2118,37 @@ class Viewer:
 class Quiet(Settings):
     def reset(self):
         self.__dict__.clear()
+
+
+class Helpers:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def config(self):
+        return "loaded:" + self.path
+
+    def forget_item(self):
+        try:
+            del self.__dict__["config"]
+        except KeyError:
+            pass
+
+    def maybe_all(self, force):
+        if force:
+            self.__dict__.clear()
+
+    def after_forget(self, path):
+        self.forget_item()
+        self.path = path
+
+    def set_forget(self, path):
+        self.path = path
+        self.forget_item()
+
+    def set_maybe_all(self, path):
+        self.path = path
+        self.maybe_all(False)
 "#;
 
 #[test]
@@ -2117,6 +2161,7 @@ fn a_self_call_covers_a_write_only_when_it_removes_the_entry_on_every_return() {
             report("MUT101", 58, false),
             report("MUT101", 79, true),
             report("MUT111", 84, true),
+            report("MUT101", 124, false),
         ]
     );
 }

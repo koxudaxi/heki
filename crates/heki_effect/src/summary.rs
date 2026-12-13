@@ -12809,15 +12809,14 @@ impl<'a> Extractor<'a> {
         let ir = self.cx.ir();
         let every = |a: Answer<Must>| a == Answer::Known(Must::Every);
         let owner = "heki_effect::summary::Extractor::path_facts";
-        let (read_points, removals) = if self.opt_in.kept_values {
-            let removals = cache_flow::own_removals(self.shape, self.cx, &self.types);
-            (self.self_read_points(), removals)
+        let read_points = if self.opt_in.kept_values {
+            self.self_read_points()
         } else {
-            (BTreeMap::new(), Vec::new())
+            BTreeMap::new()
         };
         let locks = self.opt_in.locks;
         let mut takes = FxHashSet::default();
-        let (must_run, dead_blocks, class_runs, never_returns, must_reads, must_removed) =
+        let (must_run, dead_blocks, class_runs, never_returns, must_reads) =
             crate::with_paths(self.cx, f, &self.types, owner, |paths, _| {
                 // A point is reached exactly when the head of its block is: the head always
                 // reaches the tail.
@@ -12897,21 +12896,10 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
-                let must_removed = cache_flow::removed_on_every_return(paths, &removals);
-                (
-                    must_run,
-                    dead_blocks,
-                    class_runs,
-                    never_returns,
-                    must_reads,
-                    must_removed,
-                )
+                (must_run, dead_blocks, class_runs, never_returns, must_reads)
             });
         if !must_reads.is_empty() {
             self.summary.kept_mut().must_read_self_attrs = must_reads;
-        }
-        if !must_removed.is_empty() {
-            self.summary.kept_mut().must_invalidate_cached = must_removed;
         }
         self.must_run = must_run;
         self.dead_blocks = dead_blocks;

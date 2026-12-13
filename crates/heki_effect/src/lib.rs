@@ -1491,14 +1491,17 @@ pub struct KeptFacts {
     /// nothing; over several targets, what every one reads).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
-    /// The names whose entry the function has removed from its own instance's `__dict__` on
-    /// every path on which it returns normally (`*`: every entry, by `self.__dict__.clear()`),
-    /// among [`EffectSummary::invalidates_cached`]: its own removals, one that raised included
-    /// (a removal raises only when the entry is absent), and the facts of the `self` methods it
-    /// calls on every such path and that returned, under the conditions of
-    /// [`Self::must_read_self_attrs`] (over several targets, what every one removes).
+    /// The names among [`EffectSummary::invalidates_cached`] whose entry the function may leave
+    /// in its own instance's `__dict__` when it returns normally (`*`: every name), as its cache
+    /// flows decide once the facts of the `self` methods it calls are known: some path on which
+    /// it returns passes no removal under the name, no `self.__dict__.clear()`, no other call,
+    /// and only `self` calls that may return with the entry held themselves
+    /// ([`cache_flow::returns_keeping`]). A removal that raised counts: it raises only when the
+    /// entry is absent. Where the flow cannot tell (no flow, a call of the function's own
+    /// call-graph component, a spent budget), the name is left out: the function then counts as
+    /// removing the entry whenever it returns.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub must_invalidate_cached: BTreeSet<String>,
+    pub returns_keeping_cached: BTreeSet<String>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
     /// remove or replace, on any object, itself or through the calls it makes
     /// ([`KeptRemoval`]).
@@ -2366,14 +2369,20 @@ impl EffectSummary {
             .map_or(&NONE, |k| &k.must_read_self_attrs)
     }
 
-    /// Whether the function has removed the entry of the cached property `prop` from its own
-    /// instance whenever it returns normally ([`KeptFacts::must_invalidate_cached`]; never
-    /// while the facts are not computed).
+    /// Whether the function removes the entry of the cached property `prop` from its own
+    /// instance ([`Self::invalidates_cached`]), and no path on which it returns normally is known
+    /// to leave it there ([`KeptFacts::returns_keeping_cached`]).
     pub fn invalidates_cached_on_every_return(&self, prop: &str) -> bool {
-        self.kept.as_ref().is_some_and(|k| {
-            let removed = &k.must_invalidate_cached;
-            removed.contains(prop) || removed.contains("*")
-        })
+        !self.may_return_holding_cached(prop)
+    }
+
+    /// Whether the function may return normally with its own instance still holding the entry
+    /// of the cached property `prop`: it removes no entry named so, or one of the paths on which
+    /// it returns leaves it ([`KeptFacts::returns_keeping_cached`]).
+    pub fn may_return_holding_cached(&self, prop: &str) -> bool {
+        let named = |set: &BTreeSet<String>| set.contains(prop) || set.contains("*");
+        !named(&self.invalidates_cached)
+            || (self.kept.as_ref()).is_some_and(|k| named(&k.returns_keeping_cached))
     }
 
     /// [`KeptFacts::removes_kept`] (nothing while the facts are not computed).
@@ -2401,13 +2410,9 @@ impl EffectSummary {
     }
 
     /// Joins the [`KeptFacts`] of another definition bound to the same name: a call runs one of
-    /// them, so the function reads and removes on every path what both do, and may remove what
-    /// either does.
+    /// them, so the function reads on every path what both read, and removes what either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
         let mut kept = self.kept.take().unwrap_or_default();
-        kept.must_invalidate_cached = other.map_or_else(BTreeSet::new, |other| {
-            callgraph::removed_by_both(&kept.must_invalidate_cached, &other.must_invalidate_cached)
-        });
         kept.must_read_self_attrs = match other {
             Some(other) => callgraph::must_reads_of_both(
                 &kept.must_read_self_attrs,
