@@ -77,6 +77,8 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         out
     }
 
+    /// Notes that the loops around `block` reset `slot`. A loop past the budget is not indexed:
+    /// its resets mark nothing, and its lookups count as before.
     fn record(&mut self, block: BlockId, slot: Slot<'i>) {
         if self.around.is_empty() {
             let f = self.shape.f;
@@ -141,7 +143,7 @@ impl<'s, 'i> LoopResets<'s, 'i> {
 
     /// The object the call passes for the callee's parameter `param`, through copies: a
     /// parameter of the function, or an object it constructs. Any other value may be another
-    /// object at each call.
+    /// object at each call. Past the budget there is no object: the call marks no loop.
     fn root(
         &self,
         kind: &InstKind,

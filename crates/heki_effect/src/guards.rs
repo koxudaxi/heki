@@ -2445,7 +2445,8 @@ impl LocalGuards {
     }
 
     /// Whether some normal way on from the start of block `b` reaches a return. A reset on a way
-    /// that only raises leaves the caller's loop (or its next lookup to a handler).
+    /// that only raises leaves the caller's loop (or its next lookup to a handler). An open walk
+    /// answers `false`: the reset does not last, and the lookups after it count as before.
     fn returns_from(&self, cx: &GuardInputs<'_, '_>, b: BlockId) -> bool {
         let returns = (self.returns_ahead).get_or_init(|| {
             let ends = (cx.f.blocks.iter())
@@ -2456,7 +2457,8 @@ impl LocalGuards {
         returns.as_ref().is_some_and(|r| r.contains(&b))
     }
 
-    /// [`CallSite::drops_last`] for a call at instruction `pos`.
+    /// [`CallSite::drops_last`] for a call at instruction `pos`, `false` where a walk is open:
+    /// the call's drops do not last.
     pub(crate) fn drops_last(&self, cx: &GuardInputs<'_, '_>, pos: (BlockId, usize)) -> bool {
         let setters = self.setters(cx);
         let ahead =
@@ -2466,7 +2468,8 @@ impl LocalGuards {
     }
 
     /// Whether a drop of `slot` at instruction `pos` reaches a return with no call and no store
-    /// of the slot after it ([`CallDrop::lasts`]).
+    /// of the slot after it ([`CallDrop::lasts`]), `false` where a walk is open: the drop does
+    /// not last.
     fn lasts(&self, cx: &GuardInputs<'_, '_>, slot: &DroppedSlot, pos: (BlockId, usize)) -> bool {
         let setters = self.setters(cx);
         let calls =
