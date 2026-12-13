@@ -5375,7 +5375,7 @@ fn steps_subscript_cached_getitem() -> Vec<Step> {
             "a subclass in a third module defines its own `__getitem__`",
             vec![Action::Create("pkg/cached_empty.py", EMPTY.to_owned())],
         )
-        .reported("pkg/cached_use.py", REPORTED),
+        .present(&[("pkg/cached_use.py", "MUT114")]),
         Step::new(
             "the subclass is gone",
             vec![Action::Delete("pkg/cached_empty.py")],
