@@ -2819,7 +2819,8 @@ fn helper_resets_last_past_raising_branches_and_other_arms() {
 }
 
 /// A reset and a lookup on the two arms of a test of a parameter never run in one iteration:
-/// through a helper, written in the loop, or before the loop's own lazy initialization. A reset
+/// through a helper, written in the loop, before the loop's own lazy initialization, or of a lazy
+/// query. A reset
 /// followed by `break` in a `with` block or in a `try` nested in another leaves the loop, as
 /// nothing between them raises into the handler that would go round. A reset that falls through,
 /// one under a test of an attribute, and one followed by a call before the `break` keep the
@@ -2931,6 +2932,39 @@ class Pool:
                     log(job)
                     break
             self.conn().execute(job)  # EFF102
+
+
+class Store:
+    def __init__(self, cur: sqlite3.Cursor):
+        self.cur = cur
+        self._columns = None
+        self.lock = threading.Lock()
+
+    def columns(self):
+        if self._columns is None:
+            self._columns = self.cur.execute("SELECT * FROM meta").fetchall()
+        return self._columns
+
+    def refresh_or_read(self, rows, refresh_only):
+        for row in rows:
+            if refresh_only:
+                self._columns = None
+            elif row not in self.columns():
+                print(row)
+
+    def read_until_missing(self, rows):
+        for row in rows:
+            with self.lock:
+                if row is None:
+                    self._columns = None
+                    break
+            print(row in self.columns())
+
+    def refreshed_first(self, rows, refresh):
+        for row in rows:
+            if refresh:
+                self._columns = None
+            print(row in self.columns())  # EFF103 [heuristic]
 
 
 def reset(pool):

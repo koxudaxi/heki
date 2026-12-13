@@ -33,7 +33,8 @@ pub(super) struct LoopResets<'s, 'i> {
     /// The slots each loop (by header) resets through a call in its body, the reset lasting
     /// until that call returns ([`heki_effect::CallDrop::lasts`]), and whether it deletes the
     /// attribute ([`heki_effect::CallDrop::deletes`]), with the guards of the calls making it
-    /// ([`CallSite::guards`]). One call whose guards test no parameter stands for all.
+    /// ([`CallSite::guards`]), each set once. One call whose guards test no parameter stands
+    /// for all.
     resets: FxHashMap<(BlockId, Slot<'i>, bool), Vec<&'i [InputGuard]>>,
 }
 
@@ -116,7 +117,7 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                 continue;
             }
             let calls = self.resets.entry((lp.header, slot, deletes)).or_default();
-            if !calls.iter().any(|g| unguarded(g)) {
+            if !calls.iter().any(|g| unguarded(g) || *g == guards) {
                 calls.push(guards);
             }
         }

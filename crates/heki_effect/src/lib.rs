@@ -2174,9 +2174,21 @@ impl InputGuard {
     /// Whether no run of the function passes both the tests `a` and the tests `b` (two sites'
     /// [`CallSite::guards`]): both test a parameter itself the same way, for different outcomes.
     /// A parameter holds one value for the whole call, so the two sites never both run in it,
-    /// in no iteration of a loop either. An attribute may change between them.
+    /// in no iteration of a loop either. An attribute may change between them, and so may the
+    /// presence of an attribute or what a catalog test reads, so only a test of the value's
+    /// truth, `None`, class or equality to a literal counts.
     pub fn exclusive(a: &[InputGuard], b: &[InputGuard]) -> bool {
-        (a.iter().filter(|g| g.subject.attr.is_none())).any(|g| {
+        let stable = |g: &&InputGuard| {
+            g.subject.attr.is_none()
+                && matches!(
+                    g.test,
+                    GuardTest::Truthy
+                        | GuardTest::IsNone
+                        | GuardTest::IsInstance(_)
+                        | GuardTest::Equals(_)
+                )
+        };
+        (a.iter().filter(stable)).any(|g| {
             (b.iter()).any(|h| h.subject == g.subject && h.test == g.test && h.holds != g.holds)
         })
     }

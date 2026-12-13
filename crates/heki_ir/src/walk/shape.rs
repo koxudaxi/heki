@@ -470,9 +470,9 @@ impl<'a> FnShape<'a> {
         })
     }
 
-    /// [`Self::repeats`] from instruction `i` of `b` on: a way goes round again from a block
-    /// `b` goes on to normally, or from its exception target where something after `i` in `b`
-    /// may raise ([`InstKind::may_raise`], or a `raise` ending it). Nothing between a reset and
+    /// [`Self::repeats`] from instruction `i` of `b` on, `b` one of its blocks: a way goes round
+    /// again from a block `b` goes on to normally, or from its exception target where something
+    /// after `i` in `b` may raise ([`InstKind::may_raise`], or a `raise` ending it). Nothing between a reset and
     /// a `break` raises into the handler of a `with` or a `try` around them.
     pub fn repeats_after(&self, lp: &NaturalLoop, b: BlockId, i: usize) -> Answer<bool> {
         let raising_end = self.raising_end.get_or_init(|| {
@@ -489,7 +489,10 @@ impl<'a> FnShape<'a> {
         let mut exits =
             (bb.terminator.successors().into_iter()).chain(bb.exc_target.filter(|_| raises));
         self.index_of(lp).map_or(Answer::Known(false), |li| {
-            (self.repeating_in(li)).map(|blocks| exits.any(|s| blocks.binary_search(&s).is_ok()))
+            (self.repeating_in(li)).map(|blocks| {
+                let repeating = |b: &BlockId| blocks.binary_search(b).is_ok();
+                repeating(&b) && exits.any(|s| repeating(&s))
+            })
         })
     }
 
