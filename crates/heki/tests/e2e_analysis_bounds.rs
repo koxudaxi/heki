@@ -11814,6 +11814,69 @@ fn the_importers_of_an_import_contract_share_one_budget() {
     assert!(!reported.contains(&"c/m1999.py"), "{reported:?}");
 }
 
+/// `importers` modules `c.r{i}`, each taking a name of `c.f{j}` for every `j` below `takers`,
+/// every `c.f{j}` importing the head of a chain of `modules` modules, under an
+/// `import-boundaries` contract with `reach = "all"` whose `allowed-imports` entry names every
+/// name taken: each step it stops is judged past it, where nothing breaks the contract.
+fn name_steps_into_a_chain(importers: usize, takers: usize, modules: usize) -> Project {
+    let p = Project::new("bounds_name_steps");
+    p.write("c/__init__.py", "");
+    let takes: String = (0..takers)
+        .map(|j| format!("from c.f{j} import helper as h{j}\n"))
+        .collect();
+    for i in 0..importers {
+        p.write(&format!("c/r{i}.py"), &takes);
+    }
+    for j in 0..takers {
+        p.write(
+            &format!("c/f{j}.py"),
+            "import c.t0\n\n\ndef helper():\n    pass\n",
+        );
+    }
+    for i in 0..modules {
+        let next = if i + 1 < modules {
+            format!("import c.t{}\n", i + 1)
+        } else {
+            String::new()
+        };
+        p.write(&format!("c/t{i}.py"), &next);
+    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.r*\"]\nforbidden-imports = [\"json\"]\nallowed-imports = [\"c.f*.helper\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+    );
+    p
+}
+
+/// The judgments past the steps one walk stops by names ask each module past them once: an
+/// importer taking thousands of names of modules that all lead into one long chain walks the
+/// chain once.
+#[test]
+fn the_steps_one_walk_stops_by_names_are_judged_past_them_once() {
+    let n = 3_000;
+    let steps = past_budgets(
+        n,
+        &[],
+        |n| name_steps_into_a_chain(1, n, n),
+        |p| {
+            let (_, steps) = check_counted(p);
+            (steps.clone(), steps)
+        },
+    );
+    let judged = steps[&("import_named_cuts".to_owned(), None)];
+    assert!(judged.taken >= 2 * n as u64, "{judged:?}");
+}
+
+/// The judgments past the steps the walks of one contract stop by names share one budget:
+/// thousands of importers taking a name of one module that leads into a long chain would each
+/// walk the chain. Past the budget, the entries of the steps left are used.
+#[test]
+fn the_steps_the_walks_of_a_contract_stop_by_names_share_one_budget() {
+    check_past_budgets(2_000, &["import_named_cuts"], |n| {
+        name_steps_into_a_chain(n, 1, n)
+    });
+}
+
 /// `levels` levels of two modules each, every module star-importing both modules of the next
 /// level and the last level's second module importing the first module back, with a blocking
 /// `near` two levels down and a blocking `far` on the last level, which a function calls each
