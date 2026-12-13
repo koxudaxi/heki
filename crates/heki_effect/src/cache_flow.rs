@@ -959,11 +959,11 @@ impl CacheFlow {
             .filter(move |w| self.name(w.attr) == attr)
     }
 
-    /// The names the method may store a value under in its own instance's `__dict__` through
-    /// the namespace, which no getter computed (`*`: keys heki cannot list): a store in
-    /// `self.__dict__`, and a removal loop that may store a value back
-    /// ([`FlowBlock::stored_on_entry`]). A write rebinding the attribute is left out: a method of
-    /// the class assigning the property's name on `self` keeps its reports heuristic already.
+    /// The names the method may store a value under in its own instance's `__dict__`, which no
+    /// getter computed (`*`: keys heki cannot list): a store in the namespace or of an attribute
+    /// under a name heki cannot list ([`OwnInstance::entry_store`]), a write that rebinds the
+    /// attribute ([`Self::storing`]), and a removal loop that may store a value back
+    /// ([`FlowBlock::stored_on_entry`]).
     pub fn stored_names(&self) -> impl Iterator<Item = &str> {
         let stores =
             (self.blocks.iter().flat_map(|b| &b.events)).filter_map(|&(_, event)| match event {
@@ -973,7 +973,27 @@ impl CacheFlow {
             });
         let stored_back =
             (self.blocks.iter().flat_map(|b| &b.stored_on_entry)).map(|&name| self.name(name));
-        stores.chain(stored_back)
+        let rebinds = (self.writes.iter().zip(self.storing()))
+            .filter(|(_, stores)| *stores)
+            .map(|(w, _)| self.name(w.attr));
+        stores.chain(stored_back).chain(rebinds)
+    }
+
+    /// For each of [`Self::writes`], whether it may put a value under its attribute's name: it
+    /// rebinds the attribute and deletes nothing (`del self.<name>` rebinds it too, and leaves
+    /// its entry absent).
+    fn storing(&self) -> Vec<bool> {
+        let deletes: FxHashSet<(BlockId, u32, u32)> = (self.blocks.iter().zip(0..))
+            .flat_map(|(block, b)| {
+                (block.events.iter()).filter_map(move |&(index, event)| match event {
+                    CacheEvent::DeleteAttr(name) => Some((BlockId(b), index, name)),
+                    _ => None,
+                })
+            })
+            .collect();
+        (self.writes.iter())
+            .map(|w| w.rebinds && !deletes.contains(&(w.block, w.index, w.attr)))
+            .collect()
     }
 
     /// The attributes the method initializes lazily (a write of
@@ -1126,9 +1146,8 @@ impl<'t> OwnInstance<'t> {
     /// Whether `shape`'s function stores a value in its instance's `__dict__`
     /// ([`Self::entry_store`]).
     fn stores_an_entry(&self, tcx: &TypeCtx<'_>, shape: &FnShape<'_>) -> bool {
-        !self.dicts.is_empty()
-            && (shape.f.blocks.iter().flat_map(|b| &b.insts))
-                .any(|i| self.entry_store(tcx, shape, &i.kind).is_some())
+        (shape.f.blocks.iter().flat_map(|b| &b.insts))
+            .any(|i| self.entry_store(tcx, shape, &i.kind).is_some())
     }
 
     /// What `kind` removes from the instance's `__dict__`: the entry of a name, however the
@@ -1475,12 +1494,8 @@ pub(crate) fn returns_keeping<'a>(
         names.extend(&block.removed_on_entry);
         steps.push(std::mem::take(&mut own));
     }
-    for w in &flow.writes {
-        // `del self.<name>` rebinds the attribute and removes its entry, which it leaves absent.
-        let events = &flow.blocks[w.block.0 as usize].events;
-        let deletes = events.contains(&(w.index, CacheEvent::DeleteAttr(w.attr)));
-        let write = Step::Changes(Some((w.attr, w.rebinds && !deletes)));
-        steps[w.block.0 as usize].push((w.index, write));
+    for (w, stores) in flow.writes.iter().zip(flow.storing()) {
+        steps[w.block.0 as usize].push((w.index, Step::Changes(Some((w.attr, stores)))));
     }
     for block in &mut steps {
         block.sort_by_key(|(i, _)| *i);
@@ -2187,7 +2202,11 @@ impl OwnInstance<'_> {
     /// The names the instruction `kind` may store a value under in the instance's `__dict__`
     /// through the namespace ([`stores::namespace_op`]): an item store or `setdefault` under a
     /// key, and `update` with keywords, a `**` mapping, or a mapping, whose keys
-    /// [`stores::update_keys`] lists. A key heki cannot read stores any name.
+    /// [`stores::update_keys`] lists. A key heki cannot read stores any name. So does an
+    /// attribute store on the instance under a name heki cannot read (`setattr(self, name, v)`,
+    /// `self.__dict__ = state`, [`stores::attr_op`]), and one under the names of a loop's display
+    /// stores each of them. A store under one name is a write of the attribute
+    /// ([`CacheFlow::writes`]).
     fn entry_store(
         &self,
         tcx: &TypeCtx<'_>,
@@ -2196,6 +2215,17 @@ impl OwnInstance<'_> {
     ) -> Option<EntryStore> {
         let (f, types) = (shape.f, self.types);
         let def = |v: VarId| shape.inst(v);
+        let key = |k: VarId| stores::key_name(tcx, f, k, &def, types);
+        if let Some(stores::AttrOp::Store { obj, name, .. }) =
+            stores::attr_op(kind, |v| types.get(&v), key)
+            && self.self_vars.contains(&obj)
+        {
+            return match name {
+                stores::AttrName::Named(_) => None,
+                stores::AttrName::OneOf(names) => Some(EntryStore::Named(names)),
+                _ => Some(EntryStore::Any),
+            };
+        }
         let listed = |name: stores::AttrName<'_>| match name {
             stores::AttrName::Named(n) => EntryStore::Named(vec![n.into_owned()]),
             stores::AttrName::OneOf(names) => EntryStore::Named(names),
@@ -2210,7 +2240,6 @@ impl OwnInstance<'_> {
                 ..
             }
         );
-        let key = |k: VarId| stores::key_name(tcx, f, k, &def, types);
         match stores::namespace_op(kind, &self.dicts, key) {
             stores::NamespaceOp::Stores { name, .. } => Some(listed(name)),
             stores::NamespaceOp::Updates(kwargs) => {
@@ -2579,7 +2608,10 @@ fn flow_blocks(
                 events.push((at, event));
             } else if matches!(
                 inst.kind,
-                InstKind::SubscriptStore { .. } | InstKind::MethodCall { .. }
+                InstKind::SubscriptStore { .. }
+                    | InstKind::MethodCall { .. }
+                    | InstKind::Call { .. }
+                    | InstKind::AttrStore { .. }
             ) {
                 match own.entry_store(tcx, shape, &inst.kind) {
                     Some(EntryStore::Named(keys)) => events.extend(

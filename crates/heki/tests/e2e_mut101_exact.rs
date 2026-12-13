@@ -2832,6 +2832,109 @@ fn a_value_another_method_stores_leaves_heuristic_reports() {
     );
 }
 
+/// A `self` call that may store a value under the property's name through an attribute store:
+/// a base class's helper rebinding the attribute (`Inherited`), `setattr` under the names of a
+/// mapping (`Applied`), and a new namespace (`Loaded`).
+const STORED_BY_ATTRIBUTE_STORES: &str = r#"from functools import cached_property
+
+
+class Seeding:
+    def seed(self, value):
+        self.data = value
+
+
+class Inherited(Seeding):
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, value):
+        self.refresh(value)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, value):
+        self.__dict__.pop("data", None)
+        if value is None:
+            return self.data
+        self.seed(value)
+
+
+class Applied:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, values):
+        self.refresh(values)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, values):
+        self.__dict__.pop("data", None)
+        if not values:
+            return self.data
+        self.apply(values)
+
+    def apply(self, values):
+        for name, value in values.items():
+            setattr(self, name, value)
+
+
+class Loaded:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, state):
+        self.refresh(state)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, state):
+        self.__dict__.pop("data", None)
+        if state is None:
+            return self.data
+        self.load(state)
+
+    def load(self, state):
+        self.__dict__ = dict(state)
+"#;
+
+#[test]
+fn a_value_a_call_stores_as_an_attribute_leaves_heuristic_reports() {
+    let p = project(
+        "mut101_stored_by_attribute_stores",
+        STORED_BY_ATTRIBUTE_STORES,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 19, false),
+            report("MUT111", 22, false),
+            report("MUT101", 41, false),
+            report("MUT111", 44, false),
+            report("MUT101", 67, false),
+            report("MUT111", 70, false),
+        ]
+    );
+}
+
 /// A `self` call that may restore the namespace: `clear()` and `update(state)` with keys heki
 /// cannot list (`Restored.restore`), and a loop removing named entries that stores some back
 /// (`Reloaded.reload`).
