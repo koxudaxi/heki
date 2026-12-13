@@ -33,6 +33,64 @@ impl PassedLambda {
     }
 }
 
+/// The values each key reaches in a function: the key's own value, its copies and the joins of
+/// branches (`(lambda x: x.a()) if debug else (lambda x: x.b())`), found by one bounded walk per
+/// key.
+pub struct Reaching<K> {
+    pub at: FxHashMap<VarId, Vec<K>>,
+    /// The keys whose walk ran out of steps: where they flow is not known.
+    pub open: Vec<K>,
+}
+
+/// The values the `starts` reach in `f` through copies and the joins of branches.
+pub fn reaching<K: Copy + PartialEq>(
+    f: &IrFunction,
+    starts: impl IntoIterator<Item = (VarId, K)>,
+) -> Reaching<K> {
+    let starts: Vec<(VarId, K)> = starts.into_iter().collect();
+    let mut out = Reaching {
+        at: FxHashMap::default(),
+        open: Vec::new(),
+    };
+    if starts.is_empty() {
+        return out;
+    }
+    // The values a value flows into: copies and the joins of branches.
+    let mut flows: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
+    for block in &f.blocks {
+        for phi in &block.phis {
+            for (_, src) in &phi.incoming {
+                flows.entry(*src).or_default().push(phi.dst);
+            }
+        }
+        for inst in &block.insts {
+            if let InstKind::Copy { dst, src } = &inst.kind {
+                flows.entry(*src).or_default().push(*dst);
+            }
+        }
+    }
+    let budget = Budget::of_function("lambdas::reaching", f);
+    for (start, key) in starts {
+        let mut reached: Vec<VarId> = Vec::new();
+        let walked = walk::reach(
+            &budget,
+            [start],
+            |v, next| next.extend(flows.get(&v).into_iter().flatten()),
+            |v| {
+                reached.push(v);
+                Visit::<()>::Expand
+            },
+        );
+        if walked.is_open() {
+            out.open.push(key);
+        }
+        for v in reached {
+            out.at.entry(v).or_default().push(key);
+        }
+    }
+    out
+}
+
 /// Whether the lambda `id` is an argument of a call in the function that makes it, itself or
 /// through copies and the joins of branches (`(lambda x: x.a()) if debug else (lambda x: x.b())`).
 /// A lambda that is not (returned, stored, called in place) is passed to no callable, so neither
@@ -40,54 +98,25 @@ impl PassedLambda {
 pub fn is_call_argument(ir: &heki_ir::ModuleIr, id: FunctionId) -> bool {
     ir.functions.iter().any(|f| {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
-        let mut made: Vec<VarId> = Vec::new();
-        // The values a value flows into: copies and the joins of branches.
-        let mut flows: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
-        for inst in insts() {
-            match &inst.kind {
-                InstKind::MakeClosure {
-                    dst,
-                    func_id: Some(made_id),
-                    ..
-                } if *made_id == id => made.push(*dst),
-                InstKind::Copy { dst, src } => flows.entry(*src).or_default().push(*dst),
-                _ => {}
-            }
-        }
-        if made.is_empty() {
-            return false;
-        }
-        for phi in f.blocks.iter().flat_map(|b| &b.phis) {
-            for (_, src) in &phi.incoming {
-                flows.entry(*src).or_default().push(phi.dst);
-            }
-        }
-        let arguments: FxHashSet<VarId> = insts()
-            .flat_map(|inst| match &inst.kind {
+        let made = insts().filter_map(|inst| match &inst.kind {
+            InstKind::MakeClosure {
+                dst,
+                func_id: Some(made_id),
+                ..
+            } if *made_id == id => Some((*dst, ())),
+            _ => None,
+        });
+        let found = reaching(f, made);
+        // A walk that ran out of steps does not know: the lambda counts as passed.
+        !found.open.is_empty()
+            || insts().any(|inst| match &inst.kind {
                 InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
                     (args.iter())
                         .chain(kwargs.iter().map(|(_, v)| v))
-                        .copied()
-                        .collect()
+                        .any(|v| found.at.contains_key(v))
                 }
-                _ => Vec::new(),
+                _ => false,
             })
-            .collect();
-        let budget = Budget::of_function("lambdas::is_call_argument", f);
-        let found = walk::reach(
-            &budget,
-            made,
-            |v, next| next.extend(flows.get(&v).into_iter().flatten()),
-            |v| {
-                if arguments.contains(&v) {
-                    Visit::Stop(())
-                } else {
-                    Visit::Expand
-                }
-            },
-        );
-        // A walk that ran out of steps does not know: the lambda counts as passed.
-        found.open_means(Some(())).is_some()
     })
 }
 
@@ -141,7 +170,7 @@ pub struct PassedArgument {
     pub callee: String,
     pub param: String,
     pub value: VarId,
-    /// The lambda the value is, through copies.
+    /// The lambda the value is, through copies and the joins of branches (one argument for each).
     pub lambda: Option<FunctionId>,
 }
 
@@ -185,24 +214,19 @@ pub fn passed_arguments(
     let mut receivers: ReceiverTables<'_, '_> = FxHashMap::default();
     for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
-        let mut made: FxHashMap<VarId, FunctionId> = FxHashMap::default();
-        for inst in insts() {
-            match &inst.kind {
+        // The lambdas each value is, through copies and the joins of branches.
+        let made = reaching(
+            f,
+            insts().filter_map(|inst| match &inst.kind {
                 InstKind::MakeClosure {
                     dst,
                     func_id: Some(id),
                     ..
-                } if ir.function(*id).name == "<lambda>" => {
-                    made.insert(*dst, *id);
-                }
-                InstKind::Copy { dst, src } => {
-                    if let Some(&lambda) = made.get(src) {
-                        made.insert(*dst, lambda);
-                    }
-                }
-                _ => {}
-            }
-        }
+                } if ir.function(*id).name == "<lambda>" => Some((*dst, *id)),
+                _ => None,
+            }),
+        )
+        .at;
         if made.is_empty() && !every {
             continue;
         }
@@ -254,13 +278,20 @@ pub fn passed_arguments(
                 Some(project.canonical(&module.resolve_dotted(&name, true)?))
             };
             let mut push = |callee: &str, param: &str, value: VarId| {
-                out.push(PassedArgument {
-                    caller: f.id,
-                    callee: callee.to_owned(),
-                    param: param.to_owned(),
-                    value,
-                    lambda: made.get(&value).copied(),
-                });
+                // One argument per lambda the value may be.
+                let lambdas = made.get(&value).map_or_else(
+                    || vec![None],
+                    |lambdas| lambdas.iter().map(|l| Some(*l)).collect(),
+                );
+                for lambda in lambdas {
+                    out.push(PassedArgument {
+                        caller: f.id,
+                        callee: callee.to_owned(),
+                        param: param.to_owned(),
+                        value,
+                        lambda,
+                    });
+                }
             };
             let named = subscripted.flatten().or_else(named);
             if let Some(named) = named.filter(|n| callees.contains(n)) {
@@ -606,27 +637,27 @@ pub(crate) fn lambda_uses(
     types: &crate::infer::Inferred,
 ) -> LambdaUses {
     let insts = || creator.blocks.iter().flat_map(|b| &b.insts);
-    let mut made: FxHashMap<VarId, VarId> = FxHashMap::default();
-    for inst in insts() {
-        match &inst.kind {
+    // Each lambda is traced through its copies and the joins of branches: a use of the value a
+    // join gives is a use of each lambda joined.
+    let made = reaching(
+        creator,
+        insts().filter_map(|inst| match &inst.kind {
             InstKind::MakeClosure {
                 dst,
                 func_id: Some(id),
                 ..
-            } if cx.ir().function(*id).name == "<lambda>" => {
-                made.insert(*dst, *dst);
-            }
-            InstKind::Copy { dst, src } => {
-                if let Some(&lambda) = made.get(src) {
-                    made.insert(*dst, lambda);
-                }
-            }
-            _ => {}
-        }
-    }
+            } if cx.ir().function(*id).name == "<lambda>" => Some((*dst, *dst)),
+            _ => None,
+        }),
+    );
     let mut uses: FxHashMap<VarId, Uses> = FxHashMap::default();
     // What each use of a lambda gives its parameters, one list per use.
     let mut callbacks: FxHashMap<VarId, Vec<Vec<(usize, Ty)>>> = FxHashMap::default();
+    // A lambda whose walk ran out of steps may be used anywhere.
+    for lambda in &made.open {
+        uses.entry(*lambda).or_default().supplied.positional = usize::MAX;
+        callbacks.entry(*lambda).or_default().push(Vec::new());
+    }
     for block in &creator.blocks {
         let held = match &block.terminator {
             heki_ir::Terminator::Return(Some(v))
@@ -634,14 +665,15 @@ pub(crate) fn lambda_uses(
             | heki_ir::Terminator::Branch { cond: v, .. } => Some(v),
             _ => None,
         };
-        let incoming = (block.phis.iter()).flat_map(|p| p.incoming.iter().map(|(_, v)| v));
-        for lambda in held.into_iter().chain(incoming).filter_map(|v| made.get(v)) {
+        for lambda in held.into_iter().filter_map(|v| made.at.get(v)).flatten() {
             uses.entry(*lambda).or_default().supplied.positional = usize::MAX;
             callbacks.entry(*lambda).or_default().push(Vec::new());
         }
         for inst in &block.insts {
             let mut lambdas: Vec<VarId> = (inst.kind.operands().iter())
-                .filter_map(|v| made.get(v).copied())
+                .filter_map(|v| made.at.get(v))
+                .flatten()
+                .copied()
                 .collect();
             lambdas.sort_unstable();
             lambdas.dedup();
@@ -649,7 +681,7 @@ pub(crate) fn lambda_uses(
                 continue;
             }
             for lambda in lambdas {
-                let is_lambda = |v: &VarId| made.get(v) == Some(&lambda);
+                let is_lambda = |v: &VarId| made.at.get(v).is_some_and(|l| l.contains(&lambda));
                 let found = callbacks.entry(lambda).or_default();
                 found.push(callback_contexts(cx, &inst.kind, &is_lambda, types));
                 let supplied = &mut uses.entry(lambda).or_default().supplied;
