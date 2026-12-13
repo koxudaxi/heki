@@ -38,6 +38,9 @@ impl PassedLambda {
 /// key.
 pub struct Reaching<K> {
     pub at: FxHashMap<VarId, Vec<K>>,
+    /// The values some key reaches through the join of branches: they may hold another value
+    /// than a key (`(lambda x: x.a()) if debug else named`).
+    pub joined: FxHashSet<VarId>,
     /// The keys whose walk ran out of steps: where they flow is not known.
     pub open: Vec<K>,
 }
@@ -50,32 +53,37 @@ pub fn reaching<K: Copy + PartialEq>(
     let starts: Vec<(VarId, K)> = starts.into_iter().collect();
     let mut out = Reaching {
         at: FxHashMap::default(),
+        joined: FxHashSet::default(),
         open: Vec::new(),
     };
     if starts.is_empty() {
         return out;
     }
     // The values a value flows into: copies and the joins of branches.
-    let mut flows: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
+    // Each with whether it is a join.
+    let mut flows: FxHashMap<VarId, Vec<(VarId, bool)>> = FxHashMap::default();
     for block in &f.blocks {
         for phi in &block.phis {
             for (_, src) in &phi.incoming {
-                flows.entry(*src).or_default().push(phi.dst);
+                flows.entry(*src).or_default().push((phi.dst, true));
             }
         }
         for inst in &block.insts {
             if let InstKind::Copy { dst, src } = &inst.kind {
-                flows.entry(*src).or_default().push(*dst);
+                flows.entry(*src).or_default().push((*dst, false));
             }
         }
     }
     let budget = Budget::of_function("lambdas::reaching", f);
     for (start, key) in starts {
-        let mut reached: Vec<VarId> = Vec::new();
+        let mut reached: Vec<(VarId, bool)> = Vec::new();
         let walked = walk::reach(
             &budget,
-            [start],
-            |v, next| next.extend(flows.get(&v).into_iter().flatten()),
+            [(start, false)],
+            |(v, joined), next| {
+                let onward = flows.get(&v).into_iter().flatten();
+                next.extend(onward.map(|(w, join)| (*w, joined || *join)));
+            },
             |v| {
                 reached.push(v);
                 Visit::<()>::Expand
@@ -84,8 +92,11 @@ pub fn reaching<K: Copy + PartialEq>(
         if walked.is_open() {
             out.open.push(key);
         }
-        for v in reached {
+        for (v, joined) in reached {
             out.at.entry(v).or_default().push(key);
+            if joined {
+                out.joined.insert(v);
+            }
         }
     }
     out
@@ -215,7 +226,7 @@ pub fn passed_arguments(
     for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         // The lambdas each value is, through copies and the joins of branches.
-        let made = reaching(
+        let reached = reaching(
             f,
             insts().filter_map(|inst| match &inst.kind {
                 InstKind::MakeClosure {
@@ -225,8 +236,8 @@ pub fn passed_arguments(
                 } if ir.function(*id).name == "<lambda>" => Some((*dst, *id)),
                 _ => None,
             }),
-        )
-        .at;
+        );
+        let (made, joined) = (reached.at, reached.joined);
         if made.is_empty() && !every {
             continue;
         }
@@ -278,11 +289,14 @@ pub fn passed_arguments(
                 Some(project.canonical(&module.resolve_dotted(&name, true)?))
             };
             let mut push = |callee: &str, param: &str, value: VarId| {
-                // One argument per lambda the value may be.
-                let lambdas = made.get(&value).map_or_else(
-                    || vec![None],
-                    |lambdas| lambdas.iter().map(|l| Some(*l)).collect(),
-                );
+                // One argument per lambda the value may be, and the value itself where it may hold
+                // another one too.
+                let mut lambdas: Vec<Option<FunctionId>> = (made.get(&value).into_iter().flatten())
+                    .map(|l| Some(*l))
+                    .collect();
+                if lambdas.is_empty() || joined.contains(&value) {
+                    lambdas.push(None);
+                }
                 for lambda in lambdas {
                     out.push(PassedArgument {
                         caller: f.id,

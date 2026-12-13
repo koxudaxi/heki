@@ -654,6 +654,15 @@ def by_annotation(debug: bool) -> None:
     register(callback)
 
 
+def named(parser: Parser) -> None:
+    print(parser.results)
+
+
+def by_mixed(debug: bool) -> None:
+    callback = (lambda parser: print(parser.config)) if debug else named
+    register(callback)
+
+
 def by_table(debug: bool) -> PassSpec[Parser]:
     run = (lambda parser: print(parser.results)) if debug else (lambda parser: print(parser.config))
     return PassSpec(\"joined\", run=run)
@@ -662,7 +671,8 @@ def by_table(debug: bool) -> PassSpec[Parser]:
 /// A lambda that reaches a call through a conditional expression is the argument of the call: the
 /// annotation of the callable's parameter (`Callable[[Parser], None]`) and a `lambda-parameters`
 /// table type its parameter as they type a lambda passed directly, so the read of `results` in
-/// either lambda is judged. The lambda reading the allowed `config` is not reported.
+/// either lambda is judged. The lambda reading the allowed `config` is not reported, and a named function joined with
+/// a lambda (`by_mixed`) is still a scope.
 #[test]
 fn a_lambda_joined_by_a_conditional_expression_is_typed_by_the_parameter_it_is_passed_to() {
     let p = project(
@@ -676,6 +686,7 @@ fn a_lambda_joined_by_a_conditional_expression_is_typed_by_the_parameter_it_is_p
         vec![
             report("pkg/joined.py", "by_annotation.<locals>.<lambda>"),
             report("pkg/joined.py", "by_table.<locals>.<lambda>"),
+            report("pkg/joined.py", "named"),
         ],
         "{warnings:?}"
     );
@@ -687,7 +698,10 @@ fn a_lambda_joined_by_a_conditional_expression_is_typed_by_the_parameter_it_is_p
     let (found, warnings) = reports(&p);
     assert_eq!(
         found,
-        vec![report("pkg/joined.py", "by_annotation.<locals>.<lambda>")],
+        vec![
+            report("pkg/joined.py", "by_annotation.<locals>.<lambda>"),
+            report("pkg/joined.py", "named"),
+        ],
         "{warnings:?}"
     );
 }
