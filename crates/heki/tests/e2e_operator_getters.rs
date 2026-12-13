@@ -322,9 +322,21 @@ class Aged(Shared):
 @dataclass
 class Fields:
     key: Callable[[Node], int] = attrgetter("size")
+
+
+class Kept:
+    KEY = attrgetter("size")
+
+
+class Restocked(Kept):
+    pass
+
+
+def restock(r: Restocked) -> None:
+    r.KEY = attrgetter("name")
 "#;
 
-const CLASS_USE: &str = r#"from pkg.keys import Aged, Base, Fields, Rebound, Shared, Sorter, StoredOnClass
+const CLASS_USE: &str = r#"from pkg.keys import Aged, Base, Fields, Rebound, Restocked, Shared, Sorter, StoredOnClass
 from pkg.model import Node, Table
 
 
@@ -378,6 +390,10 @@ def field(f: Fields, row: Node) -> object:
 
 def shadow(Sorter, row: Node) -> object:
     return Sorter.KEY(row)
+
+
+def restocked(r: Restocked, row: Node) -> object:
+    return r.KEY(row)
 "#;
 
 /// A getter a class body binds once, which nothing rebinds, reads what it names as a module
@@ -386,10 +402,12 @@ def shadow(Sorter, row: Node) -> object:
 /// `sorted` as the key. It may be made through the `operator` module, and an `itemgetter` runs
 /// the project class's `__getitem__`. A getter object is no descriptor, so an instance passes the
 /// row alone. What stays a call heki cannot resolve: an attribute a method stores on the
-/// instance, one the module stores on the class, one a subclass defines as a method, a
-/// dataclass field (each instance holds its own), and a parameter shadowing the class. A
-/// subclass binding another getter leaves the name it reads unknown, and an instance of that
-/// subclass reads what its getter names.
+/// instance, one the module stores on the class, one a function stores on an instance of a
+/// subclass inheriting it, one a subclass defines as a method, a dataclass field (each instance
+/// holds its own), and a parameter shadowing the class. A subclass binding another getter leaves
+/// the name it reads unknown, and an instance of that subclass reads what its getter names. A
+/// read-owners contract sees the same reads, except the item read, which `Table.__getitem__`
+/// makes inside the allowed module.
 #[test]
 fn class_attribute_getters_read_what_they_name() {
     let p = Project::new("class-attribute-getters");
@@ -434,6 +452,31 @@ fn class_attribute_getters_read_what_they_name() {
             forbids("pkg/use.py:46:12", "subclass_getter", "Node.age"),
             unresolved("pkg/use.py:50:12", "field", "key"),
             unresolved("pkg/use.py:54:12", "shadow", "KEY"),
+            unresolved("pkg/use.py:58:12", "restocked", "KEY"),
+        ],
+    );
+
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\nname = \"sizes\"\ntargets = [\"pkg.model.Node.size\", \"pkg.model.Node.age\", \"pkg.model.Table.size\"]\nallowed-readers = [\"pkg.model.*\"]\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT203 [")).collect();
+    let outside = |at: &str, function: &str, target: &str| {
+        format!("{at}: MUT203 [error, heuristic] `{function}` reads `pkg.model.{target}` (with `getattr`) outside the read owners of `sizes`")
+    };
+    assert_eq!(
+        found,
+        [
+            outside("pkg/keys.py:15:16", "Sorter.label", "Node.size"),
+            outside("pkg/keys.py:19:16", "Sorter.first", "Node.size"),
+            outside("pkg/use.py:6:12", "on_instance", "Node.size"),
+            outside("pkg/use.py:10:12", "through_class", "Node.size"),
+            outside("pkg/use.py:14:12", "handed", "Node.size"),
+            outside("pkg/use.py:18:12", "handed_class", "Node.size"),
+            outside("pkg/use.py:26:12", "module_form", "Node.size"),
+            outside("pkg/use.py:46:12", "subclass_getter", "Node.age"),
         ],
     );
 }
@@ -1080,7 +1123,8 @@ def several_getter():
 /// no method heki knows, and a getter of several keys returns a new tuple. An unpacking runs
 /// `__iter__` when the class has one, not the cached `__getitem__`. A getter a class attribute
 /// holds has the subscript's tier too, called on the class or on an instance, unless a subclass
-/// binds the name to a method, which leaves the call unresolved.
+/// binds the name to a method or a function stores another callable on an instance of a
+/// subclass inheriting it, which leaves the call unresolved.
 #[test]
 fn an_itemgetter_has_the_tier_of_the_subscript() {
     let p = Project::new("itemgetter-tier");
@@ -1170,6 +1214,18 @@ def by_member_getter(shop: Shop):
 
 def by_overridden_member_getter(stall: Stall):
     stall.BOOKS(Catalog()).append("sale")
+
+class Counter:
+    SHELF = itemgetter("books")
+
+class Kiosk(Counter):
+    pass
+
+def restock(kiosk: Kiosk):
+    kiosk.SHELF = lambda catalog: []
+
+def by_restocked_getter(kiosk: Kiosk):
+    kiosk.SHELF(Catalog()).append("sale")
 "#,
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
