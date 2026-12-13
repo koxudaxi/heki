@@ -2215,7 +2215,7 @@
           "type": "integer"
         },
         "parameter": {
-          "description": "The parameter the reason is about (`unannotated-parameter`, `lambda-parameter`,\n`unresolved-annotation`).",
+          "description": "The parameter the reason is about (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`,\n`unresolved-annotation`).",
           "type": [
             "string",
             "null"
@@ -2226,7 +2226,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves\nto no function (`unannotated-parameter`, `lambda-parameter`, `callable-value`,\n`call-result`, `unknown-member`, ...), `unmodeled-body` for a body heki does not model\n(`eval`, a body too large), or `stub-body` for a function only a stub declares.",
+          "description": "Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves\nto no function (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`, `callable-value`,\n`call-result`, `unknown-member`, ...), `unmodeled-body` for a body heki does not model\n(`eval`, a body too large), or `stub-body` for a function only a stub declares.",
           "type": "string"
         }
       },

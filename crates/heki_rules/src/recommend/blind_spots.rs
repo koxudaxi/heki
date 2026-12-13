@@ -182,7 +182,7 @@ pub struct Site {
 pub struct UnresolvedCalls {
     pub function: String,
     pub path: String,
-    /// Why: `unannotated-parameter`, `lambda-parameter`, `unresolved-annotation`, `any-value`,
+    /// Why: `unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`, `unresolved-annotation`, `any-value`,
     /// `callable-value`, `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`,
     /// `computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`.
     pub reason: String,
@@ -1469,6 +1469,10 @@ fn why(u: &UnresolvedCalls) -> String {
             "parameter `{parameter}` of a lambda has no class: type the parameter of the \
              callable the lambda is passed to, or name its classes in a `lambda-parameters` table"
         ),
+        "unpassed-lambda-parameter" => format!(
+            "parameter `{parameter}` of a lambda that is passed to no call has no class: use a \
+             named function with an annotated parameter"
+        ),
         "unresolved-annotation" => {
             format!("the annotation of parameter `{parameter}` names no class heki knows")
         }
@@ -1996,6 +2000,13 @@ mod tests {
                 vec!["go"],
                 "parameter `q` of a lambda has no class: type the parameter of the callable the \
                  lambda is passed to, or name its classes in a `lambda-parameters` table (go)",
+            ),
+            (
+                "unpassed-lambda-parameter",
+                Some("q"),
+                vec!["go"],
+                "parameter `q` of a lambda that is passed to no call has no class: use a named \
+                 function with an annotated parameter (go)",
             ),
             (
                 "unresolved-annotation",

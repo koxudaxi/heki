@@ -79,6 +79,9 @@ pub enum UnresolvedReason {
     /// Parameter `param` (named `name`) of a lambda, which no annotation can type: the class
     /// comes from the callable the lambda is passed to, or from a `lambda-parameters` table.
     LambdaParameter { param: u8, name: String },
+    /// Parameter `param` (named `name`) of a lambda that is no argument of a call: nothing types
+    /// it, and neither the callable it is passed to nor a `lambda-parameters` table applies.
+    UnpassedLambdaParameter { param: u8, name: String },
     /// Parameter `param` (named `name`), whose annotation gives heki no class (`type`, a type
     /// variable, a name heki does not find).
     UnresolvedAnnotation { param: u8, name: String },
@@ -117,6 +120,7 @@ impl UnresolvedReason {
         match self {
             Self::UnannotatedParameter { .. } => "unannotated-parameter",
             Self::LambdaParameter { .. } => "lambda-parameter",
+            Self::UnpassedLambdaParameter { .. } => "unpassed-lambda-parameter",
             Self::UnresolvedAnnotation { .. } => "unresolved-annotation",
             Self::AnyValue { .. } => "any-value",
             Self::CallableValue => "callable-value",
@@ -144,6 +148,7 @@ impl UnresolvedReason {
         match self {
             Self::UnannotatedParameter { name, .. }
             | Self::LambdaParameter { name, .. }
+            | Self::UnpassedLambdaParameter { name, .. }
             | Self::UnresolvedAnnotation { name, .. } => Some(name),
             _ => None,
         }

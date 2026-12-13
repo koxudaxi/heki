@@ -175,6 +175,15 @@ impl Watcher<'_> {
     fn load(&self, earlier: (&Stamps, &Stamps)) -> Result<Loaded> {
         let env = ProjectEnv::load(&self.opts())?;
         crate::library_env::warn(&env, self.args.output_format);
+        // As `heki check` warns: once per load (a configuration reload loads again). A selection
+        // that does not resolve is the workspace's error below.
+        let selectors = crate::check::selectors(&self.args.analysis);
+        if let Ok(selection) = heki_rules::RuleSelection::resolve(&env.cfg.lint, &selectors) {
+            crate::check::warn_each(
+                self.args.output_format,
+                heki_rules::unselected_unresolved_warnings(&env.cfg, &selection),
+            );
+        }
         let config_files = crate::check::project_wide_files(&self.args.analysis, &env);
         let config = stamps_of(&config_files, earlier.1);
         let files = self.scan(&env, earlier.0)?;

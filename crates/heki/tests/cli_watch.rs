@@ -1184,3 +1184,54 @@ fn watch_notices_an_included_file_created_after_the_include_failed_the_load() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// A contract's `unresolved = "report"` through a rule that is not selected is warned about as
+/// `heki check` warns: on start, and once on each configuration reload, not on a file change.
+#[test]
+fn watch_warns_about_an_unresolved_setting_whose_rule_is_not_selected() {
+    let p = Project::new("watch_unresolved_unselected");
+    let toml = |name: &str, select: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [{select}]\n\n\
+             [[tool.heki.read-owners]]\nname = \"{name}\"\ntargets = [\"pkg.m.Parser.results\"]\n\
+             allowed-readers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n"
+        )
+    };
+    let warning = |name: &str| {
+        format!(
+            "warning: `read-owners` contract `{name}` sets `unresolved = \"report\"`, which \
+             reports through `MUT206`, but `MUT206` does not run: select it in `select` or \
+             `extend-select` (and do not ignore it) to get those reports"
+        )
+    };
+    p.write("pkg/__init__.py", "")
+        .write("pkg/m.py", "class Parser:\n    results: list[int] = []\n")
+        .write("pyproject.toml", &toml("r", "\"MUT201\""));
+    let (child, rx) = spawn_watch(&p, &[], "2");
+    let lines = wait_for(&rx, " diagnostic(s) in 2 file(s)");
+    assert_eq!(
+        lines.iter().filter(|l| **l == warning("r")).count(),
+        1,
+        "{lines:#?}"
+    );
+    // A file change checks again without loading the configuration.
+    p.write(
+        "pkg/m.py",
+        "class Parser:\n    results: list[int] = []\n\n\ndef f():\n    return 1\n",
+    );
+    let lines = wait_for(&rx, " diagnostic(s) in 2 file(s)");
+    assert!(
+        !lines.iter().any(|l| l.starts_with("warning:")),
+        "{lines:#?}"
+    );
+    // A reload warns once more, for the contract as it is now.
+    p.write("pyproject.toml", &toml("second", "\"MUT201\""));
+    let lines = wait_for(&rx, " diagnostic(s) in 2 file(s)");
+    assert_eq!(
+        lines.iter().filter(|l| **l == warning("second")).count(),
+        1,
+        "{lines:#?}"
+    );
+    assert!(!lines.contains(&warning("r")), "{lines:#?}");
+    child.wait_with_output().unwrap();
+}
