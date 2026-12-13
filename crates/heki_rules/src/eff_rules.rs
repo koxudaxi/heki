@@ -4023,7 +4023,6 @@ impl<'a> Reach<'a> {
         if b.allow_fresh && b.checks_writes() {
             reach.param_routes = reach.param_routes(cx, &bodies, &objects);
         }
-        let keys = reach.passed_keys();
         let mut entries = EntryWrites::default();
         if b.checks_writes() {
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
@@ -4050,6 +4049,7 @@ impl<'a> Reach<'a> {
             log.judged(i, before);
         }
         // The keyed writes and names are facts of the nodes that left them.
+        let keys = reach.passed_keys();
         reach.judge_keyed_writes(cx, b, &objects, &keys);
         // Within what is left of `receiver_steps`, the search with every state expanded spends
         // none of its budgets where this one spends none.
