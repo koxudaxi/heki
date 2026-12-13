@@ -76,8 +76,8 @@ pub mod types;
 mod witness;
 
 pub use cache_flow::{
-    CacheEvent, CacheFlow, FlowBlock, HandMemo, InPlaceChange, KeptRemoval, SelfAttrWrite,
-    attr_writes, self_attr_writes,
+    CacheEvent, CacheFlow, CallLeaves, EntryStep, FlowBlock, FlowSteps, HandMemo, Hold, Holds,
+    InPlaceChange, KeptRemoval, SelfAttrWrite, at_block_starts, attr_writes, self_attr_writes,
 };
 pub use capacity::{Bound, Capacity, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
@@ -1520,9 +1520,11 @@ pub struct KeptFacts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReturnsHolding {
     /// The value it held when the function was called: some path on which the function returns
-    /// passes no removal under the name, no `self.__dict__.clear()`, no project call on another
-    /// receiver, and only `self` calls that may return with the entry kept themselves. A removal
-    /// that raised counts as passed: it raises only when the entry is absent.
+    /// passes no removal under the name and no `self.__dict__.clear()`, and only `self` calls
+    /// that may return with the entry kept themselves. A point that may remove the value without
+    /// stating it (a removal that may be another object's, a project call on another receiver)
+    /// leaves it possible, as `MUT101` and `MUT111` read the same steps. A removal that raised
+    /// counts as passed: it raises only when the entry is absent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
     /// A value the getter computed after the function removed the entry (a read of it, or a
@@ -1538,9 +1540,11 @@ pub struct ReturnsHolding {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stored: bool,
     /// heki cannot tell whether the value from before the call is kept on some path: it passes a
-    /// `self` call whose targets heki cannot list, one whose facts do not hold for the caller's
-    /// instance (one a decorator may replace, a static method), or one whose own answer is open.
-    /// Each use states what it takes it for.
+    /// `self` call of a method that removes the entry whose targets heki cannot list, one whose
+    /// facts do not hold for the caller's instance (one a decorator may replace, a static method),
+    /// one of the function's own call-graph component, or one whose own answer is open, or the
+    /// walk of its flow ran out of budget. Each use states what it takes it for: `MUT101` a
+    /// removal, `MUT111` a value that may be there on which no exact claim stands.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
 }
@@ -4067,8 +4071,10 @@ pub struct FileSummary {
     /// The `MUT208` flow facts of the file's functions (local, IR-free; empty unless an
     /// `invalidation` contract is configured).
     pub flows: FxHashMap<FuncKey, FuncFlow>,
-    /// The `MUT101` facts of the file's methods that write a `self` attribute themselves, one
-    /// per definition in source order (local, IR-free).
+    /// The `MUT101` facts of the file's methods that write a `self` attribute themselves, remove
+    /// or store an entry of their instance's `__dict__`, or make a `self` call, one per definition
+    /// of the name. A definition that does none of these, beside one that does, keeps every entry
+    /// ([`cache_flow::CacheFlow::keeping`]). Local, IR-free.
     pub cache_flows: FxHashMap<FuncKey, Vec<CacheFlow>>,
     /// What each function of the file accesses outside the project that a contract names, in
     /// its own body and in the class bodies it runs (local, IR-free; empty unless a contract

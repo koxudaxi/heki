@@ -327,6 +327,22 @@ class Refreshed:
         # MUST NOT report MUT111: `reload_cleared` removes the entry on every path
         return self.config
 
+    def reload_if(self, force: bool) -> str:
+        if force:
+            self.__dict__.pop("config", None)
+        # EXPECT: MUT111 (where `force` is false the value `set_path` left stale is still there)
+        return self.config
+
+    def fresh_if(self, force: bool) -> str:
+        self.reload_if(force)
+        # EXPECT: MUT111 (`reload_if` returns with the value from before where `force` is false)
+        return self.config
+
+    def reload_by_name(self) -> str:
+        self.__dict__.pop("config", None)
+        # MUST NOT report MUT111: `getattr` runs the getter after the pop, as `self.config` does
+        return getattr(self, "config")
+
 
 class Invalidated:
     def __init__(self, path: str) -> None:
