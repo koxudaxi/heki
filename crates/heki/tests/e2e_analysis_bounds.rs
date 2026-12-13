@@ -13794,6 +13794,75 @@ fn reported_writes_through_shared_class_helpers_stay_linear() {
     }
 }
 
+/// `n / 16` scopes each handing new objects of three of six classes into a tree of `n / 16`
+/// helpers that only read: the state of a helper a scope hands a class to holds nothing for the
+/// boundary, nor does any state it reaches, so a later scope handing the same class does not walk
+/// the tree again.
+#[test]
+fn scopes_sharing_a_growing_helper_tree_stay_linear() {
+    const CLASSES: usize = 6;
+    let reports = check_linear(1600, |n| {
+        let p = class_tree_project(&format!("bounds_growing_class_tree_{n}"), "m.view*");
+        let mut code = class_definitions(CLASSES, |_| "return self.value");
+        code.push_str(&helper_tree(n / 16, "check"));
+        for s in 0..n / 16 {
+            code.push_str(&format!("\n\ndef view{s}():\n"));
+            for t in 0..3 {
+                code.push_str(&format!("    h0(M{}())\n", (s + t) % CLASSES));
+            }
+        }
+        p.write("m.py", &code);
+        p
+    });
+    assert!(reports.iter().all(|d| d["rule_code"] != "EFF201"));
+}
+
+/// A tree of `n / 8` helpers that read, a first scope handing it sixteen classes, and a second
+/// handing it the same sixteen and twenty-four more, then writing a global its boundary allows:
+/// the second scope's search, which does not walk the tree again for the first sixteen, could run
+/// out of the budget for the classes it binds where the search walking them would not, so it
+/// runs again walking every state, and that search spends the budget. The allowance the second
+/// scope uses is marked once, by the search that counts.
+fn receiver_budget_tree(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_receiver_budget_tree_{n}"));
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["m.view*"]
+forbid-writes = ["m.M0.value", "m.LIMIT"]
+allow-writes = ["m.LIMIT"]
+unused-allowances = "warning"
+"#,
+    );
+    let mut code = String::from("LIMIT = 0\n\n\n");
+    code.push_str(&class_definitions(40, |_| "return self.value"));
+    code.push_str(&helper_tree(n / 8, "check"));
+    code.push_str("\n\ndef view0():\n");
+    for c in 0..16 {
+        code.push_str(&format!("    h0(M{c}())\n"));
+    }
+    code.push_str("\n\ndef view1():\n    global LIMIT\n");
+    for c in 0..40 {
+        code.push_str(&format!("    h0(M{c}())\n"));
+    }
+    code.push_str("    LIMIT = 2\n");
+    p.write("m.py", &code);
+    p
+}
+
+#[test]
+fn a_search_past_the_receiver_budget_with_states_it_did_not_walk_runs_again() {
+    let owners = ["eff_rules::Reach::parameter_methods"];
+    let reports = check_past_budgets(4000, &owners, receiver_budget_tree);
+    assert!(reports.iter().all(|d| d["rule_code"] != "EFF201"));
+    let (_, _, stderr) = receiver_budget_tree(4000).check(&[]);
+    assert!(!stderr.contains("m.LIMIT"), "{stderr}");
+}
+
 /// A private class whose method stores its parameter, called at the end of a chain of `n`
 /// private functions each handing its own parameter on, the first passed a function that waits,
 /// and `n` attributes the method stores the same parameter in.

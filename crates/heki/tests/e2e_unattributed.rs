@@ -3138,3 +3138,165 @@ def gate_other():
         .collect();
     assert_eq!(actual, marked(code, &["EFF201"]), "{messages:?}");
 }
+
+/// Scopes reaching one helper with the same classes share what heki learns of it: a helper
+/// state a scope found to hold nothing for the boundary is not walked again. Each scope still
+/// reports what it reaches: a site an earlier scope also reached through the helper with another
+/// class, a write whose class the calls into the helper pass, a body only a stub declares, and
+/// the allowances it uses.
+#[test]
+fn scopes_sharing_helpers_each_report_what_they_reach() {
+    let p = Project::new("unattributed_shared_helpers");
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "views"
+scopes = ["pkg.views.*"]
+forbid-writes = ["pkg.model.Target.value", "pkg.state.COUNT", "pkg.state.LIMIT"]
+allow-writes = ["pkg.state.LIMIT"]
+unused-allowances = "error"
+
+[[tool.heki.effect-boundaries]]
+name = "listed"
+scopes = ["pkg.listed.*"]
+forbid-writes = ["pkg.model.Target.value"]
+unresolved = "report"
+"#;
+    let model = r#"class Plain:
+    value = 0
+
+    def check(self):
+        return self.value
+
+
+class Counted:
+    value = 0
+
+    def check(self):
+        return self.value
+
+
+class Target:
+    value = 0
+
+    def check(self):
+        return self.value
+"#;
+    let helpers = r#"from pkg import state, stubbed
+
+
+def counts(x):
+    x.check()
+    state.COUNT = 1
+
+
+def stores(x):
+    x.value = 1
+
+
+def look(x):
+    x.check()
+
+
+def look_on(x):
+    x.check()
+    look(x)
+
+
+def through_stub(x):
+    stubbed.go(x)
+"#;
+    let views = r#"from pkg import helpers, state
+from pkg.model import Counted, Plain, Target
+
+
+def first():
+    helpers.counts(Plain())  # EFF201
+    helpers.counts(Counted())
+    helpers.stores(Plain())
+    helpers.look_on(Plain())
+    helpers.look_on(Counted())
+
+
+def second():
+    helpers.look_on(Plain())
+    helpers.look_on(Counted())
+    helpers.counts(Counted())  # EFF201
+    helpers.stores(Target())  # EFF201
+    state.LIMIT = 2
+"#;
+    let listed = r#"from pkg import helpers
+from pkg.model import Plain
+
+
+def one():
+    helpers.through_stub(Plain())  # EFF201
+
+
+def two():
+    helpers.through_stub(Plain())  # EFF201
+"#;
+    p.write("pyproject.toml", config)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", model)
+        .write("pkg/state.py", "COUNT = 0\nLIMIT = 1\n")
+        .write("pkg/stubbed.pyi", "def go(x) -> None: ...\n")
+        .write("pkg/helpers.py", helpers)
+        .write("pkg/views.py", views)
+        .write("pkg/listed.py", listed);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    // The second scope uses the allowance.
+    assert!(!stderr.contains("pkg.state.LIMIT"), "{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<(String, u64, String)> = (diags.iter())
+        .map(|d| {
+            let path = d["path"].as_str().unwrap().to_owned();
+            (
+                path,
+                d["line"].as_u64().unwrap(),
+                d["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    found.sort();
+    let lines: Vec<(&str, u64)> = (found.iter()).map(|(p, l, _)| (p.as_str(), *l)).collect();
+    let mut expected = Vec::new();
+    for (path, text) in [("pkg/listed.py", listed), ("pkg/views.py", views)] {
+        expected.extend(
+            marked(text, &["EFF201"])
+                .into_iter()
+                .map(|(l, _)| (path, l)),
+        );
+    }
+    assert_eq!(lines, expected, "{found:#?}");
+    let message = |path: &str, line: u64| {
+        let (_, _, text) = (found.iter())
+            .find(|(p, l, _)| p == path && *l == line)
+            .unwrap();
+        text.clone()
+    };
+    let at = |text: &str, needle: &str| {
+        text.lines().position(|l| l.contains(needle)).unwrap() as u64 + 1
+    };
+    assert!(
+        message("pkg/views.py", at(views, "counts(Counted())  #"))
+            .contains("writes `pkg.state.COUNT`"),
+        "{found:#?}"
+    );
+    assert!(
+        message("pkg/views.py", at(views, "stores(Target())"))
+            .contains("writes `pkg.model.Target.value`"),
+        "{found:#?}"
+    );
+    for line in [6, 10] {
+        assert!(
+            message("pkg/listed.py", line)
+                .contains("reaches a body only a stub declares (via `pkg.stubbed.go`)"),
+            "{found:#?}"
+        );
+    }
+}

@@ -258,6 +258,11 @@ impl Budget {
         self.spent.get()
     }
 
+    /// Whether a take of `n` more steps would leave the budget unspent.
+    pub fn fits(&self, n: usize) -> bool {
+        !self.spent.get() && self.limit.is_none_or(|_| n <= self.left.get())
+    }
+
     /// The steps taken so far, including those of the take that spent the budget.
     pub fn taken(&self) -> usize {
         self.taken.get()

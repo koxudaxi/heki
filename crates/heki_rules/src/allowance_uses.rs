@@ -8,7 +8,7 @@
 use crate::selection::RuleSelection;
 use heki_env::{EntryPlace, FunctionEntry, HekiConfig, IgnoredImport, UnusedAllowances};
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +25,36 @@ pub enum Judgment {
 thread_local! {
     /// What the code running on this thread judges ([`Judging`]), if anything.
     static JUDGING: RefCell<Option<Judgment>> = const { RefCell::new(None) };
+    /// The marks made on this thread so far ([`marks_made`]).
+    static MARKS_MADE: Cell<u64> = const { Cell::new(0) };
+    /// The marks held back on this thread ([`holding_marks`]), while some are.
+    static HELD: RefCell<Option<Vec<(EntryMarks, usize)>>> = const { RefCell::new(None) };
+}
+
+/// Run `work` with the marks made on this thread held back: they are made when it returns
+/// something, and dropped when it returns `None`.
+pub(crate) fn holding_marks<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
+    /// Gives the marks held around `work` back, also when it unwinds.
+    struct Outer(Option<Vec<(EntryMarks, usize)>>);
+    impl Drop for Outer {
+        fn drop(&mut self) {
+            HELD.set(self.0.take());
+        }
+    }
+    let outer = Outer(HELD.replace(Some(Vec::new())));
+    let out = work();
+    let held = HELD.take();
+    drop(outer);
+    if out.is_some() {
+        (held.into_iter().flatten()).for_each(|(marks, position)| marks.set(position));
+    }
+    out
+}
+
+/// How many marks the code on this thread has made so far, also of an entry marked before: a
+/// search compares it around a step to tell whether the step marked an entry.
+pub(crate) fn marks_made() -> u64 {
+    MARKS_MADE.get()
 }
 
 /// While it lives, the marks made on its thread belong to one judgment, or to none. It gives
@@ -323,6 +353,12 @@ impl EntryMarks {
     /// marks are off or `position` is past them.
     fn mark(&self, position: usize) -> Option<()> {
         let key = self.0.as_ref()?;
+        MARKS_MADE.set(MARKS_MADE.get() + 1);
+        let held =
+            HELD.with_borrow_mut(|held| held.as_mut().map(|h| h.push((self.clone(), position))));
+        if held.is_some() {
+            return Some(());
+        }
         key.marks.get(position)?.store(true, Ordering::Relaxed);
         if let Some(attribution) = &key.attribution {
             attribution.mark(key.first + position as u32);
