@@ -1796,9 +1796,9 @@ pub struct FunctionDecl {
     /// written and returns to the code that ran it: each decorator keeps the call, is a getter
     /// of a known module (`decorators::Decorator::getter`: `property`, `functools`'
     /// `cached_property`, which stores no other name of the instance), or is the `setter`,
-    /// `deleter` or `getter` of the builtin
-    /// `property` another definition of the name makes (`@x.setter def x`). A decorator outside
-    /// these may run code around the body (a wrapper that clears a cached value after it).
+    /// `deleter` or `getter` of the builtin `property` another definition of the name makes
+    /// (`@x.setter def x`). A decorator outside these may run code around the body (a wrapper
+    /// that clears a cached value after it).
     pub runs_as_written: bool,
     /// Another definition of the name (past the `typing.overload` signatures) takes other
     /// parameters or binds the receiver otherwise (a static or class method beside a plain
