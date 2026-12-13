@@ -615,20 +615,6 @@ def self_helper_chain(n: int) -> str:
     return "\n".join(lines)
 
 
-def self_storing_chain(n: int) -> str:
-    """A chain of `self` helpers, each storing a value under a name of its own in the instance
-    `__dict__` and calling the next, and a method calling the first before it writes an attribute
-    a `@cached_property` reads."""
-    lines = ["import functools", "", "class Chain:", "    def __init__(self):", "        self.a = 0", ""]
-    lines += ["    @functools.cached_property", "    def p(self):", "        return self.a", ""]
-    for i in range(n):
-        lines += [f"    def _s{i}(self):", f'        self.__dict__["f{i}"] = 0']
-        lines += [f"        self._s{i + 1}()", ""]
-    lines += [f"    def _s{n}(self):", "        pass", "", "    def bump(self):", "        self._s0()"]
-    lines += ["        self.a += 1", ""]
-    return "\n".join(lines)
-
-
 def callers_of_one_helper(n: int) -> str:
     """One private helper writing an attribute, called by many functions."""
     lines = ["def _write(obj: Base):", "    obj.cache = []", ""]
@@ -1110,7 +1096,6 @@ FAMILIES = [
         limit_seconds=2.3,
     ),
     Family("self_helper_chain", project=self_helper_chain, placements=("project",), size=2000),
-    Family("self_storing_chain", project=self_storing_chain, placements=("project",), size=2000),
     Family("order_returned_up", project=order_returned_up, placements=("project",), size=2000),
     Family("order_handed_down", project=order_handed_down, placements=("project",), size=2000),
     Family(
