@@ -1899,6 +1899,85 @@ fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_h
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 }
 
+/// A decorator of the catalog that offloads the call, and decorators of `def`s in a function,
+/// which the function evaluates: a local binding of the name is not the module's decorator.
+const DECORATOR_SCOPES: &str = r#"from asgiref.sync import sync_to_async
+
+from pkg.model import Parser, Session
+
+
+def register(fn):
+    return fn
+
+
+def inject(fn):
+    def wrapper(*args, **kwargs):
+        return fn(Session(), *args, **kwargs)
+
+    return wrapper
+
+
+@sync_to_async
+def touch_offloaded(m):
+    m.results = []
+
+
+async def gate_offloaded(p: Parser):
+    await touch_offloaded(p)
+
+
+def gate_nested(p: Parser):
+    @register
+    def touch(m):
+        m.results = []
+
+    touch(p)
+
+
+def gate_nested_local(p: Parser):
+    register = inject
+
+    @register
+    def touch(m, *rest):
+        m.results = []
+
+    touch(p)
+"#;
+
+#[test]
+fn a_decorator_is_the_object_the_scope_holding_the_def_reads() {
+    let p = Project::new("unattributed_decorator_scopes");
+    let boundary = PASSED_BOUNDARY.replace("unresolved = \"report\"\n", "");
+    p.write("pyproject.toml", &boundary);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/model.py", DECORATED_MODEL);
+    p.write("pkg/gates.py", DECORATOR_SCOPES);
+    // The line `k` lines below the definition of `scope`.
+    let line = |scope: &str, k: u64| {
+        let def = format!("def {scope}(");
+        DECORATOR_SCOPES
+            .lines()
+            .position(|l| l.contains(&def))
+            .unwrap() as u64
+            + 1
+            + k
+    };
+    let writes = |scope: &str, k: u64, helper: &str| {
+        (
+            line(scope, k),
+            "EFF201".to_owned(),
+            format!(
+                "`{scope}` writes `pkg.model.Parser.results` (through a helper via `pkg.gates.{helper}`), which effect boundary `parse` forbids"
+            ),
+        )
+    };
+    let expected = vec![
+        writes("gate_offloaded", 1, "touch_offloaded"),
+        writes("gate_nested", 5, "gate_nested.<locals>.touch"),
+    ];
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
+}
+
 fn check_helper_entries(p: &Project, targets: &str, expected: &[(u64, &str)]) -> Vec<Value> {
     p.write(
         "pyproject.toml",

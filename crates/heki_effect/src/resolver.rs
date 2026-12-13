@@ -67,7 +67,7 @@ pub(crate) mod stores;
 mod type_names;
 mod workspace;
 
-use decorated::ClassNames;
+use decorated::DecoratorScopes;
 pub use decorated::{CallArguments, DecoratorUse, HandsCallOn};
 pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
@@ -12553,9 +12553,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // `FunctionDecl::call_arguments` and `hands_call_on`, joined over the definitions.
     let mut call_arguments: FxHashMap<&str, CallArguments> = FxHashMap::default();
     let mut hands_call_on: FxHashMap<&str, Option<HandsCallOn>> = FxHashMap::default();
-    let class_names = ClassNames::of(input.ir);
+    let decorator_scopes = DecoratorScopes::of(input.ir);
     for f in (input.ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
-        let arguments = CallArguments::of(f, input.ir, &decls, &class_names);
+        let arguments = CallArguments::of(f, input.ir, &decls, &decorator_scopes);
         let slot = call_arguments.entry(&f.qualname).or_default();
         *slot = std::mem::take(slot).joined(arguments);
         let hands = HandsCallOn::of(f, input.ir, &decls);
