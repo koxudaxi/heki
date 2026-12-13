@@ -800,6 +800,16 @@ def subscript_new_row_tn(rows: _NewRows) -> None:
     rows["user"].append("extra")
 
 
+def getter_cached_row_tp(rows: _RowCache) -> None:
+    # EXPECT: MUT114 (`itemgetter` runs the `__getitem__` that hands out the kept list)
+    itemgetter("user")(rows).append("corrupted")
+
+
+def getter_new_row_tn(rows: _NewRows) -> None:
+    # MUST NOT report MUT114: `itemgetter` runs a `__getitem__` that builds a new list
+    itemgetter("user")(rows).append("extra")
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================
