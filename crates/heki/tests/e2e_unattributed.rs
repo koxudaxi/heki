@@ -1979,13 +1979,15 @@ fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_h
     expected.sort();
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 
-    // Without `unresolved = "report"` the boundary judges the writes through an untyped parameter
-    // alone: the write the decorator hands on stays, the injector's write is no report.
+    // Without `unresolved = "report"` the classes still decide the reads and writes the
+    // decorators hand on. Only the accesses on an object of unknown class, where a decorator may
+    // hand the helper other arguments, go unreported.
     p.write(
         "pyproject.toml",
         &PASSED_BOUNDARY.replace("unresolved = \"report\"\n", ""),
     );
-    expected.retain(|r| r.2.contains("writes `pkg.model.Parser.results`"));
+    expected.retain(|r| !r.2.contains("cannot tell"));
+    assert_eq!(expected.len(), 11);
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 }
 
