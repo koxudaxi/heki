@@ -28,9 +28,13 @@ namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) whe
 uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
 nothing. A read of `self.prop` in a method that removed the entry on every path before it,
 itself or through a `self` call of a method that removes it, as `MUT101` counts a removal,
-with nothing reading it or storing a value back since (`self.__dict__.pop("prop", None)`, then
-`return self.prop`), runs the getter there and is not reported. A read that may find only a
-value a store put back after the removal (`self.__dict__.update(other)`) is heuristic. The
+with nothing storing a value back since (`self.__dict__.pop("prop", None)`, then
+`return self.prop`), runs the getter there and is not reported. A later read gets the value
+that read computed and is not reported either (`if self.prop: return self.prop`), unless a
+write of a `self` attribute, a store or removal under another name in the namespace, or a
+project call between them may change what the getter reads: then it is heuristic. A read that
+may find only a value a store put back after the removal (`self.__dict__.update(other)`) is
+heuristic too. The
 object may be an instance of the read's class or of any project subclass of
 it whose instances the reader's code may hold: code outside test modules holds none of a test
 module's class, and test code holds any. A read of `self` in a method reads an instance that
@@ -112,8 +116,8 @@ Its premises:
   normal return may remove the kept value. Established.
 - **Reads the property**: the function's own body reads the property on the object (`obj.prop`, a
   constant `getattr`, an item of `obj.__dict__`) where a value computed before may be there: not
-  a read of `self.prop` after the function removed the entry, with at most a value stored back
-  since. Established.
+  a read of `self.prop` after the function removed the entry on every path, where only a value
+  stored back or one an earlier read of the function computed may be. Established.
 - **Runs the writer**: every class the object may be (R2) gets the property from a
   `@cached_property` getter and runs a write of it whose `MUT101` report is exact: the first
   definition of the writing method along its MRO, or one that the definitions before it reach
