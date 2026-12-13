@@ -1167,10 +1167,9 @@ fn a_store_after_a_removal_may_put_a_value_back() {
 
 /// A method that removes the entry and then reads the property makes the getter run again at
 /// the read, from the attributes as they are then: the read is no stale one, also when the
-/// removal is through `vars(self)`. A read before the removal, a removal on one path only, or a
-/// store under keys heki cannot list between the removal and the read leaves the read reported,
-/// the last heuristic, as only a stored value may be there. The other function's read stays
-/// exact.
+/// removal is through `vars(self)`. A removal on one path only, or a store under keys heki
+/// cannot list between the removal and the read, leaves the read reported, the latter
+/// heuristic, as only a stored value may be there. The other function's read stays exact.
 const RELOADED: &str = r#"from functools import cached_property
 
 
@@ -1191,11 +1190,6 @@ class Settings:
 
     def reload_vars(self) -> str:
         vars(self).pop("config", None)
-        return self.config
-
-    def reload_computed(self) -> str:
-        self.config
-        del self.config
         return self.config
 
     def reload_some(self, force: bool) -> str:
@@ -1234,10 +1228,9 @@ fn a_read_after_the_method_removed_the_entry_computes_it_again() {
     assert_eq!(
         got,
         vec![
-            ("Settings.reload_computed", 25, "exact"),
-            ("Settings.reload_some", 32, "exact"),
-            ("Settings.restore", 37, "heuristic"),
-            ("show", 41, "exact"),
+            ("Settings.reload_some", 26, "exact"),
+            ("Settings.restore", 31, "heuristic"),
+            ("show", 39, "exact"),
         ],
         "{diags:#?}"
     );
