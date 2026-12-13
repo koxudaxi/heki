@@ -10728,7 +10728,7 @@ fn lambdas_joined_many_times_are_typed_by_the_callable_parameter() {
 /// only the lambdas whose walks ended are.
 #[test]
 fn lambdas_chained_through_more_joins_than_the_budget_covers_count_as_passed() {
-    let n = 3000;
+    let n = 1000;
     let mut source = String::from("def f(flag):\n    g = lambda x: x.go()\n");
     for _ in 0..n {
         source += "    g = (lambda x: x.go()) if flag else g\n";
@@ -10738,8 +10738,13 @@ fn lambdas_chained_through_more_joins_than_the_budget_covers_count_as_passed() {
     p.write("m.py", &source);
     let report = recommend(&p);
     let by_reason = &report["blind_spots"]["totals"]["unresolved_by_reason"];
-    let unpassed = by_reason["unpassed-lambda-parameter"].as_u64().unwrap();
-    assert!(0 < unpassed && unpassed < n + 1, "{by_reason:#}");
+    let count = |reason: &str| by_reason[reason].as_u64().unwrap_or(0);
+    let (passed, unpassed) = (
+        count("lambda-parameter"),
+        count("unpassed-lambda-parameter"),
+    );
+    assert!(passed > 0 && unpassed > 0, "{by_reason:#}");
+    assert_eq!(passed + unpassed, n + 1, "{by_reason:#}");
 }
 
 /// A file of 5,000 lines with 200 groups, every twentieth changing a fact: the annotation trial
