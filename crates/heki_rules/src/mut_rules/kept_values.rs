@@ -168,8 +168,9 @@ pub fn lazy_setup_files(index: &ProjectIndex, names: &BTreeSet<&str>) -> Vec<Pat
         .files
         .values()
         .filter(|f| {
-            f.cache_flows.keys().any(|key| {
+            f.cache_flows.iter().any(|(key, flows)| {
                 names.contains(mangling::member_name(&key.qualname).as_ref())
+                    && flows.iter().any(|flow| !flow.writes.is_empty())
                     && f.local_functions
                         .get(key)
                         .is_some_and(|s| s.is_cached_property)

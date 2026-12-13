@@ -1170,9 +1170,11 @@ fn returns_keeping_through_self_calls(
     in_scc: &dyn Fn(&FuncKey) -> bool,
     s: &mut EffectSummary,
 ) {
-    let Some(flows) =
-        (index.func_files.get(func)).and_then(|path| index.files[path].cache_flows.get(func))
-    else {
+    // A function that removes no entry leaves each one held, whatever its flows say.
+    let flows = (index.func_files.get(func))
+        .and_then(|path| index.files[path].cache_flows.get(func))
+        .filter(|_| !s.invalidates_cached.is_empty());
+    let Some(flows) = flows else {
         return;
     };
     let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
@@ -1246,12 +1248,20 @@ impl ProjectIndex {
     /// Whether the `self` call `site` may return with the instance still holding the entry of
     /// the cached property `prop`: one of its targets ([`self_call_targets`]) removes no entry
     /// named so, or leaves it on some path on which it returns normally
-    /// ([`EffectSummary::may_return_holding_cached`]). A call whose targets heki cannot list
-    /// keeps nothing heki can name.
-    pub fn self_call_may_keep_cached(&self, site: &CallSite, prop: &str) -> bool {
-        self_call_targets(self, site, &|_| false).is_some_and(|targets| {
-            (targets.iter()).any(|t| t.is_some_and(|t| t.may_return_holding_cached(prop)))
-        })
+    /// ([`EffectSummary::may_return_holding_cached`]). `false` when every target removes it
+    /// whenever it returns. Open when heki cannot list the targets, or one of them has no facts
+    /// that hold for the caller's instance and none of the others may keep it.
+    pub fn self_call_keeps_cached(&self, site: &CallSite, prop: &str) -> Answer<bool> {
+        let Some(targets) = self_call_targets(self, site, &|_| false) else {
+            return Answer::Open;
+        };
+        if (targets.iter()).any(|t| t.is_some_and(|t| t.may_return_holding_cached(prop))) {
+            Answer::Known(true)
+        } else if targets.iter().all(Option::is_some) {
+            Answer::Known(false)
+        } else {
+            Answer::Open
+        }
     }
 }
 

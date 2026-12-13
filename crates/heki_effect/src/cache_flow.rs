@@ -903,6 +903,12 @@ pub struct FlowBlock {
     /// value, which no getter computed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stored_on_entry: Vec<u32>,
+    /// The successor the block's branch enters only where `self.__dict__` lacks the entry of a
+    /// name, with the name: the false side of `"<name>" in self.__dict__` or
+    /// `"<name>" in vars(self)`, the true side of `not in`. Nothing is cached under the name
+    /// along that edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacks_along: Option<(BlockId, u32)>,
 }
 
 /// What one instruction does to the cached properties of the method's own instance.
@@ -978,7 +984,12 @@ pub(crate) fn cache_flow(
     }
     let writes = attr_write_ops(shape, &self_objects(f), &[]);
     let own = OwnInstance::of(f, types);
-    if writes.is_empty() && !own.removes_an_entry(f) {
+    // A `self` call may remove an entry: a read after it computes the value again.
+    let calls_on_self = || sites.iter().any(|s| s.recv_is_self && &s.caller == key);
+    if writes.is_empty()
+        && !own.removes_an_entry(f, key_names(shape, tcx, types))
+        && !calls_on_self()
+    {
         return None;
     }
     let mut names = Names::default();
@@ -1085,28 +1096,100 @@ impl<'t> OwnInstance<'t> {
         }
     }
 
-    /// Whether `f` removes an entry of its instance's `__dict__`: `del self.<name>`, or `del`,
-    /// `pop`, `__delitem__`, or `clear` on the namespace.
-    fn removes_an_entry(&self, f: &IrFunction) -> bool {
-        f.blocks
-            .iter()
-            .flat_map(|b| &b.insts)
-            .any(|i| match &i.kind {
-                InstKind::AttrDelete { obj, .. } => self.self_vars.contains(obj),
-                InstKind::SubscriptDelete { obj, .. } => self.dicts.contains(obj),
-                InstKind::MethodCall { recv, method, .. } => {
-                    self.dicts.contains(recv)
-                        && matches!(method.as_str(), "pop" | "__delitem__" | "clear")
-                }
-                _ => false,
-            })
+    /// Whether `f` removes an entry of its instance's `__dict__` ([`Self::removal`]).
+    fn removes_an_entry(&self, f: &IrFunction, key_name: impl Fn(VarId) -> Option<String>) -> bool {
+        (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| self.removal(&i.kind, &key_name).is_some())
     }
+
+    /// What `kind` removes from the instance's `__dict__`: the entry of a name, however the
+    /// deletion of the attribute is spelled (`del self.<name>`, `delattr(self, name)`,
+    /// `object.__delattr__(self, name)`, [`stores::attr_op`]) or removed from the namespace
+    /// (`del self.__dict__[k]`, `.pop(k)`, `.__delitem__(k)`), or every entry
+    /// (`self.__dict__.clear()`). `key_name` reads a name from a variable.
+    fn removal(
+        &self,
+        kind: &InstKind,
+        key_name: &impl Fn(VarId) -> Option<String>,
+    ) -> Option<OwnRemoval> {
+        let named = |v: VarId| {
+            key_name(v).map_or(stores::AttrName::Unknown, |k| {
+                stores::AttrName::Named(std::borrow::Cow::Owned(k))
+            })
+        };
+        if let Some(stores::AttrOp::Delete { obj, name }) =
+            stores::attr_op(kind, |v| self.types.get(&v), named)
+            && self.self_vars.contains(&obj)
+        {
+            return Some(OwnRemoval::Attr(match name {
+                stores::AttrName::Named(name) => Some(name.into_owned()),
+                _ => None,
+            }));
+        }
+        match kind {
+            InstKind::SubscriptDelete { obj, index, .. } if self.dicts.contains(obj) => {
+                Some(OwnRemoval::Entry(key_name(*index)))
+            }
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if self.dicts.contains(recv) => match method.as_str() {
+                "clear" => Some(OwnRemoval::All),
+                "pop" | "__delitem__" => {
+                    Some(OwnRemoval::Entry(args.first().and_then(|a| key_name(*a))))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The edge of the branch `term` ends a block with along which `self.__dict__` lacks the
+    /// entry of a name ([`FlowBlock::lacks_along`]), as the block it enters and the name.
+    fn lacking_along(
+        &self,
+        shape: &FnShape<'_>,
+        term: &Terminator,
+        key_name: impl Fn(VarId) -> Option<String>,
+    ) -> Option<(BlockId, String)> {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = term
+        else {
+            return None;
+        };
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) =
+            shape.inst(shape.copy_root(*cond)).map(|i| &i.kind)
+        else {
+            return None;
+        };
+        let lacking = match op {
+            CompareOpKind::In => *else_bb,
+            CompareOpKind::NotIn => *then_bb,
+            _ => return None,
+        };
+        (self.dicts.contains(rhs))
+            .then(|| key_name(*lhs))
+            .flatten()
+            .map(|name| (lacking, name))
+    }
+}
+
+/// What an instruction removes from the method's own instance's `__dict__`
+/// ([`OwnInstance::removal`]), with the name (`None`: one heki cannot read).
+enum OwnRemoval {
+    /// The deletion of an attribute.
+    Attr(Option<String>),
+    /// A removal from the namespace.
+    Entry(Option<String>),
+    All,
 }
 
 /// [`crate::KeptFacts::returns_keeping_cached`] of a method from its cache flow: the names
 /// (`*`: every name) of which some path on which it returns normally passes no removal under the
 /// name (its own, or one that may be another object's), no `self.__dict__.clear()`, no project
-/// call on another receiver, and no `self` call but one `call_keeps` says may return with the
+/// call on another receiver, no edge along which the entry is absent
+/// ([`FlowBlock::lacks_along`]), and no `self` call but one `call_keeps` says may return with the
 /// entry held (`None`: with every entry held). A point that may run code heki cannot follow
 /// ([`CacheEvent::MayRemoveAny`], such as the truth test of an object of unknown class) leaves
 /// the entry held, as `MUT101` takes it. A point that raised counts as passed: a removal raises
@@ -1202,7 +1285,12 @@ pub(crate) fn returns_keeping(
             out.push((handler.0 as usize, name));
         }
         if removed.is_none() {
-            out.extend(block.succs.iter().map(|s| (s.0 as usize, name)));
+            // Along an edge that lacks an entry, not every entry is held either.
+            let held_along = |s: &&BlockId| {
+                (block.lacks_along)
+                    .is_none_or(|(to, lacking)| to != **s || ![lacking, ALL].contains(&name))
+            };
+            out.extend((block.succs.iter().filter(held_along)).map(|s| (s.0 as usize, name)));
         }
     };
     let _ = walk::reach(budget, starts, next, |(b, name)| {
@@ -2060,6 +2148,20 @@ fn first_raise_of_each_run(blocks: &mut [FlowBlock], writes: &[SelfAttrWrite]) {
     }
 }
 
+/// The name a variable holding a key names: a string literal or a `Final` string constant.
+fn key_names<'s>(
+    shape: &'s FnShape<'_>,
+    tcx: &'s TypeCtx<'_>,
+    types: &'s FxHashMap<VarId, Val>,
+) -> impl Fn(VarId) -> Option<String> + 's {
+    move |v| {
+        shape
+            .str_const(v)
+            .map(str::to_owned)
+            .or_else(|| tcx.str_constant_in(shape, v, types))
+    }
+}
+
 /// The blocks of `f` (whose variables have the inferred values of `own`) with the points that
 /// invalidate or read a cached property of its own instance.
 fn flow_blocks(
@@ -2072,14 +2174,8 @@ fn flow_blocks(
     names: &mut Names,
 ) -> Vec<FlowBlock> {
     let (f, types) = (shape.f, own.types);
-    let (self_vars, dicts) = (&own.self_vars, &own.dicts);
-    // A key naming a property: a string literal or a `Final` string constant.
-    let key_name = |v: VarId| {
-        shape
-            .str_const(v)
-            .map(str::to_owned)
-            .or_else(|| tcx.str_constant_in(shape, v, types))
-    };
+    let self_vars = &own.self_vars;
+    let key_name = key_names(shape, tcx, types);
     let self_calls: FxHashSet<Span> = sites
         .iter()
         .filter(|s| s.recv_is_self && &s.caller == key)
@@ -2133,29 +2229,20 @@ fn flow_blocks(
             if kept.is_some() && !self_call && project_calls.contains(&inst.span) {
                 events.push((at, CacheEvent::Calls(inst.span)));
             }
-            let event = match &inst.kind {
-                InstKind::AttrDelete { obj, attr } if self_vars.contains(obj) => {
-                    Some(CacheEvent::DeleteAttr(names.index(attr)))
+            let event = match (own.removal(&inst.kind, &key_name), &inst.kind) {
+                (Some(OwnRemoval::Attr(name)), _) => {
+                    name.map(|n| CacheEvent::DeleteAttr(names.index(&n)))
                 }
-                InstKind::AttrLoad { obj, attr, .. }
+                (Some(OwnRemoval::Entry(name)), _) => {
+                    name.map(|n| CacheEvent::RemoveEntry(names.index(&n)))
+                }
+                (Some(OwnRemoval::All), _) => Some(CacheEvent::ClearDict),
+                (None, InstKind::AttrLoad { obj, attr, .. })
                     if self_vars.contains(obj) && attr != "__dict__" =>
                 {
                     Some(CacheEvent::LoadAttr(names.index(attr), inst.span))
                 }
-                InstKind::SubscriptDelete { obj, index, .. } if dicts.contains(obj) => {
-                    key_name(*index).map(|k| CacheEvent::RemoveEntry(names.index(&k)))
-                }
-                InstKind::MethodCall {
-                    recv, method, args, ..
-                } if dicts.contains(recv) => match method.as_str() {
-                    "clear" => Some(CacheEvent::ClearDict),
-                    "pop" | "__delitem__" => args
-                        .first()
-                        .and_then(|a| key_name(*a))
-                        .map(|k| CacheEvent::RemoveEntry(names.index(&k))),
-                    _ => None,
-                },
-                InstKind::MethodCall { .. } | InstKind::Call { .. }
+                (None, InstKind::MethodCall { .. } | InstKind::Call { .. })
                     if self_calls.contains(&inst.span) =>
                 {
                     Some(CacheEvent::SelfCall(inst.span))
@@ -2222,6 +2309,8 @@ fn flow_blocks(
                 .flat_map(|(removed, _)| removed)
                 .map(|name| names.index(name))
                 .collect(),
+            lacks_along: (own.lacking_along(shape, &bb.terminator, &key_name))
+                .map(|(succ, name)| (succ, names.index(&name))),
         };
     }
     blocks

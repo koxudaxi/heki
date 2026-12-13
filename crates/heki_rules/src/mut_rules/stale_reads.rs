@@ -10,7 +10,7 @@
 //! invalidating the property themselves. A property getter or a helper that reads the property is
 //! the function reported; the functions calling it are not.
 
-use super::{CacheEvents, Holding, Holds, StaleWrite};
+use super::{CacheEvents, Holding, Holds, OpenCall, StaleWrite};
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
@@ -67,7 +67,7 @@ fn holding_at_reads(
         .get(path)
         .and_then(|f| f.cache_flows.get(reader));
     for flow in flows.into_iter().flatten() {
-        let events = CacheEvents::of(index, path, reader, flow, attr);
+        let events = CacheEvents::of(index, path, reader, flow, attr, OpenCall::MayInvalidate);
         for (b, block) in flow.blocks.iter().enumerate() {
             let b = BlockId(u32::try_from(b).unwrap_or(u32::MAX));
             let spans: FxHashMap<u32, Span> = (block.events.iter())

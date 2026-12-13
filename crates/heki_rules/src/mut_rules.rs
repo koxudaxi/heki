@@ -346,8 +346,9 @@ fn stale_writes<'m, 'a>(
             let invalidations: Vec<Option<CacheEvents>> = flows
                 .iter()
                 .map(|flow| {
-                    invalidates(ms, p_name)
-                        .then(|| CacheEvents::of(index, m.path, &m.key, flow, p_name))
+                    invalidates(ms, p_name).then(|| {
+                        CacheEvents::of(index, m.path, &m.key, flow, p_name, OpenCall::Invalidates)
+                    })
                 })
                 .collect();
             let Some(local) = local_summary(index, m) else {
@@ -705,6 +706,9 @@ struct CacheEvents {
     /// whether the loop that removed it may have stored a value back
     /// ([`heki_effect::FlowBlock::stored_on_entry`]).
     on_entry: Vec<(bool, bool)>,
+    /// Per block, the successor its branch enters only where the property's entry is absent
+    /// ([`heki_effect::FlowBlock::lacks_along`]): no value is there along that edge.
+    lacking: Vec<Option<usize>>,
 }
 
 /// What one instruction does to the cached property ([`CacheEvents::points`]). An
@@ -822,6 +826,38 @@ enum Cover {
     Uncovered { stored: bool },
 }
 
+/// What a `self` call that invalidates the property somewhere does when heki cannot tell whether
+/// it may return with the entry held ([`ProjectIndex::self_call_keeps_cached`] open), as each
+/// rule reads [`CacheEvents`].
+#[derive(Clone, Copy)]
+enum OpenCall {
+    /// An invalidation: `MUT101` reports no write it would cover.
+    Invalidates,
+    /// One that may leave the entry: `MUT111` keeps the read it may come before.
+    MayInvalidate,
+}
+
+/// What the `self` calls at one span do to the property ([`CacheEvents::of`]).
+#[derive(Clone, Copy)]
+struct SelfCallDoes {
+    invalidates: bool,
+    /// Whether it may return with the entry held ([`ProjectIndex::self_call_keeps_cached`]),
+    /// `None` when heki cannot tell.
+    keeps: Option<bool>,
+    reads: bool,
+}
+
+impl Default for SelfCallDoes {
+    /// No call: nothing done, and nothing kept that a call at the span would not keep.
+    fn default() -> Self {
+        Self {
+            invalidates: false,
+            keeps: Some(false),
+            reads: false,
+        }
+    }
+}
+
 impl CacheEvents {
     fn of(
         index: &ProjectIndex,
@@ -829,23 +865,29 @@ impl CacheEvents {
         method: &FuncKey,
         flow: &CacheFlow,
         prop: &str,
+        open_call: OpenCall,
     ) -> Self {
-        // What the `self` calls of the method do to the property, by span: `(invalidate, may
-        // return with it held, read)`. The file's call sites are read once, and only for a method
-        // that makes such a call.
+        // What the `self` calls of the method do to the property, by span. The file's call sites
+        // are read once, and only for a method that makes such a call.
         let calls_on_self = (flow.blocks.iter().flat_map(|b| &b.events))
             .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_)));
-        let mut self_calls: FxHashMap<Span, (bool, bool, bool)> = FxHashMap::default();
+        let mut self_calls: FxHashMap<Span, SelfCallDoes> = FxHashMap::default();
         let file_sites = (index.files.get(path).into_iter())
             .filter(|_| calls_on_self)
             .flat_map(|file| &file.call_sites);
         for site in file_sites.filter(|site| site.caller == *method && site.recv_is_self) {
             let callees = site.project_callees().iter();
             let does = self_calls.entry(site.span).or_default();
-            does.1 |= index.self_call_may_keep_cached(site, prop);
+            // The sites of one span (a `finally` body built once per way out of its `try`) keep
+            // the entry when one may, and are open when one is and none may.
+            does.keeps = match (does.keeps, index.self_call_keeps_cached(site, prop)) {
+                (Some(true), _) | (_, Answer::Known(true)) => Some(true),
+                (None, _) | (_, Answer::Open) => None,
+                (Some(false), Answer::Known(false)) => Some(false),
+            };
             for s in callees.filter_map(|bc| index.summary(&bc.callee)) {
-                does.0 |= invalidates(s, prop);
-                does.2 |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
+                does.invalidates |= invalidates(s, prop);
+                does.reads |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
             }
         }
         let self_call = |span: Span| self_calls.get(&span).copied().unwrap_or_default();
@@ -853,6 +895,12 @@ impl CacheEvents {
             .map(|b| {
                 let named = |names: &Vec<u32>| names.iter().any(|n| flow.name(*n) == prop);
                 (named(&b.removed_on_entry), named(&b.stored_on_entry))
+            })
+            .collect();
+        let lacking: Vec<Option<usize>> = (flow.blocks.iter())
+            .map(|b| match b.lacks_along {
+                Some((succ, name)) if flow.name(name) == prop => Some(succ.0 as usize),
+                _ => None,
             })
             .collect();
         let mut points: Vec<Vec<(u32, Point)>> = vec![Vec::new(); flow.blocks.len()];
@@ -877,10 +925,18 @@ impl CacheEvents {
                     CacheEvent::StoresEntry(name) => Some(named(name, Point::Stores)),
                     CacheEvent::StoresAnyEntry => Some(Point::Stores),
                     CacheEvent::SelfCall(span) => Some(match self_call(span) {
-                        (true, false, _) => Point::Invalidates,
-                        (true, true, _) => Point::MayInvalidate,
-                        (false, _, true) => Point::Reads,
-                        (false, _, false) => Point::Changes,
+                        SelfCallDoes {
+                            invalidates: true,
+                            keeps,
+                            ..
+                        } => match (keeps, open_call) {
+                            (Some(false), _) | (None, OpenCall::Invalidates) => Point::Invalidates,
+                            (Some(true), _) | (None, OpenCall::MayInvalidate) => {
+                                Point::MayInvalidate
+                            }
+                        },
+                        SelfCallDoes { reads: true, .. } => Point::Reads,
+                        SelfCallDoes { .. } => Point::Changes,
                     }),
                     // Points that may remove the value are no invalidation the code states,
                     // and they may change what the getter reads.
@@ -910,6 +966,7 @@ impl CacheEvents {
             covered: Vec::new(),
             at_start: Vec::new(),
             on_entry,
+            lacking,
         };
         let budget = Budget::unmetered("mut_rules::CacheEvents");
         // Open: every write is covered, and none is reported.
@@ -920,8 +977,8 @@ impl CacheEvents {
     }
 
     /// [`Self::covered`] of every block. A block is not covered when it invalidates nothing and
-    /// returns, or has a successor not covered: the blocks a return reaches backward through
-    /// blocks that invalidate nothing.
+    /// returns, or has a successor not covered along an edge the entry may be held on: the blocks
+    /// a return reaches backward through blocks that invalidate nothing.
     fn covered(&self, flow: &CacheFlow, budget: &Budget) -> Answer<Vec<bool>> {
         let n = flow.blocks.len();
         let invalidates: Vec<bool> = (0..n)
@@ -938,7 +995,11 @@ impl CacheEvents {
         let mut covered = vec![true; n];
         let returns = (0..n).filter(|i| flow.blocks[*i].returns && !invalidates[*i]);
         let back = |i: usize, out: &mut Vec<usize>| {
-            out.extend(preds[i].iter().filter(|p| !invalidates[**p]));
+            out.extend(
+                preds[i]
+                    .iter()
+                    .filter(|p| !invalidates[**p] && !self.lacks(**p, i)),
+            );
         };
         reach(budget, returns, back, |i| {
             covered[i] = false;
@@ -985,8 +1046,12 @@ impl CacheEvents {
                 }
             }
             let at_end = points.fold(at, |at, (_, p)| at.after(*p));
-            for s in &block.succs {
-                enter(s.0 as usize, at_end);
+            for s in block.succs.iter().map(|s| s.0 as usize) {
+                if self.lacks(b, s) {
+                    enter(s, Holding::of(Holds::Nothing));
+                } else {
+                    enter(s, at_end);
+                }
             }
         };
         reach(budget, starts, next, |(b, holds)| {
@@ -1020,8 +1085,14 @@ impl CacheEvents {
         let mut later = self.points[block.0 as usize]
             .iter()
             .filter(|(i, _)| *i > index);
-        later.any(|(_, p)| *p == Point::Invalidates)
-            || (!b.returns && b.succs.iter().all(|s| self.covered[s.0 as usize]))
+        let covered =
+            |s: &BlockId| self.covered[s.0 as usize] || self.lacks(block.0 as usize, s.0 as usize);
+        later.any(|(_, p)| *p == Point::Invalidates) || (!b.returns && b.succs.iter().all(covered))
+    }
+
+    /// Whether the edge from `block` to `succ` is one along which the entry is absent.
+    fn lacks(&self, block: usize, succ: usize) -> bool {
+        self.lacking[block] == Some(succ)
     }
 
     /// What the entry may hold just before the instruction `index` of `block`.

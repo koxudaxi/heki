@@ -244,6 +244,28 @@ class Invalidated:
         self.path = path
         self.maybe_clear(False)
 
+    def relocate(self, path: str) -> None:
+        # MUST NOT report MUT101: where the test fails the instance holds no value
+        self.path = path
+        if "config" in self.__dict__:
+            delattr(self, "config")
+
+    def shift(self, path: str, force: bool) -> None:
+        # EXPECT: MUT101 (`delattr` removes the entry only when forced)
+        self.path = path
+        if force:
+            delattr(self, "config")
+
+    def reloaded(self) -> str:
+        self.reset()
+        # MUST NOT report MUT111: `reset` removes the entry, so the read computes it again
+        return self.config
+
+    def maybe_reloaded(self, force: bool) -> str:
+        self.maybe_clear(force)
+        # EXPECT: MUT111 (`maybe_clear` removes the entry only when forced)
+        return self.config
+
 
 class ModelMixin:
     @cached_property

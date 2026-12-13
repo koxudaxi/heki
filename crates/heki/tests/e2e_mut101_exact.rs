@@ -2248,3 +2248,202 @@ fn a_caller_or_an_override_covers_a_write_only_when_it_removes_the_entry_on_ever
         ]
     );
 }
+
+/// Reads of a cached property after a `self` call that removes its entry: a call that removes it
+/// whenever it returns, also through another `self` call, makes the read compute the value again,
+/// as the removal written in the reader does, so the read is not reported (a property read
+/// between them changes nothing). One that removes it on some paths only (`maybe_reset`) keeps
+/// the read reported, and so does one whose code heki cannot see (a decorated `reset`), at the
+/// tier the read has without the call, while `MUT101` takes that call as an invalidation of a
+/// write before it (`rename`). A second read after a call that may change what the getter reads
+/// may return the value the first one computed, which the call made stale: heuristic.
+const REMOVED_BY_CALLS: &str = r#"from functools import cached_property
+
+
+def logged(method):
+    def wrapper(self):
+        print("reset")
+        return method(self)
+
+    return wrapper
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    @property
+    def label(self):
+        return "config:" + self.path
+
+    def set_path(self, path):
+        self.path = path
+
+    def reset(self):
+        self.__dict__.pop("data", None)
+
+    def reset_all(self):
+        self.reset()
+
+    def maybe_reset(self, force):
+        if force:
+            self.__dict__.pop("data", None)
+
+    def fresh(self):
+        self.reset()
+        return self.data
+
+    def fresh_nested(self):
+        self.reset_all()
+        return self.data
+
+    def labelled(self):
+        self.reset()
+        return self.label + self.data
+
+    def maybe_fresh(self, force):
+        self.maybe_reset(force)
+        return self.data
+
+    def read_again(self):
+        self.reset()
+        first = self.data
+        self.set_path("other")
+        return first + self.data
+
+
+class Logged:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    @logged
+    def reset(self):
+        self.__dict__.pop("data", None)
+
+    def rename(self, path):
+        self.path = path
+        self.reset()
+
+    def fresh(self):
+        self.reset()
+        return self.data
+"#;
+
+#[test]
+fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fresh() {
+    let p = project("mut111_removed_by_calls", REMOVED_BY_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 26, true),
+            report("MUT111", 52, true),
+            report("MUT111", 58, false),
+            report("MUT101", 71, true),
+            report("MUT111", 83, true),
+        ]
+    );
+}
+
+/// A deletion of the entry under a test that finds it there, `"data" in self.__dict__` or `in
+/// vars(self)` (or an early return where `not in` finds it missing), invalidates the property on
+/// every path: where the test fails no value is cached. `delattr` and `object.__delattr__` with
+/// a constant name delete it as `del` does, in the writer or in a helper it calls, and a read
+/// after them computes the value again. A test of another name, or of another attribute, leaves
+/// the write reported, and a plain read stays reported.
+const GUARDED_DELETIONS: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+        self.loaded = False
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+        if "data" in self.__dict__:
+            del self.data
+
+    def set_path_vars(self, path):
+        self.path = path
+        if "data" in vars(self):
+            delattr(self, "data")
+
+    def set_path_delattr(self, path):
+        self.path = path
+        delattr(self, "data")
+
+    def set_path_object(self, path):
+        self.path = path
+        object.__delattr__(self, "data")
+
+    def set_path_early(self, path):
+        self.path = path
+        if "data" not in self.__dict__:
+            return
+        del self.data
+
+    def _drop(self):
+        if "data" in self.__dict__:
+            delattr(self, "data")
+
+    def set_path_helper(self, path):
+        self.path = path
+        self._drop()
+
+    def forget(self, name):
+        if name in self.__dict__ and name != "path":
+            delattr(self, name)
+
+    def set_path_loaded(self, path):
+        self.path = path
+        if self.loaded:
+            delattr(self, "data")
+
+    def set_path_other(self, path):
+        self.path = path
+        if "path" in self.__dict__:
+            del self.data
+
+    def fresh(self):
+        if "data" in self.__dict__:
+            del self.data
+        return self.data
+
+    def fresh_helper(self):
+        self._drop()
+        return self.data
+
+    def show(self):
+        return self.data
+"#;
+
+#[test]
+fn a_deletion_guarded_by_the_entry_or_spelled_as_delattr_invalidates() {
+    let p = project("mut101_guarded_deletions", GUARDED_DELETIONS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 51, false),
+            report("MUT101", 56, false),
+            report("MUT111", 70, false),
+        ]
+    );
+}
