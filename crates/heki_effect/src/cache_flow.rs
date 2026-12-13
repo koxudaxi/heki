@@ -959,10 +959,11 @@ impl CacheFlow {
             .filter(move |w| self.name(w.attr) == attr)
     }
 
-    /// The names the method may store a value under in its own instance's `__dict__`, which no
-    /// getter computed (`*`: keys heki cannot list): a store in the namespace, a write that
-    /// rebinds the attribute ([`Self::storing`]), and a removal loop that may store a value back
-    /// ([`FlowBlock::stored_on_entry`]).
+    /// The names the method may store a value under in its own instance's `__dict__` through
+    /// the namespace, which no getter computed (`*`: keys heki cannot list): a store in
+    /// `self.__dict__`, and a removal loop that may store a value back
+    /// ([`FlowBlock::stored_on_entry`]). A write rebinding the attribute is left out: a method of
+    /// the class assigning the property's name on `self` keeps its reports heuristic already.
     pub fn stored_names(&self) -> impl Iterator<Item = &str> {
         let stores =
             (self.blocks.iter().flat_map(|b| &b.events)).filter_map(|&(_, event)| match event {
@@ -972,27 +973,7 @@ impl CacheFlow {
             });
         let stored_back =
             (self.blocks.iter().flat_map(|b| &b.stored_on_entry)).map(|&name| self.name(name));
-        let rebinds = (self.writes.iter().zip(self.storing()))
-            .filter(|(_, stores)| *stores)
-            .map(|(w, _)| self.name(w.attr));
-        stores.chain(stored_back).chain(rebinds)
-    }
-
-    /// For each of [`Self::writes`], whether it may put a value under its attribute's name: it
-    /// rebinds the attribute and deletes nothing (`del self.<name>` rebinds it too, and leaves
-    /// its entry absent).
-    fn storing(&self) -> Vec<bool> {
-        let deletes: FxHashSet<(BlockId, u32, u32)> = (self.blocks.iter().zip(0..))
-            .flat_map(|(block, b)| {
-                (block.events.iter()).filter_map(move |&(index, event)| match event {
-                    CacheEvent::DeleteAttr(name) => Some((BlockId(b), index, name)),
-                    _ => None,
-                })
-            })
-            .collect();
-        (self.writes.iter())
-            .map(|w| w.rebinds && !deletes.contains(&(w.block, w.index, w.attr)))
-            .collect()
+        stores.chain(stored_back)
     }
 
     /// The attributes the method initializes lazily (a write of
@@ -1494,8 +1475,12 @@ pub(crate) fn returns_keeping<'a>(
         names.extend(&block.removed_on_entry);
         steps.push(std::mem::take(&mut own));
     }
-    for (w, stores) in flow.writes.iter().zip(flow.storing()) {
-        steps[w.block.0 as usize].push((w.index, Step::Changes(Some((w.attr, stores)))));
+    for w in &flow.writes {
+        // `del self.<name>` rebinds the attribute and removes its entry, which it leaves absent.
+        let events = &flow.blocks[w.block.0 as usize].events;
+        let deletes = events.contains(&(w.index, CacheEvent::DeleteAttr(w.attr)));
+        let write = Step::Changes(Some((w.attr, w.rebinds && !deletes)));
+        steps[w.block.0 as usize].push((w.index, write));
     }
     for block in &mut steps {
         block.sort_by_key(|(i, _)| *i);

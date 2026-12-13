@@ -1205,20 +1205,35 @@ fn returns_keeping_through_self_calls(
             }
         }
     }
+    let mut targets: FxHashSet<*const EffectSummary> = FxHashSet::default();
     let own = flows.iter().flat_map(CacheFlow::stored_names);
     let through_calls = (by_span.values().flatten())
         .filter_map(|site| self_call_targets(index, site, in_scc))
         .flatten()
         .flatten()
+        .filter(|t| targets.insert(std::ptr::from_ref(*t)))
         .filter_map(|t| t.kept.as_deref())
         .flat_map(|k| &k.returns_holding_cached)
         .filter(|(_, held)| held.stored)
         .map(|(name, _)| name.as_str());
     let walked = |name: &str| name != "*" && s.invalidates_cached.contains(name);
+    // As many names as the flows have blocks and events: past that, a value may be stored under
+    // any name, as heki says of keys it cannot list. A chain of `self` calls stays linear.
+    let limit: usize = flows
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .map(|b| 1 + b.events.len())
+        .sum();
+    let mut stored: BTreeSet<&str> = BTreeSet::new();
     for name in own.chain(through_calls).filter(|name| !walked(name)) {
-        if !holding.get(name).is_some_and(|held| held.stored) {
-            holding.entry(name.to_owned()).or_default().stored = true;
+        stored.insert(name);
+        if stored.len() > limit {
+            stored = BTreeSet::from(["*"]);
+            break;
         }
+    }
+    for name in stored {
+        holding.entry(name.to_owned()).or_default().stored = true;
     }
     if !holding.is_empty() {
         s.kept_mut().returns_holding_cached = holding;

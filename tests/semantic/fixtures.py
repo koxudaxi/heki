@@ -299,6 +299,32 @@ class Refreshed:
         # MUST NOT report MUT111: `reset_all` removes the entry after the call heki cannot follow
         return self.config
 
+    def _seed(self, value: str) -> None:
+        self.__dict__["config"] = value
+
+    def reload(self, value: str | None) -> None:
+        self.__dict__.pop("config", None)
+        if value is not None:
+            self._seed(value)
+
+    def reloaded(self, value: str | None) -> str:
+        self.reload(value)
+        # EXPECT: MUT111 (`reload` may leave the value `_seed` stored, which no getter computed)
+        return self.config
+
+    def _clear(self) -> None:
+        self.__dict__.pop("config", None)
+
+    def reload_cleared(self, value: str | None) -> None:
+        self.__dict__.pop("config", None)
+        if value is not None:
+            self._clear()
+
+    def cleared(self, value: str | None) -> str:
+        self.reload_cleared(value)
+        # MUST NOT report MUT111: `reload_cleared` removes the entry on every path
+        return self.config
+
 
 class Invalidated:
     def __init__(self, path: str) -> None:

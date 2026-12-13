@@ -2747,7 +2747,7 @@ fn a_call_that_stores_a_value_again_leaves_heuristic_reports() {
 /// A value a `self` call may store under the property's name, through another method's store in
 /// the namespace (`Seeded.seed` after `refresh` removed the entry, `Primed.seed` alone), or a
 /// store the writer makes itself (`Set`): the write after it may find that value, which no getter
-/// computed.
+/// computed, and so may a read after the call (`Seeded.view`).
 const STORED_BY_OTHER_METHODS: &str = r#"from functools import cached_property
 
 
@@ -2774,6 +2774,10 @@ class Seeded:
 
     def seed(self, value):
         self.__dict__["data"] = value
+
+    def view(self, value):
+        self.refresh(value)
+        return self.data
 
 
 class Primed:
@@ -2819,10 +2823,11 @@ fn a_value_another_method_stores_leaves_heuristic_reports() {
         vec![
             report("MUT101", 14, false),
             report("MUT111", 17, false),
-            report("MUT101", 39, false),
-            report("MUT111", 42, false),
-            report("MUT101", 58, false),
-            report("MUT111", 61, false),
+            report("MUT111", 30, false),
+            report("MUT101", 43, false),
+            report("MUT111", 46, false),
+            report("MUT101", 62, false),
+            report("MUT111", 65, false),
         ]
     );
 }
@@ -2893,7 +2898,8 @@ fn a_call_that_may_restore_the_namespace_leaves_heuristic_reports() {
 }
 
 /// The same `refresh` whose other path calls a helper that only removes the entry: what it may
-/// hold after the call is the value it computed, which the write leaves stale.
+/// hold after the call is the value it computed, which the write leaves stale, and a read right
+/// after the call gets that value (`view`).
 const DROPPED_BY_CALLS: &str = r#"from functools import cached_property
 
 
@@ -2920,6 +2926,10 @@ class Dropped:
 
     def drop(self):
         self.__dict__.pop("data", None)
+
+    def view(self, value):
+        self.refresh(value)
+        return self.data
 "#;
 
 #[test]
