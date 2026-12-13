@@ -941,8 +941,9 @@ fn a_loop_over_constant_names_clears_each_entry() {
 
 /// A loop that removes the entry and then puts a value back under it, as an attribute store,
 /// an item store, `setdefault`, or `update` through the namespace, or `setattr` with the loop's
-/// item, leaves a value computed from the old state: the write after it is reported. Storing
-/// another constant name, by any of these, or removing the entry twice, leaves it removed.
+/// item, leaves a value behind: the write after it is reported, heuristic, as the value is one
+/// the store put there and no getter computed. Storing another constant name, by any of these,
+/// or removing the entry twice, leaves it removed.
 const RESTORED_BY_LOOPS: &str = r#"from functools import cached_property
 
 
@@ -1039,20 +1040,204 @@ fn a_loop_that_stores_a_removed_entry_again_keeps_it() {
     let p = Project::new("mut101_loop_restores");
     p.write("app.py", RESTORED_BY_LOOPS);
     let diags = diagnostics(&p, &["--select", "MUT101"]);
-    let writes: Vec<(&str, u64)> = (diags.iter())
-        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+    let writes: Vec<(&str, u64, &str)> = (diags.iter())
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         writes,
         vec![
-            ("Restored.store_again", 16),
-            ("Restored.item_again", 22),
-            ("Restored.setattr_again", 28),
-            ("Restored.default_again", 35),
-            ("Restored.update_again", 41),
-            ("Restored.keyword_again", 63),
-            ("Restored.unpacked_again", 69),
-            ("Restored.display_again", 75),
+            ("Restored.store_again", 16, "heuristic"),
+            ("Restored.item_again", 22, "heuristic"),
+            ("Restored.setattr_again", 28, "heuristic"),
+            ("Restored.default_again", 35, "heuristic"),
+            ("Restored.update_again", 41, "heuristic"),
+            ("Restored.keyword_again", 63, "heuristic"),
+            ("Restored.unpacked_again", 69, "heuristic"),
+            ("Restored.display_again", 75, "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A removal of the entry, then a store through the namespace, without a loop: the store under
+/// the property's name or under keys heki cannot list may put a value back, so the write after
+/// it is reported, heuristic, and so is a read of the property in another function. A store
+/// under another constant key, by a keyword or an item, leaves the entry removed. A read of the
+/// property after it (`ready`) computes the value from the old state, and its write stays exact.
+const STORED_BACK: &str = r#"from functools import cached_property
+
+
+class Machine:
+    def __init__(self, extra: dict[str, int]):
+        self.state = 0
+        self.extra = extra
+
+    @cached_property
+    def running(self):
+        return self.state == 1
+
+    def merge(self, state):
+        self.__dict__.pop("running", None)
+        self.__dict__.update(self.extra)
+        self.state = state
+
+
+class Keyword(Machine):
+    def merge(self, state):
+        self.__dict__.pop("running", None)
+        vars(self).update(running=False)
+        self.state = state
+
+
+class Item(Machine):
+    def merge(self, state):
+        del self.running
+        self.__dict__["running"] = False
+        self.state = state
+
+
+class Stamp(Machine):
+    def merge(self, state):
+        self.__dict__.pop("running", None)
+        self.__dict__.update(stamp=1)
+        self.__dict__["ticks"] = 0
+        self.state = state
+
+
+class Ready(Machine):
+    def merge(self, state):
+        self.__dict__.pop("running", None)
+        self.__dict__.update(stamp=1)
+        ready = self.running
+        self.state = state
+        return ready
+
+
+def poll(m: Machine):
+    return m.running
+
+
+def poll_keyword(m: Keyword):
+    return m.running
+
+
+def poll_stamp(m: Stamp):
+    return m.running
+
+
+def poll_ready(m: Ready):
+    return m.running
+"#;
+
+#[test]
+fn a_store_after_a_removal_may_put_a_value_back() {
+    let p = Project::new("mut111_stored_back");
+    p.write("app.py", STORED_BACK);
+    let diags = diagnostics(&p, &["--select", "MUT101,MUT111"]);
+    let got: Vec<(&str, &str, u64, &str)> = (diags.iter())
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("MUT101", "Machine.merge", 16, "heuristic"),
+            ("MUT101", "Keyword.merge", 23, "heuristic"),
+            ("MUT101", "Item.merge", 30, "heuristic"),
+            ("MUT101", "Ready.merge", 46, "exact"),
+            ("MUT111", "poll", 51, "heuristic"),
+            ("MUT111", "poll_keyword", 55, "heuristic"),
+            ("MUT111", "poll_ready", 63, "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A method that removes the entry and then reads the property makes the getter run again at
+/// the read, from the attributes as they are then: the read is no stale one, also when the
+/// removal is through `vars(self)`. A read before the removal, a removal on one path only, or a
+/// store under keys heki cannot list between the removal and the read leaves the read reported,
+/// the last heuristic, as only a stored value may be there. The other function's read stays
+/// exact.
+const RELOADED: &str = r#"from functools import cached_property
+
+
+class Settings:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        self.path = path
+
+    def reload(self) -> str:
+        self.__dict__.pop("config", None)
+        return self.config
+
+    def reload_vars(self) -> str:
+        vars(self).pop("config", None)
+        return self.config
+
+    def reload_computed(self) -> str:
+        self.config
+        del self.config
+        return self.config
+
+    def reload_some(self, force: bool) -> str:
+        if force:
+            self.__dict__.pop("config", None)
+        return self.config
+
+    def restore(self, saved: dict[str, str]) -> str:
+        self.__dict__.pop("config", None)
+        self.__dict__.update(saved)
+        return self.config
+
+    def forget(self) -> None:
+        if "config" in self.__dict__:
+            del self.__dict__["config"]
+
+
+def show(s: Settings) -> str:
+    return s.config
+"#;
+
+#[test]
+fn a_read_after_the_method_removed_the_entry_computes_it_again() {
+    let p = Project::new("mut111_reloaded");
+    p.write("app.py", RELOADED);
+    let diags = diagnostics(&p, &["--select", "MUT111"]);
+    let got: Vec<(&str, u64, &str)> = (diags.iter())
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("Settings.reload_computed", 25, "exact"),
+            ("Settings.reload_some", 32, "exact"),
+            ("Settings.restore", 37, "heuristic"),
+            ("show", 41, "exact"),
         ],
         "{diags:#?}"
     );

@@ -21,7 +21,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The `MUT101` facts of one definition of a method that writes a `self` attribute itself.
+/// The `MUT101` facts of one definition of a method that writes a `self` attribute itself or
+/// removes an entry of its own instance's `__dict__` (a read after the removal computes the
+/// value again, which `MUT111` reads).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheFlow {
     /// The attribute and property names the writes and events refer to, by index.
@@ -885,6 +887,11 @@ pub struct FlowBlock {
     /// each, in the block only its running out of items reaches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_on_entry: Vec<u32>,
+    /// Those of [`Self::removed_on_entry`] whose loop body may store a value back under one of
+    /// its names (`self.__dict__.update(other)` after the removal): the entry may hold that
+    /// value, which no getter computed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stored_on_entry: Vec<u32>,
 }
 
 /// What one instruction does to the cached properties of the method's own instance.
@@ -892,13 +899,20 @@ pub struct FlowBlock {
 pub enum CacheEvent {
     /// `del self.<name>` (a name index).
     DeleteAttr(u32),
-    /// Reading `self.<name>`: a cached property named so computes its value again.
-    LoadAttr(u32),
+    /// Reading `self.<name>` at the span: a cached property named so computes its value again
+    /// when the entry is gone.
+    LoadAttr(u32, Span),
     /// Removing the entry of a constant key from `self.__dict__` (`del self.__dict__[k]`,
     /// `.pop(k)`, `.__delitem__(k)`), with the key as a literal or a `Final` string constant.
     RemoveEntry(u32),
     /// `self.__dict__.clear()`.
     ClearDict,
+    /// A store in `self.__dict__` that may put a value under the name (a name index): an item
+    /// store or `setdefault` under a key naming it, or `update` with it as a keyword or among
+    /// the keys heki lists for its mapping ([`stores::namespace_op`]).
+    StoresEntry(u32),
+    /// A store in `self.__dict__` under keys heki cannot list (`self.__dict__.update(other)`).
+    StoresAnyEntry,
     /// A call whose call site has a `self` receiver: what it does is in its callees' summaries.
     SelfCall(Span),
     /// A point that may remove or replace the value kept under a name (a name index) in some
@@ -952,7 +966,8 @@ pub(crate) fn cache_flow(
         return None;
     }
     let writes = attr_write_ops(shape, &self_objects(f), &[]);
-    if writes.is_empty() {
+    let own = OwnInstance::of(f, types);
+    if writes.is_empty() && !own.removes_an_entry(f) {
         return None;
     }
     let mut names = Names::default();
@@ -967,7 +982,7 @@ pub(crate) fn cache_flow(
     // The collection reuses the buffer of the larger tuples it maps from; the index keeps the
     // flow for the whole run.
     writes.shrink_to_fit();
-    let blocks = flow_blocks(shape, key, sites, tcx, types, kept, &mut names);
+    let blocks = flow_blocks(shape, key, sites, tcx, types, kept, &own, &mut names);
     Some(CacheFlow {
         names: names.list,
         writes,
@@ -1026,6 +1041,47 @@ impl Names {
         self.list.push(name.to_owned());
         self.index.insert(name.to_owned(), i);
         i
+    }
+}
+
+/// The variables of a method that hold its own instance or that instance's `__dict__`.
+struct OwnInstance {
+    /// The method's `self` ([`self_vars`]).
+    self_vars: FxHashSet<VarId>,
+    /// `self.__dict__` and `vars(self)`, through copies.
+    dicts: FxHashSet<VarId>,
+}
+
+impl OwnInstance {
+    fn of(f: &IrFunction, types: &FxHashMap<VarId, Val>) -> Self {
+        let self_vars = self_vars(f);
+        let dicts = aliases_of(
+            f,
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter_map(|i| namespace_load(&i.kind, |v| types.get(&v)))
+                .filter(|(_, obj)| self_vars.contains(obj))
+                .map(|(dst, _)| dst),
+        );
+        Self { self_vars, dicts }
+    }
+
+    /// Whether `f` removes an entry of its instance's `__dict__`: `del self.<name>`, or `del`,
+    /// `pop`, `__delitem__`, or `clear` on the namespace.
+    fn removes_an_entry(&self, f: &IrFunction) -> bool {
+        f.blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| match &i.kind {
+                InstKind::AttrDelete { obj, .. } => self.self_vars.contains(obj),
+                InstKind::SubscriptDelete { obj, .. } => self.dicts.contains(obj),
+                InstKind::MethodCall { recv, method, .. } => {
+                    self.dicts.contains(recv)
+                        && matches!(method.as_str(), "pop" | "__delitem__" | "clear")
+                }
+                _ => false,
+            })
     }
 }
 
@@ -1574,39 +1630,119 @@ struct LoopRemovals<'a, 's> {
     shape: &'a FnShape<'s>,
     tcx: &'a TypeCtx<'a>,
     types: &'a FxHashMap<VarId, Val>,
-    self_vars: &'a FxHashSet<VarId>,
-    /// The variables holding `self.__dict__`.
-    dicts: &'a FxHashSet<VarId>,
+    own: &'a OwnInstance,
     /// The spans of the calls with a `self` receiver.
     self_calls: &'a FxHashSet<Span>,
     /// Count the scan once per instruction examined across the function's loops.
     body_steps: std::cell::OnceCell<Budget>,
 }
 
+/// What a loop's body may do to the entries it removes ([`LoopRemovals::body_effect`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyEffect {
+    /// Neither of the others: each entry stays removed.
+    Clears,
+    /// Store a value back under one of the names: the entry may hold a value no getter
+    /// computed.
+    StoresBack,
+    /// Compute one again: read it, or call a method on `self`, which may read it.
+    Computes,
+}
+
+/// The names a store in `self.__dict__` may put a value under ([`OwnInstance::entry_store`]).
+enum EntryStore {
+    /// One of these.
+    Named(Vec<String>),
+    /// Names heki cannot list.
+    Any,
+}
+
+impl OwnInstance {
+    /// The names the instruction `kind` may store a value under in the instance's `__dict__`
+    /// through the namespace ([`stores::namespace_op`]): an item store or `setdefault` under a
+    /// key, and `update` with keywords, a `**` mapping, or a mapping, whose keys
+    /// [`stores::update_keys`] lists. A key heki cannot read stores any name.
+    fn entry_store(
+        &self,
+        tcx: &TypeCtx<'_>,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+        kind: &InstKind,
+    ) -> Option<EntryStore> {
+        let f = shape.f;
+        let def = |v: VarId| shape.inst(v);
+        let listed = |name: stores::AttrName<'_>| match name {
+            stores::AttrName::Named(n) => EntryStore::Named(vec![n.into_owned()]),
+            stores::AttrName::OneOf(names) => EntryStore::Named(names),
+            _ => EntryStore::Any,
+        };
+        let mapping = |m: VarId| listed(stores::update_keys(tcx, f, m, &def, types));
+        // `update(*args)` unpacks its argument into the mappings or pairs it stores.
+        let starred = matches!(
+            kind,
+            InstKind::MethodCall {
+                star_from: Some(_),
+                ..
+            }
+        );
+        let key = |k: VarId| stores::key_name(tcx, f, k, &def, types);
+        match stores::namespace_op(kind, &self.dicts, key) {
+            stores::NamespaceOp::Stores { name, .. } => Some(listed(name)),
+            stores::NamespaceOp::Updates(kwargs) => {
+                let each = kwargs.iter().map(|(keyword, value)| match keyword {
+                    Some(k) => EntryStore::Named(vec![k.clone()]),
+                    None => mapping(*value),
+                });
+                Some(each.fold(EntryStore::Named(Vec::new()), EntryStore::join))
+            }
+            stores::NamespaceOp::StoresAny { value } => {
+                Some(value.filter(|_| !starred).map_or(EntryStore::Any, mapping))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl EntryStore {
+    /// The names either of two stores may put a value under.
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Named(mut names), Self::Named(more)) => {
+                names.extend(more);
+                Self::Named(names)
+            }
+            _ => Self::Any,
+        }
+    }
+}
+
 impl LoopRemovals<'_, '_> {
-    /// The names each block starts with removed ([`FlowBlock::removed_on_entry`]). A loop that
-    /// runs out of items has run every iteration, so when every iteration that completes
-    /// removes the entry of its item (the key is the loop's target, with `pop`, `__delitem__`,
-    /// or `del` on every path from the header back to it), the block only that end reaches
-    /// starts with every item removed. A read of one in the body, or a call on `self` there,
-    /// which may read it, may compute it again before a write later in the body, and a store of
-    /// one there puts a value back. `key_name` is
-    /// the constant key of a removal, which names one entry itself.
+    /// The names each block starts with removed ([`FlowBlock::removed_on_entry`]), each with
+    /// whether the loop may have stored a value back under it ([`FlowBlock::stored_on_entry`]).
+    /// A loop that runs out of items has run every iteration, so when every iteration that
+    /// completes removes the entry of its item (the key is the loop's target, with `pop`,
+    /// `__delitem__`, or `del` on every path from the header back to it), the block only that
+    /// end reaches starts with every item removed. A read of one in the body, or a call on
+    /// `self` there, which may read it, may compute it again before a write later in the body
+    /// ([`BodyEffect::Computes`]). `key_name` is the constant key of a removal, which names one
+    /// entry itself.
     fn by_exit(
         &self,
         key_name: &dyn Fn(VarId) -> Option<String>,
-    ) -> FxHashMap<BlockId, Vec<String>> {
+    ) -> FxHashMap<BlockId, (Vec<String>, bool)> {
         let f = self.shape.f;
         let mut removals: Vec<((BlockId, usize), VarId)> = Vec::new();
         for bb in &f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
                 let key = match &inst.kind {
-                    InstKind::SubscriptDelete { obj, index, .. } if self.dicts.contains(obj) => {
+                    InstKind::SubscriptDelete { obj, index, .. }
+                        if self.own.dicts.contains(obj) =>
+                    {
                         Some(*index)
                     }
                     InstKind::MethodCall {
                         recv, method, args, ..
-                    } if self.dicts.contains(recv)
+                    } if self.own.dicts.contains(recv)
                         && matches!(method.as_str(), "pop" | "__delitem__") =>
                     {
                         args.first().copied()
@@ -1618,7 +1754,7 @@ impl LoopRemovals<'_, '_> {
                 }
             }
         }
-        let mut out: FxHashMap<BlockId, Vec<String>> = FxHashMap::default();
+        let mut out: FxHashMap<BlockId, (Vec<String>, bool)> = FxHashMap::default();
         if removals.is_empty() {
             return out;
         }
@@ -1646,7 +1782,9 @@ impl LoopRemovals<'_, '_> {
                         == Answer::Known(Must::Every)
                 {
                     proved.insert(item);
-                    out.entry(lp.exit).or_default().extend(names);
+                    let (removed, stored) = out.entry(lp.exit).or_default();
+                    removed.extend(names);
+                    *stored |= lp.stores_back;
                 }
             }
         });
@@ -1654,8 +1792,8 @@ impl LoopRemovals<'_, '_> {
     }
 
     /// The loop whose header takes `item` from its iterator, when the block only its end
-    /// reaches is one the loop alone leads to and its body may neither compute one of `names`
-    /// again nor store one back ([`Self::body_may_restore`]).
+    /// reaches is one the loop alone leads to and its body may not compute one of `names`
+    /// again ([`Self::body_effect`]).
     fn removal_loop(&self, item: VarId, names: &[String]) -> Option<RemovalLoop> {
         let f = self.shape.f;
         let (index, lp, exit) = f.loops.iter().enumerate().find_map(|(li, lp)| {
@@ -1668,76 +1806,71 @@ impl LoopRemovals<'_, '_> {
                 _ => None,
             }
         })?;
-        (self.shape.preds(exit) == [lp.header] && !self.body_may_restore(lp, names))
-            .then_some(RemovalLoop { index, exit })
+        if self.shape.preds(exit) != [lp.header] {
+            return None;
+        }
+        let effect = self.body_effect(lp, names);
+        (effect != BodyEffect::Computes).then_some(RemovalLoop {
+            index,
+            exit,
+            stores_back: effect == BodyEffect::StoresBack,
+        })
     }
 
-    /// Whether the body of `lp` may compute one of `names` again or store one back after it
-    /// removed it: it reads one on `self`, calls a method on `self`, stores one on `self`
-    /// (`self.name = v`, `setattr(self, attr, v)`), or adds an item to `self.__dict__` under
-    /// one of them or under a key heki cannot name.
-    fn body_may_restore(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> bool {
+    /// What the body of `lp` may do to `names` after it removed them. It computes one again
+    /// when it reads one on `self` or calls a method on `self`. It stores one back when it
+    /// stores one on `self` (`self.name = v`, `setattr(self, attr, v)`) or puts an item into
+    /// `self.__dict__` under one of them or under a key heki cannot name
+    /// ([`OwnInstance::entry_store`]).
+    fn body_effect(&self, lp: &heki_ir::NaturalLoop, names: &[String]) -> BodyEffect {
         let f = self.shape.f;
-        let on_self = |obj: &VarId| self.self_vars.contains(obj);
+        let on_self = |obj: &VarId| self.own.self_vars.contains(obj);
         let named = |name: Option<&str>| name.is_none_or(|n| names.iter().any(|m| m == n));
         let steps = self
             .body_steps
-            .get_or_init(|| Budget::unmetered("cache_flow::LoopRemovals::body_may_restore"));
-        let body = lp.body.iter().flat_map(|b| &f.block(*b).insts);
-        let mut body = body.inspect(|_| {
+            .get_or_init(|| Budget::unmetered("cache_flow::LoopRemovals::body_effect"));
+        let mut effect = BodyEffect::Clears;
+        for inst in lp.body.iter().flat_map(|b| &f.block(*b).insts) {
             steps.take(1);
-        });
-        body.any(|inst| match &inst.kind {
-            InstKind::AttrLoad { obj, attr, .. } | InstKind::AttrStore { obj, attr, .. } => {
-                on_self(obj) && names.contains(attr)
+            if self.computes_again(inst, names) {
+                return BodyEffect::Computes;
             }
-            InstKind::SubscriptStore { obj, key_const, .. } => {
-                self.dicts.contains(obj) && named(key_const.as_deref())
-            }
-            InstKind::MethodCall {
-                recv,
-                method,
-                args,
-                kwargs,
-                star_from,
-                ..
-            } if self.dicts.contains(recv) => match method.as_str() {
-                "setdefault" | "__setitem__" => {
-                    named(args.first().and_then(|a| self.shape.str_const(*a)))
+            let stores = match &inst.kind {
+                InstKind::AttrStore { obj, attr, .. } => on_self(obj) && names.contains(attr),
+                // `setattr(self, attr, v)` with the loop's item, or with one of the names.
+                InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
+                    on_self(&args[0]) && named(self.shape.str_const(args[1]))
                 }
-                // `update` stores its keywords and the keys of its mapping and of each `**`
-                // mapping ([`stores::update_keys`]).
-                "update" => {
-                    let def = |v: VarId| self.shape.inst(v);
-                    let unpacked = kwargs.iter().filter(|(k, _)| k.is_none());
-                    let mappings = args.iter().chain(unpacked.map(|(_, v)| v));
-                    star_from.is_some()
-                        || (kwargs.iter())
-                            .any(|(k, _)| k.as_deref().is_some_and(|k| named(Some(k))))
-                        || mappings
-                            .map(|m| stores::update_keys(self.tcx, f, *m, &def, self.types))
-                            .any(|keys| match keys {
-                                stores::AttrName::OneOf(keys) => {
-                                    keys.iter().any(|k| named(Some(k)))
-                                }
-                                _ => true,
-                            })
-                }
-                // The namespace is a dict, whose only methods that store a key are those
-                // above: the others remove one (`pop`, `clear`) or read, and a method a dict
-                // lacks raises before it stores anything.
-                _ => false,
-            },
-            // `setattr(self, attr, v)` with the loop's item, or with one of the names.
-            InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
-                on_self(&args[0]) && named(self.shape.str_const(args[1]))
+                kind => match self.own.entry_store(self.tcx, self.shape, self.types, kind) {
+                    Some(EntryStore::Named(keys)) => keys.iter().any(|k| named(Some(k))),
+                    Some(EntryStore::Any) => true,
+                    None => false,
+                },
+            };
+            if stores {
+                effect = BodyEffect::StoresBack;
             }
+        }
+        effect
+    }
+
+    /// Whether `inst` may compute one of `names` again: it reads one on `self`, calls a method
+    /// on `self`, or evaluates one through `getattr`, `hasattr`, or
+    /// `object.__getattribute__`, also as an argument of a store under another key
+    /// (`update(stamp=getattr(self, attr))`).
+    fn computes_again(&self, inst: &heki_ir::Inst, names: &[String]) -> bool {
+        let on_self = |obj: &VarId| self.own.self_vars.contains(obj);
+        let named = |name: Option<&str>| name.is_none_or(|n| names.iter().any(|m| m == n));
+        match &inst.kind {
+            InstKind::AttrLoad { obj, attr, .. } => on_self(obj) && names.contains(attr),
             kind @ (InstKind::MethodCall { .. } | InstKind::Call { .. }) => {
-                // Evaluating an argument can fill the cache again before a store under
-                // another key, as in `update(stamp=getattr(self, attr))`.
                 let reads = plain_call(
                     kind,
-                    &["builtins.getattr", "builtins.hasattr", "builtins.object.__getattribute__"],
+                    &[
+                        "builtins.getattr",
+                        "builtins.hasattr",
+                        "builtins.object.__getattribute__",
+                    ],
                     |v| self.types.get(&v),
                 );
                 self.self_calls.contains(&inst.span)
@@ -1746,16 +1879,17 @@ impl LoopRemovals<'_, '_> {
                     })
             }
             _ => false,
-        })
+        }
     }
 }
 
 /// A loop over constant names whose removals may take the entry of each of them out
-/// ([`LoopRemovals::removal_loop`]): its place in `IrFunction::loops` and the block only its
-/// end reaches.
+/// ([`LoopRemovals::removal_loop`]): its place in `IrFunction::loops`, the block only its
+/// end reaches, and whether its body may store a value back under one of the names.
 struct RemovalLoop {
     index: usize,
     exit: BlockId,
+    stores_back: bool,
 }
 
 /// The blocks of `f` (whose variables have `types`) with the points that invalidate or read a
@@ -1767,19 +1901,11 @@ fn flow_blocks(
     tcx: &TypeCtx<'_>,
     types: &FxHashMap<VarId, Val>,
     kept: Option<&[KeptPoint]>,
+    own: &OwnInstance,
     names: &mut Names,
 ) -> Vec<FlowBlock> {
     let f = shape.f;
-    let self_vars = self_vars(f);
-    let dicts = aliases_of(
-        f,
-        f.blocks
-            .iter()
-            .flat_map(|b| &b.insts)
-            .filter_map(|i| namespace_load(&i.kind, |v| types.get(&v)))
-            .filter(|(_, obj)| self_vars.contains(obj))
-            .map(|(dst, _)| dst),
-    );
+    let (self_vars, dicts) = (&own.self_vars, &own.dicts);
     // A key naming a property: a string literal or a `Final` string constant.
     let key_name = |v: VarId| {
         shape
@@ -1801,8 +1927,7 @@ fn flow_blocks(
         shape,
         tcx,
         types,
-        self_vars: &self_vars,
-        dicts: &dicts,
+        own,
         body_steps: std::cell::OnceCell::new(),
         self_calls: &self_calls,
     }
@@ -1843,7 +1968,7 @@ fn flow_blocks(
                 InstKind::AttrLoad { obj, attr, .. }
                     if self_vars.contains(obj) && attr != "__dict__" =>
                 {
-                    Some(CacheEvent::LoadAttr(names.index(attr)))
+                    Some(CacheEvent::LoadAttr(names.index(attr), inst.span))
                 }
                 InstKind::SubscriptDelete { obj, index, .. } if dicts.contains(obj) => {
                     key_name(*index).map(|k| CacheEvent::RemoveEntry(names.index(&k)))
@@ -1866,7 +1991,18 @@ fn flow_blocks(
                 _ => None,
             };
             if let Some(event) = event {
-                events.push((u32::try_from(index).unwrap_or(u32::MAX), event));
+                events.push((at, event));
+            } else if matches!(
+                inst.kind,
+                InstKind::SubscriptStore { .. } | InstKind::MethodCall { .. }
+            ) {
+                match own.entry_store(tcx, shape, types, &inst.kind) {
+                    Some(EntryStore::Named(keys)) => events.extend(
+                        (keys.iter()).map(|k| (at, CacheEvent::StoresEntry(names.index(k)))),
+                    ),
+                    Some(EntryStore::Any) => events.push((at, CacheEvent::StoresAnyEntry)),
+                    None => {}
+                }
             }
         }
         // The block's end (a branch's truth test, a `raise`) is a point past its instructions.
@@ -1879,7 +2015,13 @@ fn flow_blocks(
             returns: matches!(bb.terminator, Terminator::Return(_)),
             exc_target: bb.exc_target,
             events,
-            removed_on_entry: (loop_removals.get(&bb.id).into_iter().flatten())
+            removed_on_entry: (loop_removals.get(&bb.id).into_iter())
+                .flat_map(|(removed, _)| removed)
+                .map(|name| names.index(name))
+                .collect(),
+            stored_on_entry: (loop_removals.get(&bb.id).into_iter())
+                .filter(|(_, stored)| *stored)
+                .flat_map(|(removed, _)| removed)
                 .map(|name| names.index(name))
                 .collect(),
         };

@@ -172,6 +172,37 @@ class RemovalLoops:
         self.state = state
 
 
+class Reloaded:
+    def __init__(self, path: str, extra: dict[str, str]) -> None:
+        self.path = path
+        self.extra = extra
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        # EXPECT: MUT101 (the cached config keeps the old path)
+        self.path = path
+
+    def merge(self, path: str) -> None:
+        self.__dict__.pop("config", None)
+        self.__dict__.update(self.extra)
+        # EXPECT: MUT101 (`update` may store the entry again under a key of `extra`)
+        self.path = path
+
+    def stamp(self, path: str) -> None:
+        self.__dict__.pop("config", None)
+        self.__dict__.update(stamp=1)
+        # MUST NOT report MUT101: `update` stores only another entry, so the entry stays removed
+        self.path = path
+
+    def reload(self) -> str:
+        self.__dict__.pop("config", None)
+        # MUST NOT report MUT111: the pop makes the getter run again at the read
+        return self.config
+
+
 class ModelMixin:
     @cached_property
     def has_model(self) -> bool:
