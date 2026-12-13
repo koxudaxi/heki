@@ -1433,7 +1433,7 @@ struct Boundary {
 /// once per node of each search.
 #[derive(Default)]
 struct ParameterMethods {
-    resolved: RefCell<FxHashMap<FuncKey, FxHashMap<(usize, Rc<str>, bool), Option<Rc<CallSite>>>>>,
+    resolved: RefCell<FxHashMap<FuncKey, FxHashMap<(usize, Arc<str>, bool), Option<Rc<CallSite>>>>>,
     /// One step per method resolved, in proportion to the project's callers, for all the searches
     /// with the contract (made by the first).
     steps: OnceCell<Budget>,
@@ -1447,10 +1447,10 @@ impl ParameterMethods {
         &self,
         cx: &CheckContext<'_>,
         (func, k, call): (&FuncKey, usize, &BlindCall),
-        (class, exact): (&Rc<str>, bool),
+        (class, exact): (&Arc<str>, bool),
         callers: usize,
     ) -> Option<Rc<CallSite>> {
-        let key = (k, Rc::clone(class), exact);
+        let key = (k, Arc::clone(class), exact);
         if let Some(site) = self.resolved.borrow().get(func).and_then(|by| by.get(&key)) {
             return site.clone();
         }
@@ -2760,7 +2760,7 @@ type Nodes = Vec<(FuncKey, Facts, Option<(usize, Vec<CallHop>)>)>;
 /// The parameter classes on a route through helpers that call members of their parameters.
 /// Keep the class and whether a construction rules out subclass overrides.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
-struct Receivers(BTreeMap<u8, (Rc<str>, bool)>);
+struct Receivers(BTreeMap<u8, (Arc<str>, bool)>);
 
 impl Receivers {
     fn passed(&self, cx: &CheckContext<'_>, bc: &BoundCallee) -> Self {
@@ -2780,7 +2780,7 @@ impl Receivers {
             let bound = |p: u8| bc.params.get(usize::from(p)).map(|origin| (p, origin));
             for (p, origin) in members.iter().filter_map(|m| bound(m.param)) {
                 if let Some(class) = &origin.typed_instance {
-                    passed.0.insert(p, (Rc::from(class.as_str()), origin.exact));
+                    passed.0.insert(p, (Arc::from(class.as_str()), origin.exact));
                 } else if let Some((q, None)) = origin.param
                     && let Some(receiver) = self.0.get(&q)
                 {
