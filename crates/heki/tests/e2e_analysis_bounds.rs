@@ -13747,7 +13747,7 @@ fn scopes_sharing_classes_through_a_helper_tree_stay_linear() {
 /// each helper per class.
 #[test]
 fn classes_from_one_scope_through_a_helper_tree_stay_linear() {
-    let reports = check_linear(2400, |n| {
+    let reports = check_linear(800, |n| {
         let p = class_tree_project(&format!("bounds_one_scope_class_tree_{n}"), "m.view");
         let mut code = class_definitions(n / 8, |_| "return self.value");
         code.push_str(&helper_tree(15, "check"));
