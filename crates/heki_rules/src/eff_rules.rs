@@ -4899,7 +4899,8 @@ impl<'a> Reach<'a> {
     /// with the keys passed beside it, and pairing every key with every receiver could charge a
     /// write to a class passed only with an allowed key, so the write is under one of them: each
     /// key when all are known and none of them makes it a report, and otherwise a key heki cannot
-    /// tell.
+    /// tell. Judged under each key, an allowance naming one counts as used, as the allowances of a
+    /// search past its budget do: which object it allowed is not known.
     fn receiver_keys(
         &self,
         cx: &CheckContext<'_>,

@@ -1558,10 +1558,10 @@ def put_param(e: Extras, k: str):
     let expected = [
         (17, r#"quiet:m.Extras.values["init"]"#, false),
         (17, r#"told:m.Extras.values["init"]"#, false),
-        (26, "quiet:m.Extras.values", true),
-        (26, "told:m.Extras.values", true),
-        (31, "quiet:m.Extras.values", true),
-        (31, "told:m.Extras.values", true),
+        (26, "quiet:m.Extras.values[?]", true),
+        (26, "told:m.Extras.values[?]", true),
+        (31, "quiet:m.Extras.values[?]", true),
+        (31, "told:m.Extras.values[?]", true),
     ];
     assert_eq!(actual, expected, "{out}");
 }
