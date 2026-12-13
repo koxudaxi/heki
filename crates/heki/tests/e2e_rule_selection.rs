@@ -807,3 +807,46 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
         "{err}"
     );
 }
+
+/// Each contract kind with an `unresolved` key reports the unresolved accesses through a rule of
+/// its own: `select` leaving that rule out makes the setting do nothing, and the run says so.
+#[test]
+fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
+    let p = Project::new("unresolved_unselected");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/m.py",
+        "class Parser:\n    results: list[int] = []\n\n\ndef f(p):\n    return p.results\n",
+    );
+    let contracts = "\
+[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-writers = [\"pkg.m.Parser.*\"]\nunresolved = \"unique\"\n\n\
+[[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-readers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n\n\
+[[tool.heki.call-owners]]\ntargets = [\"pkg.m.Parser.results\"]\nallowed-callers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n\n\
+[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nforbidden-imports = [\"os\"]\nunresolved = \"report\"\n\n\
+[[tool.heki.read-owners]]\nname = \"quiet\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-readers = [\"pkg.m.Parser\"]\n";
+    let toml = |select: &str| {
+        format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\n{select}\n\n{contracts}")
+    };
+    p.write("pyproject.toml", &toml("select = [\"MUT201\", \"MUT203\"]"));
+    let (_, _, err) = p.check(&["--no-cache"]);
+    let warnings: Vec<&str> = err.lines().filter(|l| l.starts_with("warning:")).collect();
+    assert_eq!(
+        warnings,
+        [
+            "warning: `write-owners` contract `w` sets `unresolved = \"unique\"`, which reports through `MUT205`, and `MUT205` is not selected: add it to `select` or `extend-select` for the setting to take effect",
+            "warning: `read-owners` contract `r` sets `unresolved = \"report\"`, which reports through `MUT206`, and `MUT206` is not selected: add it to `select` or `extend-select` for the setting to take effect",
+            "warning: `call-owners` contract #1 sets `unresolved = \"report\"`, which reports through `MUT207`, and `MUT207` is not selected: add it to `select` or `extend-select` for the setting to take effect",
+            "warning: `import-boundaries` contract `i` sets `unresolved = \"report\"`, which reports through `IMP202`, and `IMP202` is not selected: add it to `select` or `extend-select` for the setting to take effect",
+        ],
+        "{err}"
+    );
+    // Selecting the rules, or selecting none (the default rules and the contract rules run),
+    // leaves nothing to warn about.
+    for select in [
+        "select = [\"MUT205\", \"MUT206\", \"MUT207\", \"IMP202\"]",
+        "extend-select = [\"MUT201\"]",
+    ] {
+        p.write("pyproject.toml", &toml(select));
+        let (_, _, err) = p.check(&["--no-cache"]);
+        assert!(!err.contains("is not selected"), "{select}: {err}");
+    }
+}

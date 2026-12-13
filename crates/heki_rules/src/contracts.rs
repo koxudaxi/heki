@@ -1209,6 +1209,62 @@ pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
     })
 }
 
+/// The contract tables with an `unresolved` key whose strict mode adds reports of a rule of its
+/// own, and that rule: without it selected the key changes nothing.
+const UNRESOLVED_RULES: [(&str, &str); 4] = [
+    ("write-owners", "MUT205"),
+    ("read-owners", "MUT206"),
+    ("call-owners", "MUT207"),
+    ("import-boundaries", "IMP202"),
+];
+
+/// A warning for each contract that sets `unresolved` to a mode that reports ("report",
+/// "unique") while the rule it reports through ([`UNRESOLVED_RULES`]) is not selected: the
+/// setting would change nothing, and nothing would say so.
+pub fn unselected_unresolved_warnings(
+    config: &HekiConfig,
+    selection: &RuleSelection,
+) -> Vec<String> {
+    fn modes<'c, T>(
+        contracts: &'c [T],
+        key: impl Fn(&'c T) -> (&'c str, Option<&'c str>) + 'c,
+    ) -> impl Iterator<Item = (usize, &'c str, &'c str)> + 'c {
+        contracts.iter().enumerate().filter_map(move |(i, r)| {
+            let (name, mode) = key(r);
+            mode.filter(|m| UnresolvedMode::named(Some(m)).is_strict())
+                .map(|m| (i, name, m))
+        })
+    }
+    let all = [
+        modes(&config.write_owners, |r| (&r.name, r.unresolved.as_deref())).collect::<Vec<_>>(),
+        modes(&config.read_owners, |r| (&r.name, r.unresolved.as_deref())).collect(),
+        modes(&config.call_owners, |r| (&r.name, r.unresolved.as_deref())).collect(),
+        modes(&config.import_boundaries, |r| {
+            (&r.name, r.unresolved.as_deref())
+        })
+        .collect(),
+    ];
+    let mut out = Vec::new();
+    for ((table, code), found) in UNRESOLVED_RULES.iter().zip(all) {
+        if selection.is_enabled(code) {
+            continue;
+        }
+        for (i, name, mode) in found {
+            let contract = if name.is_empty() {
+                format!("#{}", i + 1)
+            } else {
+                format!("`{name}`")
+            };
+            out.push(format!(
+                "`{table}` contract {contract} sets `unresolved = \"{mode}\"`, which reports \
+                 through `{code}`, and `{code}` is not selected: add it to `select` or \
+                 `extend-select` for the setting to take effect"
+            ));
+        }
+    }
+    out
+}
+
 /// The matchers of the declared contracts, compiled once as the rules compile them, for the
 /// roles of each function `heki inspect` reports on ([`Self::of`]).
 pub struct ContractRoles<'c> {
