@@ -279,7 +279,10 @@ fn only_lookups_of_a_known_dict_keep_the_literal_key() {
                 (WRITE, vec![report("MUT101", 15, false)]),
             ] {
                 let source = holder(read, write, "return None", "\nfrom typing import Any\n")
-                    .replace("raw: dict[str, str], flag: bool", &format!("flag: bool, {keywords}"));
+                    .replace(
+                        "raw: dict[str, str], flag: bool",
+                        &format!("flag: bool, {keywords}"),
+                    );
                 let p = project("mut101_untyped_keywords", &source);
                 assert_eq!(tiers(&p), expected, "{source}");
             }
@@ -437,7 +440,10 @@ fn a_library_base_of_a_dict_subclass_may_replace_its_lookups() {
 #[test]
 fn a_library_base_of_a_dict_subclass_leaves_a_plain_write_unproved() {
     let write = r#"self.raw.setdefault("k", "v")"#;
-    let p = project("mut101_dict_setdefault", &holder(READ, write, "return None", ""));
+    let p = project(
+        "mut101_dict_setdefault",
+        &holder(READ, write, "return None", ""),
+    );
     assert_eq!(tiers(&p), vec![report("MUT101", 15, true)]);
     for (subclass, replaced) in DICT_SUBCLASSES {
         let source = holder(READ, write, "return None", &format!("\n\n{subclass}"));
