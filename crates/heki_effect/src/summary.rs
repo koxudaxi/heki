@@ -676,7 +676,8 @@ enum ImplicitMethod {
     Getter {
         callee: Callee,
         receiver: Option<GetterReceiver>,
-        result: Option<ReturnStep>,
+        /// [`CallSite::gives`].
+        gives: Option<ReturnStep>,
         tuple: Option<GetterPosition>,
         is_awaited: bool,
         callback: Option<Box<GetterRun>>,
@@ -687,8 +688,10 @@ enum ImplicitMethod {
 
 /// A call an operation runs ([`Extractor::implicit_calls_at`]).
 struct ImplicitCall {
-    /// How a direct getter binds its operand and returns the lookup.
+    /// How a direct getter binds its operand.
     getter: Option<CallbackBinding>,
+    /// [`CallSite::gives`].
+    gives: Option<ReturnStep>,
     at: (BlockId, usize),
     callee: Callee,
     is_awaited: bool,
@@ -8395,7 +8398,7 @@ impl<'a> Extractor<'a> {
                 ImplicitMethod::Getter {
                     callee,
                     receiver,
-                    result,
+                    gives,
                     tuple,
                     is_awaited,
                     callback,
@@ -8405,9 +8408,9 @@ impl<'a> Extractor<'a> {
                     calls.push(ImplicitCall {
                         getter: Some(CallbackBinding::Getter {
                             on_argument: recv_var.is_some(),
-                            result,
                             tuple,
                         }),
+                        gives,
                         at: self.pos,
                         callee,
                         is_awaited,
@@ -8426,6 +8429,7 @@ impl<'a> Extractor<'a> {
                     for callee in self.cx.special_method_targets(val, s.methods) {
                         calls.push(ImplicitCall {
                             getter: None,
+                            gives: None,
                             at: self.pos,
                             callee,
                             is_awaited: false,
@@ -8496,6 +8500,7 @@ impl<'a> Extractor<'a> {
                         position: None,
                         binding,
                     });
+                    self.sites[site].gives = c.gives;
                 }
                 _ => {}
             }
@@ -8510,7 +8515,6 @@ impl<'a> Extractor<'a> {
             position: Some(position),
             binding: CallbackBinding::Getter {
                 on_argument: receiver.is_some() || callback.per_item.is_some(),
-                result: None,
                 tuple: None,
             },
         });
@@ -10755,6 +10759,7 @@ impl<'a> Extractor<'a> {
                         role: SiteRole::Call,
                         returned: None,
                         returned_flows: None,
+                        gives: None,
                         flow: None,
                         guards: Vec::new(),
                         once_per: None,
@@ -12171,7 +12176,7 @@ impl<'a> Extractor<'a> {
         span: Span,
         callback: Option<&GetterRun>,
         is_awaited: bool,
-        result: Option<ReturnStep>,
+        gives: Option<ReturnStep>,
     ) {
         let receiver = on.receiver(None);
         let (var, val) = match on {
@@ -12202,7 +12207,7 @@ impl<'a> Extractor<'a> {
                 self.pending_methods.push(ImplicitMethod::Getter {
                     callee: callee.clone(),
                     receiver: receiver.clone(),
-                    result,
+                    gives,
                     tuple,
                     is_awaited,
                     callback: callback.map(|c| Box::new(c.clone())),
@@ -12231,7 +12236,7 @@ impl<'a> Extractor<'a> {
             self.pending_methods.push(ImplicitMethod::Getter {
                 callee: Callee::External(symbol),
                 receiver,
-                result,
+                gives,
                 tuple: None,
                 is_awaited,
                 callback: callback.map(|c| Box::new(c.clone())),
@@ -12311,7 +12316,7 @@ impl<'a> Extractor<'a> {
                     self.pending_methods.push(ImplicitMethod::Getter {
                         callee,
                         receiver,
-                        result: result.then_some(ReturnStep::ITSELF),
+                        gives: result.then_some(ReturnStep::ITSELF),
                         tuple: slot.filter(|_| terminal),
                         is_awaited: is_awaited && result,
                         callback: callback.map(|c| Box::new(c.clone())),
@@ -12326,7 +12331,7 @@ impl<'a> Extractor<'a> {
                 on = ReadOn::Typed(ty.and_then(|t| self.cx.attribute_ty(t, name)));
             }
             if let Some(i) = source
-                && let ImplicitMethod::Getter { result, tuple, .. } = &mut self.pending_methods[i]
+                && let ImplicitMethod::Getter { gives, tuple, .. } = &mut self.pending_methods[i]
             {
                 if let Some(at) = slot {
                     *tuple = Some(GetterPosition {
@@ -12334,7 +12339,7 @@ impl<'a> Extractor<'a> {
                         ..at
                     });
                 } else {
-                    *result = Some(ReturnStep::ELEMENT);
+                    *gives = Some(ReturnStep::ELEMENT);
                 }
             }
         }
@@ -12585,6 +12590,7 @@ impl<'a> Extractor<'a> {
             role: SiteRole::Call,
             returned: None,
             returned_flows: None,
+            gives: None,
             flow: None,
             guards: self.guards.facts_at(&cx, bb),
             once_per: lazy.as_ref().map(|(m, _)| *m),
@@ -14784,6 +14790,7 @@ fn role_site(
         role,
         returned: None,
         returned_flows: None,
+        gives: None,
         flow: None,
         // The callees' facts run only where the object was made: under the guards of its call.
         // A lazy initialization of the caller around the call bounds them per call, not per
@@ -15493,6 +15500,7 @@ impl CallSite {
             role: SiteRole::Call,
             returned: None,
             returned_flows: None,
+            gives: None,
             flow: None,
             guards: Vec::new(),
             once_per: None,

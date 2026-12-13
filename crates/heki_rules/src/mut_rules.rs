@@ -5691,10 +5691,14 @@ pub(crate) struct CallParts<'i> {
 }
 
 impl CallParts<'_> {
-    /// A getter can read a stored field of a lookup's result or discard it entirely.
+    /// How the instruction's value comes from the callee's result. A getter can read a stored
+    /// field of a lookup's result or discard it entirely ([`CallSite::gives`]).
     fn result_step(&self) -> Option<ReturnStep> {
-        match self.site.and_then(|s| s.handed_callable).map(|h| h.binding) {
-            Some(CallbackBinding::Getter { result, .. }) => result,
+        let site = self
+            .site
+            .map(|s| (s.handed_callable.map(|h| h.binding), s.gives));
+        match site {
+            Some((Some(CallbackBinding::Getter { .. }), gives)) => gives,
             _ => Some(ReturnStep::ITSELF),
         }
     }
@@ -6471,6 +6475,19 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
+    /// The read-only origin of the value of `inst` when it is what a method the instruction runs
+    /// implicitly gives ([`CallSite::gives`]): the first such method that returns a producer's
+    /// value, called with the receiver and key that site binds.
+    fn implicit_result(&self, inst: &Inst) -> Option<Ro> {
+        site_calls(&|v| self.ix.shape.inst(v), self.sites, inst, false).find_map(|call| {
+            let site = call.site?;
+            let gives = site.gives?;
+            let produced = (site.project_callees().iter())
+                .find_map(|bc| self.project_producer(&bc.callee, site.span, Some((site, bc))))?;
+            produced.derive(gives)
+        })
+    }
+
     fn project_producer(
         &self,
         k: &FuncKey,
@@ -6755,13 +6772,13 @@ impl<'a> Mut202Fn<'a> {
             }
             _ => {
                 let call = self.call_of(inst)?;
-                if call.result_step() == Some(ReturnStep::ELEMENT) {
-                    return self
-                        .producer(&call.callee, inst.span)?
-                        .derive(ReturnStep::ELEMENT);
-                }
-                if let Some(r) = self.producer(&call.callee, inst.span) {
-                    return Some(r);
+                let produced = if call.site.is_some_and(|s| s.gives.is_some()) {
+                    self.implicit_result(inst)
+                } else {
+                    self.producer(&call.callee, inst.span)
+                };
+                if produced.is_some() || call.result_step() == Some(ReturnStep::ELEMENT) {
+                    return produced;
                 }
                 let (operand, method, own_items) = match call.recv {
                     Some((recv, method)) if self.ro.contains_key(&recv) => {
