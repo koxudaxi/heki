@@ -1902,8 +1902,9 @@ pub struct AnnotationReaders {
     pub reads: AnnotationsRead,
     /// When the `decorators` read them: as the decorator runs (the default), or later, when the
     /// function it registered is used (`call`: Typer reads a command's annotations as the
-    /// application runs). Either way the annotations are evaluated at run time, but only the
-    /// first reads them while the module loads.
+    /// application runs). Either way the annotations are evaluated at run time. The second
+    /// reads them while the module loads only where code running then calls the object the
+    /// decorator was called on, or hands it to a call.
     #[serde(default, skip_serializing_if = "AnnotationsWhen::is_decoration")]
     pub when: AnnotationsWhen,
     /// The `bases` read the annotations only of a class naming one of them among its own bases,

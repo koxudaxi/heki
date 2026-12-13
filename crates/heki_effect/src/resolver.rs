@@ -19056,11 +19056,22 @@ impl<'a> TypeCtx<'a> {
     /// defines and a name a function around `f` binds are not taken: the global is not the
     /// receiver there.
     pub(crate) fn decorator_symbol(&self, f: &IrFunction, text: &str) -> Option<String> {
-        self.library_instance_method(f, text)
+        (self.library_instance_method(f, text))
+            .map(|(_, symbol)| symbol)
             .or_else(|| self.module.decorator_symbol(text))
     }
 
-    fn library_instance_method(&self, f: &IrFunction, text: &str) -> Option<String> {
+    /// The module global whose library instance the decorator `text` of `f` is a method of
+    /// ([`Self::decorator_symbol`]): `app` of `@app.command()`.
+    pub(crate) fn decorator_receiver<'t>(&self, f: &IrFunction, text: &'t str) -> Option<&'t str> {
+        (self.library_instance_method(f, text)).map(|(object, _)| object)
+    }
+
+    fn library_instance_method<'t>(
+        &self,
+        f: &IrFunction,
+        text: &'t str,
+    ) -> Option<(&'t str, String)> {
         let (head, _) = decorator_parts(text);
         let (object, method) = head.split_once('.')?;
         if method.contains('.')
@@ -19086,7 +19097,7 @@ impl<'a> TypeCtx<'a> {
             }
             scope = g.enclosing;
         }
-        Some(format!("{}.{method}", obj.class))
+        Some((object, format!("{}.{method}", obj.class)))
     }
 
     /// A decorator read as a local or a cell must resolve in a function. A factory's

@@ -9,12 +9,12 @@ use heki_ast::Span;
 use heki_ast::raw_ast::Expr;
 use heki_ast::raw_ast::visitor::{Visitor, walk_expr};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
+use heki_ir::{FunctionId, Inst, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_kb::{AnnotationsRead, StringAnnotations};
 use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The module globals that code running while the module loads may read: the module body with
 /// the class bodies, comprehensions and type-parameter scopes it runs, where its decorators,
@@ -91,6 +91,7 @@ impl<'s> LoadReads<'s> {
         let ir = input.ir;
         let called = called_while_loading(ir, &input.module_name, calls);
         let mut loading = FxHashSet::default();
+        let mut applications_run = FxHashSet::default();
         for f in (ir.functions.iter()).filter(|f| !f.is_class_body) {
             let called_here = called.contains(f.qualname.as_str());
             if !called_here && !f.is_module_body {
@@ -131,10 +132,24 @@ impl<'s> LoadReads<'s> {
                                 }
                             }
                         }
+                        _ if annotations.has_applications() => {
+                            let shape = shape.get_or_init(|| FnShape::new(body));
+                            applications_run.extend(annotations.run_by(shape, inst));
+                        }
                         _ => {}
                     }
                 }
             }
+        }
+        // An application reads the annotations of the functions registered on it in the
+        // library's code, through their globals, not in the module body: no binding of the body
+        // places such a read.
+        for name in applications_run
+            .into_iter()
+            .flat_map(|a| annotations.read_by_application(a))
+        {
+            names.insert(name);
+            outside_body.insert(name);
         }
         let binds_all =
             module.is_some_and(|m| scopes[m].bindings.iter().any(|b| b.name == "__all__"));
@@ -598,6 +613,18 @@ pub(super) struct AnnotationRead {
 #[derive(Default)]
 pub(super) struct AnnotationLoads {
     by_definition: FxHashMap<FunctionId, Vec<AnnotationRead>>,
+    /// The module globals the annotations read of the functions that a decorator the catalog
+    /// says reads them when the registered function is used (`when = "call"`) registers on a
+    /// module global holding a library instance (`@app.command()` after `app = typer.Typer()`),
+    /// by that global, the application. It reads them when it runs, which a call of it or a
+    /// call it is handed to may do ([`Self::run_by`]).
+    by_application: FxHashMap<String, BTreeSet<String>>,
+    /// The module globals the module body binds to an application (`runner = app`), with the
+    /// application's global.
+    aliases: FxHashMap<String, String>,
+    /// The values the module body stores into the global of an application, by their copy
+    /// root, with that global: the module body reads its own globals back as these values.
+    module_body_values: FxHashMap<VarId, String>,
 }
 
 /// When a reader reads the annotations of a definition ([`AnnotationLoads`]), and how it reads a
@@ -606,6 +633,14 @@ pub(super) struct AnnotationLoads {
 enum Reader {
     AsDefined(Option<StringAnnotations>),
     Maybe,
+}
+
+/// A reader of the annotations of a function ([`function_readers`]), with the module global
+/// holding the application it registers the function on, for one that reads them only when the
+/// application runs.
+struct FunctionReader<'f> {
+    reader: Reader,
+    application: Option<&'f str>,
 }
 
 impl AnnotationLoads {
@@ -627,7 +662,13 @@ impl AnnotationLoads {
         let scopes = std::cell::OnceCell::new();
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
             let readers = if g.is_class_body {
-                field_readers(cx, g)
+                let fields = field_readers(cx, g).into_iter();
+                fields
+                    .map(|reader| FunctionReader {
+                        reader,
+                        application: None,
+                    })
+                    .collect()
             } else {
                 function_readers(cx, g, functions)
             };
@@ -669,12 +710,25 @@ impl AnnotationLoads {
                 })
             };
             let mut read: BTreeMap<String, bool> = BTreeMap::new();
-            for reader in readers {
+            for FunctionReader {
+                reader,
+                application,
+            } in readers
+            {
                 for text in &texts {
-                    for (name, certain) in
-                        annotation_reads(cx, text, ir.has_future_annotations, reader, &bound)
-                    {
-                        *read.entry(name).or_default() |= certain;
+                    let names =
+                        annotation_reads(cx, text, ir.has_future_annotations, reader, &bound);
+                    match application {
+                        Some(application) => {
+                            let held = out.by_application.entry(application.to_owned());
+                            held.or_default()
+                                .extend(names.into_iter().map(|(name, _)| name));
+                        }
+                        None => {
+                            for (name, certain) in names {
+                                *read.entry(name).or_default() |= certain;
+                            }
+                        }
                     }
                 }
             }
@@ -685,7 +739,92 @@ impl AnnotationLoads {
                 out.by_definition.insert(g.id, reads.collect());
             }
         }
+        if !out.by_application.is_empty() {
+            out.bind_module_body_values(ir);
+        }
         out
+    }
+
+    /// Adds what the module body binds to an application, in the order of its blocks: the
+    /// values it stores into the global of one ([`Self::module_body_values`]), and the module
+    /// globals it binds to one ([`Self::aliases`]).
+    fn bind_module_body_values(&mut self, ir: &ModuleIr) {
+        let body = ir.function(ir.module_fn);
+        let shape = FnShape::new(body);
+        for inst in (body.blocks.iter()).flat_map(|b| &b.insts) {
+            let InstKind::StoreGlobal { name, value } = &inst.kind else {
+                continue;
+            };
+            match self.application(&shape, *value) {
+                Some(held) => {
+                    let held = held.to_owned();
+                    self.aliases.insert(name.clone(), held);
+                }
+                None if self.by_application.contains_key(name.as_str()) => {
+                    (self.module_body_values).insert(shape.copy_root(*value), name.clone());
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The module global of the application that the value `v` of the function shaped `shape`
+    /// holds, if it holds one: read from that global or an alias of it, or, in the module body,
+    /// the value stored into the global.
+    fn application<'a>(&'a self, shape: &FnShape<'_>, v: VarId) -> Option<&'a str> {
+        let root = shape.copy_root(v);
+        let name = match shape.inst(root).map(|i| &i.kind) {
+            _ if shape.f.is_module_body && self.module_body_values.contains_key(&root) => {
+                &self.module_body_values[&root]
+            }
+            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+                self.aliases.get(name).unwrap_or(name)
+            }
+            _ => return None,
+        };
+        (self.by_application.get_key_value(name.as_str())).map(|(name, _)| name.as_str())
+    }
+
+    /// Whether some definition is registered on an application ([`Self::by_application`]).
+    pub(super) fn has_applications(&self) -> bool {
+        !self.by_application.is_empty()
+    }
+
+    /// The applications the instruction `inst` of the function shaped `shape` may run, by
+    /// their globals: one it calls, and one it hands to a call (`get_command(app)`,
+    /// `app.add_typer(users)`).
+    pub(super) fn run_by<'a>(
+        &'a self,
+        shape: &FnShape<'_>,
+        inst: &Inst,
+    ) -> impl Iterator<Item = &'a str> {
+        let operands: Vec<VarId> = match &inst.kind {
+            InstKind::Call {
+                callee_var,
+                args,
+                kwargs,
+                ..
+            } => (callee_var.iter().chain(args))
+                .chain(kwargs.iter().map(|(_, v)| v))
+                .copied()
+                .collect(),
+            InstKind::MethodCall { args, kwargs, .. } => (args.iter())
+                .chain(kwargs.iter().map(|(_, v)| v))
+                .copied()
+                .collect(),
+            _ => Vec::new(),
+        };
+        let run: Vec<&str> = (operands.into_iter())
+            .filter_map(|v| self.application(shape, v))
+            .collect();
+        run.into_iter()
+    }
+
+    /// The module globals the annotations of the functions registered on the application
+    /// `application` (its global) read when it runs. None is certain: heki does not establish
+    /// that the call runs after the registration or reaches the same object.
+    pub(super) fn read_by_application(&self, application: &str) -> impl Iterator<Item = &str> {
+        self.by_application[application].iter().map(String::as_str)
     }
 
     /// What the annotations of the definition `made` (its function or class body) read when it
@@ -720,23 +859,33 @@ fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
 
 /// The readers of the annotations of the function `f`: its decorators the catalog lists as
 /// reading a function's annotations, as it is applied where the row says how it reads a string
-/// one, else at a time heki does not know.
-fn function_readers<'m>(
+/// one, else at a time heki does not know. One the row says reads them only when the
+/// registered function is used reads them when the application it is called on runs
+/// ([`TypeCtx::decorator_receiver`]), and nothing for another receiver.
+fn function_readers<'f, 'm>(
     cx: &TypeCtx<'_>,
-    f: &IrFunction,
+    f: &'f IrFunction,
     functions: impl Fn() -> &'m FxHashMap<&'m str, Vec<&'m IrFunction>>,
-) -> Vec<Reader> {
-    let symbols = f
-        .decorators
-        .iter()
-        .filter_map(|d| decorator_symbol(cx, f, d, &functions));
+) -> Vec<FunctionReader<'f>> {
+    let symbols =
+        (f.decorators.iter()).filter_map(|d| Some((d, decorator_symbol(cx, f, d, &functions)?)));
     let symbols = symbols
-        .filter(|s| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions))
-        .filter(|s| !cx.kb.decorator_reads_at_call(s));
+        .filter(|(_, s)| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions));
     symbols
-        .map(|s| match cx.kb.annotation_strings(&s) {
-            Some(strings) => Reader::AsDefined(Some(strings)),
-            None => Reader::Maybe,
+        .filter_map(|(d, s)| {
+            let reader = match cx.kb.annotation_strings(&s) {
+                Some(strings) => Reader::AsDefined(Some(strings)),
+                None => Reader::Maybe,
+            };
+            let application = if cx.kb.decorator_reads_at_call(&s) {
+                Some(cx.decorator_receiver(f, d)?)
+            } else {
+                None
+            };
+            Some(FunctionReader {
+                reader,
+                application,
+            })
         })
         .collect()
 }
