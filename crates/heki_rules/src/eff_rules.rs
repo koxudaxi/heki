@@ -46,7 +46,6 @@ use heki_kb::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, LazyCell, RefCell};
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -3871,14 +3870,11 @@ impl<'a> Reach<'a> {
         while i < reach.nodes.len() {
             states.take(1);
             if let Some(most) = skip.then(|| reach.quiet_closure(b, i)).flatten() {
-                let charged = skipped.unwrap_or(0) + most;
-                if receiver_steps.fits(charged) {
-                    skipped = Some(charged);
-                    bodies.push(false);
-                    log.skip(most);
-                    i += 1;
-                    continue;
-                }
+                skipped = Some(skipped.unwrap_or(0usize).saturating_add(most));
+                bodies.push(false);
+                log.skip(most);
+                i += 1;
+                continue;
             }
             let (func, facts) = (reach.nodes[i].0.clone(), reach.nodes[i].1);
             // The node runs the function's own body, or only what its returned object hands out
@@ -4145,13 +4141,14 @@ impl<'a> Reach<'a> {
         let sums = walk::Closure::new();
         let mut quiet = b.quiet.borrow_mut();
         for k in (1..n).filter(|&k| !live[k] && !log.skipped[k]) {
-            if let Entry::Vacant(state) = quiet.entry(self.state(k)) {
+            // A state an earlier search kept keeps its bound.
+            quiet.entry(self.state(k)).or_insert_with(|| {
                 let steps = |x: usize| ClosureSteps(log.taken[x]);
                 let next = |x: usize, out: &mut Vec<usize>| out.extend(&callees[x]);
                 // Open, the steps of the whole search bound those of any closure.
                 let most = (sums.ask(&budget, k, steps, next).map(|s| s.0)).open_means(taken);
-                state.insert(most.min(taken));
-            }
+                most.min(taken)
+            });
         }
     }
 
