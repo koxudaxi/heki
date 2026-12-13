@@ -1507,6 +1507,15 @@ const RESET_READER: &str = "from pkg.reset_base import Base\n\n\nclass Reader(Ba
 /// The reader with a method that calls the base-class `reset()`, then its own writer, then reads
 /// the property: stale when `reset()` computes the value again after its removal.
 const RESET_READER_MOVED: &str = "from pkg.reset_base import Base\n\n\nclass Reader(Base):\n    def move(self, path: str) -> None:\n        self.path = path\n\n    def fresh(self) -> str:\n        self.reset()\n        return self.config\n\n    def moved(self, path: str) -> str:\n        self.reset()\n        self.move(path)\n        return self.config\n";
+/// [`RESET_BASE`] with `reset()` defined under an `if`: removing the entry, or running `other`.
+fn reset_defined_twice(other: &str) -> String {
+    let twice = format!(
+        "    if os.environ.get(\"RELOAD\"):\n\n        def reset(self, force: bool = True) -> None:\n            self.__dict__.pop(\"config\", None)\n\n    else:\n\n        def reset(self, force: bool = True) -> None:\n            {other}\n"
+    );
+    let once = "    def reset(self, force: bool = True) -> None:\n        self.__dict__.pop(\"config\", None)\n";
+    format!("import os\n{}", RESET_BASE.replace(once, &twice))
+}
+
 /// The base class whose `reset()` removes the entry through a helper a decorator may replace.
 const RESET_BASE_WRAPPED: &str = "from functools import cached_property\n\n\ndef logged(method):\n    def wrapper(self):\n        return method(self)\n\n    return wrapper\n\n\nclass Base:\n    def __init__(self, path: str) -> None:\n        self.path = path\n\n    @cached_property\n    def config(self) -> str:\n        return \"loaded:\" + self.path\n\n    @logged\n    def _drop(self) -> None:\n        self.__dict__.pop(\"config\", None)\n\n    def reset(self, force: bool = True) -> None:\n        self._drop()\n";
 /// A private base-class helper that rebinds the path the property reads, and a reader in another
@@ -2485,6 +2494,20 @@ fn steps_kept_values() -> Vec<Step> {
                     "        self.__dict__.pop(\"config\", None)",
                     "        if \"config\" in self.__dict__:\n            delattr(self, \"config\")",
                 ),
+            )],
+        )
+        .absent(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the reset is defined twice under an `if`, once doing nothing: the read may find the \
+             value from before",
+            vec![save("pkg/reset_base.py", &reset_defined_twice("pass"))],
+        )
+        .present(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the other definition only raises: a call that returns removed the entry",
+            vec![save(
+                "pkg/reset_base.py",
+                &reset_defined_twice("raise NotImplementedError"),
             )],
         )
         .absent(&[("pkg/reset_reader.py", "MUT111")]),

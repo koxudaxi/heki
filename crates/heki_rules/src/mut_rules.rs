@@ -809,13 +809,9 @@ impl CacheEvents {
         out.covered = out.covered(flow, &budget).open_means(vec![true; n]);
         let after = |at: Holds, step: EntryStep| out.after(at, step);
         let raised = |at: Holds, step: EntryStep| at.raised(step, |span| out.leaves(span));
-        let (at_start, open) =
-            at_block_starts(flow, &flow_steps, Some(name), &budget, after, raised);
-        out.at_start = if open {
-            vec![Holds::default(); n]
-        } else {
-            at_start
-        };
+        // Open: no value at any block, and no write or read is reported.
+        out.at_start = at_block_starts(flow, &flow_steps, Some(name), &budget, after, raised)
+            .open_means(vec![Holds::default(); n]);
         out
     }
 

@@ -996,18 +996,21 @@ impl CacheFlow {
             .collect()
     }
 
-    /// The flow of a method definition that writes no `self` attribute, removes and stores no
-    /// entry, and makes no `self` call, beside a definition of its name that has a flow: it
-    /// returns holding every entry as it was.
-    pub(crate) fn keeping() -> Self {
-        Self {
+    /// The flow of the method definition `f` that writes no `self` attribute, removes and stores
+    /// no entry, and makes no `self` call ([`cache_flow`] has none for it), for the join with a
+    /// definition of its name that has a flow: it returns holding every entry as it was, where it
+    /// returns normally at all (`None` for a body that only raises, which adds no path to a
+    /// return).
+    pub(crate) fn keeping(f: &IrFunction) -> Option<Self> {
+        let returns = (f.blocks.iter()).any(|b| matches!(b.terminator, Terminator::Return(_)));
+        (is_method(f) && returns).then(|| Self {
             names: Vec::new(),
             writes: Vec::new(),
             blocks: vec![FlowBlock {
                 returns: true,
                 ..FlowBlock::default()
             }],
-        }
+        })
     }
 
     /// The attributes the method initializes lazily (a write of
@@ -1769,8 +1772,8 @@ fn through_block(
 /// What the entry under `name` may hold where each block of `flow` starts (`steps`, its steps),
 /// as the method's start holds the value from before ([`Hold::Kept`]): a reach over `(block,
 /// what the entry holds at its start)`, each pair carried through the block ([`through_block`]),
-/// each visit of a block paying for its events and writes. `true` beside the starts when the
-/// budget ran out: the blocks a path not walked enters may hold more.
+/// each visit of a block paying for its events and writes. Open when the budget runs out: the
+/// blocks a path not walked enters may hold more.
 pub fn at_block_starts(
     flow: &CacheFlow,
     steps: &FlowSteps,
@@ -1778,10 +1781,14 @@ pub fn at_block_starts(
     budget: &Budget,
     after: impl Fn(Holds, EntryStep) -> Holds,
     raised: impl Fn(Holds, EntryStep) -> Holds,
-) -> (Vec<Holds>, bool) {
+) -> Answer<Vec<Holds>> {
+    // A walk after the budget ran out builds nothing: the names of one flow share it.
+    if budget.spent() {
+        return Answer::Open;
+    }
     let mut at_start = vec![Holds::default(); flow.blocks.len()];
     let Some(first) = flow.blocks.first() else {
-        return (at_start, false);
+        return Answer::Known(at_start);
     };
     let starts: Vec<(usize, Hold)> = (entering(first, name, Holds::of(Hold::Kept)).each())
         .map(|h| (0, h))
@@ -1814,7 +1821,7 @@ pub fn at_block_starts(
         at_start[b] = at_start[b].with(held);
         Visit::<()>::Expand
     });
-    (at_start, walked.is_open())
+    walked.map(|_| at_start)
 }
 
 /// [`crate::KeptFacts::returns_holding_cached`] of a method from its cache flow: for each name
@@ -1890,21 +1897,29 @@ pub(crate) fn returns_keeping<'a>(
         };
         let after = |at: Holds, step: EntryStep| followed(at.after(step, leaves_at));
         let raised = |at: Holds, step: EntryStep| followed(at.raised(step, leaves_at));
-        let (at_start, open) = at_block_starts(flow, &steps, name, budget, after, raised);
-        let mut at_return = Holds::default();
-        for (b, block) in flow.blocks.iter().enumerate() {
-            if block.returns && at_start[b] != Holds::default() {
-                let end =
-                    (steps.of_block(b, name)).fold(at_start[b], |at, (_, step)| after(at, step));
-                at_return = at_return.join(end);
+        let held = match at_block_starts(flow, &steps, name, budget, after, raised) {
+            Answer::Known(at_start) => {
+                let mut at_return = Holds::default();
+                for (b, block) in flow.blocks.iter().enumerate() {
+                    if block.returns && at_start[b] != Holds::default() {
+                        let end = (steps.of_block(b, name))
+                            .fold(at_start[b], |at, (_, step)| after(at, step));
+                        at_return = at_return.join(end);
+                    }
+                }
+                ReturnsHolding {
+                    kept: at_return.has(Hold::Kept),
+                    computed: at_return.has(Hold::Computed),
+                    changed: at_return.has(Hold::Changed),
+                    stored: at_return.has(Hold::Stored),
+                    open: at_return.has(Hold::Open),
+                }
             }
-        }
-        let held = ReturnsHolding {
-            kept: at_return.has(Hold::Kept),
-            computed: at_return.has(Hold::Computed),
-            changed: at_return.has(Hold::Changed),
-            stored: at_return.has(Hold::Stored),
-            open: open || at_return.has(Hold::Open),
+            // An undecided walk establishes no removal, nor any value at a return.
+            Answer::Open => ReturnsHolding {
+                open: true,
+                ..ReturnsHolding::default()
+            },
         };
         if held != ReturnsHolding::default() {
             out.insert(name.map_or("*", name_of).to_owned(), held);

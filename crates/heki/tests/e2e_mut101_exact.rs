@@ -3206,7 +3206,8 @@ fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
 }
 
 /// A method the class body defines under an `if`, once removing the entry and once doing
-/// nothing: a call may run either, so the read after it may find the value from before.
+/// nothing: a call may run either, so the read after it may find the value from before. One
+/// whose other definition only raises (`Strict`) removes the entry whenever a call returns.
 const REMOVED_BY_ONE_DEFINITION: &str = r#"import os
 from functools import cached_property
 
@@ -3233,6 +3234,30 @@ class Config:
     else:
         def reset(self):
             pass
+
+
+class Strict:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def view(self):
+        self.reset()
+        return self.data
+
+    if os.getenv("HOT_RELOAD"):
+        def reset(self):
+            self.__dict__.pop("data", None)
+    else:
+        def reset(self):
+            raise NotImplementedError("reload is off")
 "#;
 
 #[test]
@@ -3243,7 +3268,11 @@ fn a_call_of_a_method_defined_twice_removes_the_entry_only_where_both_do() {
     );
     assert_eq!(
         tiers(&p),
-        vec![report("MUT101", 15, true), report("MUT111", 19, true)]
+        vec![
+            report("MUT101", 15, true),
+            report("MUT111", 19, true),
+            report("MUT101", 39, true),
+        ]
     );
 }
 
