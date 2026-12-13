@@ -2170,6 +2170,18 @@ pub struct InputGuard {
     pub holds: bool,
 }
 
+impl InputGuard {
+    /// Whether no run of the function passes both the tests `a` and the tests `b` (two sites'
+    /// [`CallSite::guards`]): both test a parameter itself the same way, for different outcomes.
+    /// A parameter holds one value for the whole call, so the two sites never both run in it,
+    /// in no iteration of a loop either. An attribute may change between them.
+    pub fn exclusive(a: &[InputGuard], b: &[InputGuard]) -> bool {
+        (a.iter().filter(|g| g.subject.attr.is_none())).any(|g| {
+            (b.iter()).any(|h| h.subject == g.subject && h.test == g.test && h.holds != g.holds)
+        })
+    }
+}
+
 /// The guards of the occurrences of one execution effect in a function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectGuards {

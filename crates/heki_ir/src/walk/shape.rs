@@ -2,8 +2,8 @@
 
 use super::{Answer, Budget, Visit, reach};
 use crate::{
-    BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, NaturalLoop, Terminator,
-    VarId,
+    BasicBlock, BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, NaturalLoop,
+    Terminator, VarId,
 };
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
@@ -48,6 +48,9 @@ pub struct FnShape<'a> {
     /// The budget of the walks of [`Self::repeats`], one step per block a walk reaches: nested
     /// loops walk the blocks they share once each.
     repeating_steps: OnceCell<Budget>,
+    /// Per block, one past the last of its instructions that may raise, and one past its
+    /// instructions where its terminator raises (`0`: nothing in it raises).
+    raising_end: OnceCell<Vec<u32>>,
     starred: OnceCell<Vec<(VarId, u32)>>,
     except_star: OnceCell<ExceptStarIndex>,
 }
@@ -119,6 +122,7 @@ impl<'a> FnShape<'a> {
             loops: OnceCell::new(),
             repeating: OnceCell::new(),
             repeating_steps: OnceCell::new(),
+            raising_end: OnceCell::new(),
             starred: OnceCell::new(),
             except_star: OnceCell::new(),
         }
@@ -463,6 +467,29 @@ impl<'a> FnShape<'a> {
     pub fn repeats(&self, lp: &NaturalLoop, b: BlockId) -> Answer<bool> {
         self.index_of(lp).map_or(Answer::Known(false), |li| {
             (self.repeating_in(li)).map(|blocks| blocks.binary_search(&b).is_ok())
+        })
+    }
+
+    /// [`Self::repeats`] from instruction `i` of `b` on: a way goes round again from a block
+    /// `b` goes on to normally, or from its exception target where something after `i` in `b`
+    /// may raise ([`InstKind::may_raise`], or a `raise` ending it). Nothing between a reset and
+    /// a `break` raises into the handler of a `with` or a `try` around them.
+    pub fn repeats_after(&self, lp: &NaturalLoop, b: BlockId, i: usize) -> Answer<bool> {
+        let raising_end = self.raising_end.get_or_init(|| {
+            let end = |bb: &BasicBlock| match bb.terminator {
+                Terminator::Raise(_) => bb.insts.len() + 1,
+                _ => (bb.insts.iter())
+                    .rposition(|i| i.kind.may_raise())
+                    .map_or(0, |at| at + 1),
+            };
+            self.f.blocks.iter().map(|bb| end(bb) as u32).collect()
+        });
+        let bb = self.f.block(b);
+        let raises = raising_end[b.0 as usize] as usize > i + 1;
+        let mut exits =
+            (bb.terminator.successors().into_iter()).chain(bb.exc_target.filter(|_| raises));
+        self.index_of(lp).map_or(Answer::Known(false), |li| {
+            (self.repeating_in(li)).map(|blocks| exits.any(|s| blocks.binary_search(&s).is_ok()))
         })
     }
 
