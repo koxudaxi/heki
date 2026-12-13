@@ -6,6 +6,7 @@
 //! `ProjectIndex::build` runs it over every function; `ProjectIndex::update_file` over the
 //! edited file's SCC closure and then over the affected callers only.
 
+use crate::cache_flow::CallLeaves;
 use crate::fresh::FreshReturn;
 use crate::guards;
 use crate::guards::{given_at_call, returned_given};
@@ -19,7 +20,7 @@ use crate::{
     CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
     FuncKey, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind,
     Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, Prior, ProjectIndex, ProtectedReturn,
-    ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
+    ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
     TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::{Place, Span};
@@ -1158,11 +1159,9 @@ fn must_reads_through_self_calls(
     s.kept_mut().must_read_self_attrs.extend(gained);
 }
 
-/// [`crate::KeptFacts::returns_keeping_cached`] of the function from its cache flows, one per
-/// definition bound to its name: a `self` call passes with the entry held when one of its targets
-/// may return so ([`self_call_targets`], [`EffectSummary::may_return_holding_cached`]; with every
-/// entry held: one that removes none, or may return keeping them all). A call of the function's
-/// own call-graph component, or one whose targets heki cannot list, removes it.
+/// [`crate::KeptFacts::returns_holding_cached`] of the function from its cache flows, one per
+/// definition bound to its name, each `self` call leaving what its targets may return holding
+/// ([`self_call_leaves`]).
 fn returns_keeping_through_self_calls(
     index: &ProjectIndex,
     func: &FuncKey,
@@ -1184,36 +1183,81 @@ fn returns_keeping_through_self_calls(
             by_span.entry(site.span).or_default().push(site);
         }
     }
-    let keeps = |t: &EffectSummary, name: Option<&str>| match name {
-        Some(name) => t.may_return_holding_cached(name),
-        None => {
-            t.invalidates_cached.is_empty()
-                || (t.kept.as_ref()).is_some_and(|k| k.returns_keeping_cached.contains("*"))
-        }
+    let call_leaves = |span: Span, name: Option<&str>| {
+        (by_span.get(&span).into_iter().flatten())
+            .map(|site| self_call_leaves(index, site, name, in_scc))
+            .fold(CallLeaves::default(), CallLeaves::join)
     };
-    let call_keeps = |span: Span, name: Option<&str>| {
-        (by_span.get(&span).into_iter().flatten()).any(|site| {
-            self_call_targets(index, site, in_scc)
-                .is_some_and(|targets| targets.iter().any(|t| t.is_some_and(|t| keeps(t, name))))
-        })
-    };
-    let mut keeping: BTreeSet<String> = BTreeSet::new();
+    let every = s.invalidates_cached.contains("*");
+    let mut holding: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
     for flow in flows {
         let units = flow.blocks.iter().map(|b| 1 + b.events.len()).sum();
         let budget = Budget::of_graph("heki_effect::callgraph::returns_keeping", units);
         let also = (s.invalidates_cached.iter())
             .map(String::as_str)
             .filter(|name| *name != "*");
-        keeping.extend(cache_flow::returns_keeping(flow, &budget, also, call_keeps));
+        for (name, held) in cache_flow::returns_keeping(flow, &budget, also, every, call_leaves) {
+            let joined = holding.entry(name).or_default();
+            *joined = joined.join(held);
+        }
     }
-    if !keeping.is_empty() {
-        s.kept_mut().returns_keeping_cached = keeping;
+    if !holding.is_empty() {
+        s.kept_mut().returns_holding_cached = holding;
     }
+}
+
+/// What the `self` call `site` leaves of the entry of the cached property `name` in the caller's
+/// instance (`None`: of every entry at once, [`ReturnsHolding::kept`] and
+/// [`ReturnsHolding::open`] only): what each of its targets ([`self_call_targets`]) may return
+/// holding ([`EffectSummary::returns_holding_cached`]), joined. Open when heki cannot list the
+/// targets, or one has no facts that hold for the caller's instance.
+fn self_call_leaves(
+    index: &ProjectIndex,
+    site: &CallSite,
+    name: Option<&str>,
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+) -> CallLeaves {
+    let targets = self_call_targets(index, site, in_scc);
+    let open = ReturnsHolding {
+        open: targets
+            .as_ref()
+            .is_none_or(|t| t.iter().any(Option::is_none)),
+        ..ReturnsHolding::default()
+    };
+    let leaves = |t: &EffectSummary| match name {
+        Some(name) => {
+            let holding = t.returns_holding_cached(name);
+            let removes = |set: &BTreeSet<String>| set.contains(name) || set.contains("*");
+            CallLeaves {
+                holding,
+                removes: removes(&t.invalidates_cached),
+                reads: holding.kept && t.reads_self_attrs.iter().any(|r| r.attr == name),
+            }
+        }
+        None if t.invalidates_cached.is_empty() => CallLeaves {
+            holding: ReturnsHolding::KEPT,
+            ..CallLeaves::default()
+        },
+        None => {
+            let every = (t.kept.as_ref()).and_then(|k| k.returns_holding_cached.get("*"));
+            CallLeaves {
+                holding: every.copied().unwrap_or_default(),
+                ..CallLeaves::default()
+            }
+        }
+    };
+    let known = CallLeaves {
+        holding: open,
+        ..CallLeaves::default()
+    };
+    (targets.into_iter().flatten().flatten())
+        .map(leaves)
+        .fold(known, CallLeaves::join)
 }
 
 /// The targets of the `self` call `site` whose facts hold for the caller's instance once the call
 /// returned ([`must_reads_through_self_calls`], [`returns_keeping_through_self_calls`],
-/// [`ProjectIndex::self_call_keeps_cached`]), one per target (`None` for a target whose
+/// [`ProjectIndex::self_call_leaves_cached`]), one per target (`None` for a target whose
 /// facts do not apply: a static or class method, a callee of `in_scc`, a generator or an
 /// unawaited coroutine function, one a decorator may replace), an abstract method left out as it
 /// never runs. `None` unless the targets are every implementation the call can run, called by
@@ -1248,23 +1292,13 @@ fn self_call_targets<'i>(
 }
 
 impl ProjectIndex {
-    /// Whether the `self` call `site` may return with the instance still holding the entry of
-    /// the cached property `prop`: one of its targets ([`self_call_targets`]) removes no entry
-    /// named so, or leaves it on some path on which it returns normally
-    /// ([`EffectSummary::may_return_holding_cached`]). `false` when every target removes it
-    /// whenever it returns. Open when heki cannot list the targets, or one of them has no facts
-    /// that hold for the caller's instance and none of the others may keep it.
-    pub fn self_call_keeps_cached(&self, site: &CallSite, prop: &str) -> Answer<bool> {
-        let Some(targets) = self_call_targets(self, site, &|_| false) else {
-            return Answer::Open;
-        };
-        if (targets.iter()).any(|t| t.is_some_and(|t| t.may_return_holding_cached(prop))) {
-            Answer::Known(true)
-        } else if targets.iter().all(Option::is_some) {
-            Answer::Known(false)
-        } else {
-            Answer::Open
-        }
+    /// What the entry of the cached property `prop` in the instance may hold once the `self`
+    /// call `site` returns ([`self_call_leaves`]): [`ReturnsHolding::kept`] when one of its
+    /// targets removes no entry named so or keeps it on some path, nothing when every target
+    /// removes it whenever it returns, and [`ReturnsHolding::open`] when heki cannot list the
+    /// targets or one of them cannot tell.
+    pub fn self_call_leaves_cached(&self, site: &CallSite, prop: &str) -> ReturnsHolding {
+        self_call_leaves(self, site, Some(prop), &|_| false).holding
     }
 }
 

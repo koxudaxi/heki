@@ -213,6 +213,7 @@ class Reloaded:
     def _apply_overrides(self) -> None:
         # EXPECT: MUT111 (`set_path` can leave the value read here stale)
         if "override" in self.config:
+            # EXPECT: MUT101 (`reload_overridden` calls it holding the value it computed again)
             self.path = self.path + ".override"
 
     def reload_overridden(self) -> tuple[str, str]:
@@ -229,6 +230,74 @@ class Reloaded:
         self.__dict__.pop("config", None)
         # MUST NOT report MUT111: the pop after the call makes the getter run again
         return first, self.config
+
+
+def logged(method):
+    @wraps(method)
+    def wrapper(self):
+        return method(self)
+
+    return wrapper
+
+
+class Refreshed:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.loaded = False
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        # EXPECT: MUT101 (the cached config keeps the old path)
+        self.path = path
+
+    def refresh(self) -> str:
+        self.__dict__.pop("config", None)
+        return self.config
+
+    def moved(self, path: str) -> str:
+        self.refresh()
+        self.set_path(path)
+        # EXPECT: MUT111 (`refresh` computed the value again, then `set_path` changed the path)
+        return self.config
+
+    def refreshed(self) -> str:
+        self.refresh()
+        # MUST NOT report MUT111: `refresh` computed the value just now
+        return self.config
+
+    def _load(self, path: str) -> None:
+        # MUST NOT report MUT101: its caller removes the entry after the call
+        self.path = path
+
+    def switch(self, path: str) -> None:
+        self._load(path)
+        self.__dict__.pop("config", None)
+        _ = self.config
+        self.loaded = True
+
+    @logged
+    def _drop(self) -> None:
+        self.__dict__.pop("config", None)
+
+    def reset(self) -> None:
+        self._drop()
+
+    def reset_all(self) -> None:
+        self.reset()
+        self.__dict__.pop("config", None)
+
+    def fresh(self) -> str:
+        self.reset()
+        # EXPECT: MUT111 (heki cannot tell whether the decorated `_drop` removes the entry)
+        return self.config
+
+    def fresh_all(self) -> str:
+        self.reset_all()
+        # MUST NOT report MUT111: `reset_all` removes the entry after the call heki cannot follow
+        return self.config
 
 
 class Invalidated:

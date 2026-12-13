@@ -1504,6 +1504,16 @@ const RESET_CHILD: &str = "from pkg.reset_base import Base\n\n\nclass Child(Base
 /// A subclass in another file whose reader calls the base-class `reset()` before reading the
 /// cached property (`MUT111`), and whose writer leaves it stale (`MUT101`).
 const RESET_READER: &str = "from pkg.reset_base import Base\n\n\nclass Reader(Base):\n    def move(self, path: str) -> None:\n        self.path = path\n\n    def fresh(self) -> str:\n        self.reset()\n        return self.config\n";
+/// The reader with a method that calls the base-class `reset()`, then its own writer, then reads
+/// the property: stale when `reset()` computes the value again after its removal.
+const RESET_READER_MOVED: &str = "from pkg.reset_base import Base\n\n\nclass Reader(Base):\n    def move(self, path: str) -> None:\n        self.path = path\n\n    def fresh(self) -> str:\n        self.reset()\n        return self.config\n\n    def moved(self, path: str) -> str:\n        self.reset()\n        self.move(path)\n        return self.config\n";
+/// The base class whose `reset()` removes the entry through a helper a decorator may replace.
+const RESET_BASE_WRAPPED: &str = "from functools import cached_property\n\n\ndef logged(method):\n    def wrapper(self):\n        return method(self)\n\n    return wrapper\n\n\nclass Base:\n    def __init__(self, path: str) -> None:\n        self.path = path\n\n    @cached_property\n    def config(self) -> str:\n        return \"loaded:\" + self.path\n\n    @logged\n    def _drop(self) -> None:\n        self.__dict__.pop(\"config\", None)\n\n    def reset(self, force: bool = True) -> None:\n        self._drop()\n";
+/// A private base-class helper that rebinds the path the property reads, and a reader in another
+/// file that calls it after removing the entry and reading the property again.
+const REBASE_BASE_HELPER: &str =
+    "\n    def _rebase(self, path: str) -> None:\n        self.path = path\n";
+const RELOAD_READER: &str = "from pkg.reset_base import Base\n\n\nclass Reloader(Base):\n    def reload(self, path: str) -> str:\n        self.__dict__.pop(\"config\", None)\n        first = self.config\n        self._rebase(path)\n        return first\n";
 
 // A dict built in a set's order in one module and written in another (`EFF112`): the builder
 // sorts and stops, the writer sorts the keys and stops.
@@ -2291,8 +2301,10 @@ impl Step {
 /// in the project that removes the value of a lazy setup's cached property by name
 /// (`FileSummary::kept_removals`), a store in the writer's namespace after it removed the
 /// property's entry that may put a value back (`CacheEvent::StoresAnyEntry`), and a `self`
-/// method of a base class in another file that removes the entry on every path or on some
-/// (`KeptFacts::returns_keeping_cached`), called by a writer or before a read.
+/// method of a base class in another file that removes the entry on every path or on some, reads
+/// the property again after its removal, or removes it through a call heki cannot follow
+/// (`KeptFacts::returns_holding_cached`), called by a writer or before a read, and a reader in
+/// another file that calls a private base-class writer holding a value it computed again.
 fn steps_kept_values() -> Vec<Step> {
     const BOTH: &[(&str, &str)] = &[
         ("pkg/kept_holder.py", "MUT101"),
@@ -2469,6 +2481,57 @@ fn steps_kept_values() -> Vec<Step> {
             )],
         )
         .absent(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the reset reads the property again after the removal, and the reader writes the path \
+             after calling it: the read after the write gets the value computed before it",
+            vec![
+                save(
+                    "pkg/reset_base.py",
+                    &format!("{RESET_BASE}        self.config\n"),
+                ),
+                save("pkg/reset_reader.py", RESET_READER_MOVED),
+            ],
+        )
+        .present(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the reset only removes the entry again",
+            vec![save("pkg/reset_base.py", RESET_BASE)],
+        )
+        .absent(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the reset removes the entry through a helper a decorator may replace: heki cannot \
+             tell whether it does",
+            vec![save("pkg/reset_base.py", RESET_BASE_WRAPPED)],
+        )
+        .present(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the helper is not decorated",
+            vec![save(
+                "pkg/reset_base.py",
+                &RESET_BASE_WRAPPED.replace("    @logged\n", ""),
+            )],
+        )
+        .absent(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "a private base-class helper rebinds the path, called by a reader in another file \
+             after it removed the entry and read the property again",
+            vec![
+                save("pkg/reset_base.py", &format!("{RESET_BASE}{REBASE_BASE_HELPER}")),
+                Action::Create("pkg/reload_reader.py", RELOAD_READER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/reset_base.py", "MUT101")]),
+        Step::new(
+            "the reader removes the entry after the call instead",
+            vec![save(
+                "pkg/reload_reader.py",
+                &RELOAD_READER.replace(
+                    "        first = self.config\n        self._rebase(path)\n",
+                    "        first = self.config\n        self._rebase(path)\n        self.__dict__.pop(\"config\", None)\n",
+                ),
+            )],
+        )
+        .absent(&[("pkg/reset_base.py", "MUT101")]),
     ]
 }
 

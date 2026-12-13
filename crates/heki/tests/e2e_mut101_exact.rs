@@ -2497,3 +2497,197 @@ fn a_guard_on_another_name_leaves_the_entry_a_call_removes_held() {
         ]
     );
 }
+
+/// A `self` call of a helper whose own call heki cannot follow (a decorator may replace the method
+/// it calls) may leave the entry held: the read after it stays reported, as after a direct call of
+/// the decorated method. A helper whose calls each remove the entry, or one that removes it after
+/// the call heki cannot follow, leaves no value for the read.
+const OPEN_THROUGH_HELPERS: &str = r#"import functools
+from functools import cached_property
+
+
+def logged(fn):
+    @functools.wraps(fn)
+    def inner(*args, **kwargs):
+        return fn(*args, **kwargs)
+    return inner
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    @logged
+    def reset(self):
+        self.__dict__.pop("data", None)
+
+    def reset_all(self):
+        self.reset()
+
+    def fresh(self):
+        self.reset_all()
+        return self.data
+
+    def clear(self):
+        self.__dict__.pop("data", None)
+
+    def clear_all(self):
+        self.clear()
+
+    def fresh_plain(self):
+        self.clear_all()
+        return self.data
+
+    def reset_and_clear(self):
+        self.reset()
+        self.clear()
+
+    def fresh_cleared(self):
+        self.reset_and_clear()
+        return self.data
+"#;
+
+#[test]
+fn a_helper_calling_a_method_heki_cannot_follow_may_leave_the_entry() {
+    let p = project("mut111_open_through_helpers", OPEN_THROUGH_HELPERS);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 22, true), report("MUT111", 33, true)]
+    );
+}
+
+/// A method that removes the entry and reads the property again (`refresh`) returns holding the
+/// value it computed: a read right after the call gets that value, and a write after the call
+/// (in the caller, or through a writer it calls) leaves it stale. A write before the call is
+/// covered, as the value is computed after it.
+const COMPUTED_AGAIN_BY_CALLS: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def refresh(self):
+        self.__dict__.pop("data", None)
+        return self.data
+
+    def moved(self, path):
+        self.refresh()
+        self.set_path(path)
+        return self.data
+
+    def fresh(self):
+        self.refresh()
+        return self.data
+
+    def moved_then_refreshed(self, path):
+        self.refresh()
+        self.set_path(path)
+        self.refresh()
+        return self.data
+
+    def rebase(self, path):
+        self.refresh()
+        self.path = path
+
+    def rebase_covered(self, path):
+        self.path = path
+        self.refresh()
+
+    def reload_all(self):
+        self.__dict__.clear()
+        return self.data
+
+    def moved_all(self, path):
+        self.reload_all()
+        self.set_path(path)
+        return self.data
+"#;
+
+#[test]
+fn a_call_that_computes_the_value_again_leaves_it_to_a_later_write() {
+    let p = project("mut111_computed_again_by_calls", COMPUTED_AGAIN_BY_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 14, true),
+            report("MUT111", 23, false),
+            report("MUT101", 37, true),
+            report("MUT111", 50, false),
+        ]
+    );
+}
+
+/// A private helper that reads the property and rebinds the path it came from is not covered by
+/// a caller that calls it holding a value the caller computed again after its removal: the value
+/// stays stale to the caller's return, and so for a reader calling that caller. A caller that
+/// removes the entry after calling the helper covers it, whatever it writes after its own read.
+const CALLED_HOLDING_A_COMPUTED_VALUE: &str = r#"from functools import cached_property
+
+
+class Settings:
+    def __init__(self, path):
+        self.path = path
+        self.loaded = False
+
+    @cached_property
+    def config(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def _apply_overrides(self):
+        if "override" in self.config:
+            self.path = self.path + ".override"
+
+    def reload(self):
+        self.__dict__.pop("config", None)
+        first = self.config
+        self._apply_overrides()
+        return first, self.config
+
+    def current(self):
+        self.reload()
+        return self.config
+
+    def _load(self, path):
+        self.path = path
+
+    def switch(self, path):
+        self._load(path)
+        self.__dict__.pop("config", None)
+        self.config
+        self.loaded = True
+"#;
+
+#[test]
+fn a_caller_holding_a_value_it_computed_again_does_not_cover_its_helper() {
+    let p = project(
+        "mut111_called_holding_computed",
+        CALLED_HOLDING_A_COMPUTED_VALUE,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT111", 15, true),
+            report("MUT101", 16, true),
+            report("MUT111", 22, false),
+            report("MUT111", 26, false),
+        ]
+    );
+}
