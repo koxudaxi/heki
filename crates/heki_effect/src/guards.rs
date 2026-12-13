@@ -2445,22 +2445,36 @@ impl LocalGuards {
                 out.outermost.extend(lp.body.iter().map(|b| (*b, li)));
             }
             for (b, i, d) in self.function_drops(cx).iter().filter(|(_, _, d)| d.rebinds) {
-                let stores = out.stores.entry(d.slot.clone()).or_default();
+                let stores = (out.stores.entry(d.slot.clone())).or_insert_with(|| SlotStores {
+                    floor: u32::MAX,
+                    ..SlotStores::default()
+                });
                 later(&mut stores.last, *b, *i);
                 stores.latest = stores.latest.max(cx.shape.rpo_index(*b));
                 stores.loops.extend(out.outermost.get(b));
                 later(&mut out.any, *b, *i);
+            }
+            // A way from a reset reaches a block earlier in reverse postorder only through a back
+            // edge, inside the outermost loop around the reset.
+            for (b, _, d) in self.function_drops(cx).iter().filter(|(_, _, d)| d.resets) {
+                if let Some(stores) = out.stores.get_mut(&d.slot) {
+                    let from = (out.outermost.get(b)).map_or(*b, |li| cx.f.loops[*li].header);
+                    let at = cx.shape.rpo_index(from).unwrap_or(0);
+                    stores.floor = stores.floor.min(at);
+                }
             }
             out
         })
     }
 
     /// The blocks from whose start some normal way reaches a block of `starts` (a way that
-    /// raises returns nothing), `None` past the walks' budget.
+    /// raises returns nothing), `None` past the walks' budget. Blocks earlier in reverse
+    /// postorder than `floor` are left out: the caller asks only about later ones.
     fn ahead_of(
         &self,
         cx: &GuardInputs<'_, '_>,
         starts: impl IntoIterator<Item = BlockId>,
+        floor: u32,
     ) -> Option<FxHashSet<BlockId>> {
         let f = cx.f;
         let budget = (self.lasting).get_or_init(|| Budget::of_function("guards::lasting", f));
@@ -2469,7 +2483,10 @@ impl LocalGuards {
             budget,
             starts,
             |b, out| {
-                let into = |p: &&BlockId| normal_succs(f, **p).any(|s| s == b);
+                let into = |p: &&BlockId| {
+                    normal_succs(f, **p).any(|s| s == b)
+                        && cx.shape.rpo_index(**p).is_none_or(|at| at >= floor)
+                };
                 out.extend(cx.shape.preds(b).iter().filter(into).copied());
             },
             |b| {
@@ -2480,18 +2497,19 @@ impl LocalGuards {
         (!walked.is_open()).then_some(ahead)
     }
 
-    /// [`Self::ahead_of`] the blocks of `setters` that reach a return ([`Self::returns_from`]):
-    /// a call or a store on a way that only raises (`raise ValueError(...)`) sets nothing again
-    /// before the function returns.
+    /// [`Self::ahead_of`] the blocks of `setters` that reach a return ([`Self::returns_from`]),
+    /// down to `floor`: a call or a store on a way that only raises (`raise ValueError(...)`)
+    /// sets nothing again before the function returns.
     fn setters_ahead_of(
         &self,
         cx: &GuardInputs<'_, '_>,
         setters: &FxHashMap<BlockId, usize>,
+        floor: u32,
     ) -> Option<FxHashSet<BlockId>> {
         let returning: Vec<BlockId> = (setters.keys().copied())
             .filter(|b| self.returns_from(cx, *b))
             .collect();
-        self.ahead_of(cx, returning)
+        self.ahead_of(cx, returning, floor)
     }
 
     /// Whether some normal way on from the start of block `b` reaches a return. A reset on a way
@@ -2502,7 +2520,7 @@ impl LocalGuards {
             let ends = (cx.f.blocks.iter())
                 .filter(|bb| matches!(bb.terminator, Terminator::Return(_)))
                 .map(|bb| bb.id);
-            self.ahead_of(cx, ends)
+            self.ahead_of(cx, ends, 0)
         });
         returns.as_ref().is_some_and(|r| r.contains(&b))
     }
@@ -2511,7 +2529,7 @@ impl LocalGuards {
     /// the call's drops do not last.
     pub(crate) fn drops_last(&self, cx: &GuardInputs<'_, '_>, pos: (BlockId, usize)) -> bool {
         let setters = self.setters(cx);
-        let ahead = (self.setters_ahead).get_or_init(|| self.setters_ahead_of(cx, &setters.any));
+        let ahead = (self.setters_ahead).get_or_init(|| self.setters_ahead_of(cx, &setters.any, 0));
         self.returns_from(cx, pos.0)
             && (ahead.as_ref()).is_some_and(|ahead| nothing_after(cx.f, pos, &setters.any, ahead))
     }
@@ -2521,10 +2539,10 @@ impl LocalGuards {
     /// not last.
     fn lasts(&self, cx: &GuardInputs<'_, '_>, slot: &DroppedSlot, pos: (BlockId, usize)) -> bool {
         let setters = self.setters(cx);
-        let calls = (self.calls_ahead).get_or_init(|| self.setters_ahead_of(cx, &setters.calls));
+        let calls = (self.calls_ahead).get_or_init(|| self.setters_ahead_of(cx, &setters.calls, 0));
         let stored = (setters.stores.get(slot)).is_some_and(|stores| {
             stores.may_follow(cx, &setters.outermost, pos, || {
-                (stores.ahead).get_or_init(|| self.setters_ahead_of(cx, &stores.last))
+                (stores.ahead).get_or_init(|| self.setters_ahead_of(cx, &stores.last, stores.floor))
             })
         });
         !stored
@@ -2986,7 +3004,10 @@ struct SlotStores {
     latest: Option<u32>,
     /// The outermost loops around them.
     loops: FxHashSet<usize>,
-    /// [`LocalGuards::setters_ahead_of`] their blocks, computed on first use.
+    /// The earliest block in reverse postorder that a way from a reset of the slot can pass:
+    /// the reset's, or the header of the outermost loop around it.
+    floor: u32,
+    /// [`LocalGuards::setters_ahead_of`] their blocks down to `floor`, computed on first use.
     ahead: OnceCell<Option<FxHashSet<BlockId>>>,
 }
 
