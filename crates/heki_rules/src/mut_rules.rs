@@ -682,8 +682,8 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 ///
 /// What the entry may hold at a point is a set of [`Holds`], one along each path, from a reach
 /// over the blocks and the exception edges: a value the getter computed before (at the entry),
-/// nothing after an invalidation, a value a read computed after it, that value after a write or call, and
-/// a value a store put there. A read of a stored value returns it, and a store whose keys heki
+/// nothing after an invalidation, a value a read computed after it, that value after a write or
+/// call, and a value a store put there. A read of a stored value returns it, and a store whose keys heki
 /// cannot list may store nothing, so a store adds to what may be there.
 struct CacheEvents {
     /// Per block, by instruction index in order, what the instruction does to the property:
@@ -959,9 +959,9 @@ impl CacheEvents {
 
     /// [`Self::at_start`] of every block: a reach over `(block, what the entry holds at its
     /// start)`, each pair carried through the block's points to its successors, and to its
-    /// handler from each point an exception may leave it from ([`heki_effect::FlowBlock::raises`]) with what
-    /// the entry holds there. The entry holds a value the getter computed before at the start
-    /// of the method.
+    /// handler from each point an exception may leave it from
+    /// ([`heki_effect::FlowBlock::raises`]) with what the entry holds there. The entry holds a
+    /// value the getter computed before at the start of the method.
     fn holding(&self, flow: &CacheFlow, budget: &Budget) -> Answer<Vec<Holding>> {
         let starts: Vec<(usize, Holds)> = (self.entering(0, Holds::Before).each())
             .map(|h| (0, h))

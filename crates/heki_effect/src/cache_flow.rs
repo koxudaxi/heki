@@ -1111,7 +1111,7 @@ impl<'t> OwnInstance<'t> {
 /// ([`CacheEvent::MayRemoveAny`], such as the truth test of an object of unknown class) leaves
 /// the entry held, as `MUT101` takes it. A point that raised counts as passed: a removal raises
 /// only when the entry is absent, and a call may have removed it before raising. A reach over
-/// `(block, name)`, so each block is walked once per name; a name `budget` leaves undecided is
+/// `(block, name)`, so each block is walked once per name. A name `budget` leaves undecided is
 /// left out.
 pub(crate) fn returns_keeping(
     flow: &CacheFlow,
