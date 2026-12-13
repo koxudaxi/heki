@@ -670,6 +670,10 @@ pub struct AttrRead {
     /// The classes whose body binds the name to something that may run code when read on an
     /// instance (`ClassDecl::code_attrs`): a method, a property, a call.
     pub code_binders: Vec<String>,
+    /// A class derives from a class outside the project other than the one read on, which may
+    /// bind the name ([`unread_base`]): a mixin from a library before `dict` may replace
+    /// `dict.get`, while `asyncio.Lock` is the implementation a project subclass of it inherits.
+    pub unread_bases: bool,
 }
 
 /// What one class gives a key of a pydantic model's configuration.
@@ -8799,6 +8803,8 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
+            read.unread_bases |= (d.bases.iter().map(|b| self.canonical(b)))
+                .any(|b| b != class && !self.is_project_class(&b) && unread_base(&b));
             read.getattribute |= d.members.contains("__getattribute__");
             read.getattr |= d.members.contains("__getattr__");
             if d.members.contains(attr) {
@@ -9320,13 +9326,17 @@ impl ProjectDecls {
 
     /// Whether `method` of `class` (a builtin container, say) runs on every instance of `class`
     /// the project can make: under R2 a value of type `class` may be an instance of a project
-    /// subclass. No class a value may be ([`Self::value_classes`]) binds `method`, has a
-    /// metaclass other than `type` (which may install it), or, when the method is looked up by
-    /// name (`xs.sort()`, not the operator or item store that calls it implicitly, which skips
-    /// it), defines `__getattribute__`.
+    /// subclass. No class a value may be ([`Self::value_classes`]) binds `method`, derives from
+    /// a class outside the project that may bind it ([`unread_base`]), has a metaclass other
+    /// than `type` (which may install it), or, when the method is looked up by name
+    /// (`xs.sort()`, not the operator or item store that calls it implicitly, which skips it),
+    /// defines `__getattribute__`.
     pub fn method_not_overridden(&self, class: &str, method: &str, by_name: bool) -> bool {
         let read = self.attr_read(class, method);
-        read.binders.is_empty() && !read.custom_metaclass && !(by_name && read.getattribute)
+        read.binders.is_empty()
+            && !read.unread_bases
+            && !read.custom_metaclass
+            && !(by_name && read.getattribute)
     }
 
     /// Where the special method `name` that Python looks up on the class of an instance of
@@ -13278,6 +13288,18 @@ const PLAIN_BASES: &[&str] = &[
     "typing.Generic",
     "typing_extensions.Generic",
 ];
+
+/// Whether `base`, a class outside the project that a project class derives from, may bind
+/// members of its instances that heki does not read: any class but `object`, a plain base
+/// ([`PLAIN_BASES`]), a builtin type or a `typing` base standing for one ([`runtime_builtin`]),
+/// and a standard-library class of the container families ([`ContainerFamily`]), whose
+/// instances a value of the family's builtin may be under R2 too (`collections.OrderedDict`).
+fn unread_base(base: &str) -> bool {
+    !(PLAIN_BASES.contains(&base)
+        || base.starts_with("builtins.")
+        || runtime_builtin(base).is_some()
+        || ContainerFamily::of(base).is_some())
+}
 
 /// The classes a member of a type names: the class of the instance, and those of a generic
 /// container's items or a future's result (one level: `list[Model]`,

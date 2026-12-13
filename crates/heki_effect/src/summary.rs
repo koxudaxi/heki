@@ -8721,15 +8721,12 @@ impl<'a> Extractor<'a> {
             };
             self.builtin_method_runs(c.to_owned(), method, usage)
         };
-        let keyed = match self.types.get(&obj) {
-            Some(value) => {
-                let classes = value.instance_classes();
-                !classes.is_empty() && classes.iter().all(|c| builtin(c))
-            }
-            // An untyped field can hold **kwargs. Keep the literal key for heuristic
-            // filtering when no dict override is known, without certifying a read.
-            None => filter_only && builtin("builtins.dict"),
-        };
+        // A value of unknown class may be a mapping whose lookup reads another key
+        // (a case-insensitive one) or none.
+        let keyed = self.types.get(&obj).is_some_and(|value| {
+            let classes = value.instance_classes();
+            !classes.is_empty() && classes.iter().all(|c| builtin(c))
+        });
         Some((obj, keyed.then_some(key)))
     }
 

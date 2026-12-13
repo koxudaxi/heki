@@ -74,8 +74,9 @@ Its premises:
 - **Non-reentrant**: the lock is an instance of a class the catalog or the configuration flags,
   by the value inferred or an annotation (assumptions R2, R3), and no project class a value of it
   may be binds how it is taken or given back (`acquire`, `release`, `__enter__`, `__exit__`,
-  `__aenter__`, `__aexit__`). Open in a heuristic report: a project subclass of the lock class
-  binds one of them.
+  `__aenter__`, `__aexit__`) or derives from a class outside the project, other than the lock
+  class, that may define one (a library's mixin). Open in a heuristic report: a project
+  subclass of the lock class binds one of them or has such a base.
 - **Held**: a `with` over it, or an awaited or blocking `acquire()`, holds it on every path to
   the reported call or inner acquisition, and nothing the holder runs on the way gives it back or
   binds its name: neither the holder nor a function it calls, nor the code iterating the holder

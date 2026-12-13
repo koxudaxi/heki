@@ -529,7 +529,7 @@ pub const NOT_A_CHANGE_OF_THE_KIND: OpenCause = OpenCause {
 pub const REPLACED_BY_A_SUBCLASS: OpenCause = OpenCause {
     id: "replaced-by-a-subclass",
     premise: &CHANGED_IN_PLACE,
-    states: "the cached function's result is of the container kind only by its return annotation, which under R2 admits a project subclass, and one overrides the changing method or operator, may install it through a metaclass, or defines `__getattribute__`",
+    states: "the cached function's result is of the container kind only by its return annotation, which under R2 admits a project subclass, and one overrides the changing method or operator, derives from a class outside the project that may define it, may install it through a metaclass, or defines `__getattribute__`",
     closer: Closer::Code,
 };
 

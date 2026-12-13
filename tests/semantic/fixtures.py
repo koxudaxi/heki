@@ -54,6 +54,32 @@ class DisjointKeysAndTwoPhaseInitTN:
         self._cache[k] = v
 
 
+class UntypedHeaders:
+    def __init__(self, headers) -> None:
+        self.headers = headers
+
+    @cached_property
+    def content_type(self) -> object:
+        return self.headers.get("Content-Type")
+
+    def force_json(self) -> None:
+        # EXPECT: MUT101 (an untyped mapping may be case-insensitive and hold the same entry)
+        self.headers["content-type"] = "application/json"
+
+
+class KeywordOptions:
+    def __init__(self, **options) -> None:
+        self.options = options
+
+    @cached_property
+    def timeout(self) -> object:
+        return self.options.get("timeout")
+
+    def set_retries(self, retries: int) -> None:
+        # MUST NOT report MUT101: `**options` is a dict whose `get` reads only `timeout`
+        self.options["retries"] = retries
+
+
 class FilteredKeyStores:
     def __init__(self) -> None:
         self._blobs: dict[str, int] = {"head": 0}

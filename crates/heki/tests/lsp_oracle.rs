@@ -10278,6 +10278,69 @@ fn steps_inherited_writers() -> Vec<Step> {
     ]
 }
 
+/// A dict subclass in another module: a base outside the project may define the `get` the
+/// cached property calls, which then reads the whole dict, while a project mixin defining no
+/// lookup leaves the key alone. The mixin's module going away puts its name outside the project.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_a_dict_subclass_takes_a_library_base() {
+    let holder = r#"from functools import cached_property
+
+
+class Holder:
+    def __init__(self, raw: dict[str, str]) -> None:
+        self.raw = raw
+
+    @cached_property
+    def features(self) -> str:
+        return self.raw.get("k", "")
+
+    def replace(self) -> None:
+        self.raw["other"] = "v"
+"#;
+    let mixin = "class Mixin:\n    pass\n";
+    let options = "from pkg.mixins import Mixin\n\n\nclass Options(Mixin, dict):\n    pass\n";
+    let library = "from vendor_mixins import FallbackMixin\n\n\nclass Options(FallbackMixin, dict):\n    pass\n";
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/holder.py", holder.to_owned()),
+        ("pkg/mixins.py", mixin.to_owned()),
+    ];
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\"]\n";
+    let s = Session::start_with("lsp_oracle_dict_library_base", config, files, false);
+    let writes = &[("pkg/holder.py", "MUT101")];
+    run_steps(
+        s,
+        &[
+            Step::new("the store is under another key", Vec::new()).absent(writes),
+            Step::new(
+                "a new module subclasses dict with a project mixin",
+                vec![Action::Create("pkg/options.py", options.to_owned())],
+            )
+            .absent(writes),
+            Step::new(
+                "the mixin's module is deleted",
+                vec![Action::Delete("pkg/mixins.py")],
+            )
+            .present(writes),
+            Step::new(
+                "the mixin's module is back",
+                vec![Action::Create("pkg/mixins.py", mixin.to_owned())],
+            )
+            .absent(writes),
+            Step::new(
+                "the subclass takes a library's mixin",
+                vec![save("pkg/options.py", library)],
+            )
+            .present(writes),
+            Step::new(
+                "the subclass is deleted",
+                vec![Action::Delete("pkg/options.py")],
+            )
+            .absent(writes),
+        ],
+    );
+}
+
 /// The joined reads of the hash include the length in both versions. On the writer's
 /// instances only its own item load and the base's first term matter.
 #[test]

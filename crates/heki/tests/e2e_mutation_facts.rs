@@ -141,6 +141,34 @@ class C:
     assert_eq!(reports(&p, "MUT107"), expected);
 }
 
+/// `get` on an attribute of unknown class may read another key (a case-insensitive mapping), so
+/// `MUT107` reports a store under a different key there. A `**kwargs` dict keeps the keys apart.
+#[test]
+fn a_hash_over_an_untyped_lookup_sees_a_store_under_another_key() {
+    for (name, params, expected) in [
+        ("untyped", "meta", vec![at("app.py", 9, "Item.note")]),
+        ("keywords", "**meta", vec![]),
+    ] {
+        let p = project(&format!("hash_lookup_{name}"), "");
+        p.write(
+            "app.py",
+            &format!(
+                r#"class Item:
+    def __init__(self, {params}) -> None:
+        self.meta = meta
+
+    def __hash__(self) -> int:
+        return hash(self.meta.get("id"))
+
+    def note(self) -> None:
+        self.meta["note"] = 1
+"#
+            ),
+        );
+        assert_eq!(reports(&p, "MUT107"), expected, "{params}");
+    }
+}
+
 #[test]
 fn a_store_of_a_key_found_missing_leaves_a_getter_reading_items_alone() {
     let p = project("fill_only", "");

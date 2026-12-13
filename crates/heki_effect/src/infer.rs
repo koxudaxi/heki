@@ -2245,6 +2245,15 @@ impl<'e, 'a> Engine<'e, 'a> {
                         ),
                         t => t,
                     }),
+                    // Each call collects the keyword arguments into a new dict, whatever its
+                    // values are.
+                    None if p.is_kwarg => Fact::Known(Ty::container(
+                        "builtins.dict",
+                        Args::Map(
+                            Box::new(Elem::Of(Ty::inst("builtins.str"))),
+                            Box::new(Elem::Unknown),
+                        ),
+                    )),
                     None => cx.fixture_param(f, i).map_or(Fact::Unknown, Fact::Known),
                 },
             };

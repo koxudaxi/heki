@@ -2942,7 +2942,7 @@ extend-select = ["MUT113", "MUT115"]
 
 ### A read-only parameter changed by a helper
 
-A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. A change the helper makes only under a type test such as `isinstance` is reported too, since the type checker narrows the name tested there and accepts a change through it, though not through a copy bound before the test. Tier: exact, default ([`MUT110`](https://heki.koxudaxi.dev/rules/readonly-param-mutation/)).
+A parameter annotated `Sequence`, `Mapping`, or `AbstractSet` promises that the function only reads it. `MUT110` reports a call that hands such a parameter, as itself, to a function that changes it in place. A change the helper makes only under a type test such as `isinstance` is reported too, since the type checker narrows the name tested there and accepts a change through it, though not through a copy bound before the test. The parameter may hold a project subclass of the container, so the report is heuristic when one overrides the changing method or derives from a library's class that may define it. Tier: exact, default ([`MUT110`](https://heki.koxudaxi.dev/rules/readonly-param-mutation/)).
 
 ```python
 # app/stock.py
@@ -2986,7 +2986,7 @@ What a helper changes is the object the call hands it: a container method called
 
 ### A cached result changed in place
 
-A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. Tier: exact, default ([`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/)).
+A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. When only the return annotation names the container, the result may be a project subclass of it, and the report is heuristic when one overrides the change or derives from a library's class that may define it. Tier: exact, default ([`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/)).
 
 If a thread runs `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`,
 the lookup runs on `row`. A change of a cached row by its `__getitem__` method gives
@@ -3152,7 +3152,7 @@ A store of a key that a `not in` test found missing (or `setdefault`) adds a key
 
 The store is also reported when the reader tests presence (`key in self._blobs`), takes the length (including `len(getattr(self, "_blobs"))`), iterates, copies the items, calls `get`, or catches the `KeyError`. A handler matters only on the path to the lookup. With the built-in dictionary methods, a store under `"name"` leaves `self._blobs.get("id")` and `"id" in self._blobs` unchanged.
 
-A subclass can override `get` or `__contains__` and read `"name"` even when the caller asks for `"id"`. If such an override can run, `MUT101` can report a store under `"name"` as a possible cause of a stale value. The report is heuristic because the override could also ignore the dictionary entirely.
+A subclass can override `get` or `__contains__` and read `"name"` even when the caller asks for `"id"`, and so can a library's mixin that a project subclass of `dict` derives from (`class Options(Mixin, dict)`). `get` and `in` on a value of unknown class, such as an untyped attribute, count the same way, as it may be a case-insensitive mapping. A `**kwargs` dict is a plain dictionary whatever its annotation says. If such an override can run, `MUT101` can report a store under `"name"` as a possible cause of a stale value. The report is heuristic because the override could also ignore the dictionary entirely.
 
 For an inherited `__hash__` that calls `self.key()`, `MUT107` uses the helper each writer's class runs. Adding a missing key can change the hash in a subclass that takes the length while leaving it unchanged in a sibling that reads only an existing item. When a call handed the object (`self.refresh()`, `helper(self)`) or another write of the same dict may run between that filter and the store, a `None` or falsy test of `get(key)` at the store decides instead. The key may then hold a falsy item, which the store replaces. Tier: unchanged.
 
@@ -3437,7 +3437,7 @@ heki reports: `FrameClient.read_frames` starts a task for every item, each using
 
 ### A lock taken again while it is held
 
-`threading.Lock` and `asyncio.Lock` are not reentrant. A method that holds the lock and calls another method that takes it waits for itself. `EFF109` reports the second take, directly or through a call. A sync `acquire()` counts when it waits without limit (`acquire()`, `acquire(True)`, `acquire(timeout=-1)`, `acquire(True, -1)`); `blocking=False`, a timeout of 0 or more, and non-literal, starred or unknown arguments are not judged. Tier: exact, default; its heuristic reports, where a helper takes the lock on some paths only, appear with `--heuristic` ([`EFF109`](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)).
+`threading.Lock` and `asyncio.Lock` are not reentrant. A method that holds the lock and calls another method that takes it waits for itself. `EFF109` reports the second take, directly or through a call. A sync `acquire()` counts when it waits without limit (`acquire()`, `acquire(True)`, `acquire(timeout=-1)`, `acquire(True, -1)`); `blocking=False`, a timeout of 0 or more, and non-literal, starred or unknown arguments are not judged. A lock of a class the project derives from gets a heuristic report when a subclass binds how the lock is taken or given back, or derives from a library's class that may. Tier: exact, default; its heuristic reports, where a helper takes the lock on some paths only, appear with `--heuristic` ([`EFF109`](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)).
 
 ```python
 # app/m.py
