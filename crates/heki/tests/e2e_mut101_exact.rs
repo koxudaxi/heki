@@ -263,27 +263,37 @@ fn a_keyed_fill_is_exact_only_when_every_path_reads_its_key() {
     assert!(tiers(&p).is_empty());
 }
 
+/// `**raw` collects the keyword arguments into a new dict whatever its annotation says, so a
+/// lookup of it keeps the literal key. A parameter of unknown class may hold a mapping whose
+/// lookup reads another key (a case-insensitive one), so a lookup of it reads the whole value.
 #[test]
-fn untyped_lookups_keep_the_literal_key_for_heuristic_reads_unless_overridden() {
+fn only_lookups_of_a_known_dict_keep_the_literal_key() {
     for (read, method) in [
         (READ, "get(self, key, default=None)"),
         (r#"return "k" in self.raw"#, "__contains__(self, key)"),
     ] {
-        for (write, expected) in [
-            (r#"self.raw["other"] = "v""#, vec![]),
-            (r#"self.raw["k"] = "v""#, vec![report("MUT101", 15, false)]),
-            (WRITE, vec![report("MUT101", 15, false)]),
-        ] {
-            let source = holder(read, write, "return None", "")
-                .replace("raw: dict[str, str], flag: bool", "flag: bool, **raw");
-            let p = project("mut101_untyped_keywords", &source);
-            assert_eq!(tiers(&p), expected, "{source}");
+        for keywords in ["**raw", "**raw: Any"] {
+            for (write, expected) in [
+                (r#"self.raw["other"] = "v""#, vec![]),
+                (r#"self.raw["k"] = "v""#, vec![report("MUT101", 15, false)]),
+                (WRITE, vec![report("MUT101", 15, false)]),
+            ] {
+                let source = holder(read, write, "return None", "\nfrom typing import Any\n")
+                    .replace("raw: dict[str, str], flag: bool", &format!("flag: bool, {keywords}"));
+                let p = project("mut101_untyped_keywords", &source);
+                assert_eq!(tiers(&p), expected, "{source}");
+            }
         }
+        let untyped = holder(read, r#"self.raw["other"] = "v""#, "return None", "")
+            .replace("raw: dict[str, str]", "raw");
+        let p = project("mut101_untyped_lookup", &untyped);
+        assert_eq!(tiers(&p), vec![report("MUT101", 15, false)], "{untyped}");
         let extra =
             format!("\n\nclass Custom(dict):\n    def {method}:\n        return self['other']\n");
         let source = holder(read, r#"self.raw["other"] = "v""#, "return None", &extra)
-            .replace("raw: dict[str, str]", "raw");
-        let p = project("mut101_untyped_override", &source);
+            .replace("flag: bool", "flag: bool, **raw")
+            .replace("raw: dict[str, str], ", "");
+        let p = project("mut101_keywords_override", &source);
         assert_eq!(tiers(&p), vec![report("MUT101", 15, false)], "{source}");
     }
 }
@@ -372,6 +382,107 @@ def value(m: Machine):
         };
         assert_eq!(tiers(&p), expected, "{source}");
     }
+}
+
+/// Project subclasses of `dict` beside the plain dict the attribute holds by its annotation,
+/// each with one base outside the project: a library's mixin may define `get` or
+/// `__contains__` and read another key, while a standard-library dict class, a `typing` alias,
+/// `Generic` and `abc.ABC` define neither.
+const DICT_SUBCLASSES: &[(&str, bool)] = &[
+    (
+        "from vendor_mixins import FallbackMixin\n\n\nclass Options(FallbackMixin, dict):\n    pass\n",
+        true,
+    ),
+    (
+        "from collections import OrderedDict\n\n\nclass Options(OrderedDict):\n    pass\n",
+        false,
+    ),
+    (
+        "from collections import defaultdict\n\n\nclass Options(defaultdict):\n    pass\n",
+        false,
+    ),
+    (
+        "from collections import Counter\n\n\nclass Options(Counter):\n    pass\n",
+        false,
+    ),
+    (
+        "from typing import Dict, Generic, TypeVar\n\nT = TypeVar(\"T\")\n\n\nclass Options(Dict[str, str], Generic[T]):\n    pass\n",
+        false,
+    ),
+    (
+        "import abc\n\n\nclass Options(abc.ABC, dict):\n    pass\n",
+        false,
+    ),
+];
+
+#[test]
+fn a_library_base_of_a_dict_subclass_may_replace_its_lookups() {
+    for read in [READ, r#"return "k" in self.raw"#] {
+        for (subclass, replaced) in DICT_SUBCLASSES {
+            let extra = format!("\n\n{subclass}");
+            let source = holder(read, r#"self.raw["other"] = "v""#, "return None", &extra);
+            let p = project("mut101_dict_library_base", &source);
+            let expected = if *replaced {
+                vec![report("MUT101", 15, false)]
+            } else {
+                vec![]
+            };
+            assert_eq!(tiers(&p), expected, "{source}");
+        }
+    }
+}
+
+/// `setdefault` of a library's mixin before `dict` may run code of its own (a callback that
+/// drops the cached value), so the change is no plain write and the report stays heuristic.
+#[test]
+fn a_library_base_of_a_dict_subclass_leaves_a_plain_write_unproved() {
+    let write = r#"self.raw.setdefault("k", "v")"#;
+    let p = project("mut101_dict_setdefault", &holder(READ, write, "return None", ""));
+    assert_eq!(tiers(&p), vec![report("MUT101", 15, true)]);
+    for (subclass, replaced) in DICT_SUBCLASSES {
+        let source = holder(READ, write, "return None", &format!("\n\n{subclass}"));
+        let p = project("mut101_dict_setdefault_base", &source);
+        assert_eq!(tiers(&p), vec![report("MUT101", 15, !replaced)], "{source}");
+    }
+}
+
+/// The attribute holds the project subclass by its annotation: its mixin from a library may
+/// answer `get` from another entry, which the writer changes.
+const LIBRARY_LOOKUP: &str = r#"from functools import cached_property
+
+from vendor_mixins import FallbackMixin
+
+
+class Options(FallbackMixin, dict):
+    pass
+
+
+class Job:
+    def __init__(self, options: Options) -> None:
+        self.options = options
+
+    @cached_property
+    def timeout(self):
+        return self.options.get("timeout")
+
+    def set_default(self, value) -> None:
+        self.options["default"] = value
+
+
+def current(job: Job):
+    return job.timeout
+"#;
+
+#[test]
+fn a_lookup_on_a_subclass_with_a_library_base_reads_the_whole_dict() {
+    let p = project("mut101_library_lookup", LIBRARY_LOOKUP);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 19, false), report("MUT111", 23, false)]
+    );
+    let source = LIBRARY_LOOKUP.replace("(FallbackMixin, dict)", "(dict)");
+    let p = project("mut101_library_lookup_plain", &source);
+    assert!(tiers(&p).is_empty(), "{source}");
 }
 
 #[test]
