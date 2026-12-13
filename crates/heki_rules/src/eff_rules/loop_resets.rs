@@ -1,8 +1,9 @@
 //! A helper that resets an attribute or a global (`self._drop()`, `close(pool)`) in a loop
 //! undoes the lazy initialization of every other call in that loop that keeps it on the same
-//! object: the next iteration's lookup makes it again. The callee's drops name its parameters
-//! and the caller's summary names only the caller's own, so only the caller's IR tells which of
-//! its objects the two calls share.
+//! object, and the caller's own lazy initialization of it in the loop: the next iteration's
+//! lookup makes it again. The callee's drops name its parameters and the caller's summary names
+//! only the caller's own, so only the caller's IR tells which of its objects the two calls
+//! share.
 
 use crate::mut_rules::{CallInst, bind_arguments};
 use crate::{CheckContext, FnSites};
@@ -28,8 +29,9 @@ pub(super) struct LoopResets<'s, 'i> {
     /// The loops around each block, as many as the budget allowed.
     around: Vec<Vec<&'i NaturalLoop>>,
     /// The slots each loop (by header) resets through a call in its body, the reset lasting
-    /// until that call returns ([`heki_effect::CallDrop::lasts`]).
-    resets: FxHashSet<(BlockId, Slot<'i>)>,
+    /// until that call returns ([`heki_effect::CallDrop::lasts`]), and whether it deletes the
+    /// attribute ([`heki_effect::CallDrop::deletes`]).
+    resets: FxHashSet<(BlockId, Slot<'i>, bool)>,
 }
 
 impl<'s, 'i> LoopResets<'s, 'i> {
@@ -68,7 +70,7 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                             } else {
                                 continue;
                             };
-                            out.record(bb.id, slot);
+                            out.record(bb.id, slot, drop.deletes);
                         }
                     }
                 }
@@ -78,10 +80,11 @@ impl<'s, 'i> LoopResets<'s, 'i> {
     }
 
     /// Notes that the loops around `block` that go round again after it ([`FnShape::repeats`])
-    /// reset `slot`: a reset followed by `break`, `return`, or `raise` leaves nothing unset for
-    /// the next iteration. A loop past the budget is not indexed: its resets mark nothing, and
-    /// its lookups count as before.
-    fn record(&mut self, block: BlockId, slot: Slot<'i>) {
+    /// reset `slot`, deleting it when `deletes`: a reset followed by `break`, `return`, or
+    /// `raise` leaves nothing unset for the next iteration, and one in a loop heki could not
+    /// walk may. A loop past the budget is not indexed: its resets mark nothing, and its lookups
+    /// count as before.
+    fn record(&mut self, block: BlockId, slot: Slot<'i>, deletes: bool) {
         if self.around.is_empty() {
             let f = self.shape.f;
             self.around.resize_with(f.blocks.len(), Vec::new);
@@ -93,54 +96,74 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                 }
             }
         }
-        let repeats = |lp: &&&NaturalLoop| self.shape.repeats(lp, block);
+        let repeats = |lp: &&&NaturalLoop| self.shape.repeats(lp, block).open_means(true);
         for lp in self.around[block.0 as usize].iter().filter(repeats) {
             // Each run of a constructor inside the loop makes an object of its own: whether a
             // lookup on it repeats is decided by its freshness.
             let made_inside = matches!(slot, Slot::Attr(root, _)
                 if matches!(self.shape.def(root), Def::Inst(b, _) if self.shape.in_body(lp, b)));
             if !made_inside {
-                self.resets.insert((lp.header, slot));
+                self.resets.insert((lp.header, slot, deletes));
             }
         }
     }
 
-    /// The loops around the lookup `site` (in block `block`, at the instruction `kind`) whose
-    /// body resets what an effect of `bc` keeps in `kept`. Only a lookup keeping one slot counts:
-    /// one under two lazy initializations runs again only when both are reset.
+    /// The loops around the call `site` (in block `block`, at the instruction `kind`) whose body
+    /// resets what a lazy initialization keeps in `kept`: an effect's of the callee `bc`, in its
+    /// terms, or with no callee the caller's own around the call, in the caller's terms. Only a
+    /// lookup keeping one slot counts: one under two lazy initializations runs again only when
+    /// both are reset.
     pub(super) fn dropped(
         &self,
         block: BlockId,
         kind: &InstKind,
         site: &CallSite,
-        bc: &BoundCallee,
+        bc: Option<&BoundCallee>,
         kept: &'i [KeptSlot],
     ) -> u64 {
-        if self.resets.is_empty() || !direct(site) {
+        if self.resets.is_empty() || bc.is_some() && !direct(site) {
             return 0;
         }
-        let slot = match kept {
+        let (slot, presence) = match kept {
             [
                 KeptSlot::Attr {
                     param: Some(p),
                     attr,
                     direct: true,
+                    presence,
                     ..
                 },
-            ] => match self.root(kind, site, bc, usize::from(*p)) {
-                Some(root) => Slot::Attr(root, attr),
-                None => return 0,
-            },
+            ] => {
+                let p = usize::from(*p);
+                let root = match bc {
+                    Some(bc) => self.root(kind, site, bc, p),
+                    None => self.shape.f.params.get(p).map(|param| param.var),
+                };
+                match root {
+                    Some(root) => (Slot::Attr(root, attr), *presence),
+                    None => return 0,
+                }
+            }
             [
                 KeptSlot::Global {
                     name,
                     container: false,
                 },
-            ] => Slot::Global(name),
+            ] => (Slot::Global(name), false),
             _ => return 0,
         };
+        // A `None` stored in an attribute kept by its presence leaves it there.
+        let resets = |lp: &NaturalLoop| {
+            self.resets.contains(&(lp.header, slot, true))
+                || !presence && self.resets.contains(&(lp.header, slot, false))
+        };
+        // The caller's own call, where every way on leaves the loop, runs once in it whatever
+        // the loop resets (`CallSite::once_loops`). A loop heki could not walk may go round
+        // after it.
+        let goes_round =
+            |lp: &NaturalLoop| bc.is_some() || self.shape.repeats(lp, block).open_means(true);
         (self.around[block.0 as usize].iter())
-            .filter(|lp| self.resets.contains(&(lp.header, slot)))
+            .filter(|&&lp| resets(lp) && goes_round(lp))
             .fold(0, |mask, lp| mask | loop_bit(lp))
     }
 
@@ -160,14 +183,22 @@ impl<'s, 'i> LoopResets<'s, 'i> {
             (param == 0).then_some(*obj)?
         } else {
             let call = CallInst::of(kind)?;
-            // Past an argument unpacked with `*`, heki cannot tell which parameter one binds.
+            // Past an argument unpacked with `*`, heki cannot tell which parameter one binds. A
+            // decorator may hand the definition other arguments than the call's
+            // (`fn(current_pool(), *args, **kwargs)`): only the receiver binds its parameter.
             let starred = (kind.dst()).is_some_and(|d| self.shape.first_starred(d).is_some());
-            let args = if starred { &[][..] } else { call.args };
+            let as_written = self.decls.binds_call_arguments(decl);
+            let args = if starred || !as_written {
+                &[][..]
+            } else {
+                call.args
+            };
+            let kwargs = if as_written { call.kwargs } else { &[][..] };
             self.budget
-                .take(1 + args.len() + call.kwargs.len())
+                .take(1 + args.len() + kwargs.len())
                 .then_some(())?;
             let recv = call.recv.map(|(v, _)| v);
-            (bind_arguments(decl, site.binds_recv, recv, args, call.kwargs).into_iter())
+            (bind_arguments(decl, site.binds_recv, recv, args, kwargs).into_iter())
                 .find(|(i, _)| *i == param)?
                 .1
         };

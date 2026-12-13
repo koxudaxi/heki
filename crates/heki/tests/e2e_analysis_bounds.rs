@@ -3332,6 +3332,46 @@ fn loop_resets_share_the_receiver_index() {
     assert_eq!(clients, marked);
 }
 
+/// `n` loops in one function, each with a handler resetting a lazy initialization through a
+/// helper and a branch that continues, every other one leaving the loop after the reset: the
+/// blocks from which a loop goes round again are walked once per loop, and only the loops that go
+/// round after the reset make a connection on each iteration.
+#[test]
+fn blocks_going_round_are_walked_once_per_loop() {
+    let source = |n: usize| {
+        let mut text = String::from(
+            "import sqlite3\n\nclass Store:\n    def __init__(self):\n        self._conn = None\n    def conn(self):\n        if self._conn is None:\n            self._conn = sqlite3.connect(':memory:')\n        return self._conn\n    def drop(self):\n        self._conn = None\n\ndef run(store: Store, groups):\n",
+        );
+        for i in 0..n {
+            let (mark, leave) = if i % 2 == 1 {
+                ("  # EFF102", "")
+            } else {
+                ("", "\n            break")
+            };
+            text.push_str(&format!(
+                "    for job in groups.g{i}:\n        try:\n            store.conn().execute(job){mark}\n        except sqlite3.Error:\n            store.drop(){leave}\n        if job.skip:\n            continue\n"
+            ));
+        }
+        text
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_going_round_{n}"));
+        p.write("m.py", &source(n));
+        p
+    };
+    let n = 400;
+    let clients: Vec<u64> = (check_linear(n, shape).iter())
+        .filter(|d| d["rule_code"] == "EFF102")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let marked: Vec<u64> = (source(n).lines().enumerate())
+        .filter(|(_, line)| line.ends_with("# EFF102"))
+        .map(|(i, _)| i as u64 + 1)
+        .collect();
+    assert_eq!(marked.len(), n / 2);
+    assert_eq!(clients, marked);
+}
+
 /// A chain of `n` functions, each resetting a global of its own and calling the next, two
 /// lazy initializations keeping the second global and the last one, and forced calls resetting
 /// through the chain before calling each.

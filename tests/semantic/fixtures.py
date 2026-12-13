@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1075,6 +1076,37 @@ def stopped_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
         except sqlite3.Error:
             conn.drop()
             break
+
+
+class _TableNames:
+    def __init__(self, cur: sqlite3.Cursor) -> None:
+        self.cur = cur
+        self._names = None
+
+    def names(self):
+        if self._names is None:
+            self._names = self.cur.execute("SELECT name FROM sqlite_master").fetchall()
+        return self._names
+
+    def forget(self) -> None:
+        self._names = None
+
+
+def forgotten_per_name_tp(tables: _TableNames, names: list[str]) -> None:
+    for name in names:
+        tables.forget()
+        # EXPECT: EFF103 (the helper clears the kept table names, so the next lookup queries again)
+        if name in tables.names():
+            print(name)
+
+
+def first_known_name_tn(tables: _TableNames, names: list[str]) -> str | None:
+    for name in names:
+        # MUST NOT report EFF103: the helper clears the table names only right before the loop returns
+        if name in tables.names():
+            tables.forget()
+            return name
+    return None
 
 
 class _DatabaseRow:

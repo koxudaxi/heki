@@ -838,6 +838,17 @@ pub(crate) struct Through {
     pub once_loops: u64,
 }
 
+/// The loops around a call whose other calls reset, on the same object, what a lazy
+/// initialization keeps (`heki_rules`' loop resets): the call runs again in each of their
+/// iterations.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ResetLoops {
+    /// What the caller's own lazy initialization around the call keeps ([`CallSite::kept`]).
+    pub(crate) own: u64,
+    /// What the callee's lazy initialization of the effect keeps.
+    pub(crate) callee: u64,
+}
+
 /// Map the guards `callee` of one effect of `bc` across `site`: `None` when an argument or a
 /// test the caller has made decides a guard against the effect (it does not run here). A queue
 /// a call binds is bounded when `capacities` shows what it gives the parameter bounded. At the
@@ -845,8 +856,8 @@ pub(crate) struct Through {
 /// the call binds it and the guards of its own calls of the parameter: the effect runs only
 /// where the helper's call does, so those are mapped across the call first. `drops` are the
 /// caller's ([`EffectSummary::drops`]): those its other calls make drop what the callee keeps.
-/// `reset_loops` are the loops around `site` whose other calls reset what the callee keeps on
-/// the same object (`heki_rules`' loop resets).
+/// `resets` are the loops around `site` whose other calls reset what a lazy initialization keeps
+/// on the same object (`heki_rules`' loop resets).
 pub(crate) fn through_call(
     site: &CallSite,
     bc: &BoundCallee,
@@ -854,14 +865,18 @@ pub(crate) fn through_call(
     handed: Option<(&BoundCallee, &EffectGuards)>,
     capacities: &ParamCapacities,
     drops: &[CallDrop],
-    reset_loops: u64,
+    resets: ResetLoops,
 ) -> Option<Through> {
     let Through {
         mut guards,
         mut once_loops,
     } = match handed {
         Some((helper, calls)) => {
-            through_call(site, helper, Some(calls), None, capacities, drops, 0)?
+            let own = ResetLoops {
+                callee: 0,
+                ..resets
+            };
+            through_call(site, helper, Some(calls), None, capacities, drops, own)?
         }
         None => Through {
             guards: EffectGuards {
@@ -872,7 +887,7 @@ pub(crate) fn through_call(
                 bounded_queue: None,
                 kept: site.kept.clone(),
             },
-            once_loops: site.once_loops,
+            once_loops: site.once_loops & !resets.own,
         },
     };
     let Some(callee) = callee else {
@@ -971,7 +986,7 @@ pub(crate) fn through_call(
             guards.kept.dedup();
         }
         if forced.never() {
-            once_loops |= stays & !dropped.unwrap_or(0) & !reset_loops & !site.caught_in_loops;
+            once_loops |= stays & !dropped.unwrap_or(0) & !resets.callee & !site.caught_in_loops;
         }
     }
     Some(Through { guards, once_loops })
@@ -985,6 +1000,7 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         attr,
         container,
         direct,
+        presence,
     } = slot
     else {
         return vec![slot.clone()];
@@ -1000,6 +1016,7 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         attr: attr.clone(),
         container: *container,
         direct: *direct && param.is_some_and(passed),
+        presence: *presence,
     };
     if params == 0 {
         return vec![attr_of(None)];
@@ -1018,7 +1035,9 @@ pub(crate) const DROPS_LIMIT: usize = 32;
 /// Add `d` to the drops of a function ([`EffectSummary::drops`]): one entry per slot, kind and
 /// parameters, made only through one call while no other way makes it.
 pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
-    let same = |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
+    let same = |k: &&mut CallDrop| {
+        k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes && k.params == d.params
+    };
     let full = drops.len() >= DROPS_LIMIT;
     match drops.iter_mut().find(same) {
         Some(k) => {
@@ -1068,6 +1087,7 @@ impl CallDrop {
         Self {
             slot: self.slot.clone(),
             resets: self.resets,
+            deletes: self.deletes,
             params,
             only_via: Some(site.span),
             lasts: if lasts {
@@ -1102,7 +1122,9 @@ fn dropped_loops(
             .is_none_or(|b| b.holds_dropped & (1u64 << i.min(63)) != 0)
     };
     let drops_kept = |slot: &KeptSlot, i: usize, d: &KeptDrop| {
-        may_drop(slot, &d.slot, d.resets, |p| p.is_none_or(|p| holds(p, i)))
+        may_drop(slot, &d.slot, d.resets, d.deletes, |p| {
+            p.is_none_or(|p| holds(p, i))
+        })
     };
     // An argument the caller constructs is not the object a drop of its parameters' drops.
     let other = |p: Option<u8>, d: &CallDrop| {
@@ -1112,7 +1134,7 @@ fn dropped_loops(
     };
     let by_calls = (drops.iter())
         .filter(|d| d.only_via != Some(site.span))
-        .any(|d| (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, |p| other(p, d))));
+        .any(|d| (kept.iter()).any(|k| may_drop(k, &d.slot, d.resets, d.deletes, |p| other(p, d))));
     (site.kept_drops.iter().enumerate())
         .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops_kept(k, *i, d)))
         .fold(by_calls.then_some(0), |m, (_, d)| {
@@ -1129,7 +1151,7 @@ pub(crate) fn rebase_drops(site: &mut CallSite, drops: Vec<KeptDrop>) {
     let made: Vec<Option<u64>> = (drops.iter())
         .map(|d| {
             (site.kept_drops.iter())
-                .position(|k| k.slot == d.slot && k.resets == d.resets)
+                .position(|k| k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes)
                 .map(bit)
         })
         .collect();
@@ -1144,13 +1166,14 @@ pub(crate) fn rebase_drops(site: &mut CallSite, drops: Vec<KeptDrop>) {
     site.kept_drops = drops;
 }
 
-/// Whether a drop of `dropped` (setting it to `None` or deleting it when `resets`) may drop
-/// what `kept` keeps. For an attribute, `same_object` says whether the drop's object may be the
-/// kept one, given the parameter `kept` names it by.
+/// Whether a drop of `dropped` (setting it to `None` or deleting it when `resets`, deleting it
+/// when `deletes`) may drop what `kept` keeps. For an attribute, `same_object` says whether the
+/// drop's object may be the kept one, given the parameter `kept` names it by.
 fn may_drop(
     kept: &KeptSlot,
     dropped: &DroppedSlot,
     resets: bool,
+    deletes: bool,
     same_object: impl FnOnce(Option<u8>) -> bool,
 ) -> bool {
     match (kept, dropped) {
@@ -1162,6 +1185,9 @@ fn may_drop(
         {
             false
         }
+        // `None` stored in an attribute kept by its presence is there: the getter of a
+        // `functools.cached_property` returns it, `hasattr` finds it.
+        (KeptSlot::Attr { presence: true, .. }, DroppedSlot::Attr(_)) if !deletes => false,
         (KeptSlot::Attr { param, attr, .. }, DroppedSlot::Attr(a)) => {
             a == attr && same_object(*param)
         }
@@ -1798,8 +1824,9 @@ struct LazyRegion {
 /// What a lazy initialization leaves set.
 enum Initialized {
     /// An attribute of this object: set once per object, across the loops that do not
-    /// construct it.
-    Attr(VarId, String),
+    /// construct it. Kept by its presence when the test finds it missing
+    /// ([`KeptSlot::Attr::presence`]).
+    Attr(VarId, String, bool),
     /// A module global (`global _client`): set once per process.
     Global(String),
     /// An item of a container ([`keyed_regions`](LocalGuards::keyed_regions)): kept once per
@@ -2139,7 +2166,7 @@ impl LocalGuards {
 
     /// `CallSite::kept` for a site in block `bb`: what the lazy initializations around it keep.
     pub(crate) fn kept_at(&self, cx: &GuardInputs<'_, '_>, bb: BlockId) -> Vec<KeptSlot> {
-        let attr_of = |obj: VarId, attr: &str, container: bool| {
+        let attr_of = |obj: VarId, attr: &str, container: bool, presence: bool| {
             let params = self.derived(cx, obj).open_means(Derived::ANY).params;
             let own = cx.param_index(cx.shape.copy_root(obj));
             let slot = |param: Option<u8>| KeptSlot::Attr {
@@ -2147,6 +2174,7 @@ impl LocalGuards {
                 attr: attr.to_owned(),
                 container,
                 direct: !container && param.is_some_and(|p| own == Some(usize::from(p))),
+                presence,
             };
             if params == 0 {
                 return vec![slot(None)];
@@ -2162,10 +2190,13 @@ impl LocalGuards {
             .flat_map(|(slot, obj)| match (slot, obj) {
                 (
                     KeptSlot::Attr {
-                        attr, container, ..
+                        attr,
+                        container,
+                        presence,
+                        ..
                     },
                     Some(obj),
-                ) => attr_of(obj, &attr, container),
+                ) => attr_of(obj, &attr, container, presence),
                 (slot, _) => vec![slot],
             })
             .collect();
@@ -2177,7 +2208,8 @@ impl LocalGuards {
     /// `CallSite::caught_in_loops` for a site in block `bb`, inside `loops`: those that go round
     /// from the handler an exception of the site reaches. heki does not know which exceptions a
     /// body raises, so any handler may catch it. A `with` statement's exit is passed by: heki
-    /// takes the managers' `__exit__` to raise it again.
+    /// takes the managers' `__exit__` to raise it again. A loop whose walk is open may go round
+    /// from the handler: the call counts as running again there.
     pub(crate) fn caught_in_loops(
         &self,
         cx: &GuardInputs<'_, '_>,
@@ -2196,7 +2228,7 @@ impl LocalGuards {
             return 0;
         };
         (loops.iter())
-            .filter(|lp| cx.shape.repeats(lp, handler))
+            .filter(|lp| cx.shape.repeats(lp, handler).open_means(true))
             .fold(0, |m, lp| m | loop_bit(lp))
     }
 
@@ -2211,9 +2243,11 @@ impl LocalGuards {
             return 0;
         }
         let mut out = 0;
-        // Every way on from the site leaves the loop (`break`, `return`, `raise`).
+        // Every way on from the site leaves the loop (`break`, `return`, `raise`). A loop whose
+        // walk is open may go round after the site, which then counts as running on every
+        // iteration.
         for lp in loops {
-            if !cx.shape.repeats(lp, bb) {
+            if !cx.shape.repeats(lp, bb).open_means(true) {
                 out |= loop_bit(lp);
             }
         }
@@ -2226,7 +2260,7 @@ impl LocalGuards {
                     // Once per object across `lp` only where heki shows that the loop does not
                     // construct the object: EFF102 and EFF103 count a call as running on every
                     // iteration unless heki shows that it runs once.
-                    Initialized::Attr(obj, _) => !self.fresh_in_loop(cx, obj, lp).open_means(true),
+                    Initialized::Attr(obj, ..) => !self.fresh_in_loop(cx, obj, lp).open_means(true),
                     Initialized::Global(_) => true,
                     Initialized::Local(carried) => carried & loop_bit(lp) != 0,
                     Initialized::Keyed { ref container, key } => (container.holder().into_iter())
@@ -2243,8 +2277,9 @@ impl LocalGuards {
 
     /// Whether the body of `lp` drops what the lazy initialization `kept` keeps on a way that
     /// goes round the loop again ([`FnShape::repeats`]): a drop every way on from which leaves
-    /// the loop leaves nothing unset for a next iteration. A local variable the loop carries is
-    /// dropped by no other statement than its own stores.
+    /// the loop leaves nothing unset for a next iteration, and one on a way heki could not walk
+    /// may not. A local variable the loop carries is dropped by no other statement than its own
+    /// stores.
     fn region_dropped(
         &self,
         cx: &GuardInputs<'_, '_>,
@@ -2252,7 +2287,7 @@ impl LocalGuards {
         lp: &NaturalLoop,
     ) -> bool {
         (self.function_drops(cx).iter())
-            .filter(|(b, _, _)| cx.shape.repeats(lp, *b))
+            .filter(|(b, _, _)| cx.shape.repeats(lp, *b).open_means(true))
             .any(|(_, _, d)| self.drops_kept(cx, kept, d))
     }
 
@@ -2260,7 +2295,7 @@ impl LocalGuards {
     /// initialization `kept` keeps: for an attribute, when the drop's object may be the kept one.
     fn drops_kept(&self, cx: &GuardInputs<'_, '_>, kept: &Initialized, d: &SlotDrop) -> bool {
         region_slot(kept, cx).is_some_and(|(slot, obj)| {
-            may_drop(&slot, &d.slot, d.resets, |_| {
+            may_drop(&slot, &d.slot, d.resets, d.deletes, |_| {
                 obj.zip(d.holder)
                     .is_none_or(|(o, h)| self.may_be_same(cx, h, o))
             })
@@ -2282,6 +2317,7 @@ impl LocalGuards {
             InstKind::AttrStore { .. } | InstKind::StoreGlobal { .. }
         );
         let clears = matches!(kind, InstKind::MethodCall { method, .. } if method == "clear");
+        let deletes = matches!(kind, InstKind::AttrDelete { .. });
         (drops_of(cx, kind).into_iter())
             .filter_map(|(slot, resets, of)| {
                 let holder = match slot {
@@ -2293,6 +2329,7 @@ impl LocalGuards {
                     to_callers: (resets || clears) && slot != DroppedSlot::Container,
                     slot,
                     resets,
+                    deletes,
                     rebinds: stores && !resets,
                     holder,
                 })
@@ -2302,7 +2339,7 @@ impl LocalGuards {
 
     /// `CallSite::kept_drops` for a site inside `loops`: the drops of the function, one entry per
     /// slot and kind, with the loops among `loops` whose body makes it on a way that goes round
-    /// the loop again ([`FnShape::repeats`]).
+    /// the loop again ([`FnShape::repeats`]), or may where heki could not walk the loop.
     pub(crate) fn kept_drops(
         &self,
         cx: &GuardInputs<'_, '_>,
@@ -2311,19 +2348,20 @@ impl LocalGuards {
         let mut out: Vec<KeptDrop> = Vec::new();
         for (b, _, d) in self.function_drops(cx) {
             let around = (loops.iter())
-                .filter(|lp| cx.shape.repeats(lp, *b))
+                .filter(|lp| cx.shape.repeats(lp, *b).open_means(true))
                 .fold(0, |m, lp| m | loop_bit(lp));
             if around == 0 && d.rebinds {
                 continue;
             }
             match out
                 .iter_mut()
-                .find(|k| k.slot == d.slot && k.resets == d.resets)
+                .find(|k| k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes)
             {
                 Some(k) => k.loops |= around,
                 None => out.push(KeptDrop {
                     loops: around,
                     resets: d.resets,
+                    deletes: d.deletes,
                     slot: d.slot.clone(),
                 }),
             }
@@ -2339,9 +2377,9 @@ impl LocalGuards {
         for (_, _, d) in self.function_drops(cx) {
             let held = (d.holder).is_some_and(|h| self.may_be_same(cx, h, var));
             if held
-                && let Some(i) = drops
-                    .iter()
-                    .position(|k| k.slot == d.slot && k.resets == d.resets)
+                && let Some(i) = drops.iter().position(|k| {
+                    k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes
+                })
             {
                 out |= 1u64 << i.min(63);
             }
@@ -2465,7 +2503,7 @@ impl LocalGuards {
         let undoes_own_init = |b: BlockId, d: &SlotDrop| {
             let inside = |r: &&LazyRegion| r.forced.never() && r.blocks[b.0 as usize];
             let keeps_dropped = |r: &LazyRegion| {
-                if let Initialized::Attr(obj, a) = &r.initialized {
+                if let Initialized::Attr(obj, a, _) = &r.initialized {
                     let root = cx.shape.copy_root(*obj);
                     let held = d.holder.is_some_and(|h| cx.shape.copy_root(h) == root);
                     return held && d.slot == DroppedSlot::Attr(a.clone());
@@ -2498,6 +2536,7 @@ impl LocalGuards {
             let d = CallDrop {
                 slot: d.slot.clone(),
                 resets: d.resets,
+                deletes: d.deletes,
                 params,
                 only_via: None,
                 lasts: if lasts {
@@ -2639,7 +2678,7 @@ impl LocalGuards {
             out.push(LazyRegion {
                 test: b.test,
                 forced: forced(cx, &b.also),
-                initialized: Initialized::Attr(b.obj, b.attr),
+                initialized: Initialized::Attr(b.obj, b.attr, b.unset == Unset::Missing),
                 root: (!per_call).then_some(d.params),
                 blocks: dominated(cx.shape, b.init, cells),
             });
@@ -2710,7 +2749,7 @@ impl LocalGuards {
         let root = |v: VarId| cx.shape.copy_root(v);
         let holds_container = |r: &LazyRegion| match &t.container {
             Container::Attr(holder, b) => matches!(&r.initialized,
-                Initialized::Attr(obj, a) if a == b && root(*obj) == root(*holder)),
+                Initialized::Attr(obj, a, _) if a == b && root(*obj) == root(*holder)),
             Container::Global(b) => matches!(&r.initialized, Initialized::Global(a) if a == b),
         };
         // One a parameter forces may run again with the dict there.
@@ -2726,21 +2765,22 @@ impl LocalGuards {
 /// What a lazy initialization keeps, with the object holding an attribute (its `param` is left
 /// to the caller). A local variable is no slot. A global set is one of the function's module.
 fn region_slot(kept: &Initialized, cx: &GuardInputs<'_, '_>) -> Option<(KeptSlot, Option<VarId>)> {
-    let attr = |obj: VarId, attr: &String, container| {
+    let attr = |obj: VarId, attr: &String, container, presence| {
         let slot = KeptSlot::Attr {
             param: None,
             attr: attr.clone(),
             container,
             direct: false,
+            presence,
         };
         (slot, Some(obj))
     };
     let global = |name: String, container| (KeptSlot::Global { name, container }, None);
     Some(match kept {
-        Initialized::Attr(obj, a) => attr(*obj, a, false),
+        Initialized::Attr(obj, a, presence) => attr(*obj, a, false, *presence),
         Initialized::Global(name) => global(format!("{}.{name}", cx.module), false),
         Initialized::Keyed { container, .. } => match container {
-            Container::Attr(obj, a) => attr(*obj, a, true),
+            Container::Attr(obj, a) => attr(*obj, a, true, false),
             Container::Global(name) => global(global_read(cx, name), true),
         },
         Initialized::Local(_) => return None,
@@ -2751,6 +2791,8 @@ fn region_slot(kept: &Initialized, cx: &GuardInputs<'_, '_>) -> Option<(KeptSlot
 struct SlotDrop {
     slot: DroppedSlot,
     resets: bool,
+    /// An attribute deleted ([`KeptDrop::deletes`]).
+    deletes: bool,
     /// A store of a value other than `None` in an attribute or a global: it rebinds a container
     /// held there. A call site lists it only from the loops around it, since a function stores
     /// many attributes and a list of each for every call would grow with their product.

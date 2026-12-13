@@ -2216,6 +2216,12 @@ pub enum KeptSlot {
         /// through it: only a reset of that object's attribute undoes it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         direct: bool,
+        /// Kept by the attribute being there: a `functools.cached_property` entry in the
+        /// instance's `__dict__`, or an attribute a `hasattr` test or an `except
+        /// AttributeError:` clause finds missing. A store of `None` leaves it there, so only
+        /// deleting it undoes the initialization.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        presence: bool,
     },
     /// A module global set once, or a container held there whose items are kept, by its fully
     /// qualified name: a global of another module with the same name is another one.
@@ -2236,6 +2242,10 @@ pub struct KeptDrop {
     /// initialization. Otherwise it only drops the items of a container: emptied, an item
     /// deleted, or the container rebound.
     pub resets: bool,
+    /// The attribute is deleted: it also undoes what its presence keeps
+    /// ([`KeptSlot::Attr::presence`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deletes: bool,
     pub slot: DroppedSlot,
 }
 
@@ -2265,6 +2275,9 @@ pub enum DroppedSlot {
 pub struct CallDrop {
     pub slot: DroppedSlot,
     pub resets: bool,
+    /// The attribute is deleted ([`KeptDrop::deletes`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deletes: bool,
     /// For an attribute: the parameters (bit `i`) whose objects may hold it, none for an object
     /// the function cannot name by a parameter.
     #[serde(default, skip_serializing_if = "no_params")]
@@ -5043,16 +5056,23 @@ impl ProjectIndex {
         self.site_effects_in_loops(path, site, |_, _| 0)
     }
 
-    /// [`Self::site_effects`], where `reset_loops` gives, for what an effect's lazy
-    /// initialization keeps, the loops around the call whose other calls reset it: the caller's
-    /// IR tells which of its objects two calls share, which no summary records.
+    /// [`Self::site_effects`], where `reset_loops` gives, for what a lazy initialization keeps,
+    /// the loops around the call whose other calls reset it: the caller's IR tells which of its
+    /// objects two calls share, which no summary records. It is asked about the lazy
+    /// initialization of an effect of a callee (`Some`, in the callee's terms), and about the
+    /// caller's own around the call (`None`, [`CallSite::kept`]).
     pub fn site_effects_in_loops<'s>(
         &'s self,
         path: &Path,
-        site: &CallSite,
-        reset_loops: impl Fn(&BoundCallee, &'s [KeptSlot]) -> u64,
+        site: &'s CallSite,
+        reset_loops: impl Fn(Option<&BoundCallee>, &'s [KeptSlot]) -> u64,
     ) -> Vec<SiteEffect> {
         let mut out = Vec::new();
+        let own = if site.kept.is_empty() {
+            0
+        } else {
+            reset_loops(None, &site.kept)
+        };
         match &site.target {
             CallTarget::Layer2 {
                 symbol, effects, ..
@@ -5066,7 +5086,7 @@ impl ProjectIndex {
                         chain: vec![callgraph::site_hop(site, path, symbol.clone())],
                         callee: None,
                         callee_is_async: false,
-                        once_loops: site.once_loops,
+                        once_loops: site.once_loops & !own,
                     });
                 }
             }
@@ -5100,9 +5120,12 @@ impl ProjectIndex {
                         // queue the caller's parameter holds is bounded when its own callers
                         // all bind known queues and one is bounded.
                         let guards = facts.exec_guards.get(&e);
-                        let resets = guards
-                            .filter(|g| !g.kept.is_empty())
-                            .map_or(0, |g| reset_loops(bc, &g.kept));
+                        let resets = guards::ResetLoops {
+                            own,
+                            callee: guards
+                                .filter(|g| !g.kept.is_empty())
+                                .map_or(0, |g| reset_loops(Some(bc), &g.kept)),
+                        };
                         let Some(through) = guards::through_call(
                             site,
                             bc,
