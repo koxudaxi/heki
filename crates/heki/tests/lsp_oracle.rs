@@ -13404,6 +13404,17 @@ fn steps_guarded_effects() -> Vec<Step> {
         )
         .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
         Step::new(
+            "the connection class unsets the socket right before its lazy test",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN.replace(
+                    "        self._sock = urlopen",
+                    "        self._sock = None\n        if self._sock is None:\n            self._sock = urlopen",
+                ),
+            )],
+        )
+        .present(&[("pkg/guard_conn_use.py", "EFF102")]),
+        Step::new(
             "the connection class connects in a cached property",
             vec![save("pkg/guard_conn.py", GUARD_CONN_CACHED)],
         )
@@ -13688,8 +13699,40 @@ fn steps_guarded_effects() -> Vec<Step> {
             vec![save("pkg/glob_bridge.py", GLOB_BRIDGE)],
         )
         .present(&[("pkg/glob_use.py", "EFF102")]),
+        Step::new(
+            "a helper of another file resets the kept session in the loop",
+            vec![
+                Action::Create("pkg/loop_clear.py", LOOP_CLEAR.to_owned()),
+                Action::Create("pkg/loop_pool.py", LOOP_POOL.to_owned()),
+            ],
+        )
+        .present(&[("pkg/loop_pool.py", "EFF102")]),
+        Step::new(
+            "the helper opens the session again after the reset",
+            vec![save(
+                "pkg/loop_clear.py",
+                &LOOP_CLEAR.replace("None\n", "None\n    pool.conn()\n"),
+            )],
+        )
+        .absent(&[("pkg/loop_pool.py", "EFF102")]),
+        Step::new(
+            "the helper resets only when asked",
+            vec![save(
+                "pkg/loop_clear.py",
+                "def clear(pool, hard=False):\n    if hard:\n        pool._conn = None\n",
+            )],
+        )
+        .absent(&[("pkg/loop_pool.py", "EFF102")]),
+        Step::new(
+            "the helper resets on every call again",
+            vec![save("pkg/loop_clear.py", LOOP_CLEAR)],
+        )
+        .present(&[("pkg/loop_pool.py", "EFF102")]),
     ]
 }
+
+const LOOP_CLEAR: &str = "def clear(pool):\n    pool._conn = None\n";
+const LOOP_POOL: &str = "import requests\n\nfrom pkg.loop_clear import clear\n\n\nclass Pool:\n    def __init__(self):\n        self._conn = None\n\n    def conn(self):\n        if self._conn is None:\n            self._conn = requests.Session()\n        return self._conn\n\n    def run(self, urls):\n        for u in urls:\n            clear(self)\n            self.conn().get(u)\n";
 
 const GLOB_BRIDGE: &str = "from pkg import glob_kept as target\n";
 const GLOB_RESET_BRIDGED: &str =

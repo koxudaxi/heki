@@ -813,6 +813,76 @@ def record_after_close_per_item_tp(names: list[str]) -> None:
         _record_after_close(name)
 
 
+def _validate(name: str) -> None:
+    if not name:
+        raise ValueError(name)
+
+
+class _ResetConnection:
+    def __init__(self) -> None:
+        self._conn = None
+
+    def conn(self):
+        import sqlite3
+
+        if self._conn is None:
+            self._conn = sqlite3.connect(":memory:")
+        return self._conn
+
+    def drop(self) -> None:
+        self._conn = None
+
+    def check(self, name: str) -> None:
+        try:
+            _validate(name)
+        except ValueError:
+            self._conn = None
+            raise
+
+    def fresh(self):
+        import sqlite3
+
+        self._conn = None
+        if self._conn is None:
+            self._conn = sqlite3.connect(":memory:")
+        return self._conn
+
+    def reuse(self, force: bool = False):
+        import sqlite3
+
+        if force:
+            self._conn = None
+        if self._conn is None:
+            self._conn = sqlite3.connect(":memory:")
+        return self._conn
+
+
+def dropped_per_item_tp(conn: _ResetConnection, names: list[str]) -> None:
+    for name in names:
+        conn.drop()
+        # EXPECT: EFF102 (the helper resets the kept connection, so the next lookup connects again)
+        conn.conn().execute(name)
+
+
+def checked_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
+    for name in names:
+        conn.check(name)
+        # MUST NOT report EFF102: the helper resets the connection only when it raises out of the loop
+        conn.conn().execute(name)
+
+
+def fresh_per_item_tp(conn: _ResetConnection, names: list[str]) -> None:
+    for name in names:
+        # EXPECT: EFF102 (the method sets the connection to None right before its test, so each call connects)
+        conn.fresh().execute(name)
+
+
+def reused_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
+    for name in names:
+        # MUST NOT report EFF102: the reset before the test runs only when the call forces it
+        conn.reuse().execute(name)
+
+
 class _DatabaseRow:
     def __getitem__(self, path: str):
         import sqlite3

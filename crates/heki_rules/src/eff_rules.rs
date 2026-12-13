@@ -505,6 +505,7 @@ pub(crate) fn eff102_103(
         };
         let sizes = Sizes::new(cx, &tcx, &no_types, FnShape::new(f), unit, &constants);
         let shape = &sizes.ix.shape;
+        let resets = loop_resets::LoopResets::new(cx, shape, sites.of(&key.qualname));
         let mut data_sized: Vec<Option<bool>> = vec![None; f.loops.len()];
         // An iteration shares its span with the call producing the iterable: one report.
         let mut seen: FxHashSet<Span> = FxHashSet::default();
@@ -544,7 +545,9 @@ pub(crate) fn eff102_103(
                     .filter(|s| !iteration || s.project_callees().is_empty())
                     .flat_map(|s| {
                         cx.index
-                            .site_effects(&unit.input.path, s)
+                            .site_effects_in_loops(&unit.input.path, s, |bc, kept| {
+                                resets.dropped(bb.id, &inst.kind, s, bc, kept)
+                            })
                             .into_iter()
                             .map(|e| (e, *s))
                     })
@@ -1116,6 +1119,7 @@ mod escaping_input;
 mod fanout_exclusive;
 mod held_across_io;
 mod lock_retaken;
+mod loop_resets;
 mod never_iterated;
 pub(crate) mod recursion_handlers;
 mod retried_effects;

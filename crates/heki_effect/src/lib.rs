@@ -2147,6 +2147,10 @@ pub enum KeptSlot {
         param: Option<u8>,
         attr: String,
         container: bool,
+        /// The attribute is one of the object `param` binds itself, not of an object reached
+        /// through it: only a reset of that object's attribute undoes it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
     },
     /// A module global set once, or a container held there whose items are kept, by its fully
     /// qualified name: a global of another module with the same name is another one.
@@ -2202,6 +2206,12 @@ pub struct CallDrop {
     /// of its own callee's other calls ([`guards::through_call`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_via: Option<Span>,
+    /// The inputs on which the reset (`resets`) is still in place when the function returns:
+    /// no call and no store that may set the slot again follows it on a way to a normal return.
+    /// A helper that reconnects after it closes leaves the next lookup cached. Only for a global
+    /// or an attribute of the object one parameter binds itself.
+    #[serde(default, skip_serializing_if = "MayGiven::never")]
+    pub lasts: MayGiven,
 }
 
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a
@@ -3420,6 +3430,11 @@ pub struct CallSite {
     /// initialization of the caller around it is tested in each iteration, on an object the loop
     /// does not construct, a module global, or a local variable the loop carries.
     pub once_loops: u64,
+    /// A project call from which some way reaches a normal return of this function, and none
+    /// passes a call or a store: a reset the callee leaves in place lasts here too
+    /// ([`CallDrop::lasts`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drops_last: bool,
     /// What the lazy initializations of the caller around the call keep (`once_per`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<KeptSlot>,
@@ -4919,6 +4934,18 @@ impl ProjectIndex {
     /// the site runs in its caller's body ([`Self::delivery`]) whose guards the call does not
     /// decide against (`guards`). Shared by Boundary-Only Reporting and the loop rules.
     pub fn site_effects(&self, path: &Path, site: &CallSite) -> Vec<SiteEffect> {
+        self.site_effects_in_loops(path, site, |_, _| 0)
+    }
+
+    /// [`Self::site_effects`], where `reset_loops` gives, for what an effect's lazy
+    /// initialization keeps, the loops around the call whose other calls reset it: the caller's
+    /// IR tells which of its objects two calls share, which no summary records.
+    pub fn site_effects_in_loops<'s>(
+        &'s self,
+        path: &Path,
+        site: &CallSite,
+        reset_loops: impl Fn(&BoundCallee, &'s [KeptSlot]) -> u64,
+    ) -> Vec<SiteEffect> {
         let mut out = Vec::new();
         match &site.target {
             CallTarget::Layer2 {
@@ -4966,13 +4993,18 @@ impl ProjectIndex {
                         // A guard the call decides against: the effect does not run here. A
                         // queue the caller's parameter holds is bounded when its own callers
                         // all bind known queues and one is bounded.
+                        let guards = facts.exec_guards.get(&e);
+                        let resets = guards
+                            .filter(|g| !g.kept.is_empty())
+                            .map_or(0, |g| reset_loops(bc, &g.kept));
                         let Some(through) = guards::through_call(
                             site,
                             bc,
-                            facts.exec_guards.get(&e),
+                            guards,
                             (self.handed_call(site)).map(|(by, call)| (&by.helper, &call.guards)),
                             &self.param_capacities,
                             caller_drops,
+                            resets,
                         ) else {
                             continue;
                         };

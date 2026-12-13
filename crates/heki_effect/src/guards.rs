@@ -844,6 +844,8 @@ pub(crate) struct Through {
 /// the call binds it and the guards of its own calls of the parameter: the effect runs only
 /// where the helper's call does, so those are mapped across the call first. `drops` are the
 /// caller's ([`EffectSummary::drops`]): those its other calls make drop what the callee keeps.
+/// `reset_loops` are the loops around `site` whose other calls reset what the callee keeps on
+/// the same object (`heki_rules`' loop resets).
 pub(crate) fn through_call(
     site: &CallSite,
     bc: &BoundCallee,
@@ -851,12 +853,15 @@ pub(crate) fn through_call(
     handed: Option<(&BoundCallee, &EffectGuards)>,
     capacities: &ParamCapacities,
     drops: &[CallDrop],
+    reset_loops: u64,
 ) -> Option<Through> {
     let Through {
         mut guards,
         mut once_loops,
     } = match handed {
-        Some((helper, calls)) => through_call(site, helper, Some(calls), None, capacities, drops)?,
+        Some((helper, calls)) => {
+            through_call(site, helper, Some(calls), None, capacities, drops, 0)?
+        }
         None => Through {
             guards: EffectGuards {
                 inputs: site.guards.iter().cloned().collect(),
@@ -965,7 +970,7 @@ pub(crate) fn through_call(
             guards.kept.dedup();
         }
         if forced.never() {
-            once_loops |= stays & !dropped.unwrap_or(0) & !site.caught_in_loops;
+            once_loops |= stays & !dropped.unwrap_or(0) & !reset_loops & !site.caught_in_loops;
         }
     }
     Some(Through { guards, once_loops })
@@ -978,17 +983,22 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         param: Some(p),
         attr,
         container,
+        direct,
     } = slot
     else {
         return vec![slot.clone()];
     };
-    let params = (bc.params.get(usize::from(*p)))
+    let arg = bc.params.get(usize::from(*p));
+    let params = arg
         .and_then(|o| o.binding.as_ref())
         .map_or(0, |b| b.derived_params);
-    let attr_of = |param| KeptSlot::Attr {
+    // The caller's parameter passed as it is: the same object, not one reached through it.
+    let passed = |q: u8| arg.is_some_and(|a| a.param == Some((q, None)));
+    let attr_of = |param: Option<u8>| KeptSlot::Attr {
         param,
         attr: attr.clone(),
         container: *container,
+        direct: *direct && param.is_some_and(passed),
     };
     if params == 0 {
         return vec![attr_of(None)];
@@ -1010,7 +1020,10 @@ pub(crate) fn add_drop(drops: &mut Vec<CallDrop>, d: CallDrop) {
     let same = |k: &&mut CallDrop| k.slot == d.slot && k.resets == d.resets && k.params == d.params;
     let full = drops.len() >= DROPS_LIMIT;
     match drops.iter_mut().find(same) {
-        Some(k) => k.only_via = k.only_via.filter(|via| d.only_via == Some(*via)),
+        Some(k) => {
+            k.only_via = k.only_via.filter(|via| d.only_via == Some(*via));
+            k.lasts.join(&d.lasts);
+        }
         None if full => {}
         None => drops.push(d),
     }
@@ -1029,21 +1042,46 @@ pub(crate) fn drop_in_caller(d: &CallDrop, site: &CallSite, bc: &BoundCallee) ->
         match (bc.params.get(p)).and_then(|o| o.binding.as_ref()) {
             Some(b) if b.derived_fresh && b.derived_params == 0 => {}
             Some(b) if b.derived_params != 0 => params |= b.derived_params,
-            _ => return Some(d.in_call(0, site)),
+            _ => return Some(d.in_call(0, site, false, bc)),
         }
     }
-    (d.params == 0 || params != 0).then(|| d.in_call(params, site))
+    // A reset of an attribute lasts only on the object the caller's own parameter binds: one
+    // read from it is another object, whose drop names no parameter to its callers.
+    let same_object = match d.slot {
+        DroppedSlot::Global(_) => true,
+        DroppedSlot::Attr(_) => {
+            params.is_power_of_two()
+                && (bc.params.get(d.params.trailing_zeros() as usize))
+                    .is_some_and(|a| a.param == Some((params.trailing_zeros() as u8, None)))
+        }
+        DroppedSlot::Container | DroppedSlot::Cache(_) => false,
+    };
+    let lasts = site.drops_last && same_object && !d.lasts.never();
+    (d.params == 0 || params != 0).then(|| d.in_call(params, site, lasts, bc))
 }
 
 impl CallDrop {
-    /// This drop made through the call at `site`, of the objects of `params`.
-    fn in_call(&self, params: u64, site: &CallSite) -> Self {
+    /// This drop made through the call at `site`, of the objects of `params`, lasting where it
+    /// lasts in the callee when `lasts`.
+    fn in_call(&self, params: u64, site: &CallSite, lasts: bool, bc: &BoundCallee) -> Self {
         Self {
             slot: self.slot.clone(),
             resets: self.resets,
             params,
             only_via: Some(site.span),
+            lasts: if lasts {
+                given_at_call(&self.lasts, &CallTests::of_call(&bc.params, &site.guards))
+            } else {
+                MayGiven::default()
+            },
         }
+    }
+
+    /// Whether the reset may still be in place when the call at `site` bound by `bc` returns:
+    /// what the call passes can decide the callee's tests against it (`close(force=False)`).
+    pub fn lasts_at(&self, site: &CallSite, bc: &BoundCallee) -> bool {
+        !self.lasts.never()
+            && !given_at_call(&self.lasts, &CallTests::of_call(&bc.params, &site.guards)).never()
     }
 }
 
@@ -1935,7 +1973,16 @@ pub(crate) struct LocalGuards {
     within_given_tests: OnceCell<Vec<Option<BlockId>>>,
     regions: OnceCell<Vec<LazyRegion>>,
     /// The drops of what a cache or a lazy initialization may keep ([`Self::function_drops`]).
-    dropping: OnceCell<Vec<(BlockId, SlotDrop)>>,
+    dropping: OnceCell<Vec<(BlockId, usize, SlotDrop)>>,
+    /// Where the function may set again what a drop dropped ([`Setters`]).
+    setters: OnceCell<Setters>,
+    /// The blocks from whose start some normal way reaches a return, one that passes a call, and
+    /// one that passes a call or a store ([`Self::ahead_of`]).
+    returns_ahead: OnceCell<Option<FxHashSet<BlockId>>>,
+    calls_ahead: OnceCell<Option<FxHashSet<BlockId>>>,
+    setters_ahead: OnceCell<Option<FxHashSet<BlockId>>>,
+    /// The steps of the walks of [`Self::ahead_of`].
+    lasting: OnceCell<Budget>,
     classes: OnceCell<Classes>,
     /// The blocks of each loop (by header) from which a path comes back to the header without
     /// leaving the loop, along normal and exception edges.
@@ -2123,10 +2170,12 @@ impl LocalGuards {
     pub(crate) fn kept_at(&self, cx: &GuardInputs<'_, '_>, bb: BlockId) -> Vec<KeptSlot> {
         let attr_of = |obj: VarId, attr: &str, container: bool| {
             let params = self.derived(cx, obj).open_means(Derived::ANY).params;
-            let slot = |param| KeptSlot::Attr {
+            let own = cx.param_index(cx.shape.copy_root(obj));
+            let slot = |param: Option<u8>| KeptSlot::Attr {
                 param,
                 attr: attr.to_owned(),
                 container,
+                direct: !container && param.is_some_and(|p| own == Some(usize::from(p))),
             };
             if params == 0 {
                 return vec![slot(None)];
@@ -2232,8 +2281,8 @@ impl LocalGuards {
         lp: &NaturalLoop,
     ) -> bool {
         (self.function_drops(cx).iter())
-            .filter(|(b, _)| cx.shape.in_body(lp, *b))
-            .any(|(_, d)| self.drops_kept(cx, kept, d))
+            .filter(|(b, _, _)| cx.shape.in_body(lp, *b))
+            .any(|(_, _, d)| self.drops_kept(cx, kept, d))
     }
 
     /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
@@ -2288,7 +2337,7 @@ impl LocalGuards {
         loops: &[&NaturalLoop],
     ) -> Vec<KeptDrop> {
         let mut out: Vec<KeptDrop> = Vec::new();
-        for (b, d) in self.function_drops(cx) {
+        for (b, _, d) in self.function_drops(cx) {
             let around = (loops.iter())
                 .filter(|lp| cx.shape.in_body(lp, *b))
                 .fold(0, |m, lp| m | loop_bit(lp));
@@ -2315,7 +2364,7 @@ impl LocalGuards {
     fn holds_dropped(&self, cx: &GuardInputs<'_, '_>, var: VarId, loops: &[&NaturalLoop]) -> u64 {
         let drops = self.kept_drops(cx, loops);
         let mut out = 0;
-        for (_, d) in self.function_drops(cx) {
+        for (_, _, d) in self.function_drops(cx) {
             let held = (d.holder).is_some_and(|h| self.may_be_same(cx, h, var));
             if held
                 && let Some(i) = drops
@@ -2329,17 +2378,107 @@ impl LocalGuards {
     }
 
     /// The drops in the blocks of the function of what a cache or a lazy initialization may keep
-    /// ([`Self::kept_drops_of`]), each with its block, computed on first use.
-    fn function_drops(&self, cx: &GuardInputs<'_, '_>) -> &[(BlockId, SlotDrop)] {
+    /// ([`Self::kept_drops_of`]), each with its block and instruction, computed on first use.
+    fn function_drops(&self, cx: &GuardInputs<'_, '_>) -> &[(BlockId, usize, SlotDrop)] {
         self.dropping.get_or_init(|| {
             (cx.f.blocks.iter())
                 .flat_map(|b| {
-                    (b.insts.iter())
-                        .flat_map(|i| self.kept_drops_of(cx, &i.kind))
-                        .map(move |d| (b.id, d))
+                    (b.insts.iter().enumerate()).flat_map(move |(i, inst)| {
+                        (self.kept_drops_of(cx, &inst.kind).into_iter()).map(move |d| (b.id, i, d))
+                    })
                 })
                 .collect()
         })
+    }
+
+    /// [`Setters`] of the function, computed on first use: one pass over its instructions.
+    fn setters(&self, cx: &GuardInputs<'_, '_>) -> &Setters {
+        self.setters.get_or_init(|| {
+            let mut out = Setters::default();
+            for bb in &cx.f.blocks {
+                if let Some(i) = bb.insts.iter().rposition(|i| cx.may_call(&i.kind)) {
+                    out.calls.insert(bb.id, i);
+                    out.any.insert(bb.id, i);
+                }
+            }
+            let later = |m: &mut FxHashMap<BlockId, usize>, b: BlockId, i: usize| {
+                let at = m.entry(b).or_insert(i);
+                *at = (*at).max(i);
+            };
+            for (li, lp) in (cx.f.loops.iter().enumerate()).filter(|(_, lp)| lp.depth == 1) {
+                out.outermost.extend(lp.body.iter().map(|b| (*b, li)));
+            }
+            for (b, i, d) in self.function_drops(cx).iter().filter(|(_, _, d)| d.rebinds) {
+                let stores = out.stores.entry(d.slot.clone()).or_default();
+                later(&mut stores.last, *b, *i);
+                stores.latest = stores.latest.max(cx.shape.rpo_index(*b));
+                stores.loops.extend(out.outermost.get(b));
+                later(&mut out.any, *b, *i);
+            }
+            out
+        })
+    }
+
+    /// The blocks from whose start some normal way reaches a block of `starts` (a way that
+    /// raises returns nothing), `None` past the walks' budget.
+    fn ahead_of(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        starts: impl IntoIterator<Item = BlockId>,
+    ) -> Option<FxHashSet<BlockId>> {
+        let f = cx.f;
+        let budget = (self.lasting).get_or_init(|| Budget::of_function("guards::lasting", f));
+        let mut ahead = FxHashSet::default();
+        let walked = reach(
+            budget,
+            starts,
+            |b, out| {
+                let into = |p: &&BlockId| normal_succs(f, **p).any(|s| s == b);
+                out.extend(cx.shape.preds(b).iter().filter(into).copied());
+            },
+            |b| {
+                ahead.insert(b);
+                Visit::<()>::Expand
+            },
+        );
+        (!walked.is_open()).then_some(ahead)
+    }
+
+    /// Whether some normal way on from the start of block `b` reaches a return. A reset on a way
+    /// that only raises leaves the caller's loop (or its next lookup to a handler). An open walk
+    /// answers `false`: the reset does not last, and the lookups after it count as before.
+    fn returns_from(&self, cx: &GuardInputs<'_, '_>, b: BlockId) -> bool {
+        let returns = (self.returns_ahead).get_or_init(|| {
+            let ends = (cx.f.blocks.iter())
+                .filter(|bb| matches!(bb.terminator, Terminator::Return(_)))
+                .map(|bb| bb.id);
+            self.ahead_of(cx, ends)
+        });
+        returns.as_ref().is_some_and(|r| r.contains(&b))
+    }
+
+    /// [`CallSite::drops_last`] for a call at instruction `pos`, `false` where a walk is open:
+    /// the call's drops do not last.
+    pub(crate) fn drops_last(&self, cx: &GuardInputs<'_, '_>, pos: (BlockId, usize)) -> bool {
+        let setters = self.setters(cx);
+        let ahead =
+            (self.setters_ahead).get_or_init(|| self.ahead_of(cx, setters.any.keys().copied()));
+        self.returns_from(cx, pos.0)
+            && (ahead.as_ref()).is_some_and(|ahead| nothing_after(cx.f, pos, &setters.any, ahead))
+    }
+
+    /// Whether a drop of `slot` at instruction `pos` reaches a return with no call and no store
+    /// of the slot after it ([`CallDrop::lasts`]), `false` where a walk is open: the drop does
+    /// not last.
+    fn lasts(&self, cx: &GuardInputs<'_, '_>, slot: &DroppedSlot, pos: (BlockId, usize)) -> bool {
+        let setters = self.setters(cx);
+        let calls =
+            (self.calls_ahead).get_or_init(|| self.ahead_of(cx, setters.calls.keys().copied()));
+        let stored = (setters.stores.get(slot))
+            .is_some_and(|stores| stores.may_follow(cx, &setters.outermost, pos));
+        !stored
+            && self.returns_from(cx, pos.0)
+            && (calls.as_ref()).is_some_and(|ahead| nothing_after(cx.f, pos, &setters.calls, ahead))
     }
 
     /// [`EffectSummary::drops`] of the function's own instructions: the drops its callers see,
@@ -2347,7 +2486,9 @@ impl LocalGuards {
     /// constructs is no caller's. A reset inside the function's own lazy initialization of the
     /// same attribute or global, which no flag forces (`_conn = None` in the handler of the
     /// `try` under `if _conn is None:`), runs only while the slot holds nothing: it undoes what
-    /// that call set and drops nothing an earlier call kept.
+    /// that call set and drops nothing an earlier call kept. A reset lasts ([`CallDrop::lasts`])
+    /// where no call and no store of the slot can follow it on a way to a return: heki does not
+    /// order those that may set it again after a lookup and before the next.
     pub(crate) fn own_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<CallDrop> {
         let undoes_own_init = |b: BlockId, d: &SlotDrop| {
             let inside = |r: &&LazyRegion| r.forced.never() && r.blocks[b.0 as usize];
@@ -2363,8 +2504,9 @@ impl LocalGuards {
             d.resets && (self.regions(cx).iter().filter(inside)).any(keeps_dropped)
         };
         let mut out = Vec::new();
-        let callers_see = |(b, d): &&(BlockId, SlotDrop)| d.to_callers && !undoes_own_init(*b, d);
-        for (_, d) in self.function_drops(cx).iter().filter(callers_see) {
+        let callers_see =
+            |(b, _, d): &&(BlockId, usize, SlotDrop)| d.to_callers && !undoes_own_init(*b, d);
+        for (b, i, d) in self.function_drops(cx).iter().filter(callers_see) {
             let params = match d
                 .holder
                 .map(|h| self.derived(cx, h).open_means(Derived::ANY))
@@ -2373,11 +2515,24 @@ impl LocalGuards {
                 Some(o) => o.params,
                 None => 0,
             };
+            let same_object = match d.slot {
+                DroppedSlot::Global(_) => true,
+                DroppedSlot::Attr(_) => {
+                    (d.holder).is_some_and(|h| cx.param_index(cx.shape.copy_root(h)).is_some())
+                }
+                DroppedSlot::Container | DroppedSlot::Cache(_) => false,
+            };
+            let lasts = d.resets && same_object && self.lasts(cx, &d.slot, (*b, *i));
             let d = CallDrop {
                 slot: d.slot.clone(),
                 resets: d.resets,
                 params,
                 only_via: None,
+                lasts: if lasts {
+                    MayGiven::given(self.facts_at(cx, *b))
+                } else {
+                    MayGiven::default()
+                },
             };
             add_drop(&mut out, d);
         }
@@ -2505,13 +2660,15 @@ impl LocalGuards {
             }
             // An object whose origin the walks did not decide may be one the function
             // constructs, initialized on every call: no `once_per`, as EFF102 and EFF103 count a
-            // call as running on every iteration unless heki shows that it runs once.
+            // call as running on every iteration unless heki shows that it runs once. So is one
+            // the function unsets right before the test.
             let d = self.derived(cx, b.obj).open_means(Derived::ANY);
+            let per_call = d.fresh || unset_before_test(cx, &b);
             out.push(LazyRegion {
                 test: b.test,
                 forced: forced(cx, &b.also),
                 initialized: Initialized::Attr(b.obj, b.attr),
-                root: (!d.fresh).then_some(d.params),
+                root: (!per_call).then_some(d.params),
                 blocks: dominated(cx.shape, b.init, cells),
             });
         }
@@ -2590,7 +2747,7 @@ impl LocalGuards {
                 .any(|r| r.blocks[b.0 as usize] && r.forced.never() && holds_container(r))
         };
         (self.function_drops(cx).iter())
-            .any(|(b, drop)| self.drops_kept(cx, kept, drop) && !in_own_init(*b))
+            .any(|(b, _, drop)| self.drops_kept(cx, kept, drop) && !in_own_init(*b))
     }
 }
 
@@ -2602,6 +2759,7 @@ fn region_slot(kept: &Initialized, cx: &GuardInputs<'_, '_>) -> Option<(KeptSlot
             param: None,
             attr: attr.clone(),
             container,
+            direct: false,
         };
         (slot, Some(obj))
     };
@@ -2695,6 +2853,99 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
             vec![(slot, is_none(cx, value), None)]
         }
         _ => Vec::new(),
+    }
+}
+
+/// Whether the block testing `branch` sets the attribute to `None` before it reads it there,
+/// with no call and no other store of an attribute of that name in between (one may be the
+/// same object's): each call then takes the branch (`self._conn = None` before
+/// `if self._conn is None:`). A test of a value read earlier sees what was there before.
+fn unset_before_test(cx: &GuardInputs<'_, '_>, branch: &LazyInitBranch) -> bool {
+    if branch.unset == Unset::Missing {
+        return false;
+    }
+    let obj = cx.shape.copy_root(branch.obj);
+    let insts = &cx.f.block(branch.test).insts;
+    let read = insts.iter().rposition(|i| {
+        matches!(&i.kind, InstKind::AttrLoad { obj: o, attr, .. }
+            if *attr == branch.attr && cx.shape.copy_root(*o) == obj)
+    });
+    for inst in insts[..read.unwrap_or(0)].iter().rev() {
+        match stored_attr(cx.shape, &inst.kind) {
+            Some((o, attr, value)) if attr == branch.attr => {
+                return cx.shape.copy_root(o) == obj
+                    && matches!(inst.kind, InstKind::AttrStore { .. })
+                    && is_none(cx, &value);
+            }
+            Some(_) => {}
+            None if cx.may_call(&inst.kind) => return false,
+            None => {}
+        }
+    }
+    false
+}
+
+/// The blocks the terminator of block `b` goes on to, without its exception target.
+fn normal_succs(f: &IrFunction, b: BlockId) -> impl Iterator<Item = BlockId> {
+    let (then, other) = match f.block(b).terminator {
+        Terminator::Jump(to) => (Some(to), None),
+        Terminator::Branch {
+            then_bb, else_bb, ..
+        } => (Some(then_bb), Some(else_bb)),
+        Terminator::Return(_) | Terminator::Raise(_) | Terminator::Unreachable => (None, None),
+    };
+    then.into_iter().chain(other)
+}
+
+/// Whether no normal way on from instruction `i` of block `b` passes a setter: none of `last`
+/// (the last setter of each block holding one) comes after `i` in `b`, and no block `b` goes on
+/// to is among `ahead` ([`LocalGuards::ahead_of`] of the setters' blocks).
+fn nothing_after(
+    f: &IrFunction,
+    (b, i): (BlockId, usize),
+    last: &FxHashMap<BlockId, usize>,
+    ahead: &FxHashSet<BlockId>,
+) -> bool {
+    last.get(&b).is_none_or(|l| *l <= i) && normal_succs(f, b).all(|s| !ahead.contains(&s))
+}
+
+/// Where a function may set again what a drop of it dropped ([`CallDrop::lasts`]): its calls
+/// (with reads of attributes a project property is named after) and its stores of a value other
+/// than `None` in an attribute or a global. Each block records the last call, the last store per
+/// slot and the last of either kind (`any`).
+#[derive(Default)]
+struct Setters {
+    calls: FxHashMap<BlockId, usize>,
+    stores: FxHashMap<DroppedSlot, SlotStores>,
+    any: FxHashMap<BlockId, usize>,
+    /// The outermost loop (an index into `f.loops`) around each block in one.
+    outermost: FxHashMap<BlockId, usize>,
+}
+
+/// The stores of a value other than `None` in one slot ([`Setters`]).
+#[derive(Default)]
+struct SlotStores {
+    /// The last of each block holding one.
+    last: FxHashMap<BlockId, usize>,
+    /// The latest of their blocks in reverse postorder.
+    latest: Option<u32>,
+    /// The outermost loops around them.
+    loops: FxHashSet<usize>,
+}
+
+impl SlotStores {
+    /// Whether one of them may follow instruction `i` of block `b`: later in `b`, in a block
+    /// later in reverse postorder (a way from `b` reaches no earlier block but through a loop),
+    /// or in the loop around `b`.
+    fn may_follow(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        outermost: &FxHashMap<BlockId, usize>,
+        (b, i): (BlockId, usize),
+    ) -> bool {
+        self.last.get(&b).is_some_and(|l| *l > i)
+            || (cx.shape.rpo_index(b)).is_none_or(|at| self.latest > Some(at))
+            || outermost.get(&b).is_some_and(|li| self.loops.contains(li))
     }
 }
 
@@ -2926,6 +3177,16 @@ fn adds_to(cx: &GuardInputs<'_, '_>, t: &KeyedTest, kind: &InstKind) -> bool {
 }
 
 impl<'a> GuardInputs<'_, 'a> {
+    /// Whether `kind` may run project code that sets an attribute or a global: a call, or a read
+    /// of an attribute named after a project property.
+    fn may_call(&self, kind: &InstKind) -> bool {
+        match kind {
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
+            InstKind::AttrLoad { attr, .. } => self.project.names_property(attr),
+            _ => false,
+        }
+    }
+
     fn def(&self, v: VarId) -> Option<&'a InstKind> {
         self.defs.get(&v).map(|i| &i.kind)
     }
