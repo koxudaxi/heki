@@ -2360,16 +2360,26 @@ impl LocalGuards {
     /// function, one entry per slot and kind, with the loops among `loops` whose body makes it
     /// on a way that goes round the loop again after it ([`FnShape::repeats_after`]), or may
     /// where heki could not walk the loop. A drop [`Self::apart`] from the site marks no loop.
-    /// Which entries there are does not depend on `at` (`None`: no site), so that
-    /// [`ArgBinding::holds_dropped`] can name them by position.
     pub(crate) fn kept_drops(
         &self,
         cx: &GuardInputs<'_, '_>,
-        at: Option<BlockId>,
+        at: BlockId,
+        loops: &[&NaturalLoop],
+    ) -> Vec<KeptDrop> {
+        let site_facts = OnceCell::new();
+        self.kept_drops_unless(cx, |b| self.apart(cx, &site_facts, at, b), loops)
+    }
+
+    /// [`Self::kept_drops`], a drop in a block `apart` names marking no loop. Which entries
+    /// there are does not depend on `apart`, so that [`ArgBinding::holds_dropped`] can name them
+    /// by position.
+    fn kept_drops_unless(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        apart: impl Fn(BlockId) -> bool,
         loops: &[&NaturalLoop],
     ) -> Vec<KeptDrop> {
         let mut out: Vec<KeptDrop> = Vec::new();
-        let site_facts = OnceCell::new();
         for (b, i, d) in self.function_drops(cx) {
             let round = (loops.iter())
                 .filter(|lp| cx.shape.repeats_after(lp, *b, *i).open_means(true))
@@ -2377,8 +2387,7 @@ impl LocalGuards {
             if round == 0 && d.rebinds {
                 continue;
             }
-            let apart = round != 0 && at.is_some_and(|at| self.apart(cx, &site_facts, at, *b));
-            let around = if apart { 0 } else { round };
+            let around = if round != 0 && apart(*b) { 0 } else { round };
             match out
                 .iter_mut()
                 .find(|k| k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes)
@@ -2398,7 +2407,7 @@ impl LocalGuards {
     /// `ArgBinding::holds_dropped` of the argument `var` of a call inside `loops`: the entries
     /// of [`Self::kept_drops`] whose object `var` may be.
     fn holds_dropped(&self, cx: &GuardInputs<'_, '_>, var: VarId, loops: &[&NaturalLoop]) -> u64 {
-        let drops = self.kept_drops(cx, None, loops);
+        let drops = self.kept_drops_unless(cx, |_| false, loops);
         let mut out = 0;
         for (_, _, d) in self.function_drops(cx) {
             let held = (d.holder).is_some_and(|h| self.may_be_same(cx, h, var));
