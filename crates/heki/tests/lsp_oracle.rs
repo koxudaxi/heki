@@ -7912,18 +7912,17 @@ unresolved = "report"
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
         Step::new(
-            "the boundary stops reporting what it cannot judge, and the call passes a Knob",
-            vec![
-                Action::Configure(strict.replace("unresolved = \"report\"\n", "")),
-                Action::Save("pkg/knob_relay.py", relay("n")),
-            ],
-        )
-        .present(&[("pkg/glue.py", "EFF201")]),
-        Step::new(
-            "the call passes the other object under the default setting",
-            vec![Action::Save("pkg/knob_relay.py", relay("o"))],
+            "the boundary stops reporting what it cannot judge",
+            vec![Action::Configure(
+                strict.replace("unresolved = \"report\"\n", ""),
+            )],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the argument at the middle call changes to a Knob under the default setting",
+            vec![Action::Save("pkg/knob_relay.py", relay("n"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
         Step::new(
             "an untyped helper stores a permitted entry of the knob",
             vec![

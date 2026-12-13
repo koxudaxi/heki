@@ -13666,7 +13666,7 @@ forbid = ["blocking"]
         .filter(|d| d["rule_code"] == "EFF201")
         .map(|d| d["target"].as_str().unwrap())
         .collect();
-    assert_eq!(targets, ["top:m.A0.value"; 100]);
+    assert_eq!(targets, ["top:sleep"; 100]);
 }
 
 /// A private class whose method stores its parameter, called at the end of a chain of `n`
