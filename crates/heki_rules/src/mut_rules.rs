@@ -693,7 +693,8 @@ struct CacheEvents {
     /// `clear`), and calls on `self` of methods that invalidate it, whenever they return, on some
     /// paths only, or where heki cannot tell, as the rule reads it ([`OpenCall`],
     /// [`ProjectIndex::self_call_keeps_cached`]); `self.prop`, and
-    /// calls on `self` of methods whose summary reads it; `self.prop = v` and the stores in
+    /// calls on `self` of methods whose summary reads it, which may also change what the getter
+    /// reads ([`Point::CallReads`]); `self.prop = v` and the stores in
     /// `self.__dict__` that may put a value under `prop` ([`CacheEvent::StoresEntry`],
     /// [`CacheEvent::StoresAnyEntry`]);
     /// the writes of other attributes, the stores and removals under other names, and the other
@@ -722,6 +723,9 @@ enum Point {
     /// may hold what it held, or nothing.
     MayInvalidate,
     Reads,
+    /// A `self` call of a method that reads the property and invalidates it nowhere: it may
+    /// compute the value, and then, as any call, change what the getter reads.
+    CallReads,
     Stores,
     /// A write of another attribute of `self`, a store or removal under another name in
     /// `self.__dict__`, or a project call: what the getter reads may change.
@@ -791,6 +795,7 @@ impl Holding {
             Point::Reads if self.has(Holds::Nothing) => {
                 self.without(Holds::Nothing).with(Holds::Computed)
             }
+            Point::CallReads => self.after(Point::Reads).after(Point::Changes),
             Point::Stores => self.with(Holds::Stored),
             Point::Changes if self.has(Holds::Computed) => {
                 self.without(Holds::Computed).with(Holds::Changed)
@@ -943,7 +948,7 @@ impl CacheEvents {
                                 Point::MayInvalidate
                             }
                         },
-                        SelfCallDoes { reads: true, .. } => Point::Reads,
+                        SelfCallDoes { reads: true, .. } => Point::CallReads,
                         SelfCallDoes { .. } => Point::Changes,
                     }),
                     // Points that may remove the value are no invalidation the code states,
