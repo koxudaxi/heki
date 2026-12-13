@@ -703,10 +703,10 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 struct CacheEvents {
     /// Per block, by instruction index in order, what each instruction does to the property's
     /// entry ([`EntryStep`]): `del self.prop` (also `delattr`), removing `"prop"` from
-    /// `self.__dict__` (`pop`, `del`, `clear`), `self` calls, reads of `self.prop` (also a
-    /// constant `getattr`), `self.prop = v` and the stores in `self.__dict__` that may put a
-    /// value under `prop`, and the writes of other attributes, the stores and removals under
-    /// other names, and the other calls.
+    /// `self.__dict__` (`pop`, `del`, `clear`), `self` calls, reads of `self.prop` (also with
+    /// `getattr` or `hasattr` and the name), `self.prop = v` and the stores in `self.__dict__`
+    /// that may put a value under `prop`, and the writes of other attributes, the stores and
+    /// removals under other names, and the other calls.
     steps: Vec<Vec<(u32, EntryStep)>>,
     /// What the `self` calls at each span leave of the entry
     /// ([`ProjectIndex::self_call_leaves_cached`], joined over the sites of the span: a `finally`

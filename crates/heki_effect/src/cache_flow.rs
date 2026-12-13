@@ -1189,9 +1189,7 @@ impl<'t> OwnInstance<'t> {
                     "builtins.object.__getattribute__",
                 ];
                 let (_, _, args) = plain_call(kind, &fqns, |v| self.types.get(&v))?;
-                let [obj, key, ..] = args else {
-                    return None;
-                };
+                let (obj, key) = args.first().zip(args.get(1))?;
                 self.self_vars
                     .contains(obj)
                     .then(|| shape.str_const(*key))?
@@ -1787,10 +1785,8 @@ pub fn at_block_starts(
         return Answer::Open;
     }
     let mut at_start = vec![Holds::default(); flow.blocks.len()];
-    let Some(first) = flow.blocks.first() else {
-        return Answer::Known(at_start);
-    };
-    let starts: Vec<(usize, Hold)> = (entering(first, name, Holds::of(Hold::Kept)).each())
+    let starts: Vec<(usize, Hold)> = (flow.blocks.first().into_iter())
+        .flat_map(|first| entering(first, name, Holds::of(Hold::Kept)).each())
         .map(|h| (0, h))
         .collect();
     let lacks_to = |block: &FlowBlock| match block.lacks_along {
@@ -1802,9 +1798,8 @@ pub fn at_block_starts(
         let _ = budget.take(steps.len(b));
         let enter = |s: BlockId, at: Holds| {
             let s = s.0 as usize;
-            if let Some(entered) = flow.blocks.get(s) {
-                out.extend(entering(entered, name, at).each().map(|h| (s, h)));
-            }
+            let entered = flow.blocks.get(s).into_iter();
+            out.extend(entered.flat_map(|b| entering(b, name, at).each().map(move |h| (s, h))));
         };
         let steps = steps.of_block(b, name);
         through_block(
