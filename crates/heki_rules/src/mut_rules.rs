@@ -6731,51 +6731,53 @@ impl<'a> Mut202Fn<'a> {
             .reduce(|a, b| a.join(&b))
     }
 
-    /// The origin of what the subscript `inst` reads of its operand `obj`, as the operand's own
-    /// origin and the tuples it may be give it.
-    fn item_of_operand(&self, inst: &Inst, obj: VarId, index: VarId, is_slice: bool) -> Option<Ro> {
-        let class = match self.types.get(&obj) {
-            Some(Val::Inst(class, _)) => Some(class.as_str()),
-            _ => None,
-        };
-        let step = readonly::subscript_step(&self.ix.shape, inst, class);
-        let derived = || self.ro.get(&obj)?.derive(step);
-        let Some(index) = self.position(index, is_slice) else {
-            return derived();
-        };
-        // A value that may be a tuple: the tuple's position, and what the value is
-        // elsewhere as the read reaches it; unknown tuples hold nothing known.
-        let tuples = match &self.tuples {
-            Answer::Known(tuples) => match tuples.get(&obj) {
-                Some(t) => Some(t),
-                None => return derived(),
-            },
-            Answer::Open => None,
-        };
-        let at = tuples.and_then(|t| self.read_position(t, index));
-        let other = derived().filter(|_| {
-            readonly::position_reads_other_values(step)
-                || tuples.is_some_and(TupleOrigins::only_getters)
-        });
-        match (at, other) {
-            (Some(at), Some(other)) => Some(at.join(&other)),
-            (at, other) => at.or(other),
-        }
-    }
-
     /// Value produced by one instruction from read-only operands (the derivations of
     /// `heki_effect::readonly`, which the return flow applies backward).
     fn transfer(&self, inst: &Inst) -> Option<Ro> {
         match &inst.kind {
             InstKind::Copy { src, .. } => self.ro.get(src).cloned(),
-            // The operand's origin first, else what a project `__getitem__` returns.
+            // An operand of no known origin gives what a project `__getitem__` returns, as
+            // `obj.__getitem__(k)` does.
+            InstKind::SubscriptLoad { obj, .. }
+                if !self.ro.contains_key(obj)
+                    && !matches!(&self.tuples, Answer::Known(t) if t.contains_key(obj)) =>
+            {
+                self.implicit_result(inst)
+            }
             InstKind::SubscriptLoad {
                 obj,
                 index,
                 is_slice,
                 ..
-            } => (self.item_of_operand(inst, *obj, *index, *is_slice))
-                .or_else(|| self.implicit_result(inst)),
+            } => {
+                let class = match self.types.get(obj) {
+                    Some(Val::Inst(class, _)) => Some(class.as_str()),
+                    _ => None,
+                };
+                let step = readonly::subscript_step(&self.ix.shape, inst, class);
+                let derived = || self.ro.get(obj)?.derive(step);
+                let Some(index) = self.position(*index, *is_slice) else {
+                    return derived();
+                };
+                // A value that may be a tuple: the tuple's position, and what the value is
+                // elsewhere as the read reaches it; unknown tuples hold nothing known.
+                let tuples = match &self.tuples {
+                    Answer::Known(tuples) => match tuples.get(obj) {
+                        Some(t) => Some(t),
+                        None => return derived(),
+                    },
+                    Answer::Open => None,
+                };
+                let at = tuples.and_then(|t| self.read_position(t, index));
+                let other = derived().filter(|_| {
+                    readonly::position_reads_other_values(step)
+                        || tuples.is_some_and(TupleOrigins::only_getters)
+                });
+                match (at, other) {
+                    (Some(at), Some(other)) => Some(at.join(&other)),
+                    (at, other) => at.or(other),
+                }
+            }
             InstKind::AttrLoad { obj, attr, .. } => {
                 if let Some(r) = self.ro.get(obj) {
                     return r.derive(ReturnStep::ELEMENT);
