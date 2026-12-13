@@ -17107,8 +17107,9 @@ def poll(m: M):
 }
 
 /// Reads of a cached property in one method, each right after a removal of its entry on a
-/// branch of its own: the method's facts are read once for all of its reads, not once per read
-/// over every block.
+/// branch of its own, beside a `self` call and a read of a plain attribute of another name: the
+/// method's facts are read once for all of its reads of the property, not once per read or per
+/// name over every block, and its call sites once for all of its calls.
 #[test]
 fn reads_after_removals_share_the_methods_facts() {
     const READS: usize = 2_000;
@@ -17116,7 +17117,7 @@ fn reads_after_removals_share_the_methods_facts() {
         let reads = (0..n)
             .map(|i| {
                 format!(
-                    "        if flags[{i}]:\n            self.__dict__.pop(\"config\", None)\n            total += len(self.config)\n"
+                    "        if flags[{i}]:\n            self.helper()\n            self.__dict__.pop(\"config\", None)\n            total += len(self.config) + self.field_{i}\n"
                 )
             })
             .collect::<String>();
@@ -17136,6 +17137,9 @@ class Settings:
 
     def set_path(self, path):
         self.path = path
+
+    def helper(self):
+        return None
 
     def reload(self, flags):
         total = 0

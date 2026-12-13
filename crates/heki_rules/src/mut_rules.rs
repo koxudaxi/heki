@@ -691,22 +691,23 @@ impl CacheEvents {
         flow: &CacheFlow,
         prop: &str,
     ) -> Self {
-        let file = index.files.get(path);
-        // What the `self` calls at `span` do to the property: `(invalidate, read)`.
-        let self_call = |span: Span| {
-            let callees = file
-                .into_iter()
-                .flat_map(|file| &file.call_sites)
-                .filter(|site| site.span == span && site.caller == *method && site.recv_is_self)
-                .flat_map(|site| site.project_callees())
-                .filter_map(|bc| index.summary(&bc.callee));
-            callees.fold((false, false), |(inv, read), s| {
-                (
-                    inv || invalidates(s, prop),
-                    read || s.reads_self_attrs.iter().any(|r| r.attr == prop),
-                )
-            })
-        };
+        // What the `self` calls of the method do to the property, by span: `(invalidate, read)`.
+        // The file's call sites are read once, and only for a method that makes such a call.
+        let calls_on_self = (flow.blocks.iter().flat_map(|b| &b.events))
+            .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_)));
+        let mut self_calls: FxHashMap<Span, (bool, bool)> = FxHashMap::default();
+        let file_sites = (index.files.get(path).into_iter())
+            .filter(|_| calls_on_self)
+            .flat_map(|file| &file.call_sites);
+        for site in file_sites.filter(|site| site.caller == *method && site.recv_is_self) {
+            let callees = site.project_callees().into_iter();
+            let does = self_calls.entry(site.span).or_default();
+            for s in callees.filter_map(|bc| index.summary(&bc.callee)) {
+                does.0 |= invalidates(s, prop);
+                does.1 |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
+            }
+        }
+        let self_call = |span: Span| self_calls.get(&span).copied().unwrap_or_default();
         let on_entry = |of: fn(&heki_effect::FlowBlock) -> &Vec<u32>| {
             (flow.blocks.iter())
                 .map(|b| of(b).iter().any(|n| flow.name(*n) == prop))

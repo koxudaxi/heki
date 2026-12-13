@@ -1492,6 +1492,11 @@ const KEPT_FORGET: &str = "def forget(obj) -> None:\n    return None\n";
 const KEPT_FORGET_DELETING: &str = "def forget(obj) -> None:\n    del obj.loaded\n";
 const KEPT_READER: &str =
     "from pkg.kept_holder import Holder\n\n\ndef show(h: Holder) -> str:\n    return h.features\n";
+/// A writer that removes the cached property's entry, then updates the namespace (`MUT101`,
+/// `MUT111` in another file): a keyword under another name keeps the entry cleared, a mapping
+/// whose keys heki cannot list may store a value back.
+const STORED_MACHINE: &str = "from functools import cached_property\n\n\nclass Machine:\n    def __init__(self, state: str, extra: dict[str, object]) -> None:\n        self.state = state\n        self.extra = extra\n\n    @cached_property\n    def running(self) -> bool:\n        return self.state == \"running\"\n\n    def merge(self, state: str) -> None:\n        self.__dict__.pop(\"running\", None)\n        self.__dict__.update(stamp=1)\n        self.state = state\n";
+const STORED_POLL: &str = "from pkg.stored_machine import Machine\n\n\ndef poll(m: Machine) -> bool:\n    return m.running\n";
 
 // A dict built in a set's order in one module and written in another (`EFF112`): the builder
 // sorts and stops, the writer sorts the keys and stops.
@@ -2277,11 +2282,16 @@ impl Step {
 /// name that a property defined later in another file comes to have (the stores a summary keeps
 /// are those of names of property getters: `KeyKind::PropertyName`), and a function anywhere
 /// in the project that removes the value of a lazy setup's cached property by name
-/// (`FileSummary::kept_removals`).
+/// (`FileSummary::kept_removals`), and a store in the writer's namespace after it removed the
+/// property's entry that may put a value back (`CacheEvent::StoresAnyEntry`).
 fn steps_kept_values() -> Vec<Step> {
     const BOTH: &[(&str, &str)] = &[
         ("pkg/kept_holder.py", "MUT101"),
         ("pkg/kept_reader.py", "MUT111"),
+    ];
+    const STORED: &[(&str, &str)] = &[
+        ("pkg/stored_machine.py", "MUT101"),
+        ("pkg/stored_poll.py", "MUT111"),
     ];
     vec![
         Step::new(
@@ -2373,6 +2383,28 @@ fn steps_kept_values() -> Vec<Step> {
             vec![save("pkg/kept_forget.py", KEPT_FORGET)],
         )
         .present(&[("pkg/kept_lazy.py", "MUT101")]),
+        Step::new(
+            "a writer removes the entry, then updates the namespace under another name only, \
+             and another file reads the property",
+            vec![
+                Action::Create("pkg/stored_machine.py", STORED_MACHINE.to_owned()),
+                Action::Create("pkg/stored_poll.py", STORED_POLL.to_owned()),
+            ],
+        )
+        .absent(STORED),
+        Step::new(
+            "the update takes a mapping whose keys heki cannot list: it may store a value back",
+            vec![save(
+                "pkg/stored_machine.py",
+                &STORED_MACHINE.replace("update(stamp=1)", "update(self.extra)"),
+            )],
+        )
+        .present(STORED),
+        Step::new(
+            "the update is under another name again",
+            vec![save("pkg/stored_machine.py", STORED_MACHINE)],
+        )
+        .absent(STORED),
     ]
 }
 

@@ -379,6 +379,9 @@ impl<'a> CachedReads<'a> {
             let asker = Asker::of(unit.input.test_module);
             let classes = out.object_classes(cx, reader, site, asker);
             let props = out.cached_properties(cx, &classes, &site.attr);
+            if props.is_empty() {
+                continue;
+            }
             let (held, stored) = if site.kind == ReadKind::DirectAttr && site.obj_params == 1 {
                 let path = unit.input.path.as_path();
                 let at = (after_removal.entry((reader, site.attr.as_str())))
@@ -387,7 +390,7 @@ impl<'a> CachedReads<'a> {
             } else {
                 (true, false)
             };
-            if !props.is_empty() && (held || stored) {
+            if held || stored {
                 out.reads.push(CachedRead {
                     unit,
                     reader: FuncKey {
