@@ -313,9 +313,9 @@ pub(crate) fn handed_back(symbol: &str, args: &[VarId], star_from: Option<u8>) -
 
 /// What the instruction `kind` of `f` makes of the object its result holds. A call's resolution
 /// is `callee`, as is the project `__getitem__` a subscript runs (`None` for any other
-/// instruction); `constructs` says the call constructs a project class. `made_here` tells the values holding an object the function makes itself
-/// ([`made_here`]): an attribute of such an object is one of its elements, not state that
-/// outlives the call.
+/// instruction). `constructs` says the call constructs a project class. `made_here` tells the
+/// values holding an object the function makes itself ([`made_here`]): an attribute of such an
+/// object is one of its elements, not state that outlives the call.
 pub fn source<'i>(
     f: &IrFunction,
     kind: &'i InstKind,
