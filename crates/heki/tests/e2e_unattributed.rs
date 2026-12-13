@@ -1564,6 +1564,25 @@ def put_param(e: Extras, k: str):
         (31, "told:m.Extras.values[?]", true),
     ];
     assert_eq!(actual, expected, "{out}");
+
+    // Keys the allowances name are no report either. Which object each allowance allowed is not
+    // known, so both count as used, although only the new object is passed "foo".
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "listed"
+scopes = ["m.put_both"]
+forbid-writes = ["m.Extras.values"]
+allow-writes = ['m.Extras.values["foo"]', 'm.Extras.values["bar"]']
+unused-allowances = "error"
+"#,
+    );
+    let (rc, out, err) = p.check(&[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(!err.contains("allowed no access"), "{err}");
 }
 
 const DECORATED_MODEL: &str = r#"class Parser:
