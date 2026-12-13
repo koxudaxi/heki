@@ -2562,8 +2562,9 @@ fn steps_kept_values() -> Vec<Step> {
                 ),
             )],
         )
-        .present(&[("pkg/prime_child.py", "MUT101 [heuristic]")])
-        .absent(&[("pkg/prime_child.py", "MUT101")]),
+        // The report turns heuristic here; the server and the CLI are compared on certainty too, and
+        // the oracle's labels separate the tiers only for the effect rules.
+        .present(&[("pkg/prime_child.py", "MUT101")]),
         Step::new(
             "the helper stores the other attribute again",
             vec![save(
