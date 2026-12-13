@@ -25,30 +25,36 @@ pub const HANG: Duration = Duration::from_secs(300);
 /// How many times [`least_time`] runs a timed shape at most.
 const TIMED_RUNS: usize = 3;
 
-/// What `run` gives, with the time it took.
 pub fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
     let started = Instant::now();
     let out = run();
     (out, started.elapsed())
 }
 
-/// The least time of three runs of `timed` (each gives its result and the time it took), with
-/// the first run's result. It times a cost that no step count meters yet against a smaller or
-/// simpler shape: other work on the host makes a run slower, never faster, so the least time
-/// is the closest to the work the run does.
-pub fn least_time<T>(timed: impl Fn() -> (T, Duration)) -> (T, Duration) {
+/// The least time of three runs of `timed` (each gives its result and the time it took), and
+/// their result, which every run must give. It times a cost that no step count meters yet
+/// against a smaller or simpler shape: other work on the host makes a run slower, never faster,
+/// so the least time is the closest to the work the run does.
+pub fn least_time<T: PartialEq + std::fmt::Debug>(
+    timed: impl Fn() -> (T, Duration),
+) -> (T, Duration) {
     least_time_below(Duration::ZERO, timed)
 }
 
 /// [`least_time`], which runs `timed` again only while the least time so far is not below
 /// `limit`: a bound that the least time is below `limit` holds from the first run below it.
-pub fn least_time_below<T>(limit: Duration, timed: impl Fn() -> (T, Duration)) -> (T, Duration) {
+pub fn least_time_below<T: PartialEq + std::fmt::Debug>(
+    limit: Duration,
+    timed: impl Fn() -> (T, Duration),
+) -> (T, Duration) {
     let (first, mut least) = timed();
     for _ in 1..TIMED_RUNS {
         if least < limit {
             break;
         }
-        least = least.min(timed().1);
+        let (again, took) = timed();
+        assert_eq!(again, first, "a timed run gave another result");
+        least = least.min(took);
     }
     (first, least)
 }

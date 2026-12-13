@@ -246,7 +246,7 @@ fn past_budgets<T>(
 /// plus 5 s for the fixed cost of a run ([`common::least_time`]): for the work of a shape that
 /// no walk counts. Ten times the size takes about ten times as long where the work is linear,
 /// and a hundred times where it is quadratic.
-fn timed_linear<T>(
+fn timed_linear<T: PartialEq + std::fmt::Debug>(
     small: usize,
     large: usize,
     timed: impl Fn(usize) -> (T, std::time::Duration),
@@ -8536,7 +8536,6 @@ fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
         lines.extend((0..sorts).map(|_| sort.to_owned()));
         lines.join("\n") + "\n"
     };
-    // The reports and the times the key is decided.
     let decided = |sorts: usize| {
         let name = format!("bounds_order_reused_key_{sorts}");
         let p = module_project(&name, EFF112_CONFIG, &source(sorts));

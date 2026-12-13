@@ -239,7 +239,6 @@ fn many_entries(name: &str, entries: usize, included: bool) -> Project {
     p
 }
 
-/// The time `heki check` takes on the project.
 fn check_time(p: &Project) -> ((), Duration) {
     let ((_, stdout, stderr), took) = common::timed(|| p.check(&["--select", "MUT201"]));
     assert!(!stderr.contains("error:"), "{stdout}{stderr}");
