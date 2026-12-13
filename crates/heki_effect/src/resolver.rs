@@ -18100,7 +18100,8 @@ impl<'a> TypeCtx<'a> {
                 ..
             } if kwargs.is_empty()
                 && let [obj] = args.as_slice()
-                && let Some(complete) = self.getter_call_complete(*getter, *obj, shape, types, &val) =>
+                && let Some(complete) =
+                    self.getter_call_complete(*getter, *obj, shape, types, &val) =>
             {
                 complete
             }
@@ -18148,7 +18149,9 @@ impl<'a> TypeCtx<'a> {
             return Some(false);
         };
         let getters = self.resolve_attr_load(val(obj), &name)?;
-        Some(matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)))
+        Some(
+            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)),
+        )
     }
 
     /// The one name an `attrgetter` object of one plain name reads, as a module global holds it
@@ -18161,34 +18164,32 @@ impl<'a> TypeCtx<'a> {
         types: &FxHashMap<VarId, Val>,
         val: &dyn Fn(VarId) -> Option<&'v Val>,
     ) -> Option<String> {
+        let def = |v: VarId| shape.inst(v);
         let made = match val(getter) {
             Some(Val::Ref(fqn)) => self.global_getter(fqn)?,
-            _ => {
-                let InstKind::Call {
-                    callee_var: Some(class),
-                    args,
-                    kwargs,
-                    star_from: None,
-                    ..
-                } = &shape.inst(shape.copy_root(getter))?.kind
-                else {
-                    return None;
-                };
-                let Some(Val::Ref(class)) = val(*class) else {
-                    return None;
-                };
-                if !Getter::is_class(class) || !kwargs.is_empty() {
-                    return None;
-                }
-                let def = |v: VarId| shape.inst(v);
+            _ if let Some(InstKind::Call {
+                callee_var: Some(class),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) = def(shape.copy_root(getter)).map(|i| &i.kind)
+                && kwargs.is_empty()
+                && let Some(Val::Ref(class)) = val(*class)
+                && Getter::is_class(class) =>
+            {
                 let names = args.iter().map(|a| {
                     (self.str_constant_with(*a, &def, types)).map(heki_kb::LiteralValue::Str)
                 });
                 Getter::made(class, names)?
             }
+            _ => return None,
         };
-        match made {
-            Getter::Attrs(paths) if let [path] = paths.as_slice() && let [name] = path.as_slice() => {
+        match &made {
+            Getter::Attrs(paths)
+                if let [path] = paths.as_slice()
+                    && let [name] = path.as_slice() =>
+            {
                 Some(name.clone())
             }
             _ => None,

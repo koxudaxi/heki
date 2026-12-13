@@ -6441,12 +6441,13 @@ impl<'a> Mut202Fn<'a> {
     /// value, called with the receiver and key that site binds. The reads after it take their
     /// value from its result, as `obj.a.b` takes it from what `obj.a` returns.
     fn implicit_result(&self, inst: &Inst) -> Option<Ro> {
-        let (gives, produced) =
-            site_calls(&|v| self.ix.shape.inst(v), self.sites, inst, false).find_map(|call| {
+        let (gives, produced) = site_calls(&|v| self.ix.shape.inst(v), self.sites, inst, false)
+            .find_map(|call| {
                 let site = call.site?;
                 let gives = site.gives?;
-                let produced = (site.project_callees().iter())
-                    .find_map(|bc| self.project_producer(&bc.callee, site.span, Some((site, bc))))?;
+                let produced = (site.project_callees().iter()).find_map(|bc| {
+                    self.project_producer(&bc.callee, site.span, Some((site, bc)))
+                })?;
                 Some((gives, produced))
             })?;
         produced.derive(gives)
@@ -6618,11 +6619,13 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
-    /// The tuples the project call `inst` makes may return.
+    /// The tuples the project call `inst` makes may return. A dotted getter returns what its last
+    /// lookup returns, as `obj.a.b` is what `.b` returns.
     fn call_tuples(&self, inst: &Inst) -> Option<TupleOrigins<'a>> {
-        let call = self
-            .call_of(inst)
-            .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))?;
+        let returns = |call: &CallParts<'_>| call.result_step() == Some(ReturnStep::ITSELF);
+        let call = site_calls(&|v| self.ix.shape.inst(v), self.sites, inst, false)
+            .find(returns)
+            .or_else(|| self.call_of(inst).filter(returns))?;
         Some(self.returned_tuples(&call.callee, inst.span))
     }
 

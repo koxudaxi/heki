@@ -601,7 +601,12 @@ def subscript(root: Root):
         assert_eq!(code, 1, "{stdout}{stderr}");
         let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
         let sites: Vec<_> = (ds.iter())
-            .map(|d| (d["qualname"].as_str().unwrap(), d["target"].as_str().unwrap()))
+            .map(|d| {
+                (
+                    d["qualname"].as_str().unwrap(),
+                    d["target"].as_str().unwrap(),
+                )
+            })
             .collect();
         assert_eq!(
             sites,
@@ -708,9 +713,10 @@ deep = true
 }
 
 /// A getter of one key gives what `__getitem__` returns, as the subscript does: a position of a
-/// tuple it returns keeps its own origin, indexed or unpacked.
+/// tuple it returns keeps its own origin, indexed or unpacked. A dotted getter gives the tuple its
+/// last property returns, as the attribute chain does.
 #[test]
-fn itemgetter_keeps_tuple_positions_returned_by_its_key() {
+fn getters_keep_tuple_positions_returned_by_their_lookup() {
     let p = Project::new("itemgetter-nested-tuples");
     p.write(
         "pyproject.toml",
@@ -725,7 +731,7 @@ deep = true
     );
     p.write(
         "app.py",
-        r#"from operator import itemgetter
+        r#"from operator import attrgetter, itemgetter
 
 def protected_list() -> list:
     return []
@@ -733,6 +739,15 @@ def protected_list() -> list:
 class Row:
     def __getitem__(self, key):
         return protected_list(), []
+
+    @property
+    def pair(self) -> tuple:
+        return protected_list(), []
+
+class Root:
+    @property
+    def row(self) -> Row:
+        return Row()
 
 def getter(row: Row):
     itemgetter("a")(row)[0].append(1)
@@ -753,13 +768,29 @@ def unpack_fresh(row: Row):
 def unpack_shared(row: Row):
     shared, fresh = itemgetter("a")(row)
     shared.append(1)
+
+def dotted(root: Root):
+    attrgetter("row.pair")(root)[0].append(1)
+
+def dotted_fresh(root: Root):
+    attrgetter("row.pair")(root)[1].append(1)
+
+def dotted_plain(root: Root):
+    root.row.pair[0].append(1)
+
+def dotted_plain_fresh(root: Root):
+    root.row.pair[1].append(1)
 "#,
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT202", "--output-format", "json"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     let sites: Vec<_> = ds.iter().map(|d| d["qualname"].as_str().unwrap()).collect();
-    assert_eq!(sites, ["getter", "plain", "unpack_shared"], "{stdout}");
+    assert_eq!(
+        sites,
+        ["getter", "plain", "unpack_shared", "dotted", "dotted_plain"],
+        "{stdout}"
+    );
     assert!(
         ds.iter().all(|d| d["target"] == "app.protected_list"),
         "{stdout}"
@@ -844,7 +875,12 @@ def several_getter():
     let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     assert!(ds.iter().all(|d| d["certainty"] == "heuristic"), "{stdout}");
     let sites: Vec<_> = (ds.iter())
-        .map(|d| (d["qualname"].as_str().unwrap(), d["target"].as_str().unwrap()))
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["target"].as_str().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         sites,
@@ -896,7 +932,12 @@ def by_call():
     assert_eq!(code, 1, "{stdout}{stderr}");
     let ds: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     let tiers: Vec<_> = (ds.iter())
-        .map(|d| (d["qualname"].as_str().unwrap(), d["certainty"].as_str().unwrap()))
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         tiers,
