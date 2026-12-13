@@ -17,7 +17,7 @@ pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions};
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
-use loading::{AnnotationLoads, LoadReads};
+use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 
 use crate::resolver::{FromImport, ProjectDecls, resolve_relative_module};
 use crate::{CallSite, FileSummary, ModuleInput, is_stub, scc};
@@ -202,6 +202,13 @@ pub struct ImportSite {
     /// module may read it ([`ImportGraph::read_elsewhere`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binds: Option<String>,
+    /// An annotation of a definition outside the module's functions names what the statement
+    /// binds ([`loading::read_by_annotations`]): something may evaluate it from the module's
+    /// globals at any time, after the module has loaded too, so moved into a function, the
+    /// import leaves that read unbound, while made `lazy`, it loads there. Established only for
+    /// a statement with [`Self::binds`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_by_annotations: bool,
 }
 
 impl ImportSite {
@@ -846,8 +853,8 @@ pub(crate) fn module_imports(
         .map(|imp| (imp.span, Statement::Import(imp)))
         .chain((input.semantic.star_imports.iter()).map(|star| (star.span, Statement::Star(star))));
     let reads = OnceCell::new();
-    let reads = || reads.get_or_init(|| LoadReads::of(input, calls, &annotations));
-    let placed: Vec<(Statement<'_>, ImportSite)> = statements
+    let reads = || reads.get_or_init(|| LoadReads::of(input, cx, calls, &annotations));
+    let mut placed: Vec<(Statement<'_>, ImportSite)> = statements
         .filter_map(|(span, statement)| {
             let at = placements.placed.get(&span)?;
             let read = |imp: &heki_semantic::ModuleImport| reads().read_outside_the_body(imp);
@@ -865,6 +872,13 @@ pub(crate) fn module_imports(
             Some((statement, site))
         })
         .collect();
+    let bound: FxHashSet<&str> = (placed.iter())
+        .filter_map(|(_, site)| site.binds.as_deref())
+        .collect();
+    let annotated = read_by_annotations(cx, input.source, &bound);
+    for (_, site) in &mut placed {
+        site.read_by_annotations = (site.binds.as_deref()).is_some_and(|n| annotated.contains(n));
+    }
     let names_read = if placed.is_empty() {
         BTreeMap::new()
     } else {
@@ -1135,6 +1149,7 @@ fn statement_site(
         lazy_allowed,
         read_while_loading: false,
         binds: None,
+        read_by_annotations: false,
     }
 }
 

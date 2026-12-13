@@ -350,12 +350,14 @@ impl Changes {
         // Whether code running while the module loads reads what a site binds changes only by
         // the names of the heads, which the annotations read where the target version evaluates
         // them (`Restated::head_names`): the edit's own reads.
-        // So do the attributes they read off what the imports bind.
+        // So do the attributes they read off what the imports bind, and whether an annotation
+        // names what a site binds.
         for (was, is) in now.imports.iter().zip(&mut then.imports) {
             is.names_read.clone_from(&was.names_read);
             for (was, is) in was.sites.iter().zip(&mut is.sites) {
                 is.read_while_loading = was.read_while_loading;
                 is.binds.clone_from(&was.binds);
+                is.read_by_annotations = was.read_by_annotations;
             }
         }
         let fields = differing_fields(&now, &then, map);

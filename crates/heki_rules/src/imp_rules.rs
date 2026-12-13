@@ -2025,6 +2025,9 @@ struct CutChanges {
 /// `TYPE_CHECKING`, a lazy import the module body reads), a star import, a call, and an import
 /// whose binding code running while the module loads may read
 /// ([`ImportSite::read_while_loading`]): moved, the read fails, and made lazy, it loads there.
+/// No move for an import whose binding an annotation outside the module's functions names
+/// ([`ImportSite::read_by_annotations`]): moved, the annotation leaves it unbound wherever it
+/// is evaluated, while made lazy, it loads there.
 /// `elsewhere` is the earliest time another module reads the binding
 /// ([`ImportGraph::read_elsewhere`]): moved into the functions, the module no longer has the
 /// name, so no other module may read it; made lazy, it loads at the first read, so none may
@@ -2040,7 +2043,7 @@ fn cut_changes(
         && !site.read_while_loading
         && matches!(site.form, ImportForm::Import | ImportForm::From(_));
     let changes = CutChanges {
-        function: !counts(Timing::Function) && elsewhere.is_none(),
+        function: !counts(Timing::Function) && elsewhere.is_none() && !site.read_by_annotations,
         lazy: !counts(Timing::Lazy)
             && site.lazy_allowed
             && cx.runtime.pep810_lazy_imports
