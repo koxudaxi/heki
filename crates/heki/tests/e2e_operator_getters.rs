@@ -462,9 +462,13 @@ fn class_attribute_getters_read_what_they_name() {
     );
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
-    let found: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT203 [")).collect();
+    let found: Vec<&str> = (stdout.lines())
+        .filter(|l| l.contains(": MUT203 ["))
+        .collect();
     let outside = |at: &str, function: &str, target: &str| {
-        format!("{at}: MUT203 [error, heuristic] `{function}` reads `pkg.model.{target}` (with `getattr`) outside the read owners of `sizes`")
+        format!(
+            "{at}: MUT203 [error, heuristic] `{function}` reads `pkg.model.{target}` (with `getattr`) outside the read owners of `sizes`"
+        )
     };
     assert_eq!(
         found,
