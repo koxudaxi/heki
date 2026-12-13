@@ -81,8 +81,14 @@ Its premises:
   and a standard-library class of the container's family such as `OrderedDict` do not count).
   Established.
 - **Kept to the return**: no point from the write to the method's normal return may remove or
-  replace the kept value, exception edges into handlers included. The write's own instruction
-  counts: an in-place change runs code while it changes the attribute (it iterates its argument
+  replace the kept value, exception edges into handlers included. The method returns to the code
+  that ran it: every decorator of each of its definitions (past the `typing.overload`
+  signatures) keeps the call (`typing.final`, `typing.override`, `abc.abstractmethod`,
+  `staticmethod`, `classmethod`), is the builtin `property` or `functools.cached_property`, or
+  is the `setter`, `deleter`, or `getter` of the builtin `property` of its name. Any other
+  decorator, the project's own or a library's, may wrap the method in code that runs after it (a
+  wrapper that removes the cached value). The write's own instruction counts: an in-place change
+  runs code while it changes the attribute (it iterates its argument
   or hashes a key). That rules out a store or a deletion of the property's name, or of an item of
   a `__dict__` under it, through any reference
   (`self`, a parameter, a closure, a global, an item of a container, `*args`, `setattr`,

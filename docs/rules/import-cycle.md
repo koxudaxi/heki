@@ -125,8 +125,9 @@ names the one closing the reported cycle, else the first on it. It names no impo
 code running while its module loads may read: the module body with its class bodies,
 decorators, defaults, bases, and the annotations the target version evaluates in place or a decorator or base class reads as it defines the class or function (`@dataclass`, `NamedTuple`, `TypedDict`, the `register` of a `singledispatch` function), the
 annotations of a function of the module such code hands to a library function reading them
-(`typer.run(main)`, `typing.get_type_hints(main)`), the module's functions these call or apply as
-decorators, and its `__all__`, which a star import of the module reads. Moved into a function,
+(`typer.run(main)`, `typing.get_type_hints(main)`), the annotations of the commands registered on
+an application such code runs or hands to a call (Typer's `@app.command()` with `app()` in the
+module body), the module's functions these call or apply as decorators, and its `__all__`, which a star import of the module reads. Moved into a function,
 such an import leaves that read unbound, and made `lazy`, it loads at the read, still while its
 module loads. An annotation outside the module's functions (a parameter or return of a function
 or method, a class field, a module variable, also in a string or under `from __future__ import

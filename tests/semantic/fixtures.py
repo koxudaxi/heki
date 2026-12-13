@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import time
+from typing import overload
 
 
 # ==============================================================================
@@ -396,6 +397,49 @@ class OptionalCountListing(OptionalCount, CountedListing):
     def show(self) -> int:
         # EXPECT: MUT111 (count still depends on the changed query on that path)
         return self.count
+
+
+class OverloadedReset:
+    def __init__(self, items: list[int]) -> None:
+        self.items = items
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.items)
+
+    @overload
+    def reset(self, items: list[int]) -> None: ...
+    @overload
+    def reset(self, items: tuple[int, ...]) -> None: ...
+    def reset(self, items):
+        # EXPECT: MUT101 (the implementation after the signatures rebinds the input)
+        self.items = list(items)
+
+    def show(self) -> int:
+        # EXPECT: MUT111 (the implementation can leave the size stale)
+        return self.size
+
+
+class OverloadedRefresh:
+    def __init__(self, items: list[int]) -> None:
+        self.items = items
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.items)
+
+    @overload
+    def refresh(self, items: list[int]) -> None: ...
+    @overload
+    def refresh(self, items: tuple[int, ...]) -> None: ...
+    def refresh(self, items):
+        # MUST NOT report MUT101: the implementation invalidates the size after the write
+        self.items = list(items)
+        self.__dict__.pop("size", None)
+
+    def show(self) -> int:
+        # MUST NOT report MUT111: no definition that runs leaves the size stale
+        return self.size
 
 
 # ==============================================================================

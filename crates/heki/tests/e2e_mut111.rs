@@ -1988,6 +1988,92 @@ class Direct(Base):
     }
 }
 
+/// A class body that defines the writer more than once leaves one of its definitions bound, and
+/// the summary of the name joins the writes of all of them. `typing.overload` signatures, and a
+/// definition another one follows in the same block, are replaced on every path. Each arm of a
+/// version check may be the one bound. The read is exact when every definition the body may
+/// leave bound makes the write: not when the bound definition or one arm clears the cached
+/// value first. In a `try` block, evaluating the later definition's default can raise and leave
+/// the earlier one bound. A subclass defining the method twice may leave bound a definition that
+/// does not reach the writer through `super()`.
+#[test]
+fn a_writer_defined_more_than_once_counts_every_bound_definition() {
+    let p = Project::new("mut111_writer_definitions");
+    let write = "def reset(self, items): self.items = items";
+    let clear = "def reset(self, items): self.__dict__.pop('size', None); self.items = items";
+    let overload = "@overload\ndef reset(self, items: list[int]) -> None: ...\n@overload\ndef reset(self, items: tuple[int, ...]) -> None: ...";
+    let condition = "if sys.version_info >= (3, 12):";
+    let forward = "def reset(self, items): super().reset(items)";
+    let raising = write.replace("items)", "items=default())");
+    // The class body of `Base`, the one of `Direct`, and the tier of the read.
+    let cases = [
+        (format!("{overload}\n{write}"), String::new(), "exact"),
+        (
+            format!("{overload}\n{write}").replace("reset", "__reset"),
+            String::new(),
+            "exact",
+        ),
+        (
+            format!("{condition}\n    {write}\nelse:\n    {write}"),
+            String::new(),
+            "exact",
+        ),
+        (
+            format!("{condition}\n    {write}\nelse:\n    {clear}"),
+            String::new(),
+            "heuristic",
+        ),
+        (format!("{write}\n{clear}"), String::new(), "heuristic"),
+        (format!("{clear}\n{write}"), String::new(), "exact"),
+        (
+            format!("try:\n    {clear}\n    {raising}\nexcept ImportError:\n    pass"),
+            String::new(),
+            "heuristic",
+        ),
+        (write.to_owned(), forward.to_owned(), "exact"),
+        (
+            write.to_owned(),
+            format!("{forward}\ndef reset(self, items): pass"),
+            "heuristic",
+        ),
+    ];
+    for (body, direct, tier) in cases {
+        let body = body.replace('\n', "\n    ");
+        let direct = direct.replace('\n', "\n    ");
+        let source = format!(
+            r#"import sys
+from functools import cached_property
+from typing import overload
+
+from vendor import default
+
+
+class Base:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.items)
+
+    {body}
+
+
+class Direct(Base):
+    {direct}
+
+    def show(self):
+        return self.size
+"#
+        );
+        p.write("m.py", &source);
+        let ds = diagnostics(&p, &["--select", "MUT111"]);
+        assert_eq!(ds.len(), 1, "{source}\n{ds:#?}");
+        assert_eq!(ds[0]["qualname"], "Direct.show");
+        assert_eq!(ds[0]["certainty"], tier, "{source}\n{ds:#?}");
+    }
+}
+
 /// Two stores that a path query ran out of budget to check cannot prove the absence
 /// of a replacement. The original writer can support only a heuristic report.
 #[test]

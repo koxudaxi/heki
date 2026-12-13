@@ -1831,3 +1831,79 @@ fn self_reads_through_a_method_a_class_installs() {
         "{stdout}"
     );
 }
+
+/// The writer's body runs as written when it runs (**Kept to the return**): a decorator outside
+/// those that keep the call may wrap it in code that runs after the body returns. `clears`
+/// removes the cached value after the method, so nothing stays stale, and an imported decorator
+/// heki does not read may do the same: both leave the reports heuristic. `typing.final` and
+/// `abc.abstractmethod` return the method itself, the builtin `property` calls its setter as
+/// written, and a getter of `builtins` or `functools` stores nothing under another name. A
+/// setter of a descriptor heki does not know, or a `cached_property` known only by its name, may
+/// run code of its own.
+#[test]
+fn a_decorated_writer_runs_as_written_only_through_known_decorators() {
+    let write = "def reset(self, items):\n        self.items = items";
+    let setter = "@property\n    def view(self):\n        return self.items\n\n    @view.setter\n    def view(self, items):\n        self.items = items";
+    let getter = "@property\n    def refreshed(self):\n        self.items = list(self.items)\n        return self.items";
+    // The method, the line of its write after the method's first line, and the tier.
+    let cases = [
+        (format!("@clears\n    {write}"), 2, false),
+        (format!("@transactional\n    {write}"), 2, false),
+        (format!("@final\n    {write}"), 2, true),
+        (format!("@abstractmethod\n    {write}"), 2, true),
+        (setter.to_owned(), 6, true),
+        (setter.replace("@property", "@hybrid"), 6, false),
+        (getter.to_owned(), 2, true),
+        (getter.replace("@property", "@cached_property"), 2, true),
+        (getter.replace("@property", "@cached"), 2, false),
+    ];
+    let template = r#"import functools
+from abc import abstractmethod
+from functools import cached_property
+from typing import final
+
+from vendor import cached_property as cached, hybrid, transactional
+
+
+def clears(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self.__dict__.pop("size", None)
+    return wrapper
+
+
+class Bag:
+    def __init__(self, items):
+        self.items = items
+
+    @cached_property
+    def size(self):
+        return len(self.items)
+
+    METHOD
+
+
+def show(bag: Bag):
+    return bag.size
+"#;
+    let line_of = |text: &str, needle: &str| {
+        u64::try_from(text.lines().position(|l| l.trim() == needle).unwrap() + 1).unwrap()
+    };
+    let method_line = line_of(template, "METHOD");
+    for (method, offset, exact) in cases {
+        let source = template.replace("METHOD", &method);
+        let p = project("mut101_decorated_writer", &source);
+        let read = line_of(&source, "return bag.size");
+        assert_eq!(
+            tiers(&p),
+            [
+                report("MUT101", method_line + offset, exact),
+                report("MUT111", read, exact)
+            ],
+            "{source}"
+        );
+    }
+}
