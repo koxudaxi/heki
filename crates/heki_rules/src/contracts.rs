@@ -448,7 +448,9 @@ impl ConfigContracts {
             function_tables,
             guarded_reads,
             computed_reads: !boundary_reads(true).is_empty(),
-            unresolved_reads: (read_names.into_iter()).chain(boundary_reads(false)).collect(),
+            unresolved_reads: (read_names.into_iter())
+                .chain(boundary_reads(false))
+                .collect(),
             unresolved_calls,
             references: counts_references(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).

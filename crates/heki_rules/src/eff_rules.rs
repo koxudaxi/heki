@@ -1454,9 +1454,9 @@ impl ParameterMethods {
         if let Some(site) = self.resolved.borrow().get(func).and_then(|by| by.get(&key)) {
             return site.clone();
         }
-        let steps = self.steps.get_or_init(|| {
-            Budget::of_graph("eff_rules::Reach::parameter_methods", callers)
-        });
+        let steps = self
+            .steps
+            .get_or_init(|| Budget::of_graph("eff_rules::Reach::parameter_methods", callers));
         if !steps.take(1) {
             return None;
         }
@@ -2780,7 +2780,9 @@ impl Receivers {
             let bound = |p: u8| bc.params.get(usize::from(p)).map(|origin| (p, origin));
             for (p, origin) in members.iter().filter_map(|m| bound(m.param)) {
                 if let Some(class) = &origin.typed_instance {
-                    passed.0.insert(p, (Arc::from(class.as_str()), origin.exact));
+                    passed
+                        .0
+                        .insert(p, (Arc::from(class.as_str()), origin.exact));
                 } else if let Some((q, None)) = origin.param
                     && let Some(receiver) = self.0.get(&q)
                 {

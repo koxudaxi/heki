@@ -13642,14 +13642,21 @@ forbid = ["blocking"]
         );
         let mut code = "import time\n\n\n".to_owned();
         for c in 0..CLASSES {
-            let body = if c == 0 { "time.sleep(1)" } else { "return self" };
+            let body = if c == 0 {
+                "time.sleep(1)"
+            } else {
+                "return self"
+            };
             code.push_str(&format!(
                 "class A{c}:\n    def step(self):\n        {body}\n\n\n"
             ));
         }
         code.push_str("def h0(x):\n    x.step()\n");
         for k in 1..helpers {
-            code.push_str(&format!("\n\ndef h{k}(x):\n    x.step()\n    h{}(x)\n", k - 1));
+            code.push_str(&format!(
+                "\n\ndef h{k}(x):\n    x.step()\n    h{}(x)\n",
+                k - 1
+            ));
         }
         let top = helpers - 1;
         for s in 0..scopes {

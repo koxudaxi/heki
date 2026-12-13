@@ -1455,8 +1455,18 @@ def gate_locked(p: Parser) -> None:
     let mut actual: Vec<_> = (ds.iter())
         .map(|d| {
             let message = d["message"].as_str().unwrap();
-            let how = message.split(" (").nth(1).unwrap().split(')').next().unwrap();
-            (d["line"].as_u64().unwrap(), d["target"].as_str().unwrap(), how.to_owned())
+            let how = message
+                .split(" (")
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap();
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap(),
+                how.to_owned(),
+            )
         })
         .collect();
     actual.sort();
