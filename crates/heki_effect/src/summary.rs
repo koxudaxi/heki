@@ -426,6 +426,7 @@ fn extract_module(
             // The class body's call indices become indices into the function's.
             let base = u32::try_from(sites.len()).unwrap_or(u32::MAX);
             let in_function = |site: CallSite| CallSite {
+                drops_last: false,
                 flow: None,
                 on_every_return: run_through(site.on_every_return, ran),
                 after: site.after.map(|after| Box::new(rebased(*after, base))),
@@ -10755,6 +10756,7 @@ impl<'a> Extractor<'a> {
                         once_per: None,
                         forced: crate::MayGiven::default(),
                         once_loops: 0,
+                        drops_last: false,
                         kept: Vec::new(),
                         kept_drops: Vec::new(),
                         caught_in_loops: 0,
@@ -12558,6 +12560,8 @@ impl<'a> Extractor<'a> {
         } else {
             (false, false, OnEveryReturn::default())
         };
+        let drops_last =
+            matches!(target, CallTarget::Project(_)) && self.guards.drops_last(&cx, self.pos);
         CallSite {
             caller: self.key.clone(),
             target,
@@ -12576,6 +12580,7 @@ impl<'a> Extractor<'a> {
             once_per: lazy.as_ref().map(|(m, _)| *m),
             forced: lazy.map(|(_, forced)| forced).unwrap_or_default(),
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
+            drops_last,
             kept: self.guards.kept_at(&cx, bb),
             kept_drops: self.guards.kept_drops(&cx, self.loops_around(bb)),
             caught_in_loops: self.guards.caught_in_loops(&cx, bb, self.loops_around(bb)),
@@ -14762,6 +14767,7 @@ fn role_site(
         once_per: site.once_per,
         forced: site.forced.clone(),
         once_loops: 0,
+        drops_last: false,
         kept: Vec::new(),
         // The call's own: `guards::rebase_drops` moves them to the position where the bodies
         // run when that is in this function.
@@ -15467,6 +15473,7 @@ impl CallSite {
             once_per: None,
             forced: crate::MayGiven::default(),
             once_loops: 0,
+            drops_last: false,
             kept: Vec::new(),
             kept_drops: Vec::new(),
             caught_in_loops: 0,

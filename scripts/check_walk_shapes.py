@@ -314,6 +314,15 @@ def reverse_chain_in_loop(n: int) -> Body:
     return Body(("items",), [*lines, "return acc"])
 
 
+def resets_between_calls(n: int) -> Body:
+    """An attribute reset after each of a chain of tests calling a helper, then set again: whether
+    a reset or a call's drops last until the function returns is asked of each of them."""
+    lines = []
+    for j in range(n):
+        lines += [f"if k == {j}:", f"    use({j})", "obj.conn = None"]
+    return Body(("obj", "k"), [*lines, "obj.conn = g(0)"])
+
+
 def alias_loops(n: int) -> Body:
     """Each loop iterates a new alias of one small display."""
     lines = ["a0 = [1, 2, 3]"]
@@ -1028,6 +1037,7 @@ FAMILIES = [
         real_code=False,
     ),
     Family("reverse_chain_in_loop", reverse_chain_in_loop),
+    Family("resets_between_calls", resets_between_calls),
     Family("alias_loops", alias_loops),
     Family("paced_loops", paced_loops),
     Family("doubled_constant_slices", doubled_constant_slices, real_code=False),
