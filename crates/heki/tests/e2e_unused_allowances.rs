@@ -879,7 +879,10 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     let back = with_helper("import pkg.api\n");
     let base = "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.util.helper\"]\n";
     let all = "reach = \"all\"\n";
-    let cases: [(&str, String, Vec<(&str, &str)>, bool); 13] = [
+    let rel_import = with_helper("import pkg.rel\n");
+    let two_importers = "importers = [\"pkg.api\", \"pkg.sub.x\"]\n";
+    let three_importers = "importers = [\"pkg.api\", \"pkg.cli\", \"pkg.sub.x\"]\n";
+    let cases: [(&str, String, Vec<(&str, &str)>, bool); 16] = [
         // Nothing past the step breaks the contract.
         (
             "nothing",
@@ -915,6 +918,22 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
             "function at import time",
             format!("{base}reach = \"import-time\"\n"),
             vec![("pkg/util.py", &in_function)],
+            false,
+        ),
+        // The importer's package, which the walk does not enter, leads to the forbidden
+        // module, from the module of the step and from that of a second step into it.
+        (
+            "the importer's package",
+            format!("{base}{all}"),
+            vec![
+                ("pkg/__init__.py", "import pkg.db\n"),
+                (
+                    "pkg/api.py",
+                    "from pkg.util import helper\nimport pkg.mid\n",
+                ),
+                ("pkg/mid.py", takes),
+                ("pkg/util.py", &rel_import),
+            ],
             false,
         ),
         (
@@ -975,6 +994,33 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
             ],
             true,
         ),
+        // A package holding another importer, which the walk enters: through it to the
+        // forbidden module, for each importer taking the name, or by an open import of its own.
+        (
+            "package of another importer",
+            format!(
+                "{three_importers}forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.sub.helper\"]\n{all}"
+            ),
+            vec![
+                ("pkg/api.py", "from pkg.sub import helper\n"),
+                ("pkg/cli.py", "from pkg.sub import helper\n"),
+                ("pkg/sub/__init__.py", &db_import),
+                ("pkg/sub/x.py", ""),
+            ],
+            true,
+        ),
+        (
+            "open import of a package of another importer",
+            format!(
+                "{two_importers}forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.sub.helper\"]\n{all}unresolved = \"report\"\n"
+            ),
+            vec![
+                ("pkg/api.py", "from pkg.sub import helper\n"),
+                ("pkg/sub/__init__.py", &open_import),
+                ("pkg/sub/x.py", ""),
+            ],
+            true,
+        ),
         (
             "private module of the importer",
             format!(
@@ -993,11 +1039,12 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         if !files.iter().any(|(path, _)| *path == "pkg/api.py") {
             files.push(("pkg/api.py", takes));
         }
-        let p = contract_project(
-            "unused_allowances_name_walk",
-            &format!("importers = [\"pkg.api\"]\n{contract}"),
-            &files,
-        );
+        let contract = if contract.starts_with("importers") {
+            contract
+        } else {
+            format!("importers = [\"pkg.api\"]\n{contract}")
+        };
+        let p = contract_project("unused_allowances_name_walk", &contract, &files);
         let (code, stdout, stderr) = p.heki(&["check"]);
         assert!(!stdout.contains("IMP20"), "{shape}: {stdout}");
         let entry = (contract.lines())
@@ -1017,7 +1064,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP201\", \"IMP202\"]\n\n\
-                 [[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.api\"]\n{bare}\n"
+                 [[tool.heki.import-boundaries]]\nname = \"no-db\"\n{bare}\n"
             ),
         );
         let (_, stdout, _) = p.heki(&["check"]);

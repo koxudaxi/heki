@@ -11814,18 +11814,24 @@ fn the_importers_of_an_import_contract_share_one_budget() {
     assert!(!reported.contains(&"c/m1999.py"), "{reported:?}");
 }
 
-/// `importers` modules `c.r{i}`, each taking a name of `c.f{j}` for every `j` below `takers`,
-/// every `c.f{j}` importing the head of a chain of `modules` modules, under an
-/// `import-boundaries` contract with `reach = "all"` whose `allowed-imports` entry names every
-/// name taken: each step it stops is judged past it, where nothing breaks the contract.
+/// `importers` modules `a.r{i}`, each taking a name of `c.f{j}` for every `j` below `takers`,
+/// every `c.f{j}` importing the head of a chain of `modules` modules whose last one imports a
+/// module of `a`, under an `import-boundaries` contract with `reach = "all"` over them and
+/// `b.r0`, whose `allowed-imports` entry names every name taken. The package `a` imports the
+/// forbidden module, and holds every importer but `b.r0`, so a walk from `a` does not enter it:
+/// each step the entry stops is searched past it, where nothing breaks the contract.
 fn name_steps_into_a_chain(importers: usize, takers: usize, modules: usize) -> Project {
     let p = Project::new("bounds_name_steps");
+    p.write("a/__init__.py", "import json\n");
+    p.write("a/leaf.py", "");
+    p.write("b/__init__.py", "");
+    p.write("b/r0.py", "");
     p.write("c/__init__.py", "");
     let takes: String = (0..takers)
         .map(|j| format!("from c.f{j} import helper as h{j}\n"))
         .collect();
     for i in 0..importers {
-        p.write(&format!("c/r{i}.py"), &takes);
+        p.write(&format!("a/r{i}.py"), &takes);
     }
     for j in 0..takers {
         p.write(
@@ -11837,20 +11843,20 @@ fn name_steps_into_a_chain(importers: usize, takers: usize, modules: usize) -> P
         let next = if i + 1 < modules {
             format!("import c.t{}\n", i + 1)
         } else {
-            String::new()
+            "import a.leaf\n".to_owned()
         };
         p.write(&format!("c/t{i}.py"), &next);
     }
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.r*\"]\nforbidden-imports = [\"json\"]\nallowed-imports = [\"c.f*.helper\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"a.r*\", \"b.r0\"]\nforbidden-imports = [\"json\"]\nallowed-imports = [\"c.f*.helper\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
     );
     p
 }
 
 /// The judgments past the steps one walk stops by names ask each module past them once: an
-/// importer taking thousands of names of modules that all lead into one long chain walks the
-/// chain once.
+/// importer taking thousands of names of modules that all lead into one long chain searches
+/// the chain once.
 #[test]
 fn the_steps_one_walk_stops_by_names_are_judged_past_them_once() {
     let n = 3_000;
@@ -11869,7 +11875,7 @@ fn the_steps_one_walk_stops_by_names_are_judged_past_them_once() {
 
 /// The judgments past the steps the walks of one contract stop by names share one budget:
 /// thousands of importers taking a name of one module that leads into a long chain would each
-/// walk the chain. Past the budget, the entries of the steps left are used.
+/// search the chain. Past the budget, the entries of the steps left are used.
 #[test]
 fn the_steps_the_walks_of_a_contract_stop_by_names_share_one_budget() {
     check_past_budgets(2_000, &["import_named_cuts"], |n| {
