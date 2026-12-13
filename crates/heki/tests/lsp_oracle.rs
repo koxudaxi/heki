@@ -5354,6 +5354,36 @@ fn steps_subscript_memos() -> Vec<Step> {
     ]
 }
 
+/// `MUT114` through a subscript and an `itemgetter` call has the tier of the call of the
+/// `__getitem__` they run: exact while the class in another module has no subclass defining its
+/// own, heuristic once a third module adds one, and exact again when it is gone.
+fn steps_subscript_cached_getitem() -> Vec<Step> {
+    const ROWS: &str = "from functools import cache\n\n\nclass Rows:\n    @cache\n    def __getitem__(self, key):\n        return [key]\n";
+    const USE: &str = "from operator import itemgetter\n\nfrom pkg.cached_rows import Rows\n\n\ndef add(rows: Rows):\n    rows[\"a\"].append(1)\n\n\ndef add_by_getter(rows: Rows):\n    itemgetter(\"a\")(rows).append(1)\n";
+    const EMPTY: &str = "from pkg.cached_rows import Rows\n\n\nclass EmptyRows(Rows):\n    def __getitem__(self, key):\n        return []\n";
+    const REPORTED: Reported = &[(7, "MUT114"), (11, "MUT114")];
+    vec![
+        Step::new(
+            "a subscript and a getter run the cached `__getitem__` of a class in another module",
+            vec![
+                Action::Create("pkg/cached_rows.py", ROWS.to_owned()),
+                Action::Create("pkg/cached_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/cached_use.py", REPORTED),
+        Step::new(
+            "a subclass in a third module defines its own `__getitem__`",
+            vec![Action::Create("pkg/cached_empty.py", EMPTY.to_owned())],
+        )
+        .reported("pkg/cached_use.py", REPORTED),
+        Step::new(
+            "the subclass is gone",
+            vec![Action::Delete("pkg/cached_empty.py")],
+        )
+        .reported("pkg/cached_use.py", REPORTED),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -16317,6 +16347,7 @@ sessions!(editing, Session::start, {
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
+    subscript_cached_getitem: steps_subscript_cached_getitem,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,

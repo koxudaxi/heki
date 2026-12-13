@@ -899,9 +899,13 @@ def several_getter():
     );
 }
 
-/// A getter's call has the tier of the read it makes: through a `functools.cache` `__getitem__`
-/// of a module object, `itemgetter("a")(TABLE)` is as heuristic as `TABLE["a"]`, since which
-/// implementation a subscript runs is not established. The method's own call stays exact.
+/// A getter's call has the tier of the read it makes: `itemgetter("a")(TABLE)` runs what
+/// `TABLE["a"]` runs, the `functools.cache` `__getitem__` of the class of `TABLE`, and both are as
+/// exact as the method's own call, also with the getter held in a module global and called on a
+/// local instance. A parameter whose class has a subclass defining its own `__getitem__` may run
+/// either method, so its subscript and its getter are heuristic. A value of no known class runs
+/// no method heki knows, and a getter of several keys returns a new tuple. An unpacking runs
+/// `__iter__` when the class has one, not the cached `__getitem__`.
 #[test]
 fn an_itemgetter_has_the_tier_of_the_subscript() {
     let p = Project::new("itemgetter-tier");
@@ -916,7 +920,32 @@ class Table:
     def __getitem__(self, key):
         return [key]
 
+class Catalog:
+    tags = {"books": "fiction,new"}
+
+    @cache
+    def __getitem__(self, category: str) -> list[str]:
+        return self.tags[category].split(",")
+
+class Shelf:
+    @cache
+    def __getitem__(self, key):
+        return [key]
+
+class EmptyShelf(Shelf):
+    def __getitem__(self, key):
+        return []
+
+class Grid:
+    @cache
+    def __getitem__(self, row: int) -> list[int]:
+        return [row, row]
+
+    def __iter__(self):
+        return iter([[0, 0], [1, 1]])
+
 TABLE = Table()
+book_tags = itemgetter("books")
 
 def by_getter():
     itemgetter("a")(TABLE).append(1)
@@ -926,6 +955,27 @@ def by_subscript():
 
 def by_call():
     TABLE.__getitem__("a").append(1)
+
+def by_held_getter():
+    catalog = Catalog()
+    book_tags(catalog).append("sale")
+
+def by_overridden_getter(shelf: Shelf):
+    itemgetter("a")(shelf).append(1)
+
+def by_overridden_subscript(shelf: Shelf):
+    shelf["a"].append(1)
+
+def by_unknown(table):
+    itemgetter("a")(table).append(1)
+
+def by_keys():
+    itemgetter("a", "b")(TABLE)[0].append(1)
+
+def by_unpacking():
+    grid = Grid()
+    top, bottom = grid
+    top.append(1)
 "#,
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
@@ -942,9 +992,12 @@ def by_call():
     assert_eq!(
         tiers,
         [
-            ("by_getter", "heuristic"),
-            ("by_subscript", "heuristic"),
+            ("by_getter", "exact"),
+            ("by_subscript", "exact"),
             ("by_call", "exact"),
+            ("by_held_getter", "exact"),
+            ("by_overridden_getter", "heuristic"),
+            ("by_overridden_subscript", "heuristic"),
         ],
         "{stdout}"
     );
