@@ -878,6 +878,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     let in_function = with_helper("def load():\n    import pkg.db\n\n\n");
     let open_import = with_helper("def load(name):\n    return __import__(name)\n\n\n");
     let forbidden_name = with_helper("from pkg.db import secret\n");
+    let fine_import = with_helper("from pkg.rel import thing\n");
     let back = with_helper("import pkg.api\n");
     let base = "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.util.helper\"]\n";
     let all = "reach = \"all\"\n";
@@ -887,12 +888,19 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     // The shape, the contract keys, the files (`pkg/api.py` takes the name unless given), and
     // whether the entry is used.
     type Case<'c> = (&'c str, String, Vec<(&'c str, &'c str)>, bool);
-    let cases: [Case<'_>; 16] = [
+    let cases: [Case<'_>; 17] = [
         // Nothing past the step breaks the contract.
         (
             "nothing",
             format!("{base}{all}"),
             vec![("pkg/util.py", helper)],
+            false,
+        ),
+        // A name taken from another project module, which the contract does not forbid.
+        (
+            "fine import",
+            format!("{base}{all}"),
+            vec![("pkg/util.py", &fine_import)],
             false,
         ),
         (
