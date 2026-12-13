@@ -846,7 +846,7 @@ pub const READS_THE_PROPERTY: Premise = Premise {
 
 pub const RUNS_THE_WRITER: Premise = Premise {
     name: "Runs the writer",
-    states: "every class the object may be (R2) gets the property from a `@cached_property` getter and runs a write of it whose `MUT101` report is exact: the first definition of the writing method along its MRO, or one the definitions before it reach through `super()` without invalidating the property",
+    states: "every class the object may be (R2) gets the property from a `@cached_property` getter and runs a write of it whose `MUT101` report is exact: the first definition of the writing method along its MRO, or one the definitions before it reach through `super()` without invalidating the property on every path on which they return normally",
     decided_in: &[
         "heki_rules::mut_rules::stale_reads::CachedReads::exact_read",
         "heki_rules::mut_rules::stale_reads::classes_running",

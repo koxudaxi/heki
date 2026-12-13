@@ -767,7 +767,7 @@ fn recompute(
         );
     }
     if index.opt_in.kept_values {
-        must_reads_through_self_calls(
+        must_through_self_calls(
             index,
             out.get(func).map(Vec::as_slice).unwrap_or(&[]),
             in_scc,
@@ -1109,14 +1109,15 @@ fn through_hand_ons(
     joined
 }
 
-/// [`crate::KeptFacts::must_read_self_attrs`] the function gets from the `self` methods it has
-/// called and the properties it has read, and that returned, whenever it returns normally: the
-/// attributes every target reads on every path, when the targets are every implementation the
+/// [`crate::KeptFacts::must_read_self_attrs`] and [`crate::KeptFacts::must_invalidate_cached`]
+/// the function gets from the `self` methods it has called and the properties it has read, and
+/// that returned, whenever it returns normally: the attributes every target reads, and the
+/// entries every target removes, on every path, when the targets are every implementation the
 /// call can run and each runs its body at every call (a cached property or function may hand
-/// out what an earlier call computed). A callee of the function's own call-graph component adds nothing, so the fact
-/// needs no fixpoint of its own. A name bound to two definitions gains nothing: each site's
-/// paths are its own definition's, and a call runs one of them.
-fn must_reads_through_self_calls(
+/// out what an earlier call computed). A callee of the function's own call-graph component adds
+/// nothing, so the facts need no fixpoint of their own. A name bound to two definitions gains
+/// nothing: each site's paths are its own definition's, and a call runs one of them.
+fn must_through_self_calls(
     index: &ProjectIndex,
     sites: &[(PathBuf, usize)],
     in_scc: &dyn Fn(&FuncKey) -> bool,
@@ -1126,43 +1127,99 @@ fn must_reads_through_self_calls(
         return;
     }
     let mut gained: BTreeSet<AttrKeyPath> = BTreeSet::new();
+    let mut removed: BTreeSet<String> = BTreeSet::new();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if !site.recv_is_self
-            || !site.complete
-            || !site.on_every_return.returned
-            || site.role != SiteRole::Call
-            || site.runner != Runner::Caller
-        {
+        if !site.on_every_return.returned {
             continue;
         }
-        let mut common: Option<BTreeSet<AttrKeyPath>> = None;
-        for bc in site.project_callees() {
-            let callee = index.summary(&bc.callee);
-            // An abstract method never runs: an override does.
-            if callee.is_some_and(EffectSummary::is_abstract) {
-                continue;
-            }
-            let reads = callee
-                .filter(|callee| {
-                    callee.binds_self()
-                        && !in_scc(&bc.callee)
-                        && runs_at_call(callee, site)
-                        && !callee.decorator_may_replace
-                })
-                .map(EffectSummary::must_read_self_attrs);
-            let reads: BTreeSet<AttrKeyPath> = reads.into_iter().flatten().cloned().collect();
+        let Some(targets) = self_call_targets(index, site, in_scc) else {
+            continue;
+        };
+        let mut common: Option<(BTreeSet<AttrKeyPath>, BTreeSet<String>)> = None;
+        for facts in targets {
+            let facts = facts.and_then(|callee| callee.kept.as_deref());
+            let reads = facts.map(|k| k.must_read_self_attrs.clone());
+            let removes = facts.map(|k| k.must_invalidate_cached.clone());
+            let (reads, removes) = (reads.unwrap_or_default(), removes.unwrap_or_default());
             common = Some(match common {
-                None => reads,
-                Some(c) => must_reads_of_both(&c, &reads),
+                None => (reads, removes),
+                Some((r, m)) => (
+                    must_reads_of_both(&r, &reads),
+                    removed_by_both(&m, &removes),
+                ),
             });
         }
-        gained.extend(common.into_iter().flatten());
+        if let Some((reads, removes)) = common {
+            gained.extend(reads);
+            removed.extend(removes);
+        }
     }
-    if gained.is_empty() {
-        return;
+    if !gained.is_empty() {
+        s.kept_mut().must_read_self_attrs.extend(gained);
     }
-    s.kept_mut().must_read_self_attrs.extend(gained);
+    if !removed.is_empty() {
+        s.kept_mut().must_invalidate_cached.extend(removed);
+    }
+}
+
+/// The targets of the `self` call `site` whose must-facts hold for the caller's instance once
+/// the call returned ([`must_through_self_calls`]), one per target (`None` for a target whose
+/// facts do not apply: a static or class method, a callee of `in_scc`, a generator or an
+/// unawaited coroutine function, one a decorator may replace), an abstract method left out as it
+/// never runs. `None` unless the targets are every implementation the call can run, called by
+/// the caller itself.
+fn self_call_targets<'i>(
+    index: &'i ProjectIndex,
+    site: &CallSite,
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+) -> Option<Vec<Option<&'i EffectSummary>>> {
+    if !site.recv_is_self
+        || !site.complete
+        || site.role != SiteRole::Call
+        || site.runner != Runner::Caller
+    {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for bc in site.project_callees() {
+        let callee = index.summary(&bc.callee);
+        // An abstract method never runs: an override does.
+        if callee.is_some_and(EffectSummary::is_abstract) {
+            continue;
+        }
+        targets.push(callee.filter(|callee| {
+            callee.binds_self()
+                && !in_scc(&bc.callee)
+                && runs_at_call(callee, site)
+                && !callee.decorator_may_replace
+        }));
+    }
+    Some(targets)
+}
+
+impl ProjectIndex {
+    /// Whether the `self` call `site` removes the entry of the cached property `prop` from the
+    /// instance whenever it returns: every target does on every path on which it returns
+    /// normally ([`crate::KeptFacts::must_invalidate_cached`]).
+    pub fn self_call_invalidates_cached(&self, site: &CallSite, prop: &str) -> bool {
+        self_call_targets(self, site, &|_| false).is_some_and(|targets| {
+            !targets.is_empty()
+                && (targets.iter())
+                    .all(|t| t.is_some_and(|t| t.invalidates_cached_on_every_return(prop)))
+        })
+    }
+}
+
+/// The entries both `a` and `b` remove on every path
+/// ([`crate::KeptFacts::must_invalidate_cached`]): `*` removes each of them.
+pub(crate) fn removed_by_both(a: &BTreeSet<String>, b: &BTreeSet<String>) -> BTreeSet<String> {
+    let removes = |set: &BTreeSet<String>, name: &String| set.contains(name) || set.contains("*");
+    a.iter()
+        .chain(b)
+        .filter(|name| removes(a, name) && removes(b, name))
+        .cloned()
+        .collect()
 }
 
 /// The reads both `a` and `b` make on every path ([`crate::KeptFacts::must_read_self_attrs`]): an

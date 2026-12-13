@@ -10,7 +10,7 @@
 //! invalidating the property themselves. A property getter or a helper that reads the property is
 //! the function reported; the functions calling it are not.
 
-use super::{CacheEvents, Holding, Holds, StaleWrite, invalidates};
+use super::{CacheEvents, Holding, Holds, StaleWrite};
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
@@ -251,11 +251,13 @@ impl MethodsRun {
 
     /// Whether `method` runs on an instance and can leave the cached property `prop` stale
     /// there: an instance runs it ([`Self::runs_after`]), and no definition it runs before
-    /// invalidates `prop` itself (as for a private helper whose every caller invalidates it,
-    /// `MUT101`).
+    /// invalidates `prop` itself whenever it returns (as for a private helper whose every
+    /// caller does, `MUT101`).
     fn runs_stale(&self, index: &ProjectIndex, method: &FuncKey, prop: &str) -> bool {
         self.runs_after(index, method).is_some_and(|before| {
-            !(before.iter()).any(|d| index.summary(d).is_some_and(|s| invalidates(s, prop)))
+            !(before.iter()).any(|d| {
+                (index.summary(d)).is_some_and(|s| s.invalidates_cached_on_every_return(prop))
+            })
         })
     }
 

@@ -353,13 +353,15 @@ fn stale_writes<'m, 'a>(
             let Some(local) = local_summary(index, m) else {
                 continue;
             };
-            // A private helper whose every caller invalidates the property is covered.
+            // A private helper whose every caller invalidates the property whenever it returns is
+            // covered.
             let covered_by_callers = is_private(m.name())
                 && index.reverse_call_graph.get(&m.key).is_some_and(|callers| {
                     !callers.is_empty()
-                        && callers
-                            .iter()
-                            .all(|c| index.summary(c).is_some_and(|cs| invalidates(cs, p_name)))
+                        && callers.iter().all(|c| {
+                            (index.summary(c))
+                                .is_some_and(|cs| cs.invalidates_cached_on_every_return(p_name))
+                        })
                 });
             if covered_by_callers {
                 continue;
@@ -679,14 +681,16 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 /// may change what the getter reads.
 ///
 /// What the entry may hold at a point is a set of [`Holds`], one along each path, from a reach
-/// over the blocks: a value the getter computed before (at the entry, at a handler), nothing
-/// after an invalidation, a value a read computed after it, that value after a write or call, and
+/// over the blocks and the exception edges: a value the getter computed before (at the entry),
+/// nothing after an invalidation, a value a read computed after it, that value after a write or call, and
 /// a value a store put there. A read of a stored value returns it, and a store whose keys heki
 /// cannot list may store nothing, so a store adds to what may be there.
 struct CacheEvents {
     /// Per block, by instruction index in order, what the instruction does to the property:
     /// `del self.prop`, removing `"prop"` from `self.__dict__` (`pop`, `del`, `clear`), and calls
-    /// on `self` of methods whose summary invalidates it; `self.prop`, and calls on `self` of
+    /// on `self` of methods that invalidate it whenever they return
+    /// ([`ProjectIndex::self_call_invalidates_cached`]); calls on `self` of methods that
+    /// invalidate it on some paths only; `self.prop`, and calls on `self` of
     /// methods whose summary reads it; `self.prop = v` and the stores in `self.__dict__` that may
     /// put a value under `prop` ([`CacheEvent::StoresEntry`], [`CacheEvent::StoresAnyEntry`]);
     /// the writes of other attributes, the stores and removals under other names, and the other
@@ -708,6 +712,9 @@ struct CacheEvents {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Point {
     Invalidates,
+    /// A `self` call of a method that invalidates the property on some paths only: the entry
+    /// may hold what it held, or nothing.
+    MayInvalidate,
     Reads,
     Stores,
     /// A write of another attribute of `self`, a store or removal under another name in
@@ -720,8 +727,7 @@ enum Point {
 enum Holds {
     /// Nothing: the method removed it, and nothing read it or stored a value since.
     Nothing,
-    /// A value the getter computed before the method removed the entry, or one an exception
-    /// brings to a handler.
+    /// A value the getter computed before the method removed the entry.
     Before,
     /// A value a read of the method computed with the entry removed, with nothing since that
     /// may change what the getter reads.
@@ -775,6 +781,7 @@ impl Holding {
     fn after(self, point: Point) -> Self {
         match point {
             Point::Invalidates => Self::of(Holds::Nothing),
+            Point::MayInvalidate => self.after(Point::Changes).with(Holds::Nothing),
             Point::Reads if self.has(Holds::Nothing) => {
                 self.without(Holds::Nothing).with(Holds::Computed)
             }
@@ -823,20 +830,22 @@ impl CacheEvents {
         flow: &CacheFlow,
         prop: &str,
     ) -> Self {
-        // What the `self` calls of the method do to the property, by span: `(invalidate, read)`.
-        // The file's call sites are read once, and only for a method that makes such a call.
+        // What the `self` calls of the method do to the property, by span: `(invalidate somewhere,
+        // invalidate whenever it returns, read)`. The file's call sites are read once, and only
+        // for a method that makes such a call.
         let calls_on_self = (flow.blocks.iter().flat_map(|b| &b.events))
             .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_)));
-        let mut self_calls: FxHashMap<Span, (bool, bool)> = FxHashMap::default();
+        let mut self_calls: FxHashMap<Span, (bool, bool, bool)> = FxHashMap::default();
         let file_sites = (index.files.get(path).into_iter())
             .filter(|_| calls_on_self)
             .flat_map(|file| &file.call_sites);
         for site in file_sites.filter(|site| site.caller == *method && site.recv_is_self) {
             let callees = site.project_callees().iter();
             let does = self_calls.entry(site.span).or_default();
+            does.1 |= index.self_call_invalidates_cached(site, prop);
             for s in callees.filter_map(|bc| index.summary(&bc.callee)) {
                 does.0 |= invalidates(s, prop);
-                does.1 |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
+                does.2 |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
             }
         }
         let self_call = |span: Span| self_calls.get(&span).copied().unwrap_or_default();
@@ -868,9 +877,10 @@ impl CacheEvents {
                     CacheEvent::StoresEntry(name) => Some(named(name, Point::Stores)),
                     CacheEvent::StoresAnyEntry => Some(Point::Stores),
                     CacheEvent::SelfCall(span) => Some(match self_call(span) {
-                        (true, _) => Point::Invalidates,
-                        (false, true) => Point::Reads,
-                        (false, false) => Point::Changes,
+                        (_, true, _) => Point::Invalidates,
+                        (true, false, _) => Point::MayInvalidate,
+                        (false, false, true) => Point::Reads,
+                        (false, false, false) => Point::Changes,
                     }),
                     // Points that may remove the value are no invalidation the code states,
                     // and they may change what the getter reads.
@@ -948,38 +958,35 @@ impl CacheEvents {
     }
 
     /// [`Self::at_start`] of every block: a reach over `(block, what the entry holds at its
-    /// start)`, each pair carried through the block's points to its successors. The entry holds
-    /// a value the getter computed before at the start of the method and of a handler (an
-    /// exception may come from anywhere), and a stored value at a handler when the method may
-    /// store one anywhere.
+    /// start)`, each pair carried through the block's points to its successors, and to its
+    /// handler from each point an exception may leave it from ([`heki_effect::FlowBlock::raises`]) with what
+    /// the entry holds there. The entry holds a value the getter computed before at the start
+    /// of the method.
     fn holding(&self, flow: &CacheFlow, budget: &Budget) -> Answer<Vec<Holding>> {
-        let reachable = reachable_blocks(flow);
-        let stores = (self.points.iter().flatten()).any(|(_, p)| *p == Point::Stores)
-            || self.on_entry.iter().any(|(_, stored)| *stored);
-        let at_handler = Holding::of(Holds::Before);
-        let at_handler = if stores {
-            at_handler.with(Holds::Stored)
-        } else {
-            at_handler
-        };
-        let handlers = (flow.blocks.iter()).filter_map(|b| b.exc_target.map(|h| h.0 as usize));
-        let starts: Vec<(usize, Holds)> = std::iter::once((0, Holding::of(Holds::Before)))
-            .chain(handlers.map(|h| (h, at_handler)))
-            .filter(|(b, _)| reachable.get(*b).copied().unwrap_or(false))
-            .flat_map(|(b, at)| {
-                at.each()
-                    .flat_map(move |h| self.entering(b, h).each().map(move |h| (b, h)))
-            })
+        let starts: Vec<(usize, Holds)> = (self.entering(0, Holds::Before).each())
+            .map(|h| (0, h))
             .collect();
         let mut at_start = vec![Holding::default(); flow.blocks.len()];
         let next = |(b, holds): (usize, Holds), out: &mut Vec<(usize, Holds)>| {
-            let at_end =
-                (self.points[b].iter()).fold(Holding::of(holds), |at, (_, p)| at.after(*p));
-            for s in &flow.blocks[b].succs {
-                let s = s.0 as usize;
-                for h in at_end.each() {
+            let block = &flow.blocks[b];
+            let mut enter = |s: usize, at: Holding| {
+                for h in at.each() {
                     out.extend(self.entering(s, h).each().map(|h| (s, h)));
                 }
+            };
+            let mut at = Holding::of(holds);
+            let mut points = self.points[b].iter().peekable();
+            if let Some(handler) = block.exc_target {
+                for &raised in &block.raises {
+                    while let Some((_, p)) = points.next_if(|(i, _)| *i < raised) {
+                        at = at.after(*p);
+                    }
+                    enter(handler.0 as usize, at);
+                }
+            }
+            let at_end = points.fold(at, |at, (_, p)| at.after(*p));
+            for s in &block.succs {
+                enter(s.0 as usize, at_end);
             }
         };
         reach(budget, starts, next, |(b, holds)| {
@@ -1038,22 +1045,6 @@ impl CacheEvents {
         }
         out
     }
-}
-
-/// The blocks of a method a path from its entry enters, through normal and exception edges.
-fn reachable_blocks(flow: &CacheFlow) -> Vec<bool> {
-    let mut reachable = vec![false; flow.blocks.len()];
-    let mut stack = vec![BlockId(0)];
-    while let Some(b) = stack.pop() {
-        let i = b.0 as usize;
-        if i >= reachable.len() || reachable[i] {
-            continue;
-        }
-        reachable[i] = true;
-        let block = &flow.blocks[i];
-        stack.extend(block.succs.iter().copied().chain(block.exc_target));
-    }
-    reachable
 }
 
 fn filter1_init(m: &Method<'_>, init_called: &FxHashSet<FuncKey>) -> bool {

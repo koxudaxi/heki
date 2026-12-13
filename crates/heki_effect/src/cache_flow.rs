@@ -19,7 +19,7 @@ use heki_ir::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The `MUT101` facts of one definition of a method that writes a `self` attribute itself or
 /// removes an entry of its own instance's `__dict__` (a read after the removal computes the
@@ -881,6 +881,15 @@ pub struct FlowBlock {
     pub returns: bool,
     /// Where an exception raised in the block continues.
     pub exc_target: Option<BlockId>,
+    /// Where an exception may leave the block for [`Self::exc_target`], each as the index of
+    /// the first instruction it has not run: an instruction that may raise, the block's end for
+    /// a `raise`, and the instruction after a removal of an entry (`del self.<name>`, a removal
+    /// from `self.__dict__`), which raises only when the entry is absent, so that the entry is
+    /// gone after it either way. Loading the instance's own `__dict__` does not raise: the class
+    /// keeps its cached values there. Of points with no event or write of the method between
+    /// them, only the first is kept: the entry holds the same at each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raises: Vec<u32>,
     pub events: Vec<(u32, CacheEvent)>,
     /// The names whose entries `self.__dict__` lacks whenever the block is entered, before its
     /// first instruction: the items of a loop over string constants that removes the entry of
@@ -982,7 +991,8 @@ pub(crate) fn cache_flow(
     // The collection reuses the buffer of the larger tuples it maps from; the index keeps the
     // flow for the whole run.
     writes.shrink_to_fit();
-    let blocks = flow_blocks(shape, key, sites, tcx, kept, &own, &mut names);
+    let mut blocks = flow_blocks(shape, key, sites, tcx, kept, &own, &mut names);
+    first_raise_of_each_run(&mut blocks, &writes);
     Some(CacheFlow {
         names: names.list,
         writes,
@@ -1073,6 +1083,34 @@ impl<'t> OwnInstance<'t> {
         }
     }
 
+    /// What the instruction `kind` removes from the instance's `__dict__`, with `key_name` the
+    /// name a key holds.
+    fn removal<'k>(
+        &self,
+        kind: &'k InstKind,
+        key_name: impl Fn(VarId) -> Option<String>,
+    ) -> Option<OwnRemoval<'k>> {
+        match kind {
+            InstKind::AttrDelete { obj, attr } if self.self_vars.contains(obj) => {
+                Some(OwnRemoval::Attr(attr))
+            }
+            InstKind::SubscriptDelete { obj, index, .. } if self.dicts.contains(obj) => {
+                key_name(*index).map(OwnRemoval::Entry)
+            }
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if self.dicts.contains(recv) => match method.as_str() {
+                "clear" => Some(OwnRemoval::All),
+                "pop" | "__delitem__" => args
+                    .first()
+                    .and_then(|a| key_name(*a))
+                    .map(OwnRemoval::Entry),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether `f` removes an entry of its instance's `__dict__`: `del self.<name>`, or `del`,
     /// `pop`, `__delitem__`, or `clear` on the namespace.
     fn removes_an_entry(&self, f: &IrFunction) -> bool {
@@ -1089,6 +1127,102 @@ impl<'t> OwnInstance<'t> {
                 _ => false,
             })
     }
+}
+
+/// What an instruction of a method removes from its own instance's `__dict__`.
+enum OwnRemoval<'k> {
+    /// `del self.<name>`.
+    Attr(&'k str),
+    /// The entry of a constant key (`del self.__dict__[k]`, `.pop(k)`, `.__delitem__(k)`).
+    Entry(String),
+    /// Every entry (`self.__dict__.clear()`).
+    All,
+}
+
+/// The name a key of the instance's `__dict__` holds: a string literal or a `Final` string
+/// constant.
+fn entry_key(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    types: &FxHashMap<VarId, Val>,
+    v: VarId,
+) -> Option<String> {
+    shape
+        .str_const(v)
+        .map(str::to_owned)
+        .or_else(|| tcx.str_constant_in(shape, v, types))
+}
+
+/// The points of the method `shape` that remove an entry of its own instance's `__dict__`, with
+/// the name of the entry (`None`: every entry), for
+/// [`crate::KeptFacts::must_invalidate_cached`].
+pub(crate) fn own_removals(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    types: &FxHashMap<VarId, Val>,
+) -> Vec<((BlockId, usize), Option<String>)> {
+    let f = shape.f;
+    let may_remove = |i: &heki_ir::Inst| match &i.kind {
+        InstKind::AttrDelete { .. } | InstKind::SubscriptDelete { .. } => true,
+        InstKind::MethodCall { method, .. } => {
+            matches!(method.as_str(), "pop" | "__delitem__" | "clear")
+        }
+        _ => false,
+    };
+    if f.is_class_body
+        || f.owner_class_qualname.is_none()
+        || !f.blocks.iter().flat_map(|b| &b.insts).any(may_remove)
+    {
+        return Vec::new();
+    }
+    let own = OwnInstance::of(f, types);
+    let key_name = |v: VarId| entry_key(shape, tcx, types, v);
+    let mut out = Vec::new();
+    for bb in &f.blocks {
+        for (index, inst) in bb.insts.iter().enumerate() {
+            let name = match own.removal(&inst.kind, key_name) {
+                Some(OwnRemoval::Attr(attr)) => Some(attr.to_owned()),
+                Some(OwnRemoval::Entry(key)) => Some(key),
+                Some(OwnRemoval::All) => None,
+                None => continue,
+            };
+            out.push(((bb.id, index), name));
+        }
+    }
+    out
+}
+
+/// The names whose entry every path on which the method returns normally removes, among its
+/// `removals` ([`own_removals`]; `*` when it clears the whole `__dict__` on every such path).
+/// A removal is passed also where it raised: it raises only when the entry is absent, so the
+/// entry is gone after it either way.
+pub(crate) fn removed_on_every_return(
+    paths: &heki_ir::Paths<'_, '_>,
+    removals: &[((BlockId, usize), Option<String>)],
+) -> BTreeSet<String> {
+    let removed = |at: &[(BlockId, usize)]| {
+        paths.on_every_return_passes_one_of(at, Progress::Called) == Answer::Known(true)
+    };
+    let clears: Vec<(BlockId, usize)> = (removals.iter())
+        .filter(|(_, name)| name.is_none())
+        .map(|(at, _)| *at)
+        .collect();
+    if !clears.is_empty() && removed(&clears) {
+        return BTreeSet::from(["*".to_owned()]);
+    }
+    let mut by_name: BTreeMap<&str, Vec<(BlockId, usize)>> = BTreeMap::new();
+    for (at, name) in removals {
+        if let Some(name) = name {
+            by_name
+                .entry(name)
+                .or_insert_with(|| clears.clone())
+                .push(*at);
+        }
+    }
+    (by_name.into_iter())
+        .filter(|(_, at)| removed(at))
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 /// The variables of `f` that are its `self` (its first parameter, through copies).
@@ -1897,6 +2031,35 @@ struct RemovalLoop {
     stores_back: bool,
 }
 
+/// Keeps of the exception points of each block ([`FlowBlock::raises`]) the first of each run
+/// with no event or write between them.
+fn first_raise_of_each_run(blocks: &mut [FlowBlock], writes: &[SelfAttrWrite]) {
+    if blocks.iter().all(|b| b.raises.len() < 2) {
+        return;
+    }
+    let mut marks: Vec<Vec<u32>> = (blocks.iter())
+        .map(|b| b.events.iter().map(|(i, _)| *i).collect())
+        .collect();
+    for w in writes {
+        if let Some(block) = marks.get_mut(w.block.0 as usize) {
+            block.push(w.index);
+        }
+    }
+    for (block, marks) in blocks.iter_mut().zip(&marks) {
+        let mut last: Option<u32> = None;
+        block.raises.retain(|&r| {
+            // The entry holds at `r` what the points before `r` leave: a new value only when a
+            // point lies between the last kept one and `r`.
+            let keep = last.is_none_or(|l| marks.iter().any(|&m| l <= m && m < r));
+            if keep {
+                last = Some(r);
+            }
+            keep
+        });
+        block.raises.shrink_to_fit();
+    }
+}
+
 /// The blocks of `f` (whose variables have the inferred values of `own`) with the points that
 /// invalidate or read a cached property of its own instance.
 fn flow_blocks(
@@ -1909,14 +2072,8 @@ fn flow_blocks(
     names: &mut Names,
 ) -> Vec<FlowBlock> {
     let (f, types) = (shape.f, own.types);
-    let (self_vars, dicts) = (&own.self_vars, &own.dicts);
-    // A key naming a property: a string literal or a `Final` string constant.
-    let key_name = |v: VarId| {
-        shape
-            .str_const(v)
-            .map(str::to_owned)
-            .or_else(|| tcx.str_constant_in(shape, v, types))
-    };
+    let self_vars = &own.self_vars;
+    let key_name = |v: VarId| entry_key(shape, tcx, types, v);
     let self_calls: FxHashSet<Span> = sites
         .iter()
         .filter(|s| s.recv_is_self && &s.caller == key)
@@ -1955,9 +2112,14 @@ fn flow_blocks(
     };
     for bb in &f.blocks {
         let mut events = Vec::new();
+        let mut raises = Vec::new();
         for (index, inst) in bb.insts.iter().enumerate() {
             let at = u32::try_from(index).unwrap_or(u32::MAX);
             kept_events(bb.id, at, names, &mut events);
+            let raises_from = bb.exc_target.is_some()
+                && inst.kind.may_raise()
+                && namespace_load(&inst.kind, |v| types.get(&v))
+                    .is_none_or(|(_, obj)| !self_vars.contains(&obj));
             let self_call = matches!(
                 inst.kind,
                 InstKind::MethodCall { .. } | InstKind::Call { .. }
@@ -1965,35 +2127,34 @@ fn flow_blocks(
             if kept.is_some() && !self_call && project_calls.contains(&inst.span) {
                 events.push((at, CacheEvent::Calls(inst.span)));
             }
-            let event = match &inst.kind {
-                InstKind::AttrDelete { obj, attr } if self_vars.contains(obj) => {
+            let removal = own.removal(&inst.kind, key_name);
+            let event = match (&inst.kind, &removal) {
+                (_, Some(OwnRemoval::Attr(attr))) => {
                     Some(CacheEvent::DeleteAttr(names.index(attr)))
                 }
-                InstKind::AttrLoad { obj, attr, .. }
+                (_, Some(OwnRemoval::Entry(key))) => {
+                    Some(CacheEvent::RemoveEntry(names.index(key)))
+                }
+                (_, Some(OwnRemoval::All)) => Some(CacheEvent::ClearDict),
+                (InstKind::AttrLoad { obj, attr, .. }, None)
                     if self_vars.contains(obj) && attr != "__dict__" =>
                 {
                     Some(CacheEvent::LoadAttr(names.index(attr), inst.span))
                 }
-                InstKind::SubscriptDelete { obj, index, .. } if dicts.contains(obj) => {
-                    key_name(*index).map(|k| CacheEvent::RemoveEntry(names.index(&k)))
-                }
-                InstKind::MethodCall {
-                    recv, method, args, ..
-                } if dicts.contains(recv) => match method.as_str() {
-                    "clear" => Some(CacheEvent::ClearDict),
-                    "pop" | "__delitem__" => args
-                        .first()
-                        .and_then(|a| key_name(*a))
-                        .map(|k| CacheEvent::RemoveEntry(names.index(&k))),
-                    _ => None,
-                },
-                InstKind::MethodCall { .. } | InstKind::Call { .. }
+                (InstKind::MethodCall { .. } | InstKind::Call { .. }, None)
                     if self_calls.contains(&inst.span) =>
                 {
                     Some(CacheEvent::SelfCall(inst.span))
                 }
                 _ => None,
             };
+            if raises_from {
+                raises.push(if removal.is_some() {
+                    at.saturating_add(1)
+                } else {
+                    at
+                });
+            }
             if let Some(event) = event {
                 events.push((at, event));
             } else if matches!(
@@ -2012,12 +2173,16 @@ fn flow_blocks(
         // The block's end (a branch's truth test, a `raise`) is a point past its instructions.
         let end = u32::try_from(bb.insts.len()).unwrap_or(u32::MAX);
         kept_events(bb.id, end, names, &mut events);
+        if bb.exc_target.is_some() && matches!(bb.terminator, Terminator::Raise(_)) {
+            raises.push(end.saturating_add(1));
+        }
         // The index keeps the flow for the whole run: no room for more events.
         events.shrink_to_fit();
         blocks[bb.id.0 as usize] = FlowBlock {
             succs: bb.terminator.successors(),
             returns: matches!(bb.terminator, Terminator::Return(_)),
             exc_target: bb.exc_target,
+            raises,
             events,
             removed_on_entry: (loop_removals.get(&bb.id).into_iter())
                 .flat_map(|(removed, _)| removed)

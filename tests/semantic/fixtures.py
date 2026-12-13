@@ -211,6 +211,40 @@ class Reloaded:
         return ""
 
 
+class Invalidated:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def maybe_clear(self, force: bool) -> None:
+        if force:
+            self.__dict__.pop("config", None)
+
+    def reset(self) -> None:
+        self.__dict__.pop("config", None)
+
+    def set_path(self, path: str) -> None:
+        try:
+            del self.config
+        except AttributeError:
+            pass
+        # MUST NOT report MUT101: the handler runs only when the instance held no value
+        self.path = path
+
+    def rename(self, path: str) -> None:
+        # MUST NOT report MUT101: `reset` removes the entry whenever it returns
+        self.path = path
+        self.reset()
+
+    def move(self, path: str) -> None:
+        # EXPECT: MUT101 (`maybe_clear` removes the entry only when forced)
+        self.path = path
+        self.maybe_clear(False)
+
+
 class ModelMixin:
     @cached_property
     def has_model(self) -> bool:

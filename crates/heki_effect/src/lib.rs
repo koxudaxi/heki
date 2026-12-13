@@ -1491,6 +1491,14 @@ pub struct KeptFacts {
     /// nothing; over several targets, what every one reads).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
+    /// The names whose entry the function has removed from its own instance's `__dict__` on
+    /// every path on which it returns normally (`*`: every entry, by `self.__dict__.clear()`),
+    /// among [`EffectSummary::invalidates_cached`]: its own removals, one that raised included
+    /// (a removal raises only when the entry is absent), and the facts of the `self` methods it
+    /// calls on every such path and that returned, under the conditions of
+    /// [`Self::must_read_self_attrs`] (over several targets, what every one removes).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub must_invalidate_cached: BTreeSet<String>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
     /// remove or replace, on any object, itself or through the calls it makes
     /// ([`KeptRemoval`]).
@@ -2358,6 +2366,16 @@ impl EffectSummary {
             .map_or(&NONE, |k| &k.must_read_self_attrs)
     }
 
+    /// Whether the function has removed the entry of the cached property `prop` from its own
+    /// instance whenever it returns normally ([`KeptFacts::must_invalidate_cached`]; never
+    /// while the facts are not computed).
+    pub fn invalidates_cached_on_every_return(&self, prop: &str) -> bool {
+        self.kept.as_ref().is_some_and(|k| {
+            let removed = &k.must_invalidate_cached;
+            removed.contains(prop) || removed.contains("*")
+        })
+    }
+
     /// [`KeptFacts::removes_kept`] (nothing while the facts are not computed).
     pub fn removes_kept(&self) -> &KeptRemoval {
         static NOTHING: KeptRemoval = KeptRemoval::Nothing;
@@ -2383,15 +2401,22 @@ impl EffectSummary {
     }
 
     /// Joins the [`KeptFacts`] of another definition bound to the same name: a call runs one of
-    /// them, so the function reads on every path what both read, and removes what either does.
+    /// them, so the function reads and removes on every path what both do, and may remove what
+    /// either does.
     pub(crate) fn merge_kept(&mut self, other: Option<&KeptFacts>) {
         let mut kept = self.kept.take().unwrap_or_default();
-        kept.must_read_self_attrs = match other {
-            Some(other) => callgraph::must_reads_of_both(
-                &kept.must_read_self_attrs,
-                &other.must_read_self_attrs,
+        (kept.must_read_self_attrs, kept.must_invalidate_cached) = match other {
+            Some(other) => (
+                callgraph::must_reads_of_both(
+                    &kept.must_read_self_attrs,
+                    &other.must_read_self_attrs,
+                ),
+                callgraph::removed_by_both(
+                    &kept.must_invalidate_cached,
+                    &other.must_invalidate_cached,
+                ),
             ),
-            None => BTreeSet::new(),
+            None => (BTreeSet::new(), BTreeSet::new()),
         };
         if let Some(other) = other {
             kept.removes_kept.join(&other.removes_kept);
