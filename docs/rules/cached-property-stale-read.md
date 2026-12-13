@@ -27,7 +27,9 @@ on a parameter, attribute, or value whose class heki knows (as for `MUT203`),
 namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) when the function
 uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
 nothing. A read of `self.prop` in a method that removed the entry on every path before it,
-itself or through a `self` call of a method that removes it, as `MUT101` counts a removal,
+itself or through a `self` call of a method that removes it on every path on which it returns
+normally, as `MUT101` counts a removal (a removal in a `try` whose handler takes the error it
+raises included),
 with nothing storing a value back since (`self.__dict__.pop("prop", None)`, then
 `return self.prop`), runs the getter there and is not reported. A later read gets the value
 that read computed and is not reported either (`if self.prop: return self.prop`), unless a
@@ -42,7 +44,8 @@ runs the method: not one of a subclass that replaces the method without calling 
 `super()`. The read is reported when
 an instance of one of those classes runs both the cached property and the method that leaves it
 stale: the first definition of each along its MRO, or one that the definitions before it call
-through `super()` without invalidating the property themselves. `super()` follows the MRO of the
+through `super()` without invalidating the property themselves on every path on which they
+return normally. `super()` follows the MRO of the
 instance: in a mixin it reaches the class that the subclass's MRO puts after the mixin, and
 `super(Cls, obj)` naming the method's own class reaches the same definition. A method of a
 sibling class, or one that a subclass replaces without calling it, does not count for that
@@ -66,17 +69,9 @@ An assignment in a branch known never to run leaves the writer available.
 
 An unconditional method definition can replace an earlier assignment in the same class.
 After `reset = None` followed by an undecorated `def reset(self)`, the method is available.
-A conditional definition or a decorator that can replace the method leaves this uncertain.
-
-A class body that defines the writer more than once leaves one of the definitions bound, and
-the facts of the name join the writes of all of them. A definition followed in its block by
-another one of the name is replaced on every path: a `typing.overload` signature by the
-implementation, a property getter by its setter, an earlier `def reset` by a later one. Each
-arm of a version check may leave its definition bound. The write counts for the exact claim
-only when every definition the body may leave bound makes it. In a `try` block, evaluating a
-later definition's decorators or defaults can raise and leave the earlier one bound. A subclass
-that defines the method more than once may leave bound a definition that does not call the next
-one through `super()`, so the writers after it along its MRO stay uncertain.
+Two definitions of the same method can give the earlier writer and its replacement
+the same name. A report that depends on that writer stays heuristic. A conditional
+definition or a decorator that can replace the method also leaves this uncertain.
 
 The cached property reads the written
 attribute on an instance of a class that runs the reader, through the definitions that class's
@@ -119,10 +114,9 @@ Its premises:
 - **Every implementation**: each call on the getter's chain has every implementation as its
   targets. Established.
 - **Plain write**: the write is a plain store or an in-place change of a builtin container no
-  project subclass replaces, also through a base from a library. Established.
+  project subclass replaces. Established.
 - **Kept to the return**: nothing from the write, its own instruction included, to the writer's
-  normal return may remove the kept value, and no decorator wraps the writer in code of its
-  own. Established.
+  normal return may remove the kept value. Established.
 - **Reads the property**: the function's own body reads the property on the object (`obj.prop`, a
   constant `getattr`, an item of `obj.__dict__`) where a value computed before may be there: not
   a read of `self.prop` after the function removed the entry on every path, where only a value
@@ -130,8 +124,8 @@ Its premises:
 - **Runs the writer**: every class the object may be (R2) gets the property from a
   `@cached_property` getter and runs a write of it whose `MUT101` report is exact: the first
   definition of the writing method along its MRO, or one that the definitions before it reach
-  through `super()` without invalidating the property. Where the class body defines the method
-  more than once, every definition it may leave bound makes such a write. Established.
+  through `super()` without invalidating the property on every path on which they return
+  normally. Established.
 
 Besides R1-R10, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
 which reference counting or the garbage collector runs when it frees an object) and no other
