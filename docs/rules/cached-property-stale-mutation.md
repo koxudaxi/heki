@@ -48,7 +48,9 @@ and that instance holds a value of the cached property when the write runs, the 
 that value from the attribute the write rebinds or changes, and the instance still holds it when
 the method returns normally: the next read of the property returns a value computed from the
 attribute's state before the write. An instance that holds no value when the write runs makes
-the claim hold vacuously, whatever a later read keeps.
+the claim hold vacuously, whatever a later read keeps. A value the method itself stores back
+under the name after it removed the entry is none the getter computed, so a write that may find
+one makes no exact claim.
 
 Its premises:
 
@@ -133,8 +135,9 @@ A heuristic report states that a method that can run after initialization rebind
 attribute that a `@cached_property` of the class family reads, and that a path after the write
 leaves the cached value in place. Open: the property may read the attribute on some paths only
 (through a call, one path of the callee is enough), initialization hooks are recognized by their
-names, a `cached_property` of a library the catalog does not list counts by its name, and calls
-after the write may remove the value.
+names, a `cached_property` of a library the catalog does not list counts by its name, calls
+after the write may remove the value, and the value there may be one the method stored back
+after removing the entry.
 
 A `__setattr__` or `__delattr__` bound on a class after its body drops the writes of that class
 and its subclasses only, in this rule and in `MUT111`: a store through the class object
@@ -203,14 +206,18 @@ It does not report:
   `self.__dict__.pop("prop", None)` or `vars(self).pop("prop", None)`, also with the key in a
   string constant as `MUT201` follows it, a `self` method that does, or a loop over a display
   of string constants that removes the entry of its item on every iteration and has no `break`,
-  no read of the property, no `self` call, and no store of one of the names in its body, as in
-  `for name in ("prop", "other"): self.__dict__.pop(name, None)`). `update` on the namespace
-  can leave the entry cleared (`self.__dict__.update(stamp=1)`) or fill it again, even
-  while evaluating an argument (`stamp=getattr(self, name)`). It takes keys from a mapping
-  and unpacks each item of any other iterable as a pair. A list changed after construction
-  can supply other keys. The rule also skips a write before which every path invalidated the
-  property and nothing read it since. An invalidation under a condition, such as
-  `if clear:`, leaves the other path stale and is reported.
+  no read of the property, and no `self` call in its body, as in
+  `for name in ("prop", "other"): self.__dict__.pop(name, None)`). The rule also skips a write
+  before which every path invalidated the property and nothing read it or stored a value back
+  under its name since. `update` on the namespace can leave the entry cleared
+  (`self.__dict__.update(stamp=1)`) or fill it again, even while evaluating an argument
+  (`stamp=getattr(self, name)`). It takes keys from a mapping and unpacks each item of any
+  other iterable as a pair. A list changed after construction can supply other keys. A store
+  under the property's name after the removal, in a removal loop or after a removal
+  (`self.__dict__["prop"] = v`, `setdefault`, `setattr`, `self.prop = v`, `update(prop=v)`),
+  or an `update` with keys heki cannot list (`self.__dict__.update(other)`), may put back a
+  value no getter computed: the write after it is reported, heuristic. An invalidation under a
+  condition, such as `if clear:`, leaves the other path stale and is reported.
 - private helpers whose every caller invalidates the property.
 - lazy initialization: a write where a `None` / falsy test of the attribute found it unset
   (`if self._conn is None: self._conn = connect()`, also in a `@property` getter, and the test may

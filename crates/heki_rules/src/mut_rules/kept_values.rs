@@ -323,12 +323,15 @@ impl<'f> KeptAfterWrites<'f> {
                 let removes = match event {
                     CacheEvent::DeleteAttr(name)
                     | CacheEvent::RemoveEntry(name)
+                    | CacheEvent::StoresEntry(name)
                     | CacheEvent::MayRemove(name) => flow.name(name) == prop,
-                    CacheEvent::ClearDict | CacheEvent::MayRemoveAny => true,
+                    CacheEvent::ClearDict
+                    | CacheEvent::StoresAnyEntry
+                    | CacheEvent::MayRemoveAny => true,
                     CacheEvent::SelfCall(span) | CacheEvent::Calls(span) => call_removes(span),
                     // A read returns the value kept when the write ran; the claim says nothing
                     // of an instance that held none then.
-                    CacheEvent::LoadAttr(_) => false,
+                    CacheEvent::LoadAttr(..) => false,
                 };
                 if removes {
                     removals[b].push(i);

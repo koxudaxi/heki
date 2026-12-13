@@ -786,9 +786,10 @@ pub const SAME_COLLECTION_SAME_KEYS: Premise = Premise {
 
 pub const CACHED_PROPERTY: Premise = Premise {
     name: "Cached property",
-    states: "every class the instance may be (R2, R5) that names the property gets it from a synchronous getter, the first definition along its MRO with no base heki does not know before it, of a cached-property decorator the ecosystem catalog lists as keeping the value in the instance `__dict__` (`[[cached_properties]]`: `functools`, Django, Werkzeug, propcache, kombu; R3; for one that keeps it in a slot on an instance without a `__dict__`, no class along the MRO defines `__slots__`), and none has a metaclass other than `type` or `abc.ABCMeta`; an instance of a class that names nothing so holds no value of it",
+    states: "every class the instance may be (R2, R5) that names the property gets it from a synchronous getter, the first definition along its MRO with no base heki does not know before it, of a cached-property decorator the ecosystem catalog lists as keeping the value in the instance `__dict__` (`[[cached_properties]]`: `functools`, Django, Werkzeug, propcache, kombu; R3; for one that keeps it in a slot on an instance without a `__dict__`, no class along the MRO defines `__slots__`), and none has a metaclass other than `type` or `abc.ABCMeta`; an instance of a class that names nothing so holds no value of it, and a value the method itself stores back under the name after removing the entry is none the getter computed (a write that may find one makes no claim)",
     decided_in: &[
         "heki_rules::mut_rules::stale_reads::classes_running",
+        "heki_rules::mut_rules::CacheEvents::cover",
         "heki_rules::mut_rules::kept_values::may_hold",
         "heki_rules::mut_rules::kept_values::cached_getter_reads",
         "heki_effect::resolver::ProjectDecls::function_taken",
@@ -836,8 +837,11 @@ pub const KEPT_TO_THE_RETURN: Premise = Premise {
 
 pub const READS_THE_PROPERTY: Premise = Premise {
     name: "Reads the property",
-    states: "the function's own body reads the property on the object (`obj.p`, a constant `getattr`, an item of `obj.__dict__`)",
-    decided_in: &["heki_rules::mut_rules::stale_reads::CachedReads::of"],
+    states: "the function's own body reads the property on the object (`obj.p`, a constant `getattr`, an item of `obj.__dict__`), where a value computed before may be: not a read of `self.p` after the function removed the entry on every path, where only a value stored back or one an earlier read of the function computed may be",
+    decided_in: &[
+        "heki_rules::mut_rules::stale_reads::CachedReads::of",
+        "heki_rules::mut_rules::stale_reads::holding_at_reads",
+    ],
 };
 
 pub const RUNS_THE_WRITER: Premise = Premise {

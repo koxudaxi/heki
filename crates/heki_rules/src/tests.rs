@@ -230,8 +230,8 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 41, "{tp:?}");
-    assert_eq!(tn.len(), 38, "{tn:?}");
+    assert_eq!(tp.len(), 43, "{tp:?}");
+    assert_eq!(tn.len(), 41, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(

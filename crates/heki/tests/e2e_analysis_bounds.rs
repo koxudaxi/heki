@@ -17089,10 +17089,7 @@ def poll(m: M):
             ),
         )
     };
-    let owner = (
-        "cache_flow::LoopRemovals::body_may_restore".to_owned(),
-        None,
-    );
+    let owner = ("cache_flow::LoopRemovals::body_effect".to_owned(), None);
     let count = |p: &Project| {
         let (reports, steps) = check_counted_with(p, &["--select", "MUT101"]);
         assert!(reports.is_empty(), "{reports:?}");
@@ -17107,6 +17104,62 @@ def poll(m: M):
     assert_eq!(reports[0]["rule_code"], "MUT101");
     assert_eq!(reports[0]["qualname"], "M.set_state");
     assert!(steps.get(&owner).is_none_or(|s| s.taken == 0));
+}
+
+/// Reads of a cached property in one method, each right after a removal of its entry on a
+/// branch of its own, beside a `self` call and a read of a plain attribute of another name: the
+/// method's facts are read once for all of its reads of the property, not once per read or per
+/// name over every block, and its call sites once for all of its calls.
+#[test]
+fn reads_after_removals_share_the_methods_facts() {
+    const READS: usize = 2_000;
+    let shape = |n| {
+        let reads = (0..n)
+            .map(|i| {
+                format!(
+                    "        if flags[{i}]:\n            self.helper()\n            self.__dict__.pop(\"config\", None)\n            total += len(self.config) + self.field_{i}\n"
+                )
+            })
+            .collect::<String>();
+        module_project(
+            &format!("bounds_reads_after_removals_{n}"),
+            MUT111_CONFIG,
+            &format!(
+                r#"from functools import cached_property
+
+class Settings:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def config(self):
+        return "loaded:" + self.path
+
+    def set_path(self, path):
+        self.path = path
+
+    def helper(self):
+        return None
+
+    def reload(self, flags):
+        total = 0
+{reads}        return total
+"#
+            ),
+        )
+    };
+    let reports = past_budgets(READS, &[], shape, |p| {
+        check_counted_with(p, &["--select", "MUT101,MUT111"])
+    });
+    let found: Vec<(&str, &str)> = (reports.iter())
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, vec![("MUT101", "Settings.set_path")], "{reports:?}");
 }
 
 /// Repeating a string by name grows the input by the number of arguments plus
