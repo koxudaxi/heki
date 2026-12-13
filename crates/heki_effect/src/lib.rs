@@ -1550,15 +1550,6 @@ impl ReturnsHolding {
         open: false,
     };
 
-    /// One that cannot tell.
-    pub const OPEN: Self = Self {
-        kept: false,
-        computed: false,
-        changed: false,
-        stored: false,
-        open: true,
-    };
-
     /// What either may hold.
     #[must_use]
     pub fn join(self, other: Self) -> Self {

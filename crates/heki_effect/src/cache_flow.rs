@@ -1202,13 +1202,6 @@ pub(crate) struct CallLeaves {
 }
 
 impl CallLeaves {
-    /// A call heki cannot tell about.
-    pub(crate) const OPEN: Self = Self {
-        holding: ReturnsHolding::OPEN,
-        removes: false,
-        reads: false,
-    };
-
     /// A call taken as removing the entry whenever it returns, as `MUT101` takes an undecided
     /// one: one heki stopped deciding (a spent budget, a callee whose facts are not final yet).
     pub(crate) const REMOVES: Self = Self {
@@ -1395,9 +1388,10 @@ enum Step {
     /// A project call on another receiver ([`CacheEvent::Calls`]).
     Calls,
     /// A point that may change what a getter reads: a write of `self.<name>` or a store in
-    /// `self.__dict__` that may put a value under it (`Some(name)`, which fills that entry), or
-    /// one that may run code heki cannot follow (`None`).
-    Changes(Option<u32>),
+    /// `self.__dict__` under it (`Some((name, fills))`, `fills` when it may put a value under
+    /// that name: a store, a write that rebinds the attribute), or one that may run code heki
+    /// cannot follow (`None`).
+    Changes(Option<(u32, bool)>),
     /// A store in `self.__dict__` under keys heki cannot list ([`CacheEvent::StoresAnyEntry`]).
     StoresAny,
     Reads(u32),
@@ -1458,7 +1452,7 @@ pub(crate) fn returns_keeping<'a>(
                         read.insert(n);
                         Step::Reads(n)
                     }
-                    CacheEvent::StoresEntry(n) => Step::Changes(Some(n)),
+                    CacheEvent::StoresEntry(n) => Step::Changes(Some((n, true))),
                     CacheEvent::MayRemoveAny => Step::Changes(None),
                     CacheEvent::StoresAnyEntry => Step::StoresAny,
                 };
@@ -1469,7 +1463,11 @@ pub(crate) fn returns_keeping<'a>(
         steps.push(std::mem::take(&mut own));
     }
     for w in &flow.writes {
-        steps[w.block.0 as usize].push((w.index, Step::Changes(Some(w.attr))));
+        // `del self.<name>` rebinds the attribute and removes its entry, which it leaves absent.
+        let events = &flow.blocks[w.block.0 as usize].events;
+        let deletes = events.contains(&(w.index, CacheEvent::DeleteAttr(w.attr)));
+        let write = Step::Changes(Some((w.attr, w.rebinds && !deletes)));
+        steps[w.block.0 as usize].push((w.index, write));
     }
     for block in &mut steps {
         block.sort_by_key(|(i, _)| *i);
@@ -1510,12 +1508,13 @@ pub(crate) fn returns_keeping<'a>(
             Step::Clears => Holds::of(Hold::Absent),
             Step::Calls => at.map(|h| Holds::of(h.killed())),
             Step::Reads(n) if n == name => at.map(|h| Holds::of(h.read())),
-            Step::Changes(Some(n)) if n == name => {
+            Step::Changes(Some((n, true))) if n == name => {
                 at.map(|h| Holds::of(Hold::Stored).with(h.stored_over()))
             }
-            Step::Removes(_) | Step::Changes(_) => at.map(|h| Holds::of(h.changed())),
+            Step::Removes(_) | Step::Changes(None) => at.map(|h| Holds::of(h.changed())),
+            Step::Changes(Some((n, _))) if n != name => at.map(|h| Holds::of(h.changed())),
             Step::StoresAny => at.with(Hold::Stored),
-            Step::Reads(_) => at,
+            Step::Changes(Some(_)) | Step::Reads(_) => at,
             Step::SelfCall(span) => {
                 let leaves = leaves_at(span, name);
                 at.map(|h| after_call(h, leaves, name == ALL))

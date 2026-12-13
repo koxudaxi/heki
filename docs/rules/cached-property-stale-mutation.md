@@ -238,7 +238,8 @@ It does not report:
   method that removes the entry on some paths only (`self.maybe_clear(force)`). A `self` method
   that removes the entry and then reads the property (`self.__dict__.pop("prop", None)`, then
   `return self.prop`) returns holding the value it computed: a write after the call is
-  reported.
+  reported. One that stores a value under the name after the removal returns holding a value no
+  getter computed, and the write after the call is reported, heuristic.
 - private helpers whose every caller invalidates the property on every path on which it
   returns normally, unless a caller calls the helper holding a value it computed again after
   its removal (a read after `self.__dict__.pop("prop", None)`), with no invalidation after the
