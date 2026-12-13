@@ -837,10 +837,10 @@ pub const KEPT_TO_THE_RETURN: Premise = Premise {
 
 pub const READS_THE_PROPERTY: Premise = Premise {
     name: "Reads the property",
-    states: "the function's own body reads the property on the object (`obj.p`, a constant `getattr`, an item of `obj.__dict__`), where a value computed before may be: not a read of `self.p` after the function removed the entry, with only a value stored back since or none",
+    states: "the function's own body reads the property on the object (`obj.p`, a constant `getattr`, an item of `obj.__dict__`), where a value computed before may be: not a read of `self.p` after the function removed the entry on every path, where only a value stored back or one an earlier read of the function computed may be",
     decided_in: &[
         "heki_rules::mut_rules::stale_reads::CachedReads::of",
-        "heki_rules::mut_rules::stale_reads::kept_at_reads",
+        "heki_rules::mut_rules::stale_reads::holding_at_reads",
     ],
 };
 

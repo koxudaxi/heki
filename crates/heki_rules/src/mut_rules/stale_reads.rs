@@ -10,7 +10,7 @@
 //! invalidating the property themselves. A property getter or a helper that reads the property is
 //! the function reported; the functions calling it are not.
 
-use super::{CacheEvents, StaleWrite, invalidates};
+use super::{CacheEvents, Holding, Holds, StaleWrite, invalidates};
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
@@ -38,24 +38,30 @@ struct CachedRead<'a> {
     /// `(class, getter)`: the classes the read object may be ([`CachedReads::object_classes`])
     /// whose instances run a `@cached_property` getter for the attribute.
     props: Vec<(String, FuncKey)>,
-    /// The entry may hold at the read only a value a store put back after the reader removed it
-    /// ([`kept_at_reads`]): no value computed before a write, so the exact claim does not hold.
-    stored_only: bool,
+    /// No value the getter computed before the reader removed the entry may be at the read: only
+    /// one a store put back, or one a read of the reader computed that a write or call since may
+    /// have made stale ([`holding_at_reads`]). The exact claim does not hold for those.
+    after_removal: bool,
 }
 
-/// What the entry of a cached property may hold at each read of it, by the read's span, as
-/// `(held, stored)` ([`kept_at_reads`]).
-type KeptAtReads = FxHashMap<Span, (bool, bool)>;
+/// What the entry of a cached property may hold at each read of it, by the read's span
+/// ([`holding_at_reads`]).
+type HoldingAtReads = FxHashMap<Span, Holding>;
 
 /// What the entry of `attr` may hold at each read of `self.<attr>` in the method `reader`
-/// (defined in `path`), by the read's span, as `(held, stored)`: a value the getter computed
-/// earlier, and a value a store put there. A read after the method removed the entry on every
-/// path to it, with nothing reading it since, holds neither when nothing stored a value back
-/// either (`self.__dict__.pop("config", None)`, then `return self.config`): the getter computes
-/// the value at the read, from the attributes as they are then. The method's `MUT101` facts
-/// decide it ([`CacheEvents`]), joined over the definitions that make the read.
-fn kept_at_reads(index: &ProjectIndex, path: &Path, reader: &FuncKey, attr: &str) -> KeptAtReads {
-    let mut out = KeptAtReads::default();
+/// (defined in `path`), by the read's span ([`Holds`]). A read after the method removed the entry
+/// on every path to it, with nothing stored back since, computes the value from the attributes
+/// as they are then (`self.__dict__.pop("config", None)`, then `return self.config`), and a
+/// later read gets that value, which a write or call between them may have made stale. The
+/// method's `MUT101` facts decide it ([`CacheEvents`]), joined over the definitions that make
+/// the read.
+fn holding_at_reads(
+    index: &ProjectIndex,
+    path: &Path,
+    reader: &FuncKey,
+    attr: &str,
+) -> HoldingAtReads {
+    let mut out = HoldingAtReads::default();
     let flows = index
         .files
         .get(path)
@@ -72,11 +78,10 @@ fn kept_at_reads(index: &ProjectIndex, path: &Path, reader: &FuncKey, attr: &str
                     _ => None,
                 })
                 .collect();
-            for (i, (held, stored)) in events.kept_at_reads(b) {
+            for (i, at) in events.holding_at_reads(b) {
                 if let Some(span) = spans.get(&i) {
-                    let kept = out.entry(*span).or_insert((false, false));
-                    kept.0 |= held;
-                    kept.1 |= stored;
+                    let joined = out.entry(*span).or_default();
+                    *joined = joined.join(at);
                 }
             }
         }
@@ -372,7 +377,7 @@ impl<'a> CachedReads<'a> {
             });
         // The reads of `self.<attr>` after the reader removed the entry, by reader and name:
         // each method's facts are read once, whatever number of reads it makes.
-        let mut after_removal: FxHashMap<(&FuncKey, &str), KeptAtReads> = FxHashMap::default();
+        let mut after_removal: FxHashMap<(&FuncKey, &str), HoldingAtReads> = FxHashMap::default();
         for (unit, reader, site) in sites {
             let asker = Asker::of(unit.input.test_module);
             let classes = out.object_classes(cx, reader, site, asker);
@@ -380,15 +385,17 @@ impl<'a> CachedReads<'a> {
             if props.is_empty() {
                 continue;
             }
-            let (held, stored) = if site.kind == ReadKind::DirectAttr && site.obj_params == 1 {
+            // A read heki has no facts for may find a value computed before.
+            let before = Holding::of(Holds::Before);
+            let at = if site.kind == ReadKind::DirectAttr && site.obj_params == 1 {
                 let path = unit.input.path.as_path();
                 let at = (after_removal.entry((reader, site.attr.as_str())))
-                    .or_insert_with(|| kept_at_reads(cx.index, path, reader, &site.attr));
-                at.get(&site.span).copied().unwrap_or((true, false))
+                    .or_insert_with(|| holding_at_reads(cx.index, path, reader, &site.attr));
+                at.get(&site.span).copied().unwrap_or(before)
             } else {
-                (true, false)
+                before
             };
-            if held || stored {
+            if at.stale_possible() {
                 out.reads.push(CachedRead {
                     unit,
                     reader: FuncKey {
@@ -398,7 +405,7 @@ impl<'a> CachedReads<'a> {
                     site,
                     asker,
                     props,
-                    stored_only: !held,
+                    after_removal: !at.before(),
                 });
             }
         }
@@ -491,8 +498,8 @@ impl<'a> CachedReads<'a> {
     /// `@cached_property` getter and runs a write of it reaching the read ([`Self::reaching`])
     /// whose `MUT101` report is exact. A read of `self` may also read another object, so the
     /// classes a replacing subclass leaves out of [`Self::object_classes`] count here, and the
-    /// claim does not hold for them. Nor does it for a read that may find only a value stored
-    /// back after the reader removed the entry ([`CachedRead::stored_only`]).
+    /// claim does not hold for them. Nor does it for a read that may find no value computed
+    /// before the reader removed the entry ([`CachedRead::after_removal`]).
     fn exact_read(
         cx: &CheckContext<'_>,
         read: &CachedRead<'_>,
@@ -501,7 +508,7 @@ impl<'a> CachedReads<'a> {
         let class = &read.site.class_qualname;
         let classes =
             std::iter::once(class.clone()).chain(cx.decls.subclasses_of(class, read.asker));
-        !read.stored_only
+        !read.after_removal
             && classes
                 .into_iter()
                 .all(|c| (reaching.iter()).any(|(rc, _, exact)| *rc == c && *exact))

@@ -614,34 +614,32 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 }
 
 /// Where a method invalidates the cached property `prop` of its own instance, where it reads
-/// it (computing the value again), and where it may store a value back under its name.
+/// it (computing the value again), where it may store a value back under its name, and where it
+/// may change what the getter reads.
 ///
-/// What the instance may hold at a point is two facts, each a reach over the blocks: a value the
-/// getter computed (**held**: at the entry, at a handler, after a read) and a value a store put
-/// there (**stored**). An invalidation ends both, a read starts the first and a store the second.
-/// A read of a stored value returns it, and a store whose keys heki cannot list may store
-/// nothing, so neither ends the other.
+/// What the entry may hold at a point is a set of [`Holds`], one along each path, from a reach
+/// over the blocks: a value the getter computed before (at the entry, at a handler), nothing
+/// after an invalidation, a value a read computed after it, that value after a write or call, and
+/// a value a store put there. A read of a stored value returns it, and a store whose keys heki
+/// cannot list may store nothing, so a store adds to what may be there.
 struct CacheEvents {
     /// Per block, by instruction index in order, what the instruction does to the property:
     /// `del self.prop`, removing `"prop"` from `self.__dict__` (`pop`, `del`, `clear`), and calls
     /// on `self` of methods whose summary invalidates it; `self.prop`, and calls on `self` of
     /// methods whose summary reads it; `self.prop = v` and the stores in `self.__dict__` that may
-    /// put a value under `prop` ([`CacheEvent::StoresEntry`], [`CacheEvent::StoresAnyEntry`]).
+    /// put a value under `prop` ([`CacheEvent::StoresEntry`], [`CacheEvent::StoresAnyEntry`]);
+    /// the writes of other attributes, the stores and removals under other names, and the other
+    /// calls.
     points: Vec<Vec<(u32, Point)>>,
     /// Per block, whether every normal path from its start to a return passes an invalidation.
     covered: Vec<bool>,
-    /// Per block, whether some path from the entry to its start brings a value the getter
-    /// computed, with no invalidation after it.
-    held: Vec<bool>,
-    /// Per block, whether some path from the entry to its start passes a store of a value
-    /// under the name with no invalidation after it.
-    stored: Vec<bool>,
-    /// Per block, whether the property's entry is gone whenever the block is entered
-    /// ([`heki_effect::FlowBlock::removed_on_entry`]).
-    removed_on_entry: Vec<bool>,
-    /// Per block, whether the loop that removed it on entry may have stored a value back
+    /// Per block, what the entry may hold at its start, after a removal the block starts with
+    /// ([`heki_effect::FlowBlock::removed_on_entry`]). A block no path enters holds nothing.
+    at_start: Vec<Holding>,
+    /// Per block, whether the property's entry is gone whenever the block is entered, and
+    /// whether the loop that removed it may have stored a value back
     /// ([`heki_effect::FlowBlock::stored_on_entry`]).
-    stored_on_entry: Vec<bool>,
+    on_entry: Vec<(bool, bool)>,
 }
 
 /// What one instruction does to the cached property ([`CacheEvents::points`]). An
@@ -651,24 +649,97 @@ enum Point {
     Invalidates,
     Reads,
     Stores,
+    /// A write of another attribute of `self`, a store or removal under another name in
+    /// `self.__dict__`, or a project call: what the getter reads may change.
+    Changes,
 }
 
-/// Which value a [`CacheEvents`] reach follows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
-    /// A value the getter computed.
-    Held,
+/// What the entry of the cached property holds along one path ([`CacheEvents`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Holds {
+    /// Nothing: the method removed it, and nothing read it or stored a value since.
+    Nothing,
+    /// A value the getter computed before the method removed the entry, or one an exception
+    /// brings to a handler.
+    Before,
+    /// A value a read of the method computed with the entry removed, with nothing since that
+    /// may change what the getter reads.
+    Computed,
+    /// Such a value, with a write or call after the read that may change what the getter reads.
+    Changed,
     /// A value a store put under the name.
     Stored,
 }
 
-impl Kept {
-    /// The point that brings a value of this kind.
-    fn brought_by(self) -> Point {
-        match self {
-            Self::Held => Point::Reads,
-            Self::Stored => Point::Stores,
+/// The [`Holds`] the paths to a point may bring, as a set.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Holding(u8);
+
+impl Holding {
+    const ALL: [Holds; 5] = [
+        Holds::Nothing,
+        Holds::Before,
+        Holds::Computed,
+        Holds::Changed,
+        Holds::Stored,
+    ];
+
+    fn of(holds: Holds) -> Self {
+        Self(1 << holds as u8)
+    }
+
+    fn has(self, holds: Holds) -> bool {
+        self.0 & Self::of(holds).0 != 0
+    }
+
+    fn with(self, holds: Holds) -> Self {
+        Self(self.0 | Self::of(holds).0)
+    }
+
+    fn without(self, holds: Holds) -> Self {
+        Self(self.0 & !Self::of(holds).0)
+    }
+
+    fn join(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn each(self) -> impl Iterator<Item = Holds> {
+        Self::ALL.into_iter().filter(move |h| self.has(*h))
+    }
+
+    /// What the entry may hold after `point`: an invalidation leaves nothing, a read computes a
+    /// value where nothing is there, a store may add one, and a change makes a value computed
+    /// in the method one the getter may no longer compute.
+    fn after(self, point: Point) -> Self {
+        match point {
+            Point::Invalidates => Self::of(Holds::Nothing),
+            Point::Reads if self.has(Holds::Nothing) => {
+                self.without(Holds::Nothing).with(Holds::Computed)
+            }
+            Point::Stores => self.with(Holds::Stored),
+            Point::Changes if self.has(Holds::Computed) => {
+                self.without(Holds::Computed).with(Holds::Changed)
+            }
+            Point::Reads | Point::Changes => self,
         }
+    }
+
+    /// A value the getter computed may be there (`MUT101` reports a write that finds one).
+    fn held(self) -> bool {
+        self.has(Holds::Before) || self.has(Holds::Computed) || self.has(Holds::Changed)
+    }
+
+    /// A value the getter computed before the method removed the entry may be there.
+    fn before(self) -> bool {
+        self.has(Holds::Before)
+    }
+
+    /// A read here may return a value it did not just compute, or one computed in the method
+    /// that a write or call since may have made stale: a value from before, one a store put
+    /// there, or a changed one.
+    fn stale_possible(self) -> bool {
+        self.has(Holds::Before) || self.has(Holds::Stored) || self.has(Holds::Changed)
     }
 }
 
@@ -708,41 +779,56 @@ impl CacheEvents {
             }
         }
         let self_call = |span: Span| self_calls.get(&span).copied().unwrap_or_default();
-        let on_entry = |of: fn(&heki_effect::FlowBlock) -> &Vec<u32>| {
-            (flow.blocks.iter())
-                .map(|b| of(b).iter().any(|n| flow.name(*n) == prop))
-                .collect()
-        };
+        let on_entry: Vec<(bool, bool)> = (flow.blocks.iter())
+            .map(|b| {
+                let named = |names: &Vec<u32>| names.iter().any(|n| flow.name(*n) == prop);
+                (named(&b.removed_on_entry), named(&b.stored_on_entry))
+            })
+            .collect();
         let mut points: Vec<Vec<(u32, Point)>> = vec![Vec::new(); flow.blocks.len()];
+        // A point under the name of the event: `mine` when it is the property's.
+        let named = |name: u32, mine: Point| {
+            if flow.name(name) == prop {
+                mine
+            } else {
+                Point::Changes
+            }
+        };
         for (b, block) in flow.blocks.iter().enumerate() {
             for &(index, event) in &block.events {
                 let point = match event {
                     CacheEvent::DeleteAttr(name) | CacheEvent::RemoveEntry(name) => {
-                        (flow.name(name) == prop).then_some(Point::Invalidates)
+                        Some(named(name, Point::Invalidates))
                     }
                     CacheEvent::LoadAttr(name, _) => {
                         (flow.name(name) == prop).then_some(Point::Reads)
                     }
                     CacheEvent::ClearDict => Some(Point::Invalidates),
-                    CacheEvent::StoresEntry(name) => {
-                        (flow.name(name) == prop).then_some(Point::Stores)
-                    }
+                    CacheEvent::StoresEntry(name) => Some(named(name, Point::Stores)),
                     CacheEvent::StoresAnyEntry => Some(Point::Stores),
-                    CacheEvent::SelfCall(span) => match self_call(span) {
-                        (true, _) => Some(Point::Invalidates),
-                        (false, reads) => reads.then_some(Point::Reads),
-                    },
-                    // Points that may remove the value are no invalidation the code states.
+                    CacheEvent::SelfCall(span) => Some(match self_call(span) {
+                        (true, _) => Point::Invalidates,
+                        (false, true) => Point::Reads,
+                        (false, false) => Point::Changes,
+                    }),
+                    // Points that may remove the value are no invalidation the code states,
+                    // and they may change what the getter reads.
                     CacheEvent::MayRemove(_) | CacheEvent::MayRemoveAny | CacheEvent::Calls(_) => {
-                        None
+                        Some(Point::Changes)
                     }
                 };
                 points[b].extend(point.map(|p| (index, p)));
             }
         }
-        // A store of `self.prop` (a deletion is an invalidation above).
-        for w in flow.writes_of(prop).filter(|w| w.rebinds) {
-            points[w.block.0 as usize].push((w.index, Point::Stores));
+        // A store of `self.prop` (a deletion is an invalidation above), and a write of another
+        // attribute.
+        for w in &flow.writes {
+            let point = if flow.name(w.attr) == prop {
+                w.rebinds.then_some(Point::Stores)
+            } else {
+                Some(Point::Changes)
+            };
+            points[w.block.0 as usize].extend(point.map(|p| (w.index, p)));
         }
         for block in &mut points {
             block.sort_unstable();
@@ -751,41 +837,15 @@ impl CacheEvents {
         let mut out = Self {
             points,
             covered: Vec::new(),
-            held: Vec::new(),
-            stored: Vec::new(),
-            removed_on_entry: on_entry(|b| &b.removed_on_entry),
-            stored_on_entry: on_entry(|b| &b.stored_on_entry),
+            at_start: Vec::new(),
+            on_entry,
         };
         let budget = Budget::unmetered("mut_rules::CacheEvents");
         // Open: every write is covered, and none is reported.
         let n = flow.blocks.len();
         out.covered = out.covered(flow, &budget).open_means(vec![true; n]);
-        out.held = out
-            .reach(flow, Kept::Held, &budget)
-            .open_means(vec![false; n]);
-        out.stored = out
-            .reach(flow, Kept::Stored, &budget)
-            .open_means(vec![false; n]);
+        out.at_start = (out.holding(flow, &budget)).open_means(vec![Holding::default(); n]);
         out
-    }
-
-    /// Whether the last point of `b` (before instruction `upto`) that invalidates the property
-    /// or brings a value of the kind `kept` brings one, `None` when there is none. A block a
-    /// loop enters with the entry removed starts with an invalidation, then with the loop's
-    /// stores when it may have stored one back.
-    fn brings_last(&self, b: BlockId, upto: Option<u32>, kept: Kept) -> Option<bool> {
-        let i = b.0 as usize;
-        let mut points = self.points[i].iter();
-        let counts = |p: Point| p == Point::Invalidates || p == kept.brought_by();
-        (points.rfind(|(index, p)| upto.is_none_or(|u| *index < u) && counts(*p)))
-            .map(|(_, p)| *p != Point::Invalidates)
-            .or_else(|| {
-                if kept == Kept::Stored && self.stored_on_entry[i] {
-                    Some(true)
-                } else {
-                    self.removed_on_entry[i].then_some(false)
-                }
-            })
     }
 
     /// [`Self::covered`] of every block. A block is not covered when it invalidates nothing and
@@ -795,8 +855,7 @@ impl CacheEvents {
         let n = flow.blocks.len();
         let invalidates: Vec<bool> = (0..n)
             .map(|i| {
-                self.points[i].iter().any(|(_, p)| *p == Point::Invalidates)
-                    || self.removed_on_entry[i]
+                self.points[i].iter().any(|(_, p)| *p == Point::Invalidates) || self.on_entry[i].0
             })
             .collect();
         let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -817,54 +876,56 @@ impl CacheEvents {
         .map(|_| covered)
     }
 
-    /// [`Self::held`] or [`Self::stored`] of every block, by `kept`. A value of the kind is there
-    /// at the start of a successor of a block bringing one last, and on through blocks that
-    /// neither invalidate the property nor bring one. A held value is also there at the start of
-    /// the entry and of a handler (an exception may come from anywhere), and a stored value at
-    /// the start of a handler when the method stores one anywhere. A block no path enters holds
-    /// none.
-    fn reach(&self, flow: &CacheFlow, kept: Kept, budget: &Budget) -> Answer<Vec<bool>> {
-        let n = flow.blocks.len();
-        let block = |i: usize| BlockId(u32::try_from(i).unwrap_or(u32::MAX));
-        let reachable = reachable_blocks(flow);
-        let last: Vec<Option<bool>> = (0..n)
-            .map(|i| self.brings_last(block(i), None, kept))
-            .collect();
-        let mut starts: Vec<usize> = Vec::new();
-        let handlers = match kept {
-            Kept::Held => {
-                starts.push(0);
-                true
-            }
-            Kept::Stored => {
-                let stores = self
-                    .points
-                    .iter()
-                    .flatten()
-                    .any(|(_, p)| *p == Point::Stores);
-                stores || self.stored_on_entry.contains(&true)
-            }
-        };
-        for (i, b) in flow.blocks.iter().enumerate() {
-            if handlers {
-                starts.extend(b.exc_target.map(|h| h.0 as usize));
-            }
-            if last[i] == Some(true) {
-                starts.extend(b.succs.iter().map(|s| s.0 as usize));
-            }
+    /// What the entry holds at the start of a block a path enters holding `holds`: nothing,
+    /// or a value its loop stored back, when the block starts with a removal.
+    fn entering(&self, block: usize, holds: Holds) -> Holding {
+        match self.on_entry.get(block) {
+            Some((true, stored)) if *stored => Holding::of(Holds::Nothing).with(Holds::Stored),
+            Some((true, _)) => Holding::of(Holds::Nothing),
+            _ => Holding::of(holds),
         }
-        starts.retain(|i| reachable.get(*i).copied().unwrap_or(false));
-        let mut found = vec![false; n];
-        let on = |i: usize, out: &mut Vec<usize>| {
-            if last[i].is_none() {
-                out.extend(flow.blocks[i].succs.iter().map(|s| s.0 as usize));
+    }
+
+    /// [`Self::at_start`] of every block: a reach over `(block, what the entry holds at its
+    /// start)`, each pair carried through the block's points to its successors. The entry holds
+    /// a value the getter computed before at the start of the method and of a handler (an
+    /// exception may come from anywhere), and a stored value at a handler when the method may
+    /// store one anywhere.
+    fn holding(&self, flow: &CacheFlow, budget: &Budget) -> Answer<Vec<Holding>> {
+        let reachable = reachable_blocks(flow);
+        let stores = (self.points.iter().flatten()).any(|(_, p)| *p == Point::Stores)
+            || self.on_entry.iter().any(|(_, stored)| *stored);
+        let at_handler = Holding::of(Holds::Before);
+        let at_handler = if stores {
+            at_handler.with(Holds::Stored)
+        } else {
+            at_handler
+        };
+        let handlers = (flow.blocks.iter()).filter_map(|b| b.exc_target.map(|h| h.0 as usize));
+        let starts: Vec<(usize, Holds)> = std::iter::once((0, Holding::of(Holds::Before)))
+            .chain(handlers.map(|h| (h, at_handler)))
+            .filter(|(b, _)| reachable.get(*b).copied().unwrap_or(false))
+            .flat_map(|(b, at)| {
+                at.each()
+                    .flat_map(move |h| self.entering(b, h).each().map(move |h| (b, h)))
+            })
+            .collect();
+        let mut at_start = vec![Holding::default(); flow.blocks.len()];
+        let next = |(b, holds): (usize, Holds), out: &mut Vec<(usize, Holds)>| {
+            let at_end =
+                (self.points[b].iter()).fold(Holding::of(holds), |at, (_, p)| at.after(*p));
+            for s in &flow.blocks[b].succs {
+                let s = s.0 as usize;
+                for h in at_end.each() {
+                    out.extend(self.entering(s, h).each().map(|h| (s, h)));
+                }
             }
         };
-        reach(budget, starts, on, |i| {
-            found[i] = true;
+        reach(budget, starts, next, |(b, holds)| {
+            at_start[b] = at_start[b].with(holds);
             Visit::<()>::Expand
         })
-        .map(|_| found)
+        .map(|_| at_start)
     }
 
     /// What the write at instruction `index` of `block` leaves behind on the normal paths: the
@@ -874,8 +935,9 @@ impl CacheEvents {
         if self.invalidated_after(flow, block, index) {
             return Cover::Covered;
         }
-        let (held, stored) = self.kept_before(block, index);
-        if held || stored {
+        let at = self.holding_before(block, index);
+        let stored = at.has(Holds::Stored);
+        if at.held() || stored {
             Cover::Uncovered { stored }
         } else {
             Cover::Covered
@@ -894,39 +956,24 @@ impl CacheEvents {
             || (!b.returns && b.succs.iter().all(|s| self.covered[s.0 as usize]))
     }
 
-    /// Whether some path from the entry to the instruction brings a value the getter computed,
-    /// and whether some path brings a value a store put there, with no invalidation after it.
-    /// A block an exception enters may hold any value the getter computed, and a block no path
-    /// enters holds none.
-    fn kept_before(&self, block: BlockId, index: u32) -> (bool, bool) {
-        let at_start = |kept: Kept| match kept {
-            Kept::Held => self.held[block.0 as usize],
-            Kept::Stored => self.stored[block.0 as usize],
-        };
-        let one = |kept| {
-            self.brings_last(block, Some(index), kept)
-                .unwrap_or_else(|| at_start(kept))
-        };
-        (one(Kept::Held), one(Kept::Stored))
+    /// What the entry may hold just before the instruction `index` of `block`.
+    fn holding_before(&self, block: BlockId, index: u32) -> Holding {
+        let i = block.0 as usize;
+        (self.points[i].iter())
+            .take_while(|(at, _)| *at < index)
+            .fold(self.at_start[i], |at, (_, p)| at.after(*p))
     }
 
-    /// [`Self::kept_before`] at each read point of `block`, by instruction index, in one pass.
-    fn kept_at_reads(&self, block: BlockId) -> Vec<(u32, (bool, bool))> {
+    /// [`Self::holding_before`] at each read point of `block`, by instruction index, in one pass.
+    fn holding_at_reads(&self, block: BlockId) -> Vec<(u32, Holding)> {
         let i = block.0 as usize;
-        let mut kept = (
-            !self.removed_on_entry[i] && self.held[i],
-            self.stored_on_entry[i] || !self.removed_on_entry[i] && self.stored[i],
-        );
+        let mut at = self.at_start[i];
         let mut out = Vec::new();
         for &(index, point) in &self.points[i] {
-            match point {
-                Point::Invalidates => kept = (false, false),
-                Point::Reads => {
-                    out.push((index, kept));
-                    kept.0 = true;
-                }
-                Point::Stores => kept.1 = true,
+            if point == Point::Reads {
+                out.push((index, at));
             }
+            at = at.after(point);
         }
         out
     }

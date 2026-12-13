@@ -202,6 +202,13 @@ class Reloaded:
         # MUST NOT report MUT111: the pop makes the getter run again at the read
         return self.config
 
+    def reload_checked(self) -> str:
+        self.__dict__.pop("config", None)
+        if self.config:
+            # MUST NOT report MUT111: the read above computed the value just now
+            return self.config
+        return ""
+
 
 class ModelMixin:
     @cached_property

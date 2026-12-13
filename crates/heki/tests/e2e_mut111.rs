@@ -1236,6 +1236,70 @@ fn a_read_after_the_method_removed_the_entry_computes_it_again() {
     );
 }
 
+/// A read after the method's own removal computes the value, and a later read gets that value:
+/// neither is reported. A `self` call or a write of another attribute between the two may
+/// change what the getter reads, so the later read is reported, heuristic.
+const READ_AGAIN: &str = r#"from functools import cached_property
+
+
+class Settings:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.loads = 0
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        self.path = path
+
+    def reload(self) -> str:
+        self.__dict__.pop("config", None)
+        if self.config:
+            return self.config
+        return ""
+
+    def reload_and_log(self) -> str:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self.log(first)
+        return self.config
+
+    def reload_and_count(self) -> str:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self.loads += 1
+        return first + self.config
+
+    def log(self, text: str) -> None:
+        print(text)
+"#;
+
+#[test]
+fn a_read_after_the_read_that_computed_the_value_gets_that_value() {
+    let p = Project::new("mut111_read_again");
+    p.write("app.py", READ_AGAIN);
+    let diags = diagnostics(&p, &["--select", "MUT111"]);
+    let got: Vec<(&str, u64, &str)> = (diags.iter())
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("Settings.reload_and_log", 26, "heuristic"),
+            ("Settings.reload_and_count", 32, "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A removal loop leaves the entry empty only if neither evaluating an argument nor
 /// applying the update puts the entry back. Each class has just one writer and reader.
 #[test]
