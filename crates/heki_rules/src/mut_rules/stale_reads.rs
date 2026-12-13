@@ -33,7 +33,7 @@ struct CachedRead<'a> {
     reader: FuncKey,
     site: &'a TypedFieldReadSite,
     /// The code the reader is in: the subclasses whose instances it may hold, and the tier of
-    /// the writes it reads after ([`StaleWrite::exact_for`]).
+    /// the writes it reads after ([`StaleWrite::read_exact_for`]).
     asker: Asker,
     /// `(class, getter)`: the classes the read object may be ([`CachedReads::object_classes`])
     /// whose instances run a `@cached_property` getter for the attribute.
@@ -486,7 +486,7 @@ impl<'a> CachedReads<'a> {
             let reads = reads_on.of(cx, getter, class);
             let read_on_reader = running.into_iter().filter(|w| reads.contains(w.attr));
             out.extend(read_on_reader.map(|w| {
-                let exact = w.exact_for(read.asker) && lineage.unshadowed(&w.writer.key);
+                let exact = w.read_exact_for(read.asker) && lineage.unshadowed(&w.writer.key);
                 (class.as_str(), w, exact)
             }));
         }

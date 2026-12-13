@@ -739,6 +739,19 @@ impl ClassDecl {
             .is_ok()
     }
 
+    /// The definitions of the method `name` that the class body may leave bound, when it defines
+    /// the name more than once: the summary of the name joins the facts of every definition, so
+    /// a fact of one that a later definition replaces describes no method an instance runs.
+    /// A definition followed in its block by another one of the name (a `typing.overload`
+    /// signature by the implementation, a property getter by its setter) is replaced on every
+    /// path, unless a handler of the block can finish the body before the later one binds.
+    pub fn bound_definitions(&self, name: &str) -> Option<&[Span]> {
+        let at = (self.bound_definitions)
+            .binary_search_by(|(n, _)| (**n).cmp(name))
+            .ok()?;
+        Some(&self.bound_definitions[at].1)
+    }
+
     /// Whether a branch always replaces at least one of the two later definitions.
     /// Reading the second from the first requires both to be visible on the same path.
     pub fn replaces_one_of(&self, first: &str, second: &str) -> bool {
@@ -1332,6 +1345,11 @@ pub struct ClassDecl {
     /// the class also defines a method under that name.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub possible_replacements: Box<[Box<str>]>,
+    /// Sorted by name, for each method the class body defines more than once on live paths: the
+    /// spans of the definitions the name may be bound to when the body finishes
+    /// ([`ClassDecl::bound_definitions`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    bound_definitions: Box<[(Box<str>, Box<[Span]>)]>,
     /// Each normal exit binds all the names in at least one arm of each branch.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     alternative_values: Box<[AlternativeValues]>,
@@ -1768,6 +1786,13 @@ pub struct FunctionDecl {
     /// (`decorators::Decorator::keeps_call`: `staticmethod`, `typing.final`, ...), so calling it
     /// does what its definition says (see [`FunctionDecl::makes_no_coroutine`]).
     pub called_as_defined: bool,
+    /// Every definition of the name past the `typing.overload` signatures runs its body as
+    /// written and returns to the code that ran it: each decorator keeps the call, is a getter
+    /// (`decorators::Decorator::getter`: `property`, a `cached_property`, which stores no other
+    /// name of the instance), or is the `setter`, `deleter` or `getter` of the builtin
+    /// `property` another definition of the name makes (`@x.setter def x`). A decorator outside
+    /// these may run code around the body (a wrapper that clears a cached value after it).
+    pub runs_as_written: bool,
     /// Another definition of the name (past the `typing.overload` signatures) takes other
     /// parameters or binds the receiver otherwise (a static or class method beside a plain
     /// one), or a decorator may replace one of them: which one a call runs depends on the path
@@ -12213,6 +12238,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .any(|d| decorators::is(d, &decls, |k| k.getter));
         *getters_only.entry(&f.qualname).or_insert(true) &= getter;
     }
+    let as_written = definitions_run_as_written(input.ir, &decls);
     // The module scope's bindings are sorted by name.
     let module_binds = |name: &str| {
         semantic.scopes.first().is_some_and(|sc| {
@@ -12577,6 +12603,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .collect(),
             is_generator: is_generator_function(f, &decls),
             called_as_defined: is_called_as_defined(f, &decls),
+            runs_as_written: as_written.contains(f.qualname.as_str()),
             definitions_differ: differing.contains(f.qualname.as_str()),
             flag_defaults_differ: flags_differing.contains(f.qualname.as_str()),
             overloaded: overloaded.contains(f.qualname.as_str()),
@@ -13379,6 +13406,7 @@ fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             class.body_attrs = names.bound.into_iter().map(Box::from).collect();
             class.value_attrs = names.values.always;
             class.possible_replacements = names.possible_replacements;
+            class.bound_definitions = names.bound_definitions;
             class.alternative_values = names.values.alternatives;
             class.class_vars = class_vars;
             class.body_value_kinds = names.value_kinds;
@@ -13393,6 +13421,7 @@ struct BodyNames {
     /// The names it binds.
     bound: BTreeSet<String>,
     possible_replacements: Box<[Box<str>]>,
+    bound_definitions: Box<[(Box<str>, Box<[Span]>)]>,
     /// The bindings that replace later definitions ([`ClassDecl::value_attrs`]).
     values: BodyValues,
     /// The builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
@@ -13413,7 +13442,8 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     // Keep names even after a method overwrites the assignment. A later
     // conditional definition of the same name can make the writer uncertain.
     let mut possible_replacements = BTreeMap::new();
-    let mut first_method = FxHashMap::default();
+    // The live definitions of each method name, in order.
+    let mut definitions: BTreeMap<&str, Vec<(BlockId, usize, Span)>> = BTreeMap::new();
     let mut discarded_fields = BTreeSet::new();
     let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
     let insts = f
@@ -13492,13 +13522,10 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
                 _ => None,
             };
             if let Some(method) = method {
-                // A method summary is keyed by name. Two live definitions may
-                // give it facts from a writer hidden by the later definition.
-                if ix.decided().is_live(block)
-                    && *first_method.entry(name).or_insert(method.span) != method.span
-                {
-                    possible_replacements.insert(name, true);
-                } else if let Some(replaced) = possible_replacements.get_mut(name) {
+                if ix.decided().is_live(block) {
+                    (definitions.entry(name).or_default()).push((block, at, method.span));
+                }
+                if let Some(replaced) = possible_replacements.get_mut(name) {
                     // Only the entry block precedes all branches. A local
                     // handler could let the class finish without the binding.
                     // The class can shadow a decorator the module imports.
@@ -13535,6 +13562,17 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     } else {
         bound_on_every_path(&ix, points)
     };
+    let bound_definitions = (definitions.into_iter())
+        .filter(|(_, defs)| defs.len() > 1)
+        .map(|(name, defs)| {
+            let left_bound = |&&(block, at, _): &&(BlockId, usize, Span)| {
+                f.block(block).exc_target.is_some()
+                    || !defs.iter().any(|&(b, later, _)| b == block && later > at)
+            };
+            let spans = defs.iter().filter(left_bound).map(|&(.., span)| span);
+            (Box::from(name), spans.collect())
+        })
+        .collect();
     BodyNames {
         code_attrs,
         bound,
@@ -13543,6 +13581,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
             .filter(|(_, replaced)| *replaced)
             .map(|(name, _)| Box::from(name))
             .collect(),
+        bound_definitions,
         values,
         value_kinds,
     }
@@ -15643,6 +15682,35 @@ pub(crate) fn is_generator_function(f: &IrFunction, decls: &ModuleDecls) -> bool
 /// definition makes it ([`decorators::Decorator::keeps_call`]).
 fn is_called_as_defined(f: &IrFunction, decls: &ModuleDecls) -> bool {
     decorators::all_keep(&f.decorators, decls, |d| d.keeps_call)
+}
+
+/// The qualnames of `ir` whose every definition past the `typing.overload` signatures runs its
+/// body as written ([`FunctionDecl::runs_as_written`]).
+fn definitions_run_as_written<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet<&'i str> {
+    // Per qualname: every decorator is known to keep the body, one names an accessor of the
+    // name's property, and one definition is a builtin `property`.
+    let mut seen: FxHashMap<&str, (bool, bool, bool)> = FxHashMap::default();
+    for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
+        let accessor = |d: &String| {
+            (decorator_parts(d).0.strip_prefix(f.name.as_str()))
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|a| matches!(a, "setter" | "deleter" | "getter"))
+        };
+        let (kept, accessors, property) = seen.entry(&f.qualname).or_insert((true, false, false));
+        for d in &f.decorators {
+            if accessor(d) {
+                *accessors = true;
+            } else if decorators::is(d, decls, |k| k.name == "property") {
+                *property = true;
+            } else {
+                *kept &= decorators::is(d, decls, |k| k.keeps_call || k.getter);
+            }
+        }
+    }
+    (seen.into_iter())
+        .filter(|(_, (kept, accessors, property))| *kept && (!accessors || *property))
+        .map(|(qualname, _)| qualname)
+        .collect()
 }
 
 /// The objects the module `decls` binds the heads of `f`'s decorators to through its runtime

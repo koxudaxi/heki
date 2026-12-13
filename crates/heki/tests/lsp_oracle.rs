@@ -10207,6 +10207,32 @@ fn steps_replaced_cached_property() -> Vec<Step> {
         )
         .present(&[("pkg/search_reader.py", "MUT111")]),
         Step::new(
+            "the writer gets `typing.overload` signatures before its implementation",
+            vec![save("pkg/search_views.py", &SEARCH_VIEWS.replace("    def set_query", "    @overload\n    def set_query(self, query: str) -> None: ...\n    @overload\n    def set_query(self, query: bytes) -> None: ...\n    def set_query").replace("from pkg.search_base", "from typing import overload\n\nfrom pkg.search_base"))],
+        )
+        .present(&[("pkg/search_reader.py", "MUT111")]),
+        Step::new(
+            "each arm of a version check defines the writer",
+            vec![save("pkg/search_views.py", &SEARCH_VIEWS.replace("    def set_query(self, query):\n        self.query = query\n", "    if sys.version_info >= (3, 12):\n        def set_query(self, query):\n            self.query = query\n    else:\n        def set_query(self, query):\n            self.query = query\n").replace("from pkg.search_base", "import sys\n\nfrom pkg.search_base"))],
+        )
+        .present(&[("pkg/search_reader.py", "MUT111")]),
+        Step::new(
+            "the other arm clears the cached value before the write",
+            vec![save("pkg/search_views.py", &SEARCH_VIEWS.replace("    def set_query(self, query):\n        self.query = query\n", "    if sys.version_info >= (3, 12):\n        def set_query(self, query):\n            self.query = query\n    else:\n        def set_query(self, query):\n            self.__dict__.pop('is_searchable', None)\n            self.query = query\n").replace("from pkg.search_base", "import sys\n\nfrom pkg.search_base"))],
+        )
+        .present(&[("pkg/search_reader.py", "MUT111")]),
+        Step::new(
+            "a decorator of another module wraps the writer",
+            vec![
+                save("pkg/search_hooks.py", "def logged(method):\n    def run(self, *args):\n        return method(self, *args)\n    return run\n"),
+                save("pkg/search_views.py", &SEARCH_VIEWS.replace("    def set_query", "    @logged\n    def set_query").replace("from pkg.search_base", "from pkg.search_hooks import logged\nfrom pkg.search_base")),
+            ],
+        )
+        .present(&[
+            ("pkg/search_views.py", "MUT101"),
+            ("pkg/search_reader.py", "MUT111"),
+        ]),
+        Step::new(
             "the writer is only replaced for type checking",
             vec![save("pkg/search_views.py", &format!("from typing import TYPE_CHECKING\n{SEARCH_VIEWS}\n    if TYPE_CHECKING:\n        set_query = None\n"))],
         )

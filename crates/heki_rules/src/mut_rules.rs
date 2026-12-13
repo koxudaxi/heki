@@ -259,16 +259,34 @@ struct StaleWrite<'m, 'a> {
     /// The same for the instances test code may hold, which may be of test classes too: the
     /// tier of a read in test code after a production writer.
     exact_in_tests: bool,
+    /// [`Self::exact`] and [`Self::exact_in_tests`] for a read after the write (`MUT111`): every
+    /// definition the class body may leave bound to the writer's name makes a write with that
+    /// tier ([`heki_effect::ClassDecl::bound_definitions`]). The summary of a name defined twice
+    /// joins the writes of all its definitions.
+    read_exact: bool,
+    read_exact_in_tests: bool,
 }
 
 impl StaleWrite<'_, '_> {
-    /// Whether the write establishes the exact claim for the instances the code `asker` names
-    /// may hold. Production code reaches no write of a test module's method.
-    fn exact_for(&self, asker: Asker) -> bool {
-        match asker {
-            Asker::Tests => self.exact_in_tests,
-            Asker::Production => self.exact,
-        }
+    /// Whether a read after the write establishes the exact claim for the instances the code
+    /// `asker` names may hold. Production code reaches no write of a test module's method.
+    fn read_exact_for(&self, asker: Asker) -> bool {
+        tier_for(asker, self.read_exact, self.read_exact_in_tests)
+    }
+}
+
+/// The definitions the class body of `m` may leave bound to its name, when it defines the name
+/// more than once ([`heki_effect::ClassDecl::bound_definitions`]).
+fn bound_definitions<'d>(decls: &'d ProjectDecls, m: &Method<'_>) -> Option<&'d [Span]> {
+    (decls.class_decl(&m.class())).and_then(|c| c.bound_definitions(m.name()))
+}
+
+/// The tier of a write for the instances the code `asker` names may hold, from its tiers for
+/// the instances the writer's code and test code may hold.
+fn tier_for(asker: Asker, exact: bool, exact_in_tests: bool) -> bool {
+    match asker {
+        Asker::Tests => exact_in_tests,
+        Asker::Production => exact,
     }
 }
 
@@ -382,7 +400,8 @@ fn stale_writes<'m, 'a>(
                 if !on_instances.contains(attr) {
                     continue;
                 }
-                let first = flows.iter().zip(&invalidations).enumerate().find_map(
+                // The first stale write of each definition that makes one.
+                let mut stale = flows.iter().zip(&invalidations).enumerate().filter_map(
                     |(fi, (flow, points))| {
                         // Filter 2: memo / cache dictionaries, and stores of keys found
                         // missing where the getter reads the attribute by item alone.
@@ -415,7 +434,7 @@ fn stale_writes<'m, 'a>(
                         uncovered.next().map(|(w, stored)| (fi, w, stored))
                     },
                 );
-                let Some((fi, write, stored)) = first else {
+                let Some((fi, write, stored)) = stale.next() else {
                     continue;
                 };
                 // Filter 3: disjoint constant dict keys.
@@ -425,20 +444,49 @@ fn stale_writes<'m, 'a>(
                 ) {
                     continue;
                 }
-                let kept = kept[fi].get_or_insert_with(|| {
-                    let calls = calls.get_or_init(|| kept_values::calls_by_span(index, m));
-                    kept_values::KeptAfterWrites::of(index, calls, &flows[fi], p_name)
-                });
-                let established = |asker| {
-                    kept_values::established(
-                        index, decls, kb, &m.key, p_name, attr, write, kept, asker,
-                    )
+                // A decorator may run code around the body that removes the kept value.
+                let as_written = (decls.function_decl(&m.key)).is_some_and(|d| d.runs_as_written);
+                let mut tiers = |fi: usize, write: &SelfAttrWrite, stored: bool| {
+                    let kept = kept[fi].get_or_insert_with(|| {
+                        let calls = calls.get_or_init(|| kept_values::calls_by_span(index, m));
+                        kept_values::KeptAfterWrites::of(index, calls, &flows[fi], p_name)
+                    });
+                    let established = |asker| {
+                        as_written
+                            && kept_values::established(
+                                index, decls, kb, &m.key, p_name, attr, write, kept, asker,
+                            )
+                    };
+                    let exact = !stored && established(writer_asker);
+                    let exact_in_tests = match writer_asker {
+                        Asker::Tests => exact,
+                        Asker::Production => !stored && established(Asker::Tests),
+                    };
+                    (exact, exact_in_tests)
                 };
-                let asker = kept_values::asker_of(decls, &m.key);
-                let exact = !stored && established(asker);
-                let exact_in_tests = match asker {
-                    Asker::Tests => exact,
-                    Asker::Production => !stored && established(Asker::Tests),
+                let (exact, exact_in_tests) = tiers(fi, write, stored);
+                let read_tier = |asker| tier_for(asker, exact, exact_in_tests);
+                let (read_exact, read_exact_in_tests) = match bound_definitions(decls, m) {
+                    None => (read_tier(Asker::Production), read_tier(Asker::Tests)),
+                    Some(bound) => {
+                        let writes: Vec<(Span, bool, bool)> =
+                            std::iter::once((write.span, exact, exact_in_tests))
+                                .chain(stale.map(|(fj, w, stored)| {
+                                    let (exact, exact_in_tests) = tiers(fj, w, stored);
+                                    (w.span, exact, exact_in_tests)
+                                }))
+                                .collect();
+                        let every = |asker| {
+                            bound.iter().all(|def| {
+                                writes.iter().any(|&(span, exact, exact_in_tests)| {
+                                    tier_for(asker, exact, exact_in_tests)
+                                        && def.start <= span.start
+                                        && span.end <= def.end
+                                })
+                            })
+                        };
+                        (every(Asker::Production), every(Asker::Tests))
+                    }
                 };
                 found(StaleWrite {
                     prop: p,
@@ -448,6 +496,8 @@ fn stale_writes<'m, 'a>(
                     rebinds: write.rebinds,
                     exact,
                     exact_in_tests,
+                    read_exact,
+                    read_exact_in_tests,
                 });
             }
         }
@@ -548,9 +598,13 @@ pub struct StaleWriteKey {
     pub running: BTreeSet<String>,
     /// The write's `MUT101` report is exact (a reader's `MUT111` tier reads it).
     pub exact: bool,
-    /// The write is exact for the instances test code may hold (the tier of a reader in test
-    /// code).
+    /// The write is exact for the instances test code may hold.
     pub exact_in_tests: bool,
+    /// A reader's `MUT111` after the write is exact, which the other definitions of the writer's
+    /// name decide too.
+    pub read_exact: bool,
+    /// The same for a reader in test code.
+    pub read_exact_in_tests: bool,
 }
 
 /// The writes `MUT101` finds in the methods of the files `wanted` admits, by file, whatever is
@@ -599,6 +653,8 @@ pub fn stale_writes_by_file(
                         ),
                         exact: w.exact,
                         exact_in_tests: w.exact_in_tests,
+                        read_exact: w.read_exact,
+                        read_exact_in_tests: w.read_exact_in_tests,
                     });
             },
         );
