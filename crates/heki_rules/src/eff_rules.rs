@@ -3870,7 +3870,7 @@ impl<'a> Reach<'a> {
         while i < reach.nodes.len() {
             states.take(1);
             if let Some(most) = skip.then(|| reach.quiet_closure(b, i)).flatten() {
-                skipped = Some(skipped.unwrap_or(0usize).saturating_add(most));
+                skipped = Some(skipped.unwrap_or(0) + most);
                 bodies.push(false);
                 log.skip(most);
                 i += 1;
