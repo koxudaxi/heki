@@ -1361,8 +1361,30 @@ def build_two_keys_tn(node: FreshNode) -> None:
 
 def build_locked_key_tp(node: FreshNode) -> None:
     _store_entry(FreshNode(), "fresh")
-    # EXPECT: EFF201 (one of the keys passed beside the objects is "locked")
+    # EXPECT: EFF201 (the key passed beside the parameter's object is "locked")
     _store_entry(node, "locked")
+
+
+def build_locked_fresh_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: "locked" goes only with the object the call makes
+    _store_entry(FreshNode(), "locked")
+    _store_entry(node, "other")
+
+
+def _store_typed_entry(node: FreshNode, key: str) -> None:
+    node.entries[key] = 1
+
+
+def build_locked_fresh_typed_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: "locked" goes only with the object the call makes
+    _store_typed_entry(FreshNode(), "locked")
+    _store_typed_entry(node, "other")
+
+
+def build_locked_typed_tp(node: FreshNode) -> None:
+    _store_typed_entry(FreshNode(), "other")
+    # EXPECT: EFF201 (the key passed beside the parameter's object is "locked")
+    _store_typed_entry(node, "locked")
 
 
 # ==============================================================================

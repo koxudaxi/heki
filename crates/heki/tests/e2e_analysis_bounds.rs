@@ -13566,6 +13566,53 @@ unresolved = "report"
     );
 }
 
+/// Each relay fixes one key and passes its own parameter on as the object, which the scope
+/// passes as its own object and as a new one: the walk of the keys carries both objects
+/// through every relay, one pair per key and object.
+#[test]
+fn keys_fixed_below_the_objects_pair_with_each_object() {
+    let reports = check_linear(600, |n| {
+        let p = Project::new(&format!("bounds_helper_key_pairs_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+forbid-writes = ['m.Parser.results["locked"]']
+"#,
+        );
+        let mut source =
+            "class Parser:\n    results: dict[str, int]\n\ndef store(x, k):\n    x.results[k] = 1\n"
+                .to_owned();
+        for i in 0..n {
+            let key = if i == 0 {
+                "locked".to_owned()
+            } else {
+                i.to_string()
+            };
+            source.push_str(&format!("\ndef f{i}(x):\n    store(x, '{key}')\n"));
+        }
+        source.push_str("\ndef relay(x):\n");
+        for i in 0..n {
+            source.push_str(&format!("    f{i}(x)\n"));
+        }
+        source.push_str("\ndef gate(p: Parser):\n    relay(p)\n    relay(Parser())\n");
+        p.write("m.py", &source);
+        p
+    });
+    let targets: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| (d["line"].as_u64().unwrap(), d["target"].as_str().unwrap()))
+        .collect();
+    // `relay(p)`, below the store, the relays and the calls of `relay`.
+    let line = 5 + 3 * 600 + 2 + 600 + 3;
+    assert_eq!(targets, [(line, r#"gate:m.Parser.results["locked"]"#)]);
+}
+
 /// A shallow helper can have as many stores as it has caller classes. Each use of
 /// each receiver counts, even though no call forwards it.
 #[test]

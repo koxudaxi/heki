@@ -2934,23 +2934,24 @@ fn call_hops(
     }
 }
 
-/// A `(node, parameter, value)` a walk along the followed calls reached ([`RouteStep`]).
-type RouteState = (usize, u8, usize);
+/// A `(node, slot, value)` a walk along the followed calls reached ([`RouteStep`]). The slot is
+/// the node's parameter, or the parameters a walk of pairs follows together ([`PairSlots`]).
+type RouteState<P = u8> = (usize, P, usize);
 
 /// A value a followed call passes (`None`: one heki cannot tell), with the state the walk reached
 /// it in and the number of hops from the scope.
-type Passed<V> = (Option<V>, RouteState, usize);
+type Passed<V, P = u8> = (Option<V>, RouteState<P>, usize);
 
-/// By node and parameter, the values the followed calls pass it (`None`: one heki cannot tell),
+/// By node and slot, the values the followed calls pass it (`None`: one heki cannot tell),
 /// each with the state a walk reached it in, whose route [`Self::route`] builds once a report
 /// needs it ([`Reach::passed_values`]).
-struct PassedValues<V> {
-    by_param: FxHashMap<RouteState, Vec<Passed<V>>>,
+struct PassedValues<V, P = u8> {
+    by_param: FxHashMap<RouteState<P>, Vec<Passed<V, P>>>,
     prior_ids: FxHashMap<NewCond, usize>,
-    from: FxHashMap<RouteState, RouteStep>,
+    from: FxHashMap<RouteState<P>, RouteStep<P>>,
 }
 
-impl<V> Default for PassedValues<V> {
+impl<V, P> Default for PassedValues<V, P> {
     fn default() -> Self {
         Self {
             by_param: FxHashMap::default(),
@@ -2960,9 +2961,9 @@ impl<V> Default for PassedValues<V> {
     }
 }
 
-impl<V> PassedValues<V> {
-    /// What the followed calls pass to parameter `p` of node `i`: none when no access asked.
-    fn get(&self, i: usize, p: u8, write: Option<&Construction>) -> &[Passed<V>] {
+impl<V, P: Copy + Eq + std::hash::Hash> PassedValues<V, P> {
+    /// What the followed calls pass to slot `p` of node `i`: none when no access asked.
+    fn get(&self, i: usize, p: P, write: Option<&Construction>) -> &[Passed<V, P>] {
         let id = match write {
             Some(Construction::Param { cond, .. }) => {
                 self.prior_ids.get(cond).copied().unwrap_or(0)
@@ -2973,7 +2974,7 @@ impl<V> PassedValues<V> {
     }
 
     /// The hops of a route passing the value of `state` on, from the scope function.
-    fn route(&self, nodes: &Nodes, edges: &[Followed<'_>], state: RouteState) -> Vec<CallHop> {
+    fn route(&self, nodes: &Nodes, edges: &[Followed<'_>], state: RouteState<P>) -> Vec<CallHop> {
         route_of(nodes, edges, &self.from, state)
     }
 }
@@ -2982,34 +2983,76 @@ impl<V> PassedValues<V> {
 /// report is the first of its kind.
 type Chain<'r, 'a> = &'r dyn Fn(&Nodes, &[Followed<'a>]) -> Vec<CallHop>;
 
-/// An item write whose receiver or key comes from a followed call. For a literal
-/// key or several possible receivers, report on the route passing the receiver.
+/// An item write whose receiver or key comes from a followed call. A write heki ties to a class
+/// only through a route passing the class is judged on that route (`receiver`: the object, the
+/// state and the hops), under its literal key or the keys passed beside that object.
 struct KeyedWrite {
     node: usize,
     site: TypedFieldWriteSite,
-    receiver: Option<(RouteState, usize)>,
+    receiver: Option<(PassedObject, RouteState, usize)>,
 }
 
 impl KeyedWrite {
-    fn key_param(&self) -> Option<(usize, u8)> {
+    /// The slots [`Reach::passed_keys`] starts from for the write's key parameter.
+    fn slots(&self) -> Option<PairSlots> {
         match self.site.key_from {
-            EntryKey::Param(p) => Some((self.node, p)),
+            EntryKey::Param(p) => Some((Some(p), object_param(self.site.obj_params))),
             _ => None,
         }
     }
 }
 
+/// The parameter an object of the parameters `obj_params` is on every path (the lowest one), as
+/// the walks along the calls track it; `None` for an object that is no parameter.
+fn object_param(obj_params: u64) -> Option<u8> {
+    u8::try_from(obj_params.trailing_zeros())
+        .ok()
+        .filter(|_| obj_params != 0)
+}
+
 /// The routes [`Reach::passed_classes`] found for the object of node `i`'s function's parameter
-/// `obj_params` (the one it is on every path), with what each passes; `None` for an object that
-/// is no parameter, or one no access the search judges is made on.
+/// `obj_params` ([`object_param`]), with what each passes; `None` for an object that is no
+/// parameter, or one no access the search judges is made on.
 fn passed_objects<'v, V>(
     objects: &'v PassedValues<V>,
     i: usize,
     obj_params: u64,
     write: Option<&Construction>,
 ) -> Option<&'v [Passed<V>]> {
-    let param = u8::try_from(obj_params.trailing_zeros()).ok()?;
+    let param = object_param(obj_params)?;
     Some(objects.get(i, param, write)).filter(|passed| !passed.is_empty())
+}
+
+/// Whether a write constructing its object when new (`construction`) constructs `object`: a new
+/// object, whose containers it owns when the write changes one in place, or an object of any
+/// class whose containers the call hands over new.
+fn constructs(object: &PassedObject, construction: &Construction) -> bool {
+    match (object, construction) {
+        (PassedObject::New { owns_containers }, Construction::Param { own, .. }) => {
+            !own || *owns_containers
+        }
+        (
+            PassedObject::Class {
+                owns_containers, ..
+            }
+            | PassedObject::Other { owns_containers },
+            Construction::Param { .. },
+        ) => *owns_containers,
+        _ => false,
+    }
+}
+
+/// The parameters of a node a walk of pairs follows together ([`Reach::passed_keys`]): the one
+/// holding a key and the one holding the object it is passed beside, each `None` once a call
+/// below fixed its value, or for a write whose object is no parameter.
+type PairSlots = (Option<u8>, Option<u8>);
+
+/// A key and the object one chain of calls passes beside it ([`Reach::passed_keys`]), each `None`
+/// for one heki cannot tell, or for a write whose object is no parameter.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct KeyedObject {
+    key: Option<String>,
+    object: Option<PassedObject>,
 }
 
 /// A class ties writes to the caller. For an object of unknown class the same route must
@@ -3030,25 +3073,25 @@ enum PassedObject {
     },
 }
 
-/// What a followed call passes to a parameter of its callee ([`Reach::passed_values`]).
-enum Passes<V> {
+/// What a followed call passes to a slot of its callee ([`Reach::passed_values`]).
+enum Passes<V, P = u8> {
     /// Values of its own (`None`: one heki cannot tell).
     Values(Vec<Option<V>>),
-    /// The caller's own parameter, passed as itself.
-    Param(u8, NewCond),
+    /// The caller's own slot, passed as itself.
+    Param(P, NewCond),
 }
 
-/// How a walk along the followed calls first reached a `(node, parameter, value)`: a value
+/// How a walk along the followed calls first reached a `(node, slot, value)`: a value
 /// [`Reach::passed_values`] tracks, or an object that is not new ([`Reach::handed_objects`],
 /// the index of the stores preceding the write).
 #[derive(Debug, Clone, Copy)]
-enum RouteStep {
+enum RouteStep<P = u8> {
     /// A parameter of the scope function, whose value is open or whose object is the caller's.
     ScopeParam,
     /// The followed call (by index) passes the value, or hands an object that is not new.
     Passed(usize),
-    /// The followed call (by index) hands on the parameter of the state above, its caller's.
-    HandedOn((usize, u8, usize), usize),
+    /// The followed call (by index) hands on the slot of the state above, its caller's.
+    HandedOn(RouteState<P>, usize),
 }
 
 /// The node, parameter and stores preceding a write. Earlier writes may still construct
@@ -3153,15 +3196,157 @@ impl Followed<'_> {
     fn bc(&self) -> &BoundCallee {
         &self.call.site().project_callees()[self.target]
     }
+
+    /// Whether the call hands parameter `p` of its callee a new object nothing kept, for writes
+    /// after the stores `prior` ([`heki_effect::ProjectIndex::construction_at_call`]; `own`: the
+    /// writes change a container in place).
+    fn construction(
+        &self,
+        cx: &CheckContext<'_>,
+        p: u8,
+        own: bool,
+        prior: &NewCond,
+    ) -> Construction {
+        let call = (self.call.site(), self.bc(), &self.delivery);
+        cx.index.construction_at_call(call, p, own, prior)
+    }
+}
+
+/// The objects the call `edge` binds to parameter `p` of its callee where the callee does not
+/// type it ([`EffectSummary::untyped_param_classes`]): a class the boundary `b` names or a
+/// protocol declares, or another object, which owns its containers when `owns_containers`.
+fn object_classes(
+    cx: &CheckContext<'_>,
+    b: &Boundary,
+    edge: &Followed<'_>,
+    p: u8,
+    owns_containers: bool,
+) -> Vec<Option<PassedObject>> {
+    let bc = edge.bc();
+    let origin = bc.params.get(usize::from(p));
+    let callee = cx.index.summary(&bc.callee);
+    // Implementations of a protocol declaring the attribute contribute writes.
+    // Its reads are judged by the protocol, just as for typed access sites.
+    let mut classes = Vec::new();
+    if let Some((o, s)) = origin.zip(callee) {
+        let protocol = o
+            .rare()
+            .implementers
+            .as_ref()
+            .and(o.typed_instance.as_deref());
+        for class in s.untyped_param_classes(p, o) {
+            let relevant = protocol.is_some()
+                || b.forbid_reads
+                    .iter()
+                    .chain(&b.forbid_writes)
+                    .any(|t| t.classes.contains(class));
+            let object = if relevant {
+                PassedObject::Class {
+                    name: Rc::from(class.as_str()),
+                    via_protocol: protocol.filter(|&name| name != class).map(Rc::from),
+                    owns_containers,
+                }
+            } else {
+                PassedObject::Other { owns_containers }
+            };
+            classes.push(Some(object));
+        }
+        if !classes.is_empty() && o.of_unlisted_protocol() {
+            classes.push(None);
+        }
+    }
+    classes
+}
+
+/// What the call `edge` passes as the object of parameter `p` of its callee, for writes after
+/// the stores `prior` ([`Reach::passed_classes`]).
+fn passed_object(
+    cx: &CheckContext<'_>,
+    b: &Boundary,
+    edge: &Followed<'_>,
+    p: u8,
+    prior: &NewCond,
+) -> Passes<PassedObject> {
+    // A typed relay can supply the class while its caller supplies the fresh
+    // object. Follow that parameter first, then bind the class on each route.
+    let owns = b.allow_fresh
+        && b.checks_writes()
+        && match edge.construction(cx, p, true, prior) {
+            Construction::Param { param, cond, .. } => return Passes::Param(param, cond),
+            other => other == Construction::Yes,
+        };
+    let classes = object_classes(cx, b, edge, p, owns);
+    let origin = edge.bc().params.get(usize::from(p));
+    match origin.and_then(|o| o.param.as_ref()) {
+        _ if !classes.is_empty() => Passes::Values(classes),
+        Some(&(q, None)) => Passes::Param(q, NewCond::default()),
+        _ => {
+            let new = b.allow_fresh && edge.construction(cx, p, false, prior) == Construction::Yes;
+            Passes::Values(vec![new.then_some(PassedObject::New {
+                owns_containers: owns,
+            })])
+        }
+    }
+}
+
+/// The objects parameter `p` of the callee of `edge` holds when its caller's parameter, which the
+/// call passes as itself, holds `value` ([`Reach::passed_classes`]).
+fn forwarded_objects(
+    cx: &CheckContext<'_>,
+    b: &Boundary,
+    edge: &Followed<'_>,
+    p: u8,
+    prior: &NewCond,
+    value: Option<&PassedObject>,
+) -> Vec<Option<PassedObject>> {
+    let owns = match value {
+        Some(
+            PassedObject::New { owns_containers }
+            | PassedObject::Other { owns_containers }
+            | PassedObject::Class {
+                owns_containers, ..
+            },
+        ) => *owns_containers,
+        _ => false,
+    };
+    let mut rebound = object_classes(cx, b, edge, p, owns);
+    if rebound.is_empty() {
+        // A helper retaining the object ends its freshness, but preserves its class.
+        let inherited = value.cloned().and_then(|mut object| {
+            match &mut object {
+                PassedObject::New { .. } => {
+                    if !matches!(
+                        edge.construction(cx, p, false, prior),
+                        Construction::Param { .. }
+                    ) {
+                        return None;
+                    }
+                }
+                PassedObject::Class {
+                    owns_containers, ..
+                }
+                | PassedObject::Other { owns_containers } => {
+                    *owns_containers = owns
+                        && matches!(
+                            edge.construction(cx, p, true, prior),
+                            Construction::Param { .. }
+                        );
+                }
+            }
+            Some(object)
+        });
+        rebound.push(inherited);
+    }
+    rebound
 }
 
 /// The hops of the route a walk along the followed calls `edges` first reached `state` by
 /// ([`RouteStep`]), from the scope function (`nodes[0]`).
-fn route_of(
+fn route_of<P: Copy + Eq + std::hash::Hash>(
     nodes: &Nodes,
     edges: &[Followed<'_>],
-    from: &FxHashMap<RouteState, RouteStep>,
-    mut state: RouteState,
+    from: &FxHashMap<RouteState<P>, RouteStep<P>>,
+    mut state: RouteState<P>,
 ) -> Vec<CallHop> {
     let mut calls = Vec::new();
     let top = loop {
@@ -4056,7 +4241,7 @@ impl<'a> Reach<'a> {
             log.judged(i, before);
         }
         // The keyed writes and names are facts of the nodes that left them.
-        let keys = reach.passed_keys();
+        let keys = reach.passed_keys(cx, b);
         reach.judge_keyed_writes(cx, b, &objects, &keys);
         // Within what is left of `receiver_steps`, the search with every state expanded spends
         // none of its budgets where this one spends none.
@@ -4637,24 +4822,19 @@ impl<'a> Reach<'a> {
             }
             for (position, &e) in into[j].iter().enumerate() {
                 let edge = &self.edges[e];
-                let call = (edge.call.site(), edge.bc(), &edge.delivery);
-                let above =
-                    match cx
-                        .index
-                        .construction_at_call(call, p, own, &stores.conditions[id])
-                    {
-                        Construction::Yes => continue,
-                        Construction::Param { param, cond, .. } => {
-                            let caller = (edge.from, param, stores.intern(&cond));
-                            below.entry(caller).or_default().push((state, e));
-                            out.push(caller);
-                            Some(caller)
-                        }
-                        _ => {
-                            from.entry(state).or_insert(RouteStep::Passed(e));
-                            None
-                        }
-                    };
+                let above = match edge.construction(cx, p, own, &stores.conditions[id]) {
+                    Construction::Yes => continue,
+                    Construction::Param { param, cond, .. } => {
+                        let caller = (edge.from, param, stores.intern(&cond));
+                        below.entry(caller).or_default().push((state, e));
+                        out.push(caller);
+                        Some(caller)
+                    }
+                    _ => {
+                        from.entry(state).or_insert(RouteStep::Passed(e));
+                        None
+                    }
+                };
                 if position == 0 {
                     parent.insert(state, above);
                 }
@@ -4727,7 +4907,10 @@ impl<'a> Reach<'a> {
             }
             return;
         }
-        let buckets = self.reported_buckets(cx, b, i, w);
+        if b.allow_fresh && w.construction == Construction::Yes {
+            return;
+        }
+        let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
         let (nodes, edges) = (&self.nodes, &self.edges);
         for (bucket, entry) in buckets {
             if let Some(len) = length
@@ -4747,22 +4930,6 @@ impl<'a> Reach<'a> {
             );
             found.entry = found.entry.or(entry);
         }
-    }
-
-    /// The buckets [`Self::judge_write`] records the write `w` of node `i` under: none for a
-    /// write an `allow-writes` entry names, or one constructing a new object the boundary allows.
-    fn reported_buckets(
-        &self,
-        cx: &CheckContext<'_>,
-        b: &Boundary,
-        i: usize,
-        w: &TypedFieldWriteSite,
-    ) -> Vec<(WriteBucket, Option<(&'static str, usize)>)> {
-        let allowed = (b.allowances.allow_writes.iter()).any(|a| a.matches_write(w));
-        if allowed || b.allow_fresh && w.construction == Construction::Yes {
-            return Vec::new();
-        }
-        self.write_buckets(cx, b, i, w, &b.allowances.allow_writes)
     }
 
     /// The buckets the boundary `b` forbids the write `w` of node `i` by, each with the entry
@@ -4802,15 +4969,30 @@ impl<'a> Reach<'a> {
     }
 
     /// The keys the followed calls pass to the parameters the deferred writes and names are
-    /// keyed by ([`Self::judge_keyed_writes`]).
-    fn passed_keys(&self) -> PassedValues<String> {
+    /// keyed by ([`Self::judge_keyed_writes`]), each with the object the same calls pass to the
+    /// parameter the write or name is on ([`passed_object`]). The walk follows the two parameters
+    /// together: a call fixing one side while it passes the other on as its caller's parameter (a
+    /// helper storing a literal key on its own parameter) leaves the other side to its callers,
+    /// and two calls passing one key beside different objects stay apart.
+    fn passed_keys(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+    ) -> PassedValues<KeyedObject, PairSlots> {
         if self.keyed_writes.is_empty() && self.keyed_names.is_empty() {
             return PassedValues::default();
         }
-        let wanted: Vec<_> = (self.keyed_writes.iter().filter_map(KeyedWrite::key_param))
-            .chain(self.keyed_names.iter().map(|(i, p, _)| (*i, *p)))
-            .map(|(i, p)| (i, p, NewCond::default()))
-            .collect();
+        let prior = |construction: &Construction| match construction {
+            Construction::Param { cond, .. } => cond.clone(),
+            _ => NewCond::default(),
+        };
+        let writes = (self.keyed_writes.iter())
+            .filter_map(|w| Some((w.node, w.slots()?, prior(&w.site.construction))));
+        let names = (self.keyed_names.iter()).map(|(i, p, w)| {
+            let slots = (Some(*p), object_param(w.obj_params));
+            (*i, slots, prior(&w.construction))
+        });
+        let wanted: Vec<_> = writes.chain(names).collect();
         // A scope can pass many keys down one chain. Charge the work to its
         // nodes and argument bindings, which a full and a single-file check share.
         let bindings: usize = self
@@ -4822,50 +5004,105 @@ impl<'a> Reach<'a> {
             "eff_rules::Reach::passed_keys",
             self.nodes.len() + bindings + wanted.len(),
         );
-        let keys = self.passed_values(
-            &wanted,
-            &budget,
-            |edge, p, _| match edge.bc().passed_key(p) {
-                (None, EntryKey::Param(q)) => Passes::Param(q, NewCond::default()),
-                (key, _) => Passes::Values(vec![key]),
-            },
-            |_, _, _, key| [key.cloned()],
-        );
+        // The key a call passes to parameter `p`, or the caller's parameter it passes on.
+        let key_at = |edge: &Followed<'a>, p: u8| match edge.bc().passed_key(p) {
+            (None, EntryKey::Param(q)) => Err(q),
+            (key, _) => Ok(key),
+        };
+        let passes = |edge: &Followed<'a>, (k, o): PairSlots, prior: &NewCond| {
+            let key = k.map_or(Ok(None), |p| key_at(edge, p));
+            let (object_above, cond, objects) =
+                match o.map(|p| passed_object(cx, b, edge, p, prior)) {
+                    Some(Passes::Param(q, cond)) => (Some(q), cond, Vec::new()),
+                    Some(Passes::Values(objects)) => (None, NewCond::default(), objects),
+                    None => (None, NewCond::default(), vec![None]),
+                };
+            match key {
+                // A side fixed below is filled in on the way back down (`forward`).
+                Ok(key) if object_above.is_none() => {
+                    let pair = |object| {
+                        Some(KeyedObject {
+                            key: key.clone(),
+                            object,
+                        })
+                    };
+                    Passes::Values(objects.into_iter().map(pair).collect())
+                }
+                key => Passes::Param((key.err(), object_above), cond),
+            }
+        };
+        let forward = |edge: &Followed<'a>,
+                       (k, o): PairSlots,
+                       prior: &NewCond,
+                       value: Option<&KeyedObject>| {
+            let (key, object) = match value {
+                Some(KeyedObject { key, object }) => (key.clone(), object.clone()),
+                None => (None, None),
+            };
+            // The call fixes each side its callee holds as a parameter and does not pass on.
+            let key = match k.map(|p| key_at(edge, p)) {
+                Some(Ok(fixed)) => fixed,
+                _ => key,
+            };
+            let objects = match o.map(|p| (p, passed_object(cx, b, edge, p, prior))) {
+                Some((_, Passes::Values(objects))) => objects,
+                Some((p, Passes::Param(..))) => {
+                    forwarded_objects(cx, b, edge, p, prior, object.as_ref())
+                }
+                None => vec![object],
+            };
+            let pair = |object| {
+                Some(KeyedObject {
+                    key: key.clone(),
+                    object,
+                })
+            };
+            objects.into_iter().map(pair).collect::<Vec<_>>()
+        };
+        let pairs = self.passed_values(&wanted, &budget, passes, forward);
         self.note_spent(&budget);
-        keys
+        pairs
     }
 
-    /// Judge the deferred writes under each key their calls pass (`keys`), or under the
-    /// literal key the helper uses on an object passed by the caller.
+    /// Judge the deferred writes and names under each key their calls pass beside an object the
+    /// write does not construct (`keys`), or under the literal key the helper uses on an object
+    /// passed by the caller. A write heki ties to a class only on one route of `objects` takes
+    /// the keys passed beside that route's object.
     fn judge_keyed_writes(
         &mut self,
         cx: &CheckContext<'_>,
         b: &Boundary,
         objects: &PassedValues<PassedObject>,
-        keys: &PassedValues<String>,
+        keys: &PassedValues<KeyedObject, PairSlots>,
     ) {
+        let key_of = |pair: &Option<KeyedObject>| pair.as_ref().and_then(|p| p.key.clone());
+        let built = |pair: &Option<KeyedObject>, construction: &Construction| {
+            let object = pair.as_ref().and_then(|p| p.object.as_ref());
+            object.is_some_and(|object| constructs(object, construction))
+        };
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
-            let routes = keys.get(i, p, None);
+            let slots = (Some(p), object_param(w.obj_params));
+            let routes = keys.get(i, slots, Some(&w.construction));
             if routes.is_empty() && b.report_unresolved {
                 let func = self.nodes[i].0.clone();
                 self.judge_unjudged_write(cx, i, &func, &w, b, None);
             }
-            for &(ref key, state, length) in routes {
+            for &(ref pair, state, length) in routes {
+                if built(pair, &w.construction) {
+                    continue;
+                }
                 let chain = |nodes: &Nodes, edges: &[Followed<'a>]| keys.route(nodes, edges, state);
-                self.judge_keyed_name(cx, b, i, &w, key.as_deref(), (length, &chain));
+                let name = key_of(pair);
+                self.judge_keyed_name(cx, b, i, &w, name.as_deref(), (length, &chain));
             }
         }
         for write in std::mem::take(&mut self.keyed_writes) {
             let i = write.node;
-            let routes = write.key_param().map(|(i, p)| keys.get(i, p, None));
+            let pairs =
+                (write.slots()).map(|slots| keys.get(i, slots, Some(&write.site.construction)));
             let mut site = write.site;
-            let write_key = site.key.take();
-            let receiver_keys = match routes {
-                _ if write.receiver.is_none() => Vec::new(),
-                None => vec![write_key],
-                Some([(key, ..)]) => vec![key.clone()],
-                Some(routes) => self.receiver_keys(cx, b, i, &site, routes),
-            };
+            let literal = site.key.take();
+            let construction = site.construction.clone();
             let mut judge = |key: Option<String>, len, chain: Chain<'_, 'a>| {
                 site.key_from = if key.is_some() {
                     EntryKey::Written
@@ -4875,59 +5112,45 @@ impl<'a> Reach<'a> {
                 site.key = key;
                 self.judge_write(cx, b, i, &site, len, chain);
             };
-            if let Some((state, length)) = write.receiver {
-                for key in receiver_keys {
-                    judge(key, Some(length), &|nodes, edges| {
+            match (write.receiver, pairs) {
+                (Some((_, state, length)), None) => {
+                    judge(literal, Some(length), &|nodes, edges| {
                         objects.route(nodes, edges, state)
                     });
                 }
-            } else if let Some(routes) = routes.filter(|r| !r.is_empty()) {
-                for &(ref key, state, length) in routes {
-                    judge(key.clone(), Some(length), &|nodes, edges| {
-                        keys.route(nodes, edges, state)
-                    });
+                (Some((object, state, length)), Some(pairs)) => {
+                    let mut beside = (pairs.iter())
+                        .filter(|(pair, ..)| {
+                            pair.as_ref()
+                                .is_some_and(|p| p.object.as_ref() == Some(&object))
+                        })
+                        .peekable();
+                    // Without a pair for the object, as when the walk spent its budget, the
+                    // store is under a key heki cannot tell.
+                    if beside.peek().is_none() {
+                        judge(None, Some(length), &|nodes, edges| {
+                            objects.route(nodes, edges, state)
+                        });
+                    }
+                    for &(ref pair, state, length) in beside {
+                        judge(key_of(pair), Some(length), &|nodes, edges| {
+                            keys.route(nodes, edges, state)
+                        });
+                    }
                 }
-            } else {
+                (None, Some(pairs)) if !pairs.is_empty() => {
+                    for &(ref pair, state, length) in pairs {
+                        if !built(pair, &construction) {
+                            judge(key_of(pair), Some(length), &|nodes, edges| {
+                                keys.route(nodes, edges, state)
+                            });
+                        }
+                    }
+                }
                 // A spent budget leaves the store with an unknown key.
-                judge(None, None, &|nodes, _| chain_to(nodes, i));
+                (None, _) => judge(None, None, &|nodes, _| chain_to(nodes, i)),
             }
         }
-    }
-
-    /// The keys a keyed write on the object one route passes (`site`, a receiver) is judged
-    /// under, when the calls pass its key by several `routes`. The walks do not pair a receiver
-    /// with the keys passed beside it, and pairing every key with every receiver could charge a
-    /// write to a class passed only with an allowed key, so the write is under one of them: each
-    /// key when all are known and none of them makes it a report, and otherwise a key heki cannot
-    /// tell. Judged under each key, an allowance naming one counts as used, as the allowances of a
-    /// search past its budget do: which object it allowed is not known.
-    fn receiver_keys(
-        &self,
-        cx: &CheckContext<'_>,
-        b: &Boundary,
-        i: usize,
-        site: &TypedFieldWriteSite,
-        routes: &[Passed<String>],
-    ) -> Vec<Option<String>> {
-        let mut known: Vec<&String> = (routes.iter())
-            .filter_map(|(key, ..)| key.as_ref())
-            .collect();
-        // No route (a spent budget) or a route passing a key heki cannot tell.
-        let unknown = known.is_empty() || known.len() < routes.len();
-        known.sort_unstable();
-        known.dedup();
-        let reports = |key: &&String| {
-            let keyed = TypedFieldWriteSite {
-                key: Some((*key).clone()),
-                key_from: EntryKey::Written,
-                ..site.clone()
-            };
-            !self.reported_buckets(cx, b, i, &keyed).is_empty()
-        };
-        if unknown || known.iter().any(reports) {
-            return vec![None];
-        }
-        known.into_iter().cloned().map(Some).collect()
     }
 
     /// Judge the write `w` of node `i` under the name `name` a route `chain` passes it: a write
@@ -5020,132 +5243,42 @@ impl<'a> Reach<'a> {
                 wanted.extend(u8::try_from(obj.trailing_zeros()).map(|p| (i, p, cond)));
             }
         }
-        let construction = |edge: &Followed<'_>, p, own, prior: &NewCond| {
-            let call = (edge.call.site(), edge.bc(), &edge.delivery);
-            cx.index.construction_at_call(call, p, own, prior)
-        };
-        let classes = |edge: &Followed<'a>, p: u8, owns_containers| {
-            let bc = edge.bc();
-            let origin = bc.params.get(usize::from(p));
-            let callee = cx.index.summary(&bc.callee);
-            // Implementations of a protocol declaring the attribute contribute writes.
-            // Its reads are judged by the protocol, just as for typed access sites.
-            let mut classes = Vec::new();
-            if let Some((o, s)) = origin.zip(callee) {
-                let protocol = o
-                    .rare()
-                    .implementers
-                    .as_ref()
-                    .and(o.typed_instance.as_deref());
-                for class in s.untyped_param_classes(p, o) {
-                    let relevant = protocol.is_some()
-                        || b.forbid_reads
-                            .iter()
-                            .chain(&b.forbid_writes)
-                            .any(|t| t.classes.contains(class));
-                    let object = if relevant {
-                        PassedObject::Class {
-                            name: Rc::from(class.as_str()),
-                            via_protocol: protocol.filter(|&name| name != class).map(Rc::from),
-                            owns_containers,
-                        }
-                    } else {
-                        PassedObject::Other { owns_containers }
-                    };
-                    classes.push(Some(object));
-                }
-                if !classes.is_empty() && o.of_unlisted_protocol() {
-                    classes.push(None);
-                }
-            }
-            classes
-        };
-        let passes = |edge: &Followed<'a>, p: u8, prior: &NewCond| {
-            // A typed relay can supply the class while its caller supplies the fresh
-            // object. Follow that parameter first, then bind the class on each route.
-            let owns = b.allow_fresh
-                && b.checks_writes()
-                && match construction(edge, p, true, prior) {
-                    Construction::Param { param, cond, .. } => return Passes::Param(param, cond),
-                    other => other == Construction::Yes,
-                };
-            let classes = classes(edge, p, owns);
-            let origin = edge.bc().params.get(usize::from(p));
-            match origin.and_then(|o| o.param.as_ref()) {
-                _ if !classes.is_empty() => Passes::Values(classes),
-                Some(&(q, None)) => Passes::Param(q, NewCond::default()),
-                _ => {
-                    let new =
-                        b.allow_fresh && construction(edge, p, false, prior) == Construction::Yes;
-                    Passes::Values(vec![new.then_some(PassedObject::New {
-                        owns_containers: owns,
-                    })])
-                }
-            }
-        };
         // Bound the product of the classes entering the same parameter and the calls
         // forwarding it. Each scope has the same graph in a project and a single-file check.
         let budget = Budget::of_graph(
             "eff_rules::Reach::passed_classes",
             self.nodes.len() + self.edges.len() + wanted.len(),
         );
-        let objects = self.passed_values(&wanted, &budget, passes, |edge, p, prior, value| {
-            let owns = match value {
-                Some(
-                    PassedObject::New { owns_containers }
-                    | PassedObject::Other { owns_containers }
-                    | PassedObject::Class {
-                        owns_containers, ..
-                    },
-                ) => *owns_containers,
-                _ => false,
-            };
-            let rebound = classes(edge, p, owns);
-            // A helper retaining the object ends its freshness, but preserves its class.
-            let inherited = rebound.is_empty().then(|| {
-                let mut object = value.cloned()?;
-                match &mut object {
-                    PassedObject::New { .. } => {
-                        if !matches!(
-                            construction(edge, p, false, prior),
-                            Construction::Param { .. }
-                        ) {
-                            return None;
-                        }
-                    }
-                    PassedObject::Class {
-                        owns_containers, ..
-                    }
-                    | PassedObject::Other { owns_containers } => {
-                        *owns_containers = owns
-                            && matches!(
-                                construction(edge, p, true, prior),
-                                Construction::Param { .. }
-                            );
-                    }
-                }
-                Some(object)
-            });
-            rebound.into_iter().chain(inherited)
-        });
+        let objects = self.passed_values(
+            &wanted,
+            &budget,
+            |edge, p, prior| passed_object(cx, b, edge, p, prior),
+            |edge, p, prior, value| forwarded_objects(cx, b, edge, p, prior, value),
+        );
         self.note_spent(&budget);
         objects
     }
 
-    /// The values the followed calls pass to parameter `p` of node `j`, for each `(j, p)` of
-    /// `wanted`, as `passes` tells them by call and callee parameter: values of its own, or the
-    /// caller's parameter, which the calls into the caller pass in turn. `forward` can bind
-    /// one incoming value to several classes at a typed relay. `None` stands for a
-    /// value heki cannot tell, also what a parameter of the scope function holds. Each comes
-    /// with the hops of a followed route from the scope function passing it on to `j`, one of
-    /// the fewest calls handing it on. `owner` spends the walks' budget.
-    fn passed_values<V: Clone + Eq + std::hash::Hash, F: IntoIterator<Item = Option<V>>>(
+    /// The values the followed calls pass to slot `p` (a parameter, or the parameters a walk of
+    /// pairs follows) of node `j`, for each `(j, p)` of `wanted`, as `passes` tells them by call
+    /// and callee slot: values of its own, or the caller's slot, which the calls into the caller
+    /// pass in turn. `forward` can bind one incoming value to several at a call it crosses (the
+    /// classes of a typed relay). `None` stands for a value heki cannot tell, also what a
+    /// parameter of the scope function holds. Each comes with the hops of a followed route from
+    /// the scope function passing it on to `j`, one of the fewest calls handing it on. `budget`
+    /// is spent by the walks.
+    fn passed_values<V, P, F>(
         &self,
-        wanted: &[ParameterWrite],
+        wanted: &[(usize, P, NewCond)],
         budget: &Budget,
-        passes: impl Fn(&Followed<'a>, u8, &NewCond) -> Passes<V>,
-        forward: impl Fn(&Followed<'a>, u8, &NewCond, Option<&V>) -> F,
-    ) -> PassedValues<V> {
+        passes: impl Fn(&Followed<'a>, P, &NewCond) -> Passes<V, P>,
+        forward: impl Fn(&Followed<'a>, P, &NewCond, Option<&V>) -> F,
+    ) -> PassedValues<V, P>
+    where
+        V: Clone + Eq + std::hash::Hash,
+        P: Copy + Eq + Ord + std::hash::Hash,
+        F: IntoIterator<Item = Option<V>>,
+    {
         if wanted.is_empty() {
             return PassedValues::default();
         }
@@ -5169,8 +5302,8 @@ impl<'a> Reach<'a> {
             })
         };
         let mut from = FxHashMap::default();
-        let mut below: FxHashMap<RouteState, Vec<(RouteState, usize)>> = FxHashMap::default();
-        let mut up = |state @ (j, p, id): RouteState, out: &mut Vec<RouteState>| {
+        let mut below: FxHashMap<RouteState<P>, Vec<(RouteState<P>, usize)>> = FxHashMap::default();
+        let mut up = |state @ (j, p, id): RouteState<P>, out: &mut Vec<RouteState<P>>| {
             if j == 0 {
                 let value = intern(&mut values, id, None);
                 from.entry((j, p, value)).or_insert(RouteStep::ScopeParam);
@@ -5196,7 +5329,7 @@ impl<'a> Reach<'a> {
             walk::reach(budget, queries, &mut up, |_| walk::Visit::<()>::Expand).open_means(None);
         let mut starts: Vec<_> = from.keys().copied().collect();
         starts.sort_unstable();
-        let mut down = |state @ (j, p, value): RouteState, out: &mut Vec<RouteState>| {
+        let mut down = |state @ (j, p, value): RouteState<P>, out: &mut Vec<RouteState<P>>| {
             let query = (j, p, values[value].0);
             let calls = below.get(&query).into_iter().flatten();
             for &((to, r, id), e) in calls.take_while(|_| budget.take(1)) {
@@ -5213,7 +5346,7 @@ impl<'a> Reach<'a> {
                 }
             }
         };
-        let mut reached: Vec<(usize, u8, usize)> = Vec::new();
+        let mut reached: Vec<RouteState<P>> = Vec::new();
         let _ = walk::reach_breadth_first(budget, starts, &mut down, |state| {
             reached.push(state);
             walk::Visit::<()>::Expand
@@ -5225,7 +5358,7 @@ impl<'a> Reach<'a> {
         }
         // Each access uses every value reaching its parameter. A single helper with
         // many stores can otherwise retain a site for each store and receiver pair.
-        let mut by_param: FxHashMap<RouteState, Vec<Passed<V>>> = FxHashMap::default();
+        let mut by_param: FxHashMap<RouteState<P>, Vec<Passed<V, P>>> = FxHashMap::default();
         // Nodes and route states are both in parent-first order. Keep lengths so a
         // shorter inferred access can displace a typed one without rebuilding each path.
         let mut depths = Vec::with_capacity(self.nodes.len());
@@ -5740,14 +5873,7 @@ impl<'a> Reach<'a> {
             for &(ref object, state, length) in routes {
                 match (object, &w.construction) {
                     (Some(PassedObject::Other { .. }), _) => continue,
-                    (
-                        Some(PassedObject::Class {
-                            name,
-                            owns_containers,
-                            ..
-                        }),
-                        construction,
-                    ) => {
+                    (Some(object @ PassedObject::Class { name, .. }), construction) => {
                         let Some(charged) =
                             write_attribute(cx.decls, func, name, attr, WriteKind::IndirectHelper)
                         else {
@@ -5770,8 +5896,7 @@ impl<'a> Reach<'a> {
                             *entries.entry(binding).or_insert(true) &= w.entry.is_some();
                         }
                         if let Some(entry) = &w.entry
-                            && !(*owns_containers
-                                && matches!(construction, Construction::Param { .. }))
+                            && !constructs(object, construction)
                         {
                             let path = cx.index.file_of(func).expect("summarized");
                             let site = TypedFieldWriteSite {
@@ -5789,21 +5914,20 @@ impl<'a> Reach<'a> {
                                 key_from: entry.1,
                                 passed: false,
                             };
-                            let receiver =
-                                !matches!(entry.1, EntryKey::Param(_)) || routes.len() > 1;
                             count_fact();
                             self.keyed_writes.push(KeyedWrite {
                                 node: i,
                                 site,
-                                receiver: receiver.then_some((state, length)),
+                                receiver: Some((object.clone(), state, length)),
                             });
                         }
                         continue;
                     }
-                    (
-                        Some(PassedObject::New { owns_containers }),
-                        Construction::Param { own, .. },
-                    ) if !own || *owns_containers => continue,
+                    (Some(object @ PassedObject::New { .. }), construction)
+                        if constructs(object, construction) =>
+                    {
+                        continue;
+                    }
                     _ if !b.report_unresolved => continue,
                     _ => {}
                 }
