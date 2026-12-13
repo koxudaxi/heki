@@ -13676,6 +13676,124 @@ forbid = ["blocking"]
     assert_eq!(targets, ["top:sleep"; 100]);
 }
 
+/// A binary tree of `helpers` helpers that call `method` on their parameter and hand it to
+/// both children.
+fn helper_tree(helpers: usize, method: &str) -> String {
+    let mut code = String::new();
+    for k in 0..helpers {
+        code.push_str(&format!("\n\ndef h{k}(x):\n    x.{method}()\n"));
+        for child in [2 * k + 1, 2 * k + 2].into_iter().filter(|&c| c < helpers) {
+            code.push_str(&format!("    h{child}(x)\n"));
+        }
+    }
+    code
+}
+
+/// A project whose boundary over `scopes` forbids writing `value` of the class `M0`.
+fn class_tree_project(name: &str, scopes: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["{scopes}"]
+forbid-writes = ["m.M0.value"]
+"#
+        ),
+    );
+    p
+}
+
+/// Classes `M0`, `M1`, ... whose `check` runs `body` of the class's number.
+fn class_definitions(classes: usize, body: impl Fn(usize) -> &'static str) -> String {
+    (0..classes)
+        .map(|c| {
+            format!(
+                "class M{c}:\n    value = 0\n\n    def check(self):\n        {}\n\n\n",
+                body(c)
+            )
+        })
+        .collect()
+}
+
+/// `n / 8` scopes each handing new objects of three classes of sixty and a parameter of a fourth
+/// into a tree of fifteen helpers: each scope's search makes a state of each helper per class it
+/// hands in, so its states stay the same as scopes are added.
+#[test]
+fn scopes_sharing_classes_through_a_helper_tree_stay_linear() {
+    const CLASSES: usize = 60;
+    let reports = check_linear(800, |n| {
+        let p = class_tree_project(&format!("bounds_class_tree_{n}"), "m.view*");
+        let mut code = class_definitions(CLASSES, |_| "return self.value");
+        code.push_str(&helper_tree(15, "check"));
+        for s in 0..n / 8 {
+            code.push_str(&format!("\n\ndef view{s}(arg: M0):\n"));
+            for t in 0..3 {
+                code.push_str(&format!("    h0(M{}())\n", (s * 3 + t) % CLASSES));
+            }
+            code.push_str("    h0(arg)\n");
+        }
+        p.write("m.py", &code);
+        p
+    });
+    assert!(reports.iter().all(|d| d["rule_code"] != "EFF201"));
+}
+
+/// One scope handing new objects of `n / 8` classes into a tree of fifteen helpers: a state of
+/// each helper per class.
+#[test]
+fn classes_from_one_scope_through_a_helper_tree_stay_linear() {
+    let reports = check_linear(2400, |n| {
+        let p = class_tree_project(&format!("bounds_one_scope_class_tree_{n}"), "m.view");
+        let mut code = class_definitions(n / 8, |_| "return self.value");
+        code.push_str(&helper_tree(15, "check"));
+        code.push_str("\n\ndef view():\n");
+        for c in 0..n / 8 {
+            code.push_str(&format!("    h0(M{c}())\n"));
+        }
+        p.write("m.py", &code);
+        p
+    });
+    assert!(reports.iter().all(|d| d["rule_code"] != "EFF201"));
+}
+
+/// `n / 8` scopes each handing parameters of three classes into a tree of fifteen helpers, where
+/// the method of the first class writes the attribute the boundary forbids: every scope reports
+/// the write through its own chain of helpers.
+#[test]
+fn reported_writes_through_shared_class_helpers_stay_linear() {
+    let reports = check_linear(800, |n| {
+        let p = class_tree_project(&format!("bounds_reported_class_tree_{n}"), "m.view*");
+        let mut code = class_definitions(3, |c| {
+            if c == 0 {
+                "self.value = 1"
+            } else {
+                "return self.value"
+            }
+        });
+        code.push_str(&helper_tree(15, "check"));
+        for s in 0..n / 8 {
+            code.push_str(&format!(
+                "\n\ndef view{s}(a: M0, b: M1, c: M2):\n    h0(a)\n    h0(b)\n    h0(c)\n"
+            ));
+        }
+        p.write("m.py", &code);
+        p
+    });
+    let reports: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .collect();
+    assert_eq!(reports.len(), 100);
+    for d in reports {
+        assert_eq!(d["target"], "top:m.M0.value");
+    }
+}
+
 /// A private class whose method stores its parameter, called at the end of a chain of `n`
 /// private functions each handing its own parameter on, the first passed a function that waits,
 /// and `n` attributes the method stores the same parameter in.
