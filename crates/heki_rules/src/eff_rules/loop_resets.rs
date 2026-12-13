@@ -81,7 +81,8 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         if self.around.is_empty() {
             let f = self.shape.f;
             self.around.resize_with(f.blocks.len(), Vec::new);
-            for lp in (f.loops.iter()).filter(|lp| lp.depth <= 64 && self.budget.take(lp.body.len()))
+            for lp in
+                (f.loops.iter()).filter(|lp| lp.depth <= 64 && self.budget.take(lp.body.len()))
             {
                 for b in &lp.body {
                     self.around[b.0 as usize].push(lp);
@@ -141,7 +142,13 @@ impl<'s, 'i> LoopResets<'s, 'i> {
     /// The object the call passes for the callee's parameter `param`, through copies: a
     /// parameter of the function, or an object it constructs. Any other value may be another
     /// object at each call.
-    fn root(&self, kind: &InstKind, site: &CallSite, bc: &BoundCallee, param: usize) -> Option<VarId> {
+    fn root(
+        &self,
+        kind: &InstKind,
+        site: &CallSite,
+        bc: &BoundCallee,
+        param: usize,
+    ) -> Option<VarId> {
         let decl = self.decls.function_decl(&bc.callee)?;
         let value = if let InstKind::AttrLoad { obj, .. } = kind {
             // A property read runs the getter on its object.
@@ -151,7 +158,9 @@ impl<'s, 'i> LoopResets<'s, 'i> {
             // Past an argument unpacked with `*`, heki cannot tell which parameter one binds.
             let starred = (kind.dst()).is_some_and(|d| self.shape.first_starred(d).is_some());
             let args = if starred { &[][..] } else { call.args };
-            self.budget.take(1 + args.len() + call.kwargs.len()).then_some(())?;
+            self.budget
+                .take(1 + args.len() + call.kwargs.len())
+                .then_some(())?;
             let recv = call.recv.map(|(v, _)| v);
             (bind_arguments(decl, site.binds_recv, recv, args, call.kwargs).into_iter())
                 .find(|(i, _)| *i == param)?
@@ -163,8 +172,9 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         }
         let made = self.shape.inst(root)?;
         let constructs = |s: &&CallSite| s.constructs.is_some();
-        (matches!(made.kind, InstKind::Call { .. }) && self.sites.at(made.span).iter().any(constructs))
-            .then_some(root)
+        (matches!(made.kind, InstKind::Call { .. })
+            && self.sites.at(made.span).iter().any(constructs))
+        .then_some(root)
     }
 }
 

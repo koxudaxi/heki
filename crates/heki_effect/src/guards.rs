@@ -2514,8 +2514,9 @@ impl LocalGuards {
             };
             let same_object = match d.slot {
                 DroppedSlot::Global(_) => true,
-                DroppedSlot::Attr(_) => (d.holder)
-                    .is_some_and(|h| cx.param_index(cx.shape.copy_root(h)).is_some()),
+                DroppedSlot::Attr(_) => {
+                    (d.holder).is_some_and(|h| cx.param_index(cx.shape.copy_root(h)).is_some())
+                }
                 DroppedSlot::Container | DroppedSlot::Cache(_) => false,
             };
             let lasts = d.resets && same_object && self.lasts(cx, &d.slot, (*b, *i));
