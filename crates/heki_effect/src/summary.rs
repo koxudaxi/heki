@@ -10637,6 +10637,9 @@ impl<'a> Extractor<'a> {
             let p = &self.f.params[usize::from(param)];
             let name = p.name.clone();
             return match p.annotation {
+                None if self.f.name == "<lambda>" => {
+                    UnresolvedReason::LambdaParameter { param, name }
+                }
                 None => UnresolvedReason::UnannotatedParameter { param, name },
                 Some(_) => UnresolvedReason::UnresolvedAnnotation { param, name },
             };

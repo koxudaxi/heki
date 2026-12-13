@@ -2488,7 +2488,7 @@
           "type": "boolean"
         },
         "reason": {
-          "description": "Why: `unannotated-parameter`, `unresolved-annotation`, `any-value`, `callable-value`,\n`unbound-name`, `unlisted-protocol`, `call-result`, `attribute`, `computed-name`,\n`too-many-implementations`, `unknown-member`, or `untyped-value`.",
+          "description": "Why: `unannotated-parameter`, `lambda-parameter`, `unresolved-annotation`, `any-value`,\n`callable-value`, `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`,\n`computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`.",
           "type": "string"
         },
         "slot": {

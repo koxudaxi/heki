@@ -184,8 +184,10 @@ one before, never by a weight: the keys of each list are given with it below.
 - **Names heki's catalog lacks in packages it covers**: the same, for the names the trial shows
   heki would report through. If such a call waits or sends a query, report it at heki's issue
   tracker: the catalog should list it.
-- **Calls heki does not resolve**, by function and reason: a parameter without annotation, an
-  annotation that names no class heki knows, a value annotated `Any`, `object`, or `Callable`, a
+- **Calls heki does not resolve**, by function and reason: a parameter without annotation, a
+  parameter of a lambda (`lambda-parameter`: no annotation can type it, so the advice is to type the
+  parameter of the callable the lambda is passed to or to give its classes in a `lambda-parameters`
+  table, and the annotation line above does not count it), an annotation that names no class heki knows, a value annotated `Any`, `object`, or `Callable`, a
   name nothing heki sees binds, a protocol whose implementations heki cannot list, a call's
   result or an attribute heki gives no class, a method named at run time, more implementations
   than heki follows, or a member heki does not find. An annotation would resolve most of them;

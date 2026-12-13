@@ -8,7 +8,7 @@ gives every key with its default and the cases it covers.
 
 | Key | Kinds | Default | What it changes |
 | --- | ----- | ------- | --------------- |
-| `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](ownership.md#names-other-classes-have)). |
+| `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](ownership.md#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`; an owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select; an `effect-boundaries` contract reports through `EFF201` itself. |
 | `attribution` | owners | `"call-graph"` | `"lexical"` judges an access in the function whose code holds it, whoever calls that function. With the default, a private helper's access is judged at its callers, and a helper that only allowed functions call is allowed through them ([How contracts report](ownership.md#how-contracts-report)). |
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](ownership.md#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](ownership.md#how-contracts-report)). |

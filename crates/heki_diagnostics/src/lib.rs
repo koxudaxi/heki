@@ -139,11 +139,12 @@ pub struct UnresolvedCall {
     /// that function, by fully qualified name.
     pub callee: Option<String>,
     /// Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves
-    /// to no function (`unannotated-parameter`, `callable-value`, `call-result`,
-    /// `unknown-member`, ...), `unmodeled-body` for a body heki does not model (`eval`, a body
-    /// too large), or `stub-body` for a function only a stub declares.
+    /// to no function (`unannotated-parameter`, `lambda-parameter`, `callable-value`,
+    /// `call-result`, `unknown-member`, ...), `unmodeled-body` for a body heki does not model
+    /// (`eval`, a body too large), or `stub-body` for a function only a stub declares.
     pub reason: String,
-    /// The parameter the reason is about (`unannotated-parameter`, `unresolved-annotation`).
+    /// The parameter the reason is about (`unannotated-parameter`, `lambda-parameter`,
+    /// `unresolved-annotation`).
     pub parameter: Option<String>,
     /// Where the site is in `path`, which its line and column render (kept by the cache, written
     /// by no output format).

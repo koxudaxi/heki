@@ -142,6 +142,10 @@ pub(crate) fn read(
     crate::library_env::warn(&project.env, format);
     let selection = selection(selectors, &project)?;
     warn_each(format, selection.warnings());
+    warn_each(
+        format,
+        heki_rules::unselected_unresolved_warnings(&project.env.cfg, &selection),
+    );
     let snapshot = snapshot_for(
         &selection,
         &project.env.root,

@@ -41,6 +41,7 @@ pub mod unmatched;
 pub use contracts::{
     ContractRoles, MAX_INVALIDATIONS, contract_table_of_rule, declares_ownership, import_facts,
     inspect_facts, opt_in_facts, recommend_facts, summary_contracts, typed_writes,
+    unselected_unresolved_warnings,
 };
 pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
