@@ -1210,7 +1210,9 @@ fn returns_keeping_through_self_calls(
 /// instance (`None`: of every entry at once, [`ReturnsHolding::kept`] and
 /// [`ReturnsHolding::open`] only): what each of its targets ([`self_call_targets`]) may return
 /// holding ([`EffectSummary::returns_holding_cached`]), joined. Open when heki cannot list the
-/// targets, or one has no facts that hold for the caller's instance.
+/// targets, or one has no facts that hold for the caller's instance. A callee of `in_scc`, the
+/// caller's own call-graph component whose facts are not final yet, counts as removing the
+/// entry whenever it returns ([`CallLeaves::REMOVES`]).
 fn self_call_leaves(
     index: &ProjectIndex,
     site: &CallSite,
@@ -1218,10 +1220,10 @@ fn self_call_leaves(
     in_scc: &dyn Fn(&FuncKey) -> bool,
 ) -> CallLeaves {
     let targets = self_call_targets(index, site, in_scc);
+    let cyclic = (site.project_callees().iter()).any(|bc| in_scc(&bc.callee));
+    let unknown = (targets.as_ref()).is_none_or(|t| t.iter().any(Option::is_none));
     let open = ReturnsHolding {
-        open: targets
-            .as_ref()
-            .is_none_or(|t| t.iter().any(Option::is_none)),
+        open: unknown && !cyclic,
         ..ReturnsHolding::default()
     };
     let leaves = |t: &EffectSummary| match name {
@@ -1248,7 +1250,8 @@ fn self_call_leaves(
     };
     let known = CallLeaves {
         holding: open,
-        ..CallLeaves::default()
+        removes: cyclic,
+        reads: false,
     };
     (targets.into_iter().flatten().flatten())
         .map(leaves)

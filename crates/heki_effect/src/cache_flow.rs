@@ -1209,6 +1209,20 @@ impl CallLeaves {
         reads: false,
     };
 
+    /// A call taken as removing the entry whenever it returns, as `MUT101` takes an undecided
+    /// one: one heki stopped deciding (a spent budget, a callee whose facts are not final yet).
+    pub(crate) const REMOVES: Self = Self {
+        holding: ReturnsHolding {
+            kept: false,
+            computed: false,
+            changed: false,
+            stored: false,
+            open: false,
+        },
+        removes: true,
+        reads: false,
+    };
+
     pub(crate) fn join(self, other: Self) -> Self {
         Self {
             holding: self.holding.join(other.holding),
@@ -1229,8 +1243,10 @@ enum Hold {
     Computed,
     /// Such a value with a write or call since.
     Changed,
-    /// What a `self` call heki cannot tell about left.
+    /// What a `self` call heki cannot tell about left of the value from before the call.
     Open,
+    /// A value a store under the name put there, which no getter computed.
+    Stored,
 }
 
 impl Hold {
@@ -1242,6 +1258,7 @@ impl Hold {
             Self::Changed,
             Self::Changed,
             Self::Open,
+            Self::Stored,
         ][self as usize]
     }
 
@@ -1254,6 +1271,7 @@ impl Hold {
             Self::Changed,
             Self::Changed,
             Self::Open,
+            Self::Stored,
         ][self as usize]
     }
 
@@ -1265,6 +1283,34 @@ impl Hold {
             Self::Computed,
             Self::Changed,
             Self::Open,
+            Self::Stored,
+        ][self as usize]
+    }
+
+    /// What a store that may put a value under the name leaves beside that value: an `update`
+    /// may leave a value there in place, and an absent entry is filled.
+    fn stored_over(self) -> Self {
+        [
+            Self::Kept,
+            Self::Stored,
+            Self::Computed,
+            Self::Changed,
+            Self::Open,
+            Self::Stored,
+        ][self as usize]
+    }
+
+    /// What a `self` call heki cannot tell about leaves where it does not remove the entry: the
+    /// value from before the call is open, and one the method computed may have changed, as
+    /// [`Self::changed`].
+    fn opened(self) -> Self {
+        [
+            Self::Open,
+            Self::Absent,
+            Self::Changed,
+            Self::Changed,
+            Self::Open,
+            Self::Stored,
         ][self as usize]
     }
 }
@@ -1274,12 +1320,13 @@ impl Hold {
 struct Holds(u8);
 
 impl Holds {
-    const ALL: [Hold; 5] = [
+    const ALL: [Hold; 6] = [
         Hold::Kept,
         Hold::Absent,
         Hold::Computed,
         Hold::Changed,
         Hold::Open,
+        Hold::Stored,
     ];
 
     fn of(held: Hold) -> Self {
@@ -1319,18 +1366,22 @@ impl Holds {
 
 /// What the entry under one name holds after a `self` call that leaves `leaves`, along a path
 /// holding `held` before it (`every`: every entry at once, of which only what is kept or open is
-/// followed). A call heki cannot tell about leaves that open, a call keeping the entry leaves
-/// what was there (a value computed after a removal changed by the call, which also computes the
-/// value where it is absent when it reads the property), and a call removing it leaves nothing
-/// or what it computed again, whatever was there before.
+/// followed). A call heki cannot tell about leaves the value from before it open, and may leave
+/// nothing ([`Hold::opened`]). A call keeping the entry leaves what was there (a value computed
+/// after a removal changed by the call, which also computes the value where it is absent when
+/// it reads the property), and a call removing it leaves nothing or what it put there again,
+/// whatever was there before.
 fn after_call(held: Hold, leaves: CallLeaves, every: bool) -> Holds {
     let kept = if leaves.reads { held.read() } else { held }.changed();
+    let open = leaves.holding.open;
     Holds::of_each([
-        (leaves.holding.open, Hold::Open),
+        (open, held.opened()),
+        (open && !every, Hold::Absent),
         (leaves.holding.kept, kept),
         (!every && leaves.removes, Hold::Absent),
         (!every && leaves.holding.computed, Hold::Computed),
         (!every && leaves.holding.changed, Hold::Changed),
+        (!every && leaves.holding.stored, Hold::Stored),
     ])
 }
 
@@ -1344,9 +1395,11 @@ enum Step {
     /// A project call on another receiver ([`CacheEvent::Calls`]).
     Calls,
     /// A point that may change what a getter reads: a write of `self.<name>` or a store in
-    /// `self.__dict__` under it (`Some(name)`, no change for that name), or one that may run
-    /// code heki cannot follow (`None`).
+    /// `self.__dict__` that may put a value under it (`Some(name)`, which fills that entry), or
+    /// one that may run code heki cannot follow (`None`).
     Changes(Option<u32>),
+    /// A store in `self.__dict__` under keys heki cannot list ([`CacheEvent::StoresAnyEntry`]).
+    StoresAny,
     Reads(u32),
     SelfCall(Span),
 }
@@ -1364,11 +1417,13 @@ enum Step {
 /// the truth test of an object of unknown class) leaves the entry as it is, as `MUT101` takes it.
 /// A point that raised counts as passed: a removal raises only when the entry is absent, and a
 /// call may have removed it before raising. After a removal, a read of the name computes the
-/// value again, and a write, a store under another name or a call may change it. A removal
-/// leaves nothing again. Each name the method removes itself and each of `also` (those it
-/// removes through its calls) is decided on its own, and so are the names it reads when it
+/// value again, and a write, a store under another name or a call may change it. A store under
+/// the name, or under keys heki cannot list, may put a value there that no getter computed. A
+/// removal leaves nothing again. Each name the method removes itself and each of `also` (those
+/// it removes through its calls) is decided on its own, and so are the names it reads when it
 /// clears its namespace, itself or through a call (`every`): `*` only stands for the others.
-/// Where the budget runs out, every name is open.
+/// Where the budget runs out, the paths not walked hold nothing, as for a `self` call of the
+/// function's own call-graph component ([`CallLeaves::REMOVES`]).
 pub(crate) fn returns_keeping<'a>(
     flow: &'a CacheFlow,
     budget: &Budget,
@@ -1383,10 +1438,9 @@ pub(crate) fn returns_keeping<'a>(
     let mut names: BTreeSet<u32> = BTreeSet::new();
     let mut read: FxHashSet<u32> = FxHashSet::default();
     let mut clears = false;
-    let mut calls_on_self = false;
     for block in &flow.blocks {
         let mut own: Vec<(u32, Step)> = (block.events.iter())
-            .filter_map(|&(i, event)| {
+            .map(|&(i, event)| {
                 let step = match event {
                     CacheEvent::DeleteAttr(n)
                     | CacheEvent::RemoveEntry(n)
@@ -1399,19 +1453,16 @@ pub(crate) fn returns_keeping<'a>(
                         Step::Clears
                     }
                     CacheEvent::Calls(_) => Step::Calls,
-                    CacheEvent::SelfCall(span) => {
-                        calls_on_self = true;
-                        Step::SelfCall(span)
-                    }
+                    CacheEvent::SelfCall(span) => Step::SelfCall(span),
                     CacheEvent::LoadAttr(n, _) => {
                         read.insert(n);
                         Step::Reads(n)
                     }
                     CacheEvent::StoresEntry(n) => Step::Changes(Some(n)),
                     CacheEvent::MayRemoveAny => Step::Changes(None),
-                    CacheEvent::StoresAnyEntry => return None,
+                    CacheEvent::StoresAnyEntry => Step::StoresAny,
                 };
-                Some((i, step))
+                (i, step)
             })
             .collect();
         names.extend(&block.removed_on_entry);
@@ -1447,12 +1498,11 @@ pub(crate) fn returns_keeping<'a>(
         *(leaves.borrow_mut().entry((span, name))).or_insert_with(|| {
             (budget.take(1))
                 .then(|| call_leaves(span, (name != ALL).then(|| name_of(name))))
-                .unwrap_or(CallLeaves::OPEN)
+                .unwrap_or(CallLeaves::REMOVES)
         })
     };
     // What a step leaves of the entry of `name`. Every name at once is only followed while
-    // each entry may be kept, and nothing is followed after a removal that no later read or
-    // `self` call can compute again.
+    // each entry may be kept.
     let after = |at: Holds, step: Step, name: u32| -> Holds {
         let out = match step {
             Step::Removes(_) | Step::Clears | Step::Calls if name == ALL => Holds::default(),
@@ -1460,19 +1510,18 @@ pub(crate) fn returns_keeping<'a>(
             Step::Clears => Holds::of(Hold::Absent),
             Step::Calls => at.map(|h| Holds::of(h.killed())),
             Step::Reads(n) if n == name => at.map(|h| Holds::of(h.read())),
-            Step::Removes(_) | Step::Changes(None) => at.map(|h| Holds::of(h.changed())),
-            Step::Changes(Some(n)) if n != name => at.map(|h| Holds::of(h.changed())),
-            Step::Changes(Some(_)) | Step::Reads(_) => at,
+            Step::Changes(Some(n)) if n == name => {
+                at.map(|h| Holds::of(Hold::Stored).with(h.stored_over()))
+            }
+            Step::Removes(_) | Step::Changes(_) => at.map(|h| Holds::of(h.changed())),
+            Step::StoresAny => at.with(Hold::Stored),
+            Step::Reads(_) => at,
             Step::SelfCall(span) => {
                 let leaves = leaves_at(span, name);
                 at.map(|h| after_call(h, leaves, name == ALL))
             }
         };
-        let followed = |h: &Hold| match h {
-            Hold::Kept | Hold::Open => true,
-            Hold::Absent => name != ALL && (calls_on_self || read.contains(&name)),
-            Hold::Computed | Hold::Changed => name != ALL,
-        };
+        let followed = |h: &Hold| matches!(h, Hold::Kept | Hold::Open) || name != ALL;
         out.each()
             .filter(followed)
             .fold(Holds::default(), Holds::with)
@@ -1493,6 +1542,7 @@ pub(crate) fn returns_keeping<'a>(
         held.kept |= at.has(Hold::Kept);
         held.computed |= at.has(Hold::Computed);
         held.changed |= at.has(Hold::Changed);
+        held.stored |= at.has(Hold::Stored);
         held.open |= at.has(Hold::Open);
     };
     let starts: Vec<(usize, u32, Hold)> = (names.iter().chain([&ALL]))
@@ -1534,11 +1584,12 @@ pub(crate) fn returns_keeping<'a>(
             }
         }
     };
-    let walked = walk::reach(budget, starts, next, |_| Visit::<()>::Expand);
+    // Where the budget runs out, a path not walked holds nothing, as `MUT101` takes an
+    // undecided removal.
+    let _ = walk::reach(budget, starts, next, |_| Visit::<()>::Expand);
     let mut out: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
     for n in names.into_iter().chain([ALL]) {
-        let mut held = holding.get(&n).copied().unwrap_or_default();
-        held.open |= walked.is_open();
+        let held = holding.get(&n).copied().unwrap_or_default();
         if held != ReturnsHolding::default() {
             out.insert(if n == ALL { "*" } else { name_of(n) }.to_owned(), held);
         }

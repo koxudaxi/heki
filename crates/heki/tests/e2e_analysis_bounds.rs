@@ -17330,6 +17330,54 @@ class Settings:
     assert_eq!(found, vec![("MUT101", "Settings.set_path")], "{reports:?}");
 }
 
+/// A private helper that writes a cached property's input, called many times in a row by its
+/// one caller after the caller removed the entry and read the property again: the calls that
+/// hold the value computed again are found in one pass over the caller's block, and the
+/// caller's facts are read once for all of its calls.
+#[test]
+fn calls_holding_a_computed_value_are_found_in_one_pass() {
+    const CALLS: usize = 2_000;
+    let shape = |n| {
+        let calls = "        self._set(path)\n".repeat(n);
+        module_project(
+            &format!("bounds_calls_holding_computed_{n}"),
+            MUT111_CONFIG,
+            &format!(
+                r#"from functools import cached_property
+
+class Settings:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def config(self):
+        return "loaded:" + self.path
+
+    def _set(self, path):
+        self.path = path
+
+    def reload(self, path):
+        self.__dict__.pop("config", None)
+        first = self.config
+{calls}        return first
+"#
+            ),
+        )
+    };
+    let reports = past_budgets(CALLS, &[], shape, |p| {
+        check_counted_with(p, &["--select", "MUT101,MUT111"])
+    });
+    let found: Vec<(&str, &str)> = (reports.iter())
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, vec![("MUT101", "Settings._set")], "{reports:?}");
+}
+
 /// Writes of a cached property's input, each after a removal in a `try` of its own whose body
 /// first converts a value: the exception edges of every `try` carry what the entry holds at the
 /// points that may raise, one per run of them, so the method's facts grow with its `try`

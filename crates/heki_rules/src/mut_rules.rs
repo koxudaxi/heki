@@ -743,12 +743,13 @@ enum Point {
     Changes,
 }
 
-/// What a `self` call that removes the entry may leave of a value its method computed after
-/// the removal ([`heki_effect::ReturnsHolding`]).
+/// What a `self` call that removes the entry may leave of a value its method computed or
+/// stored after the removal ([`heki_effect::ReturnsHolding`]).
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Recomputed {
     computed: bool,
     changed: bool,
+    stored: bool,
 }
 
 impl Recomputed {
@@ -757,6 +758,7 @@ impl Recomputed {
         [
             (self.computed, Holds::Computed),
             (self.changed, Holds::Changed),
+            (self.stored, Holds::Stored),
         ]
         .into_iter()
         .filter(|(may, _)| *may)
@@ -965,6 +967,7 @@ impl CacheEvents {
                             let again = Recomputed {
                                 computed: leaves.computed,
                                 changed: leaves.changed,
+                                stored: leaves.stored,
                             };
                             let open_keeps = matches!(open_call, OpenCall::MayInvalidate);
                             if leaves.kept || (leaves.open && open_keeps) {
@@ -1122,14 +1125,20 @@ impl CacheEvents {
     /// Raising paths carry no obligation (as for `MUT208`), and a loop that never returns adds
     /// none.
     fn invalidated_after(&self, flow: &CacheFlow, block: BlockId, index: u32) -> bool {
-        let b = &flow.blocks[block.0 as usize];
         let mut later = self.points[block.0 as usize]
             .iter()
             .filter(|(i, _)| *i > index);
+        later.any(|(_, p)| matches!(p, Point::Invalidates(_)))
+            || self.covered_after_block(flow, block)
+    }
+
+    /// Every normal path from the end of `block` to a return passes an invalidation: it does
+    /// not return, and each successor is covered or reached along an edge that lacks the entry.
+    fn covered_after_block(&self, flow: &CacheFlow, block: BlockId) -> bool {
+        let b = &flow.blocks[block.0 as usize];
         let covered =
             |s: &BlockId| self.covered[s.0 as usize] || self.lacks(block.0 as usize, s.0 as usize);
-        later.any(|(_, p)| matches!(p, Point::Invalidates(_)))
-            || (!b.returns && b.succs.iter().all(covered))
+        !b.returns && b.succs.iter().all(covered)
     }
 
     /// Whether the edge from `block` to `succ` is one along which the entry is absent.
@@ -1143,6 +1152,39 @@ impl CacheEvents {
         (self.points[i].iter())
             .take_while(|(at, _)| *at < index)
             .fold(self.at_start[i], |at, (_, p)| at.after(*p))
+    }
+
+    /// The `self` calls of `block` (by span) where the entry may hold a value the method
+    /// computed after removing it ([`Holds::Computed`], [`Holds::Changed`]), with a path from the
+    /// call to a return that passes no invalidation ([`Self::invalidated_after`]), in one pass
+    /// over the block.
+    fn calls_holding_recomputed<'f>(
+        &'f self,
+        flow: &'f CacheFlow,
+        block: BlockId,
+    ) -> impl Iterator<Item = Span> + 'f {
+        let i = block.0 as usize;
+        let last_invalidation = (self.points[i].iter())
+            .filter(|(_, p)| matches!(p, Point::Invalidates(_)))
+            .map(|(at, _)| *at)
+            .max();
+        let covered_after = self.covered_after_block(flow, block);
+        let mut points = self.points[i].iter().peekable();
+        let mut at = self.at_start[i];
+        flow.blocks[i]
+            .events
+            .iter()
+            .filter_map(move |&(index, event)| {
+                let CacheEvent::SelfCall(span) = event else {
+                    return None;
+                };
+                while let Some(&(_, p)) = points.next_if(|(p_at, _)| *p_at < index) {
+                    at = at.after(p);
+                }
+                let recomputed = at.has(Holds::Computed) || at.has(Holds::Changed);
+                let invalidated = covered_after || last_invalidation.is_some_and(|l| l > index);
+                (recomputed && !invalidated).then_some(span)
+            })
     }
 
     /// [`Self::holding_before`] at each read point of `block`, by instruction index, in one pass.
@@ -1181,16 +1223,9 @@ fn called_holding_recomputed<'a>(
         for flow in flows.flatten() {
             let method = (path, caller);
             let events = CacheEvents::of(index, sites, method, flow, prop, OpenCall::Invalidates);
-            for (b, block) in flow.blocks.iter().enumerate() {
+            for b in 0..flow.blocks.len() {
                 let b = BlockId(u32::try_from(b).unwrap_or(u32::MAX));
-                spans.extend(block.events.iter().filter_map(|&(i, event)| {
-                    let CacheEvent::SelfCall(span) = event else {
-                        return None;
-                    };
-                    let at = events.holding_before(b, i);
-                    let recomputed = at.has(Holds::Computed) || at.has(Holds::Changed);
-                    (recomputed && !events.invalidated_after(flow, b, i)).then_some(span)
-                }));
+                spans.extend(events.calls_holding_recomputed(flow, b));
             }
         }
         let own_sites = (sites

@@ -2691,3 +2691,55 @@ fn a_caller_holding_a_value_it_computed_again_does_not_cover_its_helper() {
         ]
     );
 }
+
+/// A method that removes the entry and stores a value under its name (`refill`), or may store
+/// one through an `update` with keys heki cannot list (`merge`), returns holding a value no
+/// getter computed: a write after the call, or a read after it and a write, is reported,
+/// heuristic.
+const STORED_AGAIN_BY_CALLS: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def refill(self, value):
+        self.__dict__.pop("data", None)
+        self.__dict__["data"] = value
+        return self.data
+
+    def rebase_refilled(self, path, value):
+        self.refill(value)
+        self.path = path
+
+    def merge(self, other):
+        self.__dict__.pop("data", None)
+        self.__dict__.update(other)
+
+    def moved_merged(self, path, other):
+        self.merge(other)
+        self.set_path(path)
+        return self.data
+"#;
+
+#[test]
+fn a_call_that_stores_a_value_again_leaves_heuristic_reports() {
+    let p = project("mut111_stored_again_by_calls", STORED_AGAIN_BY_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 14, true),
+            report("MUT111", 19, false),
+            report("MUT101", 23, false),
+            report("MUT111", 32, false),
+        ]
+    );
+}

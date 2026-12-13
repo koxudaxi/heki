@@ -1528,10 +1528,14 @@ pub struct ReturnsHolding {
     /// Such a value with a write or call since, which may have changed what the getter reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
-    /// heki cannot tell for some path: it passes a `self` call whose targets heki cannot list,
-    /// one whose facts do not hold for the caller's instance (a callee of the function's own
-    /// call-graph component, one a decorator may replace) or whose own answer is open, or the
-    /// budget of its flow ran out. Each use states what it takes it for.
+    /// A value a store under the name put there after the removal (`self.prop = v`,
+    /// `self.__dict__["prop"] = v`, `self.__dict__.update(other)`), which no getter computed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored: bool,
+    /// heki cannot tell whether the value from before the call is kept on some path: it passes a
+    /// `self` call whose targets heki cannot list, one whose facts do not hold for the caller's
+    /// instance (one a decorator may replace, a static method), or one whose own answer is open.
+    /// Each use states what it takes it for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
 }
@@ -1542,6 +1546,7 @@ impl ReturnsHolding {
         kept: true,
         computed: false,
         changed: false,
+        stored: false,
         open: false,
     };
 
@@ -1550,6 +1555,7 @@ impl ReturnsHolding {
         kept: false,
         computed: false,
         changed: false,
+        stored: false,
         open: true,
     };
 
@@ -1560,6 +1566,7 @@ impl ReturnsHolding {
             kept: self.kept || other.kept,
             computed: self.computed || other.computed,
             changed: self.changed || other.changed,
+            stored: self.stored || other.stored,
             open: self.open || other.open,
         }
     }
