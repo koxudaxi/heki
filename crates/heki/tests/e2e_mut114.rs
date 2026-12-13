@@ -1726,7 +1726,7 @@ fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
                 "uses.py",
                 14,
                 "heuristic",
-                "`wrapped` mutates the shared object returned by cached function `memos.Rows.__getitem__`"
+                "`wrapped` mutates the shared object returned by cached function `memos.Rows.__getitem__` through `memos.Holder.row`"
             ),
         ],
         "{diags:#?}"
