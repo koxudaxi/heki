@@ -3067,6 +3067,21 @@ enum PassedObject {
     },
 }
 
+impl PassedObject {
+    /// Whether the object may be an instance of the project class `class`, the class of a typed
+    /// site (one member of a union annotation): a class deriving from it or a protocol typing it
+    /// as `class`, or a new object of a class the walk does not tell. An object of another class
+    /// is in no family of the boundary's targets, so it is no instance of a class a target names.
+    fn may_be(&self, decls: &ProjectDecls, class: &str) -> bool {
+        match self {
+            Self::Class {
+                name, via_protocol, ..
+            } => decls.derives_from(name, class) || via_protocol.as_deref() == Some(class),
+            other => matches!(other, Self::New { .. }),
+        }
+    }
+}
+
 /// What a followed call passes to a slot of its callee ([`Reach::passed_values`]).
 enum Passes<V, P = u8> {
     /// Values of its own (`None`: one heki cannot tell).
@@ -3207,14 +3222,16 @@ impl Followed<'_> {
 }
 
 /// The objects the call `edge` binds to parameter `p` of its callee where the callee does not
-/// type it ([`EffectSummary::untyped_param_classes`]): a class the boundary `b` names or a
-/// protocol declares, or another object, which owns its containers when `owns_containers`.
+/// type it ([`EffectSummary::untyped_param_classes`]), and with `annotated` also where it does: a
+/// class the boundary `b` names or a protocol declares, or another object, which owns its
+/// containers when `owns_containers`.
 fn object_classes(
     cx: &CheckContext<'_>,
     b: &Boundary,
     edge: &Followed<'_>,
     p: u8,
     owns_containers: bool,
+    annotated: bool,
 ) -> Vec<Option<PassedObject>> {
     let bc = edge.bc();
     let origin = bc.params.get(usize::from(p));
@@ -3228,7 +3245,12 @@ fn object_classes(
             .implementers
             .as_ref()
             .and(o.typed_instance.as_deref());
-        for class in s.untyped_param_classes(p, o) {
+        let held: Vec<&String> = if annotated {
+            o.instance_classes().collect()
+        } else {
+            s.untyped_param_classes(p, o).collect()
+        };
+        for class in held {
             let relevant = protocol.is_some()
                 || b.forbid_reads
                     .iter()
@@ -3252,6 +3274,24 @@ fn object_classes(
     classes
 }
 
+/// The objects of the argument the call `edge` binds to parameter `p` of its callee, where the
+/// walks know no more of it ([`object_classes`] with `annotated`; `None`: one heki cannot tell).
+/// A callee typing the parameter with a union has a typed site for each member, and the
+/// argument's own class tells which member the object is.
+fn argument_objects(
+    cx: &CheckContext<'_>,
+    b: &Boundary,
+    edge: &Followed<'_>,
+    p: u8,
+    owns_containers: bool,
+) -> Vec<Option<PassedObject>> {
+    let mut objects = object_classes(cx, b, edge, p, owns_containers, true);
+    if objects.is_empty() {
+        objects.push(None);
+    }
+    objects
+}
+
 /// What the call `edge` passes as the object of parameter `p` of its callee, for writes after
 /// the stores `prior` ([`Reach::passed_classes`]).
 fn passed_object(
@@ -3269,17 +3309,17 @@ fn passed_object(
             Construction::Param { param, cond, .. } => return Passes::Param(param, cond),
             other => other == Construction::Yes,
         };
-    let classes = object_classes(cx, b, edge, p, owns);
+    let classes = object_classes(cx, b, edge, p, owns, false);
     let origin = edge.bc().params.get(usize::from(p));
     match origin.and_then(|o| o.param.as_ref()) {
         _ if !classes.is_empty() => Passes::Values(classes),
         Some(&(q, None)) => Passes::Param(q, NewCond::default()),
-        _ => {
-            let new = b.allow_fresh && edge.construction(cx, p, false, prior) == Construction::Yes;
-            Passes::Values(vec![new.then_some(PassedObject::New {
+        _ if b.allow_fresh && edge.construction(cx, p, false, prior) == Construction::Yes => {
+            Passes::Values(vec![Some(PassedObject::New {
                 owns_containers: owns,
             })])
         }
+        _ => Passes::Values(argument_objects(cx, b, edge, p, owns)),
     }
 }
 
@@ -3303,7 +3343,7 @@ fn forwarded_objects(
         ) => *owns_containers,
         _ => false,
     };
-    let mut rebound = object_classes(cx, b, edge, p, owns);
+    let mut rebound = object_classes(cx, b, edge, p, owns, false);
     if rebound.is_empty() {
         // A helper retaining the object ends its freshness, but preserves its class.
         let inherited = value.cloned().and_then(|mut object| {
@@ -3329,7 +3369,10 @@ fn forwarded_objects(
             }
             Some(object)
         });
-        rebound.push(inherited);
+        match inherited {
+            Some(object) => rebound.push(Some(object)),
+            None => rebound = argument_objects(cx, b, edge, p, false),
+        }
     }
     rebound
 }
@@ -5059,8 +5102,8 @@ impl<'a> Reach<'a> {
     }
 
     /// Judge the deferred writes and names under each key their calls pass beside an object the
-    /// write does not construct (`keys`), or under the literal key the helper uses on an object
-    /// passed by the caller. A write heki ties to a class only on one route of `objects` takes
+    /// write does not construct and that may be of the write's class (`keys`), or under the
+    /// literal key the helper uses on an object passed by the caller. A write heki ties to a class only on one route of `objects` takes
     /// the keys passed beside that route's object.
     fn judge_keyed_writes(
         &mut self,
@@ -5074,6 +5117,11 @@ impl<'a> Reach<'a> {
             let object = pair.as_ref().and_then(|p| p.object.as_ref());
             object.is_some_and(|object| constructs(object, construction))
         };
+        // The site of one member of a union annotation writes only an object of that member.
+        let held_as = |pair: &Option<KeyedObject>, class: &str| {
+            let object = pair.as_ref().and_then(|p| p.object.as_ref());
+            object.is_none_or(|object| object.may_be(cx.decls, class))
+        };
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
             let slots = (Some(p), object_param(w.obj_params));
             let routes = keys.get(i, slots, Some(&w.construction));
@@ -5081,8 +5129,12 @@ impl<'a> Reach<'a> {
                 let func = self.nodes[i].0.clone();
                 self.judge_unjudged_write(cx, i, &func, &w, b, None);
             }
+            let class = match &w.what {
+                Unresolved::Name(class) | Unresolved::Existing(class) => Some(class.as_str()),
+                _ => None,
+            };
             for &(ref pair, state, length) in routes {
-                if built(pair, &w.construction) {
+                if built(pair, &w.construction) || class.is_some_and(|c| !held_as(pair, c)) {
                     continue;
                 }
                 let chain = |nodes: &Nodes, edges: &[Followed<'a>]| keys.route(nodes, edges, state);
@@ -5096,7 +5148,7 @@ impl<'a> Reach<'a> {
                 (write.slots()).map(|slots| keys.get(i, slots, Some(&write.site.construction)));
             let mut site = write.site;
             let literal = site.key.take();
-            let construction = site.construction.clone();
+            let (construction, class) = (site.construction.clone(), site.class_qualname.clone());
             let mut judge = |key: Option<String>, len, chain: Chain<'_, 'a>| {
                 site.key_from = if key.is_some() {
                     EntryKey::Written
@@ -5135,8 +5187,8 @@ impl<'a> Reach<'a> {
                     )
                 });
             }
-            for &(ref pair, state, length) in
-                paired.filter(|(pair, ..)| !built(pair, &construction))
+            for &(ref pair, state, length) in paired
+                .filter(|(pair, ..)| !built(pair, &construction) && held_as(pair, &class))
             {
                 judge(key_of(pair), Some(length), &|nodes, edges| {
                     keys.route(nodes, edges, state)

@@ -1693,6 +1693,186 @@ def put_two(e: Extras):
     assert!(unused[0].contains(r#"values["foo"]"#), "{out}{err}");
 }
 
+const UNION_HELPERS: &str = r#"class Extras:
+    def __init__(self):
+        self.values = {}
+        self.init = 0
+
+
+class Sub(Extras):
+    pass
+
+
+class Cache:
+    def __init__(self):
+        self.values = {}
+
+
+CACHE = Cache()
+EXTRAS = Extras()
+SUB = Sub()
+
+
+def make():
+    return object()
+
+
+def set_value(x: Extras | Cache, key: str, value):
+    x.values[key] = value
+
+
+def set_attr(x: Extras | Cache, name: str, value):
+    setattr(x, name, value)
+
+
+def relay_value(x, key, value):
+    set_value(x, key, value)
+
+
+def store_cache(c: Cache, key: str):
+    set_value(c, key, 1)
+
+
+def store_init(x):
+    x.values["init"] = 1
+
+
+def relay_either(x: Extras | Cache):
+    store_init(x)
+
+
+def put_shared(e: Extras):
+    relay_value(CACHE, "init", 1)
+    relay_value(e, "bar", 2)
+
+
+def put_direct(e: Extras):
+    set_value(CACHE, "init", 1)
+    set_value(e, "bar", 2)
+
+
+def put_cache_param(c: Cache):
+    set_value(c, "init", 1)
+
+
+def put_typed_relay(e: Extras):
+    store_cache(CACHE, "init")
+
+
+def put_attr_cache(e: Extras):
+    set_attr(CACHE, "init", 1)
+
+
+def put_either_cache(e: Extras):
+    relay_either(CACHE)
+
+
+def put_extras_shared(e: Extras):
+    set_value(EXTRAS, "init", 1)
+
+
+def put_sub(e: Extras):
+    set_value(SUB, "init", 1)
+
+
+def put_unknown(o):
+    set_value(o, "init", 1)
+
+
+def put_made(e: Extras):
+    set_value(make(), "init", 1)
+
+
+def put_attr_extras(e: Extras):
+    set_attr(EXTRAS, "init", 1)
+
+
+def put_either_extras(e: Extras):
+    relay_either(EXTRAS)
+
+
+def put_either_own(e: Extras):
+    relay_either(e)
+
+
+def both_cache(e: Extras):
+    set_value(CACHE, "init", 1)
+
+
+def both_sub(e: Extras):
+    set_value(SUB, "init", 1)
+"#;
+
+/// A helper parameter annotated with a union of classes stores into the member the object passed
+/// beside each key is, where heki knows the object's class: a module-level instance, a
+/// parameter annotated with one class, an untyped relay passing it on. An object of unknown
+/// class keeps the store under every member.
+#[test]
+fn a_union_annotation_takes_the_class_of_the_object_passed_beside_each_key() {
+    let p = Project::new("unattributed_union_keys");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "told"
+scopes = ["m.put_*"]
+forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
+unresolved = "report"
+
+[[tool.heki.effect-boundaries]]
+name = "quiet"
+scopes = ["m.put_*"]
+forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
+
+[[tool.heki.effect-boundaries]]
+name = "both"
+scopes = ["m.both_*"]
+forbid-writes = ['m.Extras.values["init"]', 'm.Cache.values["init"]']
+"#,
+    );
+    p.write("m.py", UNION_HELPERS);
+    let (rc, out, err) = p.check(&["--output-format", "json", "--no-cache"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mut actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            let target = d["target"].as_str().unwrap().to_owned();
+            (d["line"].as_u64().unwrap(), target)
+        })
+        .collect();
+    actual.sort();
+    // The line of the first statement of `scope`.
+    let line = |scope: &str| {
+        let def = format!("def {scope}(");
+        UNION_HELPERS
+            .lines()
+            .position(|l| l.starts_with(&def))
+            .unwrap() as u64
+            + 2
+    };
+    let mut expected = Vec::new();
+    let values = r#"m.Extras.values["init"]"#;
+    for (scope, target) in [
+        ("put_extras_shared", values),
+        ("put_sub", values),
+        ("put_unknown", values),
+        ("put_made", values),
+        ("put_attr_extras", "m.Extras.init"),
+        ("put_either_extras", values),
+        ("put_either_own", values),
+    ] {
+        for name in ["quiet", "told"] {
+            expected.push((line(scope), format!("{name}:{target}")));
+        }
+    }
+    expected.push((line("both_cache"), r#"both:m.Cache.values["init"]"#.to_owned()));
+    expected.push((line("both_sub"), format!("both:{values}")));
+    expected.sort();
+    assert_eq!(actual, expected, "{out}");
+}
+
 const DECORATED_MODEL: &str = r#"class Parser:
     results: list[int] = []
 

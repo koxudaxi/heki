@@ -1403,6 +1403,25 @@ def build_locked_typed_tp(node: FreshNode) -> None:
     _store_typed_entry(node, "locked")
 
 
+class EntryCache:
+    def __init__(self) -> None:
+        self.entries: dict[str, int] = {}
+
+
+def _store_either_entry(node: FreshNode | EntryCache, key: str) -> None:
+    node.entries[key] = 1
+
+
+def build_locked_cache_tn(cache: EntryCache) -> None:
+    # MUST NOT report EFF201: "locked" goes only with an object of the other class of the union
+    _store_either_entry(cache, "locked")
+
+
+def build_locked_union_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the object passed beside "locked" is a FreshNode)
+    _store_either_entry(node, "locked")
+
+
 # ==============================================================================
 # EFF201: A decorator binds the call's arguments only where it hands them on
 # Scopes: decorated_* | Forbidden writes: FreshNode.flag
