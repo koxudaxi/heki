@@ -2349,18 +2349,13 @@ def gate_typed(p: Parser):
 "#,
     );
     let locked = r#"gate:m.Parser.results["locked"]"#;
+    // `gate_mixed` passes the `Parser` only beside "other".
     let ds = check_helper_entries(
         &p,
         r#"forbid-writes = ['m.Parser.results["locked"]']"#,
-        &[
-            (29, locked),
-            (33, locked),
-            (36, "gate:m.Parser.results[?]"),
-            (40, locked),
-            (51, locked),
-        ],
+        &[(29, locked), (33, locked), (40, locked), (51, locked)],
     );
-    for d in &ds[3..] {
+    for d in &ds[2..] {
         assert_eq!(d["sites"], json!(2), "{d}");
         assert!(d["message"].as_str().unwrap().contains("via `m.update`"));
     }

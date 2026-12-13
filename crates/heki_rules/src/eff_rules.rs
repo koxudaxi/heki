@@ -3027,19 +3027,13 @@ fn passed_objects<'v, V>(
 /// object, whose containers it owns when the write changes one in place, or an object of any
 /// class whose containers the call hands over new.
 fn constructs(object: &PassedObject, construction: &Construction) -> bool {
-    match (object, construction) {
-        (PassedObject::New { owns_containers }, Construction::Param { own, .. }) => {
-            !own || *owns_containers
-        }
-        (
-            PassedObject::Class {
-                owns_containers, ..
-            }
-            | PassedObject::Other { owns_containers },
-            Construction::Param { .. },
-        ) => *owns_containers,
-        _ => false,
-    }
+    let (PassedObject::New { owns_containers }
+    | PassedObject::Other { owns_containers }
+    | PassedObject::Class {
+        owns_containers, ..
+    }) = object;
+    let new = matches!(object, PassedObject::New { .. });
+    matches!(construction, Construction::Param { own, .. } if *owns_containers || new && !own)
 }
 
 /// The parameters of a node a walk of pairs follows together ([`Reach::passed_keys`]): the one
@@ -5112,43 +5106,41 @@ impl<'a> Reach<'a> {
                 site.key = key;
                 self.judge_write(cx, b, i, &site, len, chain);
             };
-            match (write.receiver, pairs) {
+            let (receiver, pairs) = match (write.receiver, pairs) {
                 (Some((_, state, length)), None) => {
                     judge(literal, Some(length), &|nodes, edges| {
                         objects.route(nodes, edges, state)
                     });
+                    continue;
                 }
-                (Some((object, state, length)), Some(pairs)) => {
-                    let mut beside = (pairs.iter())
-                        .filter(|(pair, ..)| {
-                            pair.as_ref()
-                                .is_some_and(|p| p.object.as_ref() == Some(&object))
-                        })
-                        .peekable();
-                    // Without a pair for the object, as when the walk spent its budget, the
-                    // store is under a key heki cannot tell.
-                    if beside.peek().is_none() {
-                        judge(None, Some(length), &|nodes, edges| {
-                            objects.route(nodes, edges, state)
-                        });
-                    }
-                    for &(ref pair, state, length) in beside {
-                        judge(key_of(pair), Some(length), &|nodes, edges| {
-                            keys.route(nodes, edges, state)
-                        });
-                    }
-                }
-                (None, Some(pairs)) if !pairs.is_empty() => {
-                    for &(ref pair, state, length) in pairs {
-                        if !built(pair, &construction) {
-                            judge(key_of(pair), Some(length), &|nodes, edges| {
-                                keys.route(nodes, edges, state)
-                            });
-                        }
-                    }
-                }
-                // A spent budget leaves the store with an unknown key.
-                (None, _) => judge(None, None, &|nodes, _| chain_to(nodes, i)),
+                (receiver, pairs) => (receiver, pairs.unwrap_or_default()),
+            };
+            // A write tied to a class on one route takes the keys passed beside its object.
+            let mut paired = (pairs.iter())
+                .filter(|(pair, ..)| {
+                    let object = pair.as_ref().and_then(|p| p.object.as_ref());
+                    receiver
+                        .as_ref()
+                        .is_none_or(|(passed, ..)| object == Some(passed))
+                })
+                .peekable();
+            // Without a pair, as when the walk spent its budget, the store is under a key heki
+            // cannot tell.
+            if paired.peek().is_none() {
+                let route = receiver.as_ref().map(|&(_, state, length)| (state, length));
+                judge(None, route.map(|(_, length)| length), &|nodes, edges| {
+                    route.map_or_else(
+                        || chain_to(nodes, i),
+                        |(state, _)| objects.route(nodes, edges, state),
+                    )
+                });
+            }
+            for &(ref pair, state, length) in
+                paired.filter(|(pair, ..)| !built(pair, &construction))
+            {
+                judge(key_of(pair), Some(length), &|nodes, edges| {
+                    keys.route(nodes, edges, state)
+                });
             }
         }
     }
