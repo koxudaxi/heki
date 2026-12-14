@@ -3111,7 +3111,8 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a call of a function declared with the predicate `p` being `truth` gives the value
     /// `value` names (its first positional argument): what `isinstance(value, T)` being `truth`
-    /// gives, where a false `TypeGuard` gives nothing.
+    /// gives by the classes the value's class derives from ([`Self::narrow_by_class`]), where a
+    /// false `TypeGuard` gives nothing. The declaration states the class, as an annotation does.
     fn narrow_predicate(
         &self,
         n: &Narrowing<'_>,
@@ -3124,7 +3125,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         if (truth || p.narrows_false)
             && let Some(classes) = predicate_classes(self.cx.project, p, truth)
         {
-            self.narrow_value(n, value, &classes, truth, from, out);
+            let narrow = |t: Option<&Ty>| self.narrow_by_class(t, &classes, truth);
+            self.narrow_value(n, value, from, out, narrow);
         }
     }
 
@@ -3145,23 +3147,23 @@ impl<'e, 'a> Engine<'e, 'a> {
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
         {
-            self.narrow_value(n, value, &classes, truth, from, out);
+            let narrow = |t: Option<&Ty>| self.narrow(t, &classes, truth);
+            self.narrow_value(n, value, from, out, narrow);
         }
     }
 
-    /// What a test that the value `value` names is an instance of one of `classes` being
-    /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
+    /// What a test of the class of the value `value` names gives it (`narrow`, as
+    /// [`Self::narrow`] says), where the narrowed types at the entry of `from` hold.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
         value: VarId,
-        classes: &[String],
-        truth: bool,
         from: BlockId,
         out: &mut Narrowed,
+        narrow: impl FnOnce(Option<&Ty>) -> Option<Option<Ty>>,
     ) {
         let (x, current) = self.narrowed_at(n, value, from);
-        if let Some(t) = self.narrow(current, classes, truth) {
+        if let Some(t) = narrow(current) {
             out.insert(x, t);
             n.tested.borrow_mut().insert(value);
         }

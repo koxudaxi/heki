@@ -5750,8 +5750,9 @@ fn steps_sentinel_identity() -> Vec<Step> {
 }
 
 /// A call on a value a true `isinstance` test of an ABC narrows runs the ABC's method only while
-/// no module registers another class with it: the exact report goes once another module calls
-/// `register`, and comes back once that call goes.
+/// no module registers another class with it: the report turns heuristic once another module
+/// calls `register`, and exact again once that call goes. The server and the CLI are compared on
+/// certainty and message at each step.
 fn steps_registered_instance_test() -> Vec<Step> {
     const BASE: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Catalog(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
     const LIVE: &str =
@@ -5771,7 +5772,7 @@ fn steps_registered_instance_test() -> Vec<Step> {
             "another module registers a class with the ABC",
             vec![save("pkg/catalog_live.py", REGISTERED)],
         )
-        .absent(&[("pkg/catalog_base.py", "MUT114")]),
+        .reported("pkg/catalog_base.py", REPORTED),
         Step::new(
             "the registration goes",
             vec![save("pkg/catalog_live.py", LIVE)],

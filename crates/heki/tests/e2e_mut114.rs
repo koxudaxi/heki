@@ -2968,6 +2968,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
 
 const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC
 from functools import cache
+from typing import TypeIs
 
 MISSING = object()
 
@@ -3101,6 +3102,15 @@ def registered_matched(source):
             source.items("new").append("x")
 
 
+def is_catalog(source) -> TypeIs[Catalog]:
+    return isinstance(source, Catalog)
+
+
+def declared(source):
+    if is_catalog(source):
+        source.items("new").append("x")
+
+
 def registered_with_subclass(source):
     if isinstance(source, Base):
         source.items("new").append("x")
@@ -3128,7 +3138,8 @@ def own_register(source):
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
 /// and the claim is heuristic, also past a failed identity test with a sentinel and under a
 /// class pattern. An ordinary class, an ABC nothing is registered with, and a class whose own
-/// `register` method takes the call keep the claim exact.
+/// `register` method takes the call keep the claim exact, and so does a function declared
+/// `-> TypeIs[C]`, whose declaration heki takes as an annotation.
 #[test]
 fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
     let p = Project::new("mut114_open_instance_tests");
@@ -3153,6 +3164,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("registered_unknown", "heuristic"),
             ("registered_past_sentinel", "heuristic"),
             ("registered_matched", "heuristic"),
+            ("declared", "exact"),
             ("registered_with_subclass", "heuristic"),
             ("hooked", "heuristic"),
             ("unregistered", "exact"),

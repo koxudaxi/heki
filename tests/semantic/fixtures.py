@@ -5,7 +5,6 @@ for Milestones M4-M6.
 """
 from __future__ import annotations
 
-from abc import ABC
 import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -1153,38 +1152,6 @@ def sentinel_default_held_tn(rows: dict[str, _Header]) -> None:
     row = rows.get("id", _NO_HEADER)
     if row is _NO_HEADER:
         row.split(",").append("x")
-
-
-class _Catalog:
-    @lru_cache(maxsize=32)
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class _RegisteredCatalog(ABC):
-    @lru_cache(maxsize=32)
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class _LiveCatalog:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-_RegisteredCatalog.register(_LiveCatalog)
-
-
-def instance_tested_tp(source) -> None:
-    # EXPECT: MUT114 (only an instance of `_Catalog` or of a subclass passes the test)
-    if isinstance(source, _Catalog):
-        source.items("new").append("x")
-
-
-def registered_instance_tested_tn(source) -> None:
-    # MUST NOT report MUT114: `_LiveCatalog`, registered with the ABC, passes the test too
-    if isinstance(source, _RegisteredCatalog):
-        source.items("new").append("x")
 
 
 # ==============================================================================
