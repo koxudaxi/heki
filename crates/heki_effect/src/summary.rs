@@ -4681,8 +4681,33 @@ impl<'a> Extractor<'a> {
             (recv.iter().chain(passed.args)).chain(passed.kwargs.iter().map(|(_, v)| v));
         let constant =
             given.all(|v| self.arg_fact(*v).literal.is_some() || self.resolved_str(*v).is_some());
+        // A row with `arguments` is judged by those arguments alone; one left out takes its
+        // default, a constant. A `*args` or `**kwargs` may carry any of them.
+        let spread = passed.star_from.is_some() || passed.kwargs.iter().any(|(n, _)| n.is_none());
+        let is_constant =
+            |v: &VarId| self.arg_fact(*v).literal.is_some() || self.resolved_str(*v).is_some();
+        let named_constant = |row: &heki_kb::RaisesRow| {
+            !spread
+                && row.arguments.iter().all(|a| {
+                    let by_name = passed
+                        .kwargs
+                        .iter()
+                        .find(|(n, _)| n.as_deref() == Some(&a.name));
+                    let given = by_name
+                        .map(|(_, v)| v)
+                        .or_else(|| passed.args.get(usize::from(a.index)));
+                    given.is_none_or(is_constant)
+                })
+        };
         let rows = (entry.raises.iter())
-            .filter(|r| r.on == heki_kb::RaisesOn::Environment || !constant)
+            .filter(|r| {
+                r.on == heki_kb::RaisesOn::Environment
+                    || if r.arguments.is_empty() {
+                        !constant
+                    } else {
+                        !named_constant(r)
+                    }
+            })
             .map(|r| (r.class.clone(), r.on))
             .collect();
         self.raise_calls.push(raises::CatalogCall {

@@ -5497,16 +5497,17 @@ raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]
 
 # Raises: https://docs.python.org/3/library/stdtypes.html#str.encode and
 # https://docs.python.org/3/library/stdtypes.html#bytes.decode (UnicodeError for text the codec
-# cannot convert under the default `strict` errors, LookupError for an unknown encoding).
+# cannot convert under the default `strict` errors, LookupError for an unknown encoding or error
+# handler: only the `encoding` and `errors` arguments cause it, so the row counts on those alone).
 
 [[entries]]
 symbol = "builtins.str.encode"
-raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
+raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input", arguments = [{ name = "encoding", index = 0 }, { name = "errors", index = 1 }] }]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.bytes.decode"
-raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
+raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input", arguments = [{ name = "encoding", index = 0 }, { name = "errors", index = 1 }] }]
 opaque_to_layer3 = true
 
 # --- Container ABCs: attribute stores ---

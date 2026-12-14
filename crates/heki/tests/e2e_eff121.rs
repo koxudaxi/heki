@@ -500,3 +500,71 @@ def main() -> int:
         ]
     );
 }
+
+/// `LookupError` of `encode` and `decode` needs an unknown `encoding` or `errors`: only those
+/// arguments make the row count, by position or by keyword, and a missing one is the default.
+/// The `UnicodeError` row keeps counting the receiver. (A class is reported at four calls at
+/// most, so the shapes are split over two modules.)
+#[test]
+fn encoding_arguments_cause_the_lookup_error() {
+    let decode = r#"import sys
+
+
+def default(data: bytes) -> str:
+    return data.decode()
+
+
+def literal(data: bytes) -> str:
+    return data.decode("utf-8", "replace")
+
+
+def given(data: bytes, name: str) -> str:
+    return data.decode(name)
+
+
+def main() -> int:
+    default(b"x")
+    literal(b"x")
+    given(b"x", sys.argv[1])
+    return 0
+"#;
+    let encode = r#"import sys
+
+
+def keyword(text: str, handler: str) -> bytes:
+    return text.encode(errors=handler)
+
+
+def spread(text: str, args: list[str]) -> bytes:
+    return text.encode(*args)
+
+
+def positional(text: str, name: str) -> bytes:
+    return text.encode(name)
+
+
+def main() -> int:
+    keyword(sys.argv[1], sys.argv[2])
+    spread(sys.argv[1], sys.argv[2:])
+    positional(sys.argv[1], sys.argv[2])
+    return 0
+"#;
+    let tail = " on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback";
+    let line = |n: u32, what: &str| format!("pkg/cli.py:{n}: {what}{tail}");
+    let p = project("eff121_decode", PYPROJECT, &[("pkg/cli.py", decode)]);
+    let mut expected = vec![
+        line(5, "`bytes.decode` can raise `UnicodeError`"),
+        line(9, "`bytes.decode` can raise `UnicodeError`"),
+        line(13, "`bytes.decode` can raise `LookupError`, `UnicodeError`"),
+    ];
+    expected.sort();
+    assert_eq!(reports(&p), expected);
+    let p = project("eff121_encode", PYPROJECT, &[("pkg/cli.py", encode)]);
+    let mut expected = vec![
+        line(5, "`str.encode` can raise `LookupError`, `UnicodeError`"),
+        line(9, "`str.encode` can raise `LookupError`, `UnicodeError`"),
+        line(13, "`str.encode` can raise `LookupError`, `UnicodeError`"),
+    ];
+    expected.sort();
+    assert_eq!(reports(&p), expected);
+}
