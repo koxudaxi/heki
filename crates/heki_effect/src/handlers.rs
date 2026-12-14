@@ -9,11 +9,15 @@
 //!   the rule.
 //! - **Written classes**: [`Clause::written`] gives the dotted names as written, for readers that
 //!   resolve no names ([`Clause::names_any`], [`Clause::names_only`]).
+//! - **`with` exits**: an exception leaving a `with` body meets the statement's exit block, and
+//!   unless a context manager suppresses it there it goes on to the handler around the statement
+//!   ([`with_exit`]). A `contextlib.suppress(C)` manager takes `C` as a clause would
+//!   ([`WithExit::suppressed`]).
 
 use crate::{ProjectDecls, TypeCtx};
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
-use heki_ir::{BlockId, BuiltinKind, CaughtTypes, InstKind, IrFunction, Terminator, VarId};
+use heki_ir::{BlockId, BuiltinKind, CaughtTypes, Inst, InstKind, IrFunction, Terminator, VarId};
 use rustc_hash::FxHashSet;
 
 /// Whether an `except` clause takes the exception a rule asks about.
@@ -171,25 +175,114 @@ pub fn class_named(
     test: BlockId,
     v: VarId,
 ) -> Option<String> {
-    let defined = |v: VarId| {
-        shape
-            .defining(v)
-            .filter(|(b, _)| *b == test)
-            .map(|(_, i)| &i.kind)
-    };
-    let global = |kind: Option<&InstKind>| match kind? {
+    match defined_in(shape, test, v)? {
+        InstKind::AttrLoad { obj, attr, .. } => member_named(shape, tcx, decls, test, *obj, attr),
+        kind => global_named(tcx, kind),
+    }
+}
+
+/// The fqn `obj.attr` names when the value `obj` (computed in block `at`) names a module
+/// ([`class_named`]).
+fn member_named(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    decls: &ProjectDecls,
+    at: BlockId,
+    obj: VarId,
+    attr: &str,
+) -> Option<String> {
+    let module = global_named(tcx, defined_in(shape, at, obj)?)?;
+    Some(decls.object_named(&format!("{module}.{attr}"), tcx.asker()))
+}
+
+/// The instruction computing `v` in block `at`.
+fn defined_in<'f>(shape: &FnShape<'f>, at: BlockId, v: VarId) -> Option<&'f InstKind> {
+    (shape.defining(v)).and_then(|(b, i)| (b == at).then_some(&i.kind))
+}
+
+/// The fqn a load of a module-level name names.
+fn global_named(tcx: &TypeCtx<'_>, kind: &InstKind) -> Option<String> {
+    match kind {
         InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
             tcx.named_object(name)
         }
         _ => None,
-    };
-    match defined(v)? {
-        InstKind::AttrLoad { obj, attr, .. } => {
-            let module = global(defined(*obj))?;
-            Some(decls.object_named(&format!("{module}.{attr}"), tcx.asker()))
-        }
-        kind => global(Some(kind)),
     }
+}
+
+/// The exit block of a `with` statement ([`with_exit`]): an exception its body raises goes
+/// there first. Python calls the context managers' `__exit__` in it, the innermost first, and
+/// one that returns a true value suppresses the exception: the block then runs on into the code
+/// after the statement. An exception no manager suppresses goes on to [`Self::onward`].
+pub struct WithExit<'f> {
+    /// The `ExitWith` instructions the block starts with, in the order Python runs them.
+    exits: &'f [Inst],
+    /// The handler block an exception the managers let through is raised into: the exit
+    /// block's own, `None` when the exception leaves the function.
+    pub onward: Option<BlockId>,
+}
+
+impl WithExit<'_> {
+    /// The classes each `contextlib.suppress(...)` manager of the statement takes, by fqn
+    /// ([`class_named`]), one list per manager: `None` for a class heki cannot name, and for
+    /// every argument from a `*` one on. Python tests the exception against them as an `except`
+    /// clause of those classes would. The other managers are taken to let it through.
+    pub fn suppressed(
+        &self,
+        shape: &FnShape<'_>,
+        tcx: &TypeCtx<'_>,
+        decls: &ProjectDecls,
+    ) -> Vec<Vec<Option<String>>> {
+        let suppress = |inst: &Inst| {
+            let InstKind::ExitWith { mgr, .. } = inst.kind else {
+                return None;
+            };
+            let (at, made) = shape.defining(mgr)?;
+            let (callee, args, star_from) = match &made.kind {
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    args,
+                    star_from,
+                    ..
+                } => (class_named(shape, tcx, decls, at, *callee), args, star_from),
+                InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    star_from,
+                    ..
+                } => (
+                    member_named(shape, tcx, decls, at, *recv, method),
+                    args,
+                    star_from,
+                ),
+                _ => return None,
+            };
+            (callee.as_deref() == Some("contextlib.suppress")).then(|| {
+                let known = star_from.map_or(args.len(), usize::from);
+                (args.iter().enumerate())
+                    .map(|(i, &class)| {
+                        (i < known)
+                            .then(|| class_named(shape, tcx, decls, at, class))
+                            .flatten()
+                    })
+                    .collect()
+            })
+        };
+        self.exits.iter().filter_map(suppress).collect()
+    }
+}
+
+/// Block `b` as the exit block of a `with` statement, `None` for any other block.
+pub fn with_exit<'f>(shape: &FnShape<'f>, b: BlockId) -> Option<WithExit<'f>> {
+    let block = shape.f.block(b);
+    let managers = (block.insts.iter())
+        .take_while(|i| matches!(i.kind, InstKind::ExitWith { .. }))
+        .count();
+    (managers > 0).then(|| WithExit {
+        exits: &block.insts[..managers],
+        onward: block.exc_target,
+    })
 }
 
 /// The instruction computing a clause's classes: the last one before the constant the clause's

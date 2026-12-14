@@ -5,9 +5,10 @@
 //!   with a `raises` row ([`heki_kb::RaisesRow`]). A row raised `on = "input"` counts only where
 //!   some value the call is given is no constant.
 //! - **Handlers**: each origin and each call of a project function records the `except` clauses
-//!   around it, innermost first ([`Level`]): a clause taking the class removes it, unless the
-//!   clause raises the exception again; a clause heki cannot decide keeps it with
-//!   [`RaiseWay::maybe_taken`]. Whether a clause takes a class is the class's MRO
+//!   around it, innermost first ([`Level`]), past the `with` statements around it to the `try`
+//!   around those (a `contextlib.suppress` manager counts as a clause of its classes): a clause
+//!   taking the class removes it, unless the clause raises the exception again; a clause heki
+//!   cannot decide keeps it with [`RaiseWay::maybe_taken`]. Whether a clause takes a class is the class's MRO
 //!   ([`crate::exc_classes::ExcClasses`]), carried with the class so that callers in other
 //!   modules decide their clauses without the declarations.
 //! - **Propagation**: bottom-up over the SCCs with the other summary facts
@@ -29,7 +30,7 @@
 //! `OptInFacts::raise_effects` for [`Around`]).
 
 use crate::handlers::{
-    Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst,
+    Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst, with_exit,
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
@@ -951,10 +952,11 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
     }
 
     /// The clauses an exception raised in block `b` meets, innermost first: each `try`'s
-    /// clauses, then past its re-raise (or past a `finally` or `with` cleanup, to the block
-    /// raising the exception again) to the `try` around it. Each step leaves a `try` for one
-    /// around it, so there are fewer steps than blocks. The levels depend on the block's handler
-    /// only: each handler's are built once.
+    /// clauses, then past its re-raise (or past a `finally` body, to the block raising the
+    /// exception again) to the `try` around it, and past the exit of a `with` statement to the
+    /// handler around it ([`with_exit`]), where a `contextlib.suppress` manager is a clause of
+    /// its classes. Each step leaves a statement for one around it, so there are fewer steps than
+    /// blocks. The levels depend on the block's handler only: each handler's are built once.
     pub fn levels_at(&self, b: BlockId) -> Arc<[Level]> {
         let Some(handler) = self.shape.f.block(b).exc_target else {
             return Arc::from(Vec::new());
@@ -971,12 +973,24 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
     fn levels_of(&self, b: BlockId) -> Vec<Level> {
         let f = self.shape.f;
         let mut levels = Vec::new();
-        let mut at = b;
+        let mut handler = f.block(b).exc_target;
         for _ in 0..f.blocks.len() {
-            let Some(handler) = f.block(at).exc_target else {
+            let Some(at) = handler else {
                 break;
             };
-            let dispatch = self.shape.raised_into(handler);
+            let dispatch = self.shape.raised_into(at);
+            if let Some(exit) = with_exit(self.shape, dispatch) {
+                let suppressed = exit.suppressed(self.shape, self.tcx, self.decls);
+                self.steps.take(1 + suppressed.len());
+                levels.extend(suppressed.into_iter().map(|classes| Level {
+                    clauses: vec![CatchClause {
+                        classes: Some(classes.into_iter().map(|c| self.canonical(c)).collect()),
+                        hands_on: false,
+                    }],
+                }));
+                handler = exit.onward;
+                continue;
+            }
             let (clauses, rest) = clause_chain(self.shape, dispatch);
             let next = if clauses.is_empty() {
                 self.raised_again(dispatch)
@@ -987,10 +1001,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                 });
                 rest
             };
-            match next {
-                Some(next) => at = next,
-                None => break,
-            }
+            handler = next.and_then(|next| f.block(next).exc_target);
         }
         levels
     }
@@ -1175,12 +1186,22 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             values
                 .into_iter()
                 .map(|v| {
-                    class_named(self.shape, self.tcx, self.decls, clause.test, v)
-                        .map(|c| self.tcx.kb.stubs().canonical(&c).to_owned())
+                    self.canonical(class_named(
+                        self.shape,
+                        self.tcx,
+                        self.decls,
+                        clause.test,
+                        v,
+                    ))
                 })
                 .collect()
         });
         let hands_on = (self.reraising).contains(&(clause.span.start, clause.span.end));
         CatchClause { classes, hands_on }
+    }
+
+    /// A class a clause names, by the fqn the stubs give it.
+    fn canonical(&self, class: Option<String>) -> Option<String> {
+        class.map(|c| self.tcx.kb.stubs().canonical(&c).to_owned())
     }
 }

@@ -48,7 +48,7 @@
 //! recognized keeps the effect.
 
 use crate::capacity::{ParamCapacities, bound_capacity};
-use crate::handlers::Clause;
+use crate::handlers::{Clause, with_exit};
 use crate::resolver::{ProjectDecls, Val, aliases_of};
 use crate::{
     ArgBinding, ArgOrigin, ArgView, BoundCallee, CallDrop, CallSite, CallTests, ConstArg,
@@ -2249,7 +2249,7 @@ impl LocalGuards {
 
     /// `CallSite::caught_in_loops` for a site in block `bb`, inside `loops`: those that go round
     /// from the handler an exception of the site reaches. heki does not know which exceptions a
-    /// body raises, so any handler may catch it. A `with` statement's exit is passed by: heki
+    /// body raises, so any handler may catch it. A `with` statement's exit ([`with_exit`]) is passed by: heki
     /// takes the managers' `__exit__` to raise it again. A loop whose walk is open may go round
     /// from the handler: the call counts as running again there.
     pub(crate) fn caught_in_loops(
@@ -2258,13 +2258,9 @@ impl LocalGuards {
         bb: BlockId,
         loops: &[&NaturalLoop],
     ) -> u64 {
-        let exits_with = |b: BlockId| {
-            (cx.f.block(b).insts.first())
-                .is_some_and(|i| matches!(i.kind, InstKind::ExitWith { .. }))
-        };
         let mut handler = cx.f.block(bb).exc_target;
-        while let Some(exit) = handler.filter(|b| exits_with(*b)) {
-            handler = cx.f.block(exit).exc_target;
+        while let Some(exit) = handler.and_then(|b| with_exit(cx.shape, b)) {
+            handler = exit.onward;
         }
         let Some(handler) = handler.filter(|_| !loops.is_empty()) else {
             return 0;

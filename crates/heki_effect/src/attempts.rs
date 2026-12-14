@@ -29,7 +29,7 @@
 //! of their own ([`Values::attr_stored_between`]): past it an attribute read twice holds no
 //! object both reads share, and the rest of the rule goes on.
 
-use crate::handlers::{Clause, clause_chain, dispatch_blocks};
+use crate::handlers::{Clause, clause_chain, dispatch_blocks, with_exit};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, ModuleConstants, Terminator, VarId};
@@ -600,18 +600,17 @@ fn settled<T>(budget: &Budget, answer: Answer<T>) -> Answer<T> {
 }
 
 /// The block an exception of an instruction of block `b` goes to, past the exits of the `with`
-/// statements around it, whose managers are taken to let it through: `None` when it leaves the
-/// function.
+/// statements around it ([`with_exit`]), whose managers are taken to let it through: `None`
+/// when it leaves the function.
 fn handler_of(shape: &FnShape<'_>, budget: &Budget, b: BlockId) -> Answer<Option<BlockId>> {
-    let f = shape.f;
-    let out = |at: BlockId| f.block(at).exc_target.map(|t| shape.raised_into(t));
+    let into = |handler: Option<BlockId>| handler.map(|h| shape.raised_into(h));
     reach(
         budget,
-        out(b),
-        |at, next| next.extend(out(at)),
-        |at| match f.block(at).insts.first().map(|i| &i.kind) {
-            Some(InstKind::ExitWith { .. }) => Visit::Expand,
-            _ => Visit::Stop(at),
+        into(shape.f.block(b).exc_target),
+        |at, next| next.extend(into(with_exit(shape, at).and_then(|exit| exit.onward))),
+        |at| match with_exit(shape, at) {
+            Some(_) => Visit::Expand,
+            None => Visit::Stop(at),
         },
     )
 }
