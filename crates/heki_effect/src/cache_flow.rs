@@ -890,7 +890,8 @@ pub struct FlowBlock {
     /// instruction that may raise (a call also the one after it, as it may raise after doing
     /// part of what it does, and a `self` call or a project call on another receiver only that
     /// one unless it unpacks its arguments: what the walk takes it to leave where it raises
-    /// covers a raise before its first instruction), the block's end for a `raise`, and
+    /// covers a raise before its first instruction, while an attribute load of the instance that
+    /// runs a getter raises before it stores anything), the block's end for a `raise`, and
     /// the instruction after a removal of an entry (`del self.<name>`, a removal from
     /// `self.__dict__`), which raises only when the entry is absent, so that the entry is gone
     /// after it either way. Loading the instance's own `__dict__` does not raise: the class
@@ -1003,15 +1004,21 @@ impl CacheFlow {
     /// The flow of the method definition `f` that writes no `self` attribute, removes and stores
     /// no entry, and makes no `self` call ([`cache_flow`] has none for it), for the join with a
     /// definition of its name that has a flow: it returns holding every entry as it was, where it
-    /// returns normally at all (`None` for a body that only raises, which adds no path to a
-    /// return).
+    /// returns normally at all, and raises holding them as they were, where it may raise at all (a
+    /// body that only raises, `raise NotImplementedError`, adds no path to a return but one to the
+    /// caller's handler). `None` for a body that does neither.
     pub(crate) fn keeping(f: &IrFunction) -> Option<Self> {
         let returns = (f.blocks.iter()).any(|b| matches!(b.terminator, Terminator::Return(_)));
-        (is_method(f) && returns).then(|| Self {
+        let raises = (f.blocks.iter()).any(|b| {
+            matches!(b.terminator, Terminator::Raise(_))
+                || b.insts.iter().any(|i| i.kind.may_raise())
+        });
+        (is_method(f) && (returns || raises)).then(|| Self {
             names: Vec::new(),
             writes: Vec::new(),
             blocks: vec![FlowBlock {
-                returns: true,
+                returns,
+                raises: if raises { vec![0] } else { Vec::new() },
                 ..FlowBlock::default()
             }],
         })
@@ -3001,7 +3008,10 @@ fn flow_blocks(
                     } => star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none()),
                     _ => false,
                 };
-                if !removes && (unpacks || !(self_call || project_call)) {
+                // An attribute load of the instance raises where the getter it runs does
+                // (`self.default_path` opening a file), before it stores anything: the entry
+                // holds there what it held before the load.
+                if !removes && (unpacks || read.is_some() || !(self_call || project_call)) {
                     raises.push(at);
                 }
                 if removes || calls {

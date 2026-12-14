@@ -1556,6 +1556,17 @@ fn reset_checking(after: bool) -> String {
         RESET_BASE.replace(pop, &body)
     )
 }
+/// The base class of the end of the kept-values steps with `reset()` defined twice under a
+/// platform test, once only raising: the handler of a subclass in another file finds the value
+/// from before where it raises.
+fn reset_by_platform() -> String {
+    let once = "    def reset(self, force: bool = True) -> None:\n        self.__dict__.pop(\"config\", None)\n";
+    let twice = "    if sys.platform == \"win32\":\n\n        def reset(self, force: bool = True) -> None:\n            raise OSError(\"no reset here\")\n\n    else:\n\n        def reset(self, force: bool = True) -> None:\n            self.__dict__.pop(\"config\", None)\n";
+    format!(
+        "import sys\n{}{REBASE_BASE_HELPER}{PRIME_BASE_HELPER}",
+        RESET_BASE.replace(once, twice)
+    )
+}
 /// A function of another file that removes the entry of the instance it is handed, and a subclass
 /// whose method removes the entry itself on one branch and through that function on the other
 /// before a read (`MUT111`), and whose writer leaves the property stale (`MUT101`). A subclass of
@@ -2696,6 +2707,23 @@ fn steps_kept_values() -> Vec<Step> {
             vec![save("pkg/drop_helper.py", DROP_HELPER)],
         )
         .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
+        Step::new(
+            "the reset is defined twice under a platform test, once only raising: the handler in \
+             another file and the read after the call find the value from before",
+            vec![save("pkg/reset_base.py", &reset_by_platform())],
+        )
+        .present(&[
+            ("pkg/reset_catcher.py", "MUT101"),
+            ("pkg/reset_catcher.py", "MUT111"),
+        ]),
+        Step::new(
+            "the reset removes the entry first again",
+            vec![save("pkg/reset_base.py", &reset_checking(true))],
+        )
+        .absent(&[
+            ("pkg/reset_catcher.py", "MUT101"),
+            ("pkg/reset_catcher.py", "MUT111"),
+        ]),
     ]
 }
 

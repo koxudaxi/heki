@@ -455,6 +455,44 @@ class Dropped:
         self.__dict__.pop("settings", None)
 
 
+class Platformed:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def settings(self) -> str:
+        return "loaded:" + self.path
+
+    if sys.platform == "win32":
+        def refresh(self) -> None:
+            raise NotImplementedError("no reload on Windows")
+    else:
+        def refresh(self) -> None:
+            self.__dict__.pop("settings", None)
+
+    def reload(self) -> None:
+        try:
+            self.refresh()
+        except NotImplementedError:
+            # EXPECT: MUT101 (the definition that only raises leaves the cached settings in place)
+            self.path = "fallback"
+
+    @property
+    def default_path(self) -> str:
+        with open("settings.path") as f:
+            return f.read().strip()
+
+    def load(self) -> None:
+        self.__dict__.pop("settings", None)
+        try:
+            path = self.default_path
+        except OSError:
+            # MUST NOT report MUT101: the settings are gone before the getter can raise
+            self.path = "fallback"
+            return
+        self.path = path
+
+
 class Invalidated:
     def __init__(self, path: str) -> None:
         self.path = path

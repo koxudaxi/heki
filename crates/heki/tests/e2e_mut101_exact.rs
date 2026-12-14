@@ -3419,6 +3419,110 @@ fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
     );
 }
 
+/// An exception that leaves the entry as it was brings the value from before to the handler: a
+/// getter of another property that raises before anything is removed (`load`, where a write in
+/// the handler is exact, and `reset`, where the handler stores a value under the name first and
+/// the write after it is heuristic), a definition of the method that only raises beside one that
+/// removes the entry (`reload`, exact), and a decorator that may raise before the method runs
+/// (`change`, heuristic: heki cannot tell where a call it cannot see raises). A getter that
+/// raises after the removal (`load_fresh`) brings nothing to the handler.
+const RAISED_WITH_THE_ENTRY_KEPT: &str = r#"import sys
+from functools import cached_property, wraps
+
+
+def validate(method):
+    @wraps(method)
+    def wrapped(self, path):
+        if not path:
+            raise ValueError(path)
+        return method(self, path)
+
+    return wrapped
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return self.path.upper()
+
+    @property
+    def default_path(self):
+        with open("config.path") as f:
+            return f.read().strip()
+
+    def load(self):
+        try:
+            path = self.default_path
+        except OSError:
+            self.path = "fallback"
+            return
+        self.__dict__.pop("data", None)
+        self.path = path
+
+    def reset(self, force=False):
+        if force:
+            self.__dict__.pop("data", None)
+        try:
+            path = self.default_path
+        except OSError:
+            self.__dict__["data"] = "{}"
+            path = "fallback.json"
+        self.path = path
+
+    if sys.platform == "win32":
+        def refresh(self):
+            raise NotImplementedError("no reload on Windows")
+    else:
+        def refresh(self):
+            self.__dict__.pop("data", None)
+
+    def reload(self):
+        try:
+            self.refresh()
+        except NotImplementedError:
+            self.path = "fallback"
+
+    def load_fresh(self):
+        self.__dict__.pop("data", None)
+        try:
+            path = self.default_path
+        except OSError:
+            self.path = "fallback"
+            return
+        self.path = path
+
+    @validate
+    def apply(self, path):
+        self.__dict__.pop("data", None)
+        self.path = path
+
+    def change(self, path):
+        try:
+            self.apply(path)
+        except ValueError:
+            self.path = "default"
+"#;
+
+#[test]
+fn a_raise_that_leaves_the_entry_as_it_was_brings_it_to_the_handler() {
+    let p = project(
+        "mut101_raised_with_the_entry_kept",
+        RAISED_WITH_THE_ENTRY_KEPT,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 32, true),
+            report("MUT101", 45, false),
+            report("MUT101", 58, true),
+            report("MUT101", 78, false),
+        ]
+    );
+}
+
 /// A method the class body defines under an `if`, once removing the entry and once doing
 /// nothing: a call may run either, so the read after it may find the value from before. One
 /// whose other definition only raises (`Strict`) removes the entry whenever a call returns, and

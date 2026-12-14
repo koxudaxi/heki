@@ -779,12 +779,13 @@ impl CacheEvents {
         {
             let mut left = index.call_leaves_cached(site, prop);
             // An open answer is given only for a call of a method that removes the entry, which
-            // `MUT101` takes as an invalidation. A value that may remain after a function handed
-            // the instance, here or in a `self` method called, is none: a write before it stays
-            // reported, as before any call that may remove the entry.
+            // `MUT101` takes as an invalidation where the call returns. A value that may remain
+            // after a function handed the instance, here or in a `self` method called, is none: a
+            // write before it stays reported, as before any call that may remove the entry. Where
+            // the call raises, heki cannot tell either (a decorator may raise before the method
+            // runs): a write in the handler stays reported, with no exact claim.
             if matches!(open_call, OpenCall::Invalidates) {
                 left.holding.open = false;
-                left.raised.open = false;
             }
             let leaves = calls.entry(site.span).or_default();
             *leaves = leaves.join(left);

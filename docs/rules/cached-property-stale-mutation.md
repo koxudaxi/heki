@@ -234,7 +234,9 @@ It does not report:
   raises before its own removal (`self.invalidate(path)` raising `ValueError` before it pops).
   One whose method raises only after its removal (reading a file after the pop) brings no value
   to the handler, unless it unpacks its arguments (`self.apply(**options)`), which may raise
-  before the method runs.
+  before the method runs, or the method has another definition that only raises (`raise
+  NotImplementedError` under a platform test). Where heki cannot tell (a decorator may raise
+  before the method runs), the write in the handler is heuristic.
   A removal under a test that finds the entry there (`if "prop" in self.__dict__:` or `in
   vars(self)`, or after `if "prop" not in self.__dict__: return`) leaves no value on the other
   path either: where the test fails the instance holds none. The test counts only where the
