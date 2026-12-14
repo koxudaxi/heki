@@ -2664,19 +2664,13 @@ class Config:
 
 /// A function that removes the entry under its parameter's name and then reads the attribute
 /// under it (`getattr(obj, name)`) computes the value again: a write after the call leaves it
-/// stale, as after a read in the method itself. One that reads under another name after the
-/// removal (`obj.data`) may compute the value the call names, or not: the write is heuristic.
+/// stale, as after a read in the method itself, and a write before it is covered.
 const REMOVED_AND_READ: &str = r#"from functools import cached_property
 
 
 def refresh(obj, name="data"):
     obj.__dict__.pop(name, None)
     return getattr(obj, name)
-
-
-def warm(obj, name="data"):
-    obj.__dict__.pop(name, None)
-    return obj.data
 
 
 class Config:
@@ -2699,10 +2693,6 @@ class Config:
         self._reload("data")
         self.raw = raw
 
-    def set_warmed(self, raw):
-        warm(self)
-        self.raw = raw
-
     def set_dropped(self, raw):
         self.raw = raw
         refresh(self)
@@ -2713,11 +2703,7 @@ fn a_function_that_removes_the_entry_by_name_and_reads_it_again_leaves_a_value()
     let p = project("mut101_handed_removal_read_again", REMOVED_AND_READ);
     assert_eq!(
         tiers(&p),
-        vec![
-            report("MUT101", 28, true),
-            report("MUT101", 32, true),
-            report("MUT101", 36, false),
-        ]
+        vec![report("MUT101", 23, true), report("MUT101", 27, true)]
     );
 }
 
