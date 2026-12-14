@@ -679,3 +679,36 @@ fn constructions_through_a_helper_are_keyed_by_the_class_each_constructs() {
     p.write("pkg/api.py", &direct("Remote"));
     assert_eq!(record_in(&p, "direct.toml"), through_helper);
 }
+
+/// Two targets of one contract matching a read through a helper name its site alike, so the site
+/// counts under one key, as the same reads written in the caller do.
+#[test]
+fn overlapping_targets_through_a_helper_count_a_site_once() {
+    let p = union_project(
+        "reached_helper_overlap",
+        "MUT203",
+        "[[tool.heki.read-owners]]\nname = \"reader\"\ntargets = [\"pkg.store.Store._items\", \"pkg.store.Local._*\"]\nallowed-readers = [\"pkg.store.*\"]\n",
+        SUBCLASSES,
+        "from pkg.store import Local, Remote\n\n\ndef _items(s: Local | Remote, t: Remote) -> tuple[list[str], list[str]]:\n    return s._items, t._items\n\n\n\
+         def show(s: Local | Remote, t: Remote) -> tuple[list[str], list[str]]:\n    return _items(s, t)\n",
+    );
+    let through_helper = record_in(&p, "helper.toml");
+    let entries: Vec<&str> = (through_helper.lines())
+        .filter(|line| line.contains("rule_code"))
+        .collect();
+    assert_eq!(entries.len(), 2, "{through_helper}");
+    for target in [
+        "pkg.store.Local._items|pkg.store.Remote._items",
+        "pkg.store.Remote._items",
+    ] {
+        assert!(
+            through_helper.contains(&format!("target = \"{target}\", heuristic = 1,")),
+            "{through_helper}"
+        );
+    }
+    p.write(
+        "pkg/api.py",
+        "from pkg.store import Local, Remote\n\n\ndef show(s: Local | Remote, t: Remote) -> tuple[list[str], list[str]]:\n    return s._items, t._items\n",
+    );
+    assert_eq!(record_in(&p, "direct.toml"), through_helper);
+}

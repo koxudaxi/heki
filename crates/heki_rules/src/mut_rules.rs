@@ -4037,6 +4037,19 @@ pub(crate) type SiteId = (String, Span);
 /// reaches.
 type ReachedOf<'r> = (Vec<(&'r str, BTreeSet<&'r SiteId>)>, BTreeSet<SiteGroup>);
 
+/// What `reports` stand for together ([`ReachedOf`]).
+fn reached_of<'r>(reports: &[&'r MergedReport<'_>]) -> ReachedOf<'r> {
+    let mut own: BTreeMap<&str, BTreeSet<&SiteId>> = BTreeMap::new();
+    let mut groups = BTreeSet::new();
+    for r in reports {
+        for (member, sites) in &r.reached {
+            own.entry(member.as_str()).or_default().extend(sites);
+        }
+        groups.extend(&r.groups);
+    }
+    (own.into_iter().collect(), groups)
+}
+
 /// The reports of a contract rule, merged by `(reporting function, span, K, target)`: the first
 /// report of a key gives the message, the help, and the related chain, and every distinct
 /// violation site behind the key counts (`Diagnostic::sites`), so a second write inside a
@@ -4196,42 +4209,46 @@ impl<'u, K: Ord> MergedReports<'u, K> {
         }
     }
 
-    /// What the reports `reports` reach together: the members of each site, joined by `|` where
-    /// one site may reach several (a write through a receiver of a union type), with the number
-    /// of distinct sites reaching them. `known` holds what reports of the same members, sites,
-    /// and groups reached (the calls of one function each stand for its groups), so a group's
-    /// sites are walked once.
+    /// What the reports `reports` of one place reach together: the members of each site, joined
+    /// by `|` where one site may reach several (a write through a receiver of a union type), with
+    /// the number of distinct sites reaching them. A site reaches what the reports of its place
+    /// and `K` (`place`, which holds `reports`) find it reaching, as the reports of one site merge
+    /// where it is made, so reports of one place that stand for some of the same sites name them
+    /// alike. `known` holds what reports of the same members, sites, and groups reached (the calls
+    /// of one function each stand for its groups), so a group's sites are walked once.
     fn reached<'r>(
         &'r self,
+        place: &[&'r MergedReport<'_>],
         reports: &[&'r MergedReport<'_>],
-        known: &mut FxHashMap<ReachedOf<'r>, Vec<Reached>>,
+        known: &mut FxHashMap<[ReachedOf<'r>; 2], Vec<Reached>>,
     ) -> Vec<Reached> {
-        let mut own: BTreeMap<&str, BTreeSet<&SiteId>> = BTreeMap::new();
-        let mut groups = BTreeSet::new();
-        for r in reports {
-            for (member, sites) in &r.reached {
-                own.entry(member.as_str()).or_default().extend(sites);
-            }
-            groups.extend(&r.groups);
-        }
-        let of: ReachedOf<'r> = (own.into_iter().collect(), groups);
+        let of = [reached_of(place), reached_of(reports)];
         if let Some(reached) = known.get(&of) {
             return reached.clone();
         }
+        let [(own, groups), (counted_own, counted_groups)] = &of;
         let mut members_at: BTreeMap<&SiteId, BTreeSet<&str>> = BTreeMap::new();
-        for (member, sites) in &of.0 {
+        for (member, sites) in own {
             for &site in sites {
                 members_at.entry(site).or_default().insert(member);
             }
         }
-        for group in &of.1 {
+        for group in groups {
             for (site, members) in &self.groups[group.0] {
                 (members_at.entry(site).or_default()).extend(members.iter().map(String::as_str));
             }
         }
+        let counted: BTreeSet<&SiteId> = (counted_own.iter())
+            .flat_map(|(_, sites)| sites.iter().copied())
+            .chain(counted_groups.iter().flat_map(|g| self.groups[g.0].keys()))
+            .collect();
         let mut sites: BTreeMap<String, u32> = BTreeMap::new();
-        for members in members_at.values() {
-            let name = members.iter().copied().collect::<Vec<_>>().join("|");
+        for site in counted {
+            let name = members_at[site]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()
+                .join("|");
             *sites.entry(name).or_default() += 1;
         }
         let reached: Vec<Reached> = (sites.into_iter())
@@ -4344,7 +4361,12 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .copied()
                 .collect();
             let merged: Vec<&MergedReport<'_>> = members.iter().map(|&i| reports[i].1).collect();
-            let reached = self.reached(&merged, &mut known);
+            let place: Vec<&MergedReport<'_>> = (self.reports)
+                .range((func.clone(), *span, key.clone(), String::new())..)
+                .take_while(|((f, s, k, _), _)| f == func && s == span && k == key)
+                .map(|(_, r)| r)
+                .collect();
+            let reached = self.reached(&place, &merged, &mut known);
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
             if let Some(d) = cx.emit_in(
