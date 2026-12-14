@@ -1804,6 +1804,11 @@ def subscript(rows: Rows) -> None:
     rows[0].append("total")
 
 
+def local_index(rows: Rows) -> None:
+    i = 0
+    rows[i].append("total")
+
+
 def mapping(conf: Lazy) -> None:
     match conf:
         case {"names": names}:
@@ -1814,15 +1819,15 @@ def mapping_subscript(conf: Lazy) -> None:
     conf["names"].append("x")
 "#;
 
-/// A sequence pattern takes its items as CPython does: without a star, or with a named one, it
-/// unpacks the subject, which runs `__iter__` (here a new list per row), as `first, _ = rows`
-/// does, so a change of an item is no change of what the cached `__getitem__` keeps, also in a
-/// nested pattern and for the items of a star capture. With `*_` it reads each item it tests by a
-/// subscript, which runs the cached `__getitem__` as `rows[0]` does: exact. A mapping pattern
-/// reads a value by the subject's `get`, which runs `__getitem__` only as `Mapping.get` does, so
-/// the change of what the memo keeps is heuristic there and exact through the subscript.
+/// An item a sequence pattern takes is not the call of the cached `__getitem__` that a subscript
+/// is: without `*_` CPython unpacks the subject, which runs `__iter__` (here a new list per row),
+/// as `first, _ = rows` does. A mapping pattern reads a value by the subject's `get`, which runs
+/// `__getitem__` only when the class takes `get` from `Mapping`. So a change of such an item or
+/// value is heuristic, also in a nested pattern and with `*_`, while the subscripts beside them,
+/// with a constant or a local index, stay exact. The items of a star capture are items of a new
+/// list.
 #[test]
-fn mut114_reads_a_pattern_item_as_the_pattern_takes_it() {
+fn mut114_leaves_the_item_a_pattern_takes_heuristic() {
     let p = Project::new("mut114_pattern_items");
     p.write("patterns.py", PATTERN_ITEMS);
     let diags = diagnostics(&p, &["--select", "MUT114"]);
@@ -1838,8 +1843,12 @@ fn mut114_reads_a_pattern_item_as_the_pattern_takes_it() {
     assert_eq!(
         reports,
         [
-            ("wildcard_star", "exact"),
+            ("fixed", "heuristic"),
+            ("named_star", "heuristic"),
+            ("nested", "heuristic"),
+            ("wildcard_star", "heuristic"),
             ("subscript", "exact"),
+            ("local_index", "exact"),
             ("mapping", "heuristic"),
             ("mapping_subscript", "exact"),
         ],

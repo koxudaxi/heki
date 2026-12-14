@@ -767,10 +767,9 @@ impl IterFlow {
 }
 
 /// Whether the subscript at `span` with index `index` is one the builder emits for target
-/// unpacking (`a, b = it` reads `it[0]` and `it[1]`, as does a sequence pattern without `*_`,
-/// `case [a, b]:`): a constant integer index lowered at the target element's own location. A
-/// subscript written in the source (`it["row"]`, `it[0]`) lowers its index at the index
-/// expression.
+/// unpacking (`a, b = it` reads `it[0]` and `it[1]`): a constant integer index lowered at the
+/// target element's own location. A subscript written in the source (`it["row"]`, `it[0]`)
+/// lowers its index at the index expression.
 pub fn is_unpacking(shape: &FnShape<'_>, index: VarId, span: Span) -> bool {
     matches!(
         shape.inst(index),
