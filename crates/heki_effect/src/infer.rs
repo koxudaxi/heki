@@ -1600,16 +1600,28 @@ impl<'a> TypeCtx<'a> {
         let Some(o) = ty.and_then(Ty::obj) else {
             return Elem::Unknown;
         };
-        if self.iterates_by_subscript(o) {
+        let iterated = Ty::Inst(o.clone()).val();
+        if self.iterates_by_subscript(iterated.as_ref()) {
             let item = self.dunder(o, "__getitem__", Overloads::Index(Index::Item));
             return item.map_or(Elem::Unknown, Elem::Of);
         }
         if o.args != Args::None {
             return o.args.item();
         }
-        self.dunder(o, "__iter__", Overloads::Positions(0))
+        let items = (self.dunder(o, "__iter__", Overloads::Positions(0)))
             .and_then(|t| t.obj().map(|r| r.args.item()))
-            .unwrap_or(Elem::Unknown)
+            .unwrap_or(Elem::Unknown);
+        // The project `__iter__` of a subclass, where the class itself runs a library one, is one
+        // of the methods iterating may run: what it yields is one candidate of the items.
+        let partial = || {
+            let callee = self.resolve_method(iterated.as_ref(), "__iter__");
+            matches!(callee, Callee::Project(..))
+                && !self.method_targets_complete(iterated.as_ref(), "__iter__", &callee)
+        };
+        match items {
+            Elem::Of(t) if partial() => Elem::Of(t.opened()),
+            items => items,
+        }
     }
 
     /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
@@ -1634,7 +1646,8 @@ impl<'a> TypeCtx<'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            let view = self.project.library_view(&o.class, name, self.asker());
+            let view = (self.project.library_view(&o.class, name, self.asker()))
+                .or_else(|| self.project.stored_view(&o.class, name, self.asker()));
             stub_types::method_result(&self.library, symbol, &recv, view.as_ref(), true, chosen)
         })
     }
@@ -3564,6 +3577,23 @@ impl<'e, 'a> Engine<'e, 'a> {
             return match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
                 PatternGet::Subscript => self.instance_item(span, obj, index, o, false),
                 PatternGet::Stored(view) => self.instance_item(span, obj, index, &view, false),
+                PatternGet::Method => {
+                    let subject = Ty::Inst(o.clone());
+                    let value = self.member_call(
+                        &subject,
+                        "get",
+                        Passed::new(std::slice::from_ref(&index), &[], None),
+                    );
+                    // Where the `get` methods the call resolves to are not every one it may
+                    // run, what they give is one candidate of the value.
+                    let subject = subject.val();
+                    let callee = self.cx.resolve_method(subject.as_ref(), "get");
+                    if self.cx.method_targets_complete(subject.as_ref(), "get", &callee) {
+                        Ok(value)
+                    } else {
+                        Ok(value.map(|t| t.opened()))
+                    }
+                }
                 PatternGet::Open => Ok(None),
             };
         }
