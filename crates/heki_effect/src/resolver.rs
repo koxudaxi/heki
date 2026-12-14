@@ -2023,8 +2023,26 @@ impl FunctionDecl {
     /// ([`Self::returned_import`]) and that object is a project module or the annotation names
     /// none of its own (`-> ModuleType`, none). For a call in the code `asker` names.
     pub(crate) fn declared_return(&self, project: &ProjectDecls, asker: Asker) -> Option<Ty> {
-        let declared = self
-            .inferred_return(project, asker)
+        self.declared_return_of(project, self.inferred_return(project, asker).cloned())
+    }
+
+    /// [`Self::declared_return`] of a call passing what `arg` says, the parameters before
+    /// `first` bound otherwise (the receiver): what every return gives joined with what the call
+    /// passes the parameters it hands on ([`Self::forwarded_return`]).
+    pub(crate) fn declared_return_for(
+        &self,
+        project: &ProjectDecls,
+        asker: Asker,
+        first: u8,
+        arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> Option<Ty> {
+        let inferred = self.forwarded_return(project, asker, first, arg);
+        self.declared_return_of(project, inferred)
+    }
+
+    /// [`Self::declared_return`] where every return gives `inferred` past the annotation.
+    fn declared_return_of(&self, project: &ProjectDecls, inferred: Option<Ty>) -> Option<Ty> {
+        let declared = (inferred.as_ref())
             .or(self.return_type.as_ref())
             .and_then(|t| project.declared_ty(t))
             .and_then(|t| t.bind_self(None));
@@ -2057,6 +2075,7 @@ impl FunctionDecl {
         match self.returns.as_deref() {
             Some(ReturnFact {
                 ty: Some(t),
+                forwarded: 0,
                 ty_globals,
                 ..
             }) => Some((t.clone(), ty_globals)),
@@ -2074,13 +2093,48 @@ impl FunctionDecl {
     /// What every return gives past the annotation ([`ReturnFact::ty`]), while no other module
     /// rebinds a global it was inferred from ([`ReturnFact::ty_globals`]), for a call in the code
     /// `asker` names: a test's rebinding of one leaves the call of test code unknown.
+    /// None where a return may hand on a parameter ([`ReturnFact::forwarded`]), which the
+    /// caller's argument decides ([`Self::forwarded_return`]).
     pub(crate) fn inferred_return(&self, project: &ProjectDecls, asker: Asker) -> Option<&Ty> {
         let r = self.returns.as_deref()?;
         let rebound = r
             .ty_globals
             .iter()
             .any(|g| project.rebound_elsewhere(g, asker));
-        r.ty.as_ref().filter(|_| !rebound)
+        r.ty.as_ref().filter(|_| !rebound && r.forwarded == 0)
+    }
+
+    /// What a call gives by [`Self::inferred_return`], where a return may also hand on
+    /// parameters defaulting to `None` ([`ReturnFact::forwarded`]): joined with an instance of
+    /// the class of what the call passes each of them, as `arg` says what it passes at a position
+    /// past those binding the parameters before `first` (the receiver) or by keyword. `None`
+    /// and an argument left out add nothing, and an argument of no known class leaves the result
+    /// unknown.
+    pub(crate) fn forwarded_return(
+        &self,
+        project: &ProjectDecls,
+        asker: Asker,
+        first: u8,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> Option<Ty> {
+        let r = self.returns.as_deref()?;
+        let rebound = r
+            .ty_globals
+            .iter()
+            .any(|g| project.rebound_elsewhere(g, asker));
+        let mut out = r.ty.clone().filter(|_| !rebound)?;
+        for k in (0..64u8).filter(|k| r.forwarded >> k & 1 == 1) {
+            let position = (k < self.positional_params).then(|| k.saturating_sub(first));
+            let named = k >= self.positional_only && k < self.named_params;
+            let keyword = named.then(|| self.param_names.get(usize::from(k)));
+            match arg(position, keyword.flatten().map(String::as_str)) {
+                None => {}
+                Some(ArgFact { class: Some(c), .. }) if c == "builtins.NoneType" => {}
+                Some(ArgFact { class: Some(c), .. }) => out = out.join(&Ty::inst(c))?,
+                Some(_) => return None,
+            }
+        }
+        Some(out)
     }
 
     /// The catalog symbol of a decorator that offloads every definition
@@ -4850,9 +4904,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
-    /// The answers of [`Self::binds_any`] so far, by class, names, and asker; cleared with the
-    /// indexes.
-    binds: KeptAnswers<(String, String, Asker), bool>,
+    /// The answers of [`Self::binds_any`] and [`Self::binds_beyond`] so far, by class, names,
+    /// whether only the classes past it count, and asker. Cleared with the indexes.
+    binds: KeptAnswers<(String, String, bool, Asker), bool>,
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
     /// the indexes.
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
@@ -8742,6 +8796,49 @@ impl ProjectDecls {
         self.container_view(class, &[method], asker)
     }
 
+    /// [`Self::library_view`] for the library method `method` a call reaches on an instance of
+    /// the project class `class` past the class's own bindings ([`ReachedMethod`]): `super()`
+    /// in a method of the class finds the method past it, and a library class called with the
+    /// instance first (`dict.get(self, key)`) runs its own. The method the class or a subclass
+    /// binds is then not the one that runs. Only a method that reads the items the instance
+    /// stores without calling a method of the instance ([`STORED_READS`] of a builtin container
+    /// or a standard-library class deriving from one) gets the container: one that runs a
+    /// special method (`ChainMap.get` runs `self[key]`, `dict.__getitem__` runs `__missing__`)
+    /// may run what a subclass in another module binds, which a module's return facts do not
+    /// see. Past the class, a class the lookup may find the method in first binds it
+    /// ([`Self::binds_beyond`]). A class that does not derive from the library class it is
+    /// handed to gets none (the call raises), and so does a project class called the same way
+    /// (`Base.get(self, key)`), whose own `get` runs.
+    pub(crate) fn reached_view(
+        &self,
+        class: &str,
+        reached: ReachedMethod<'_>,
+        method: &str,
+        asker: Asker,
+    ) -> Option<crate::types::Obj> {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) {
+            return None;
+        }
+        let library = match reached {
+            ReachedMethod::PastClass => self.library_base(&class)?,
+            ReachedMethod::OfLibrary(library) => {
+                let mro = self.declared_mro(&class);
+                (!self.is_project_class(library) && mro.iter().any(|c| c == library))
+                    .then(|| library.to_owned())?
+            }
+        };
+        let reads_stored = ContainerFamily::of(&library).is_some_and(|f| {
+            matches!(f.role, FamilyRole::Builtin | FamilyRole::Derived)
+                && STORED_READS.contains(&method)
+        });
+        let past = matches!(reached, ReachedMethod::PastClass);
+        if !reads_stored || past && self.binds_beyond(&class, method, asker) {
+            return None;
+        }
+        self.container_view(&class, &[], asker)
+    }
+
     /// The container base [`Self::library_view`] reads, `None` when a class an instance of
     /// `class` may be binds one of `names`.
     fn container_view(
@@ -8756,7 +8853,7 @@ impl ProjectDecls {
         }
         let mro = self.declared_mro(&class);
         let base = (mro.iter()).find_map(|c| self.class(c)?.container_base.as_deref())?;
-        if self.binds_any(&class, names, asker) {
+        if !names.is_empty() && self.binds_any(&class, names, asker) {
             return None;
         }
         self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()
@@ -8768,8 +8865,23 @@ impl ProjectDecls {
     /// (`__iter__ = iter_rows`), an alias, or a decorator's result. The answer is kept per class,
     /// so the loops over a base in each of its subclasses walk them once.
     pub(crate) fn binds_any(&self, class: &str, names: &[&str], asker: Asker) -> bool {
+        self.binds_among(class, names, false, asker)
+    }
+
+    /// [`Self::binds_any`] for `method` among the classes a lookup of it past the project class
+    /// `class` may reach (`super().method()` in a method of the class): those along its MRO
+    /// after it, and those along the MRO of a subclass that its other bases put after it. A
+    /// subclass comes before the class in the MRO of each of its instances, so what it or the
+    /// class binds is never found there.
+    pub(crate) fn binds_beyond(&self, class: &str, method: &str, asker: Asker) -> bool {
+        self.binds_among(class, &[method], true, asker)
+    }
+
+    /// [`Self::binds_any`], among the classes past `class` only where `past` says so
+    /// ([`Self::binds_beyond`]).
+    fn binds_among(&self, class: &str, names: &[&str], past: bool, asker: Asker) -> bool {
         let class = self.canonical(class);
-        let key = (class.clone(), names.join(" "), asker);
+        let key = (class.clone(), names.join(" "), past, asker);
         self.kept(&self.binds, key, || {
             let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::binds_any");
             let binds = |c: &String| {
@@ -8782,7 +8894,11 @@ impl ProjectDecls {
                     })
                 })
             };
-            let classes = self.value_classes(&class);
+            let mut classes = self.value_classes(&class);
+            if past {
+                let before = self.subclasses_of(&class, Asker::Tests);
+                classes.retain(|c| *c != class && before.binary_search(c).is_err());
+            }
             let after_body = |n: &&str| self.bound_after_body(&classes, n, asker);
             classes.iter().any(binds) || names.iter().any(after_body)
         })
@@ -17161,6 +17277,16 @@ const SEQUENCE_ITER_BASES: &[&str] = &[
     "typing.MutableSequence",
 ];
 
+/// How a call reaches a library container's method on an instance of a project class past the
+/// class's own bindings ([`ProjectDecls::reached_view`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReachedMethod<'s> {
+    /// `super().method(...)` in a method of the class: the lookup starts past it.
+    PastClass,
+    /// `dict.get(self, key)`: the method of this library class itself.
+    OfLibrary(&'s str),
+}
+
 /// How a mapping pattern reads a value of its subject ([`TypeCtx::pattern_get`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PatternGet {
@@ -17808,9 +17934,11 @@ impl<'a> TypeCtx<'a> {
         match symbol {
             Symbol::Class(_) => return Some(Ty::inst(fqn)),
             Symbol::Function(_, decl) => {
+                let mut arg = arg;
+                let first = u8::from(decl.is_classmethod);
                 return self
-                    .declared_result(fqn, arg)
-                    .or_else(|| decl.declared_return(self.project, self.asker()))
+                    .declared_result(fqn, &mut arg)
+                    .or_else(|| decl.declared_return_for(self.project, self.asker(), first, arg))
                     .map(|t| decl.call_type(t));
             }
             Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => return None,
@@ -19162,10 +19290,12 @@ impl<'a> TypeCtx<'a> {
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         match callee {
-            Callee::Project(keys, _) if keys.len() == 1 => {
+            Callee::Project(keys, binds_recv) if keys.len() == 1 => {
                 let decl = self.project.function_decl(&keys[0])?;
-                self.declared_result(&keys[0].fqn(), arg)
-                    .or_else(|| decl.declared_return(self.project, self.asker()))
+                let mut arg = arg;
+                let first = u8::from(*binds_recv && !decl.is_staticmethod);
+                self.declared_result(&keys[0].fqn(), &mut arg)
+                    .or_else(|| decl.declared_return_for(self.project, self.asker(), first, arg))
                     .map(|t| decl.call_type(t))
             }
             Callee::External(fqn) => self.call_result(fqn, CalledThrough::Name, arg),

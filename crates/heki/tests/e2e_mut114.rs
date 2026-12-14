@@ -2159,6 +2159,320 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     );
 }
 
+const OWN_GETS: &str = r#"import sys
+from collections import ChainMap, OrderedDict, UserDict
+from collections.abc import Mapping
+from functools import cache
+
+
+class Header:
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Other:
+    def fields(self, sep: str) -> list[str]:
+        return []
+
+
+class Headers(dict[str, Header]):
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+    def each(self) -> None:
+        for header in dict.values(self):
+            header.fields(",").append("x")
+
+
+class Loose(dict):
+    def get(self, key, default=None):
+        return dict.get(self, key.lower(), default)
+
+
+class Spelled(dict[str, Header]):
+    def get(self, key, default=None):
+        return dict.get(self, key.lower(), default)
+
+
+class Local(dict[str, Header]):
+    def get(self, key, default=None):
+        value = super().get(key.lower(), default)
+        return value
+
+
+class NoDefault(dict[str, Header]):
+    def get(self, key):
+        return super().get(key.lower())
+
+
+class Ordered(OrderedDict[str, Header]):
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+class User(UserDict[str, Header]):
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+class Mapped(Mapping[str, Header]):
+    def __init__(self, raw: dict[str, Header]) -> None:
+        self._raw = raw
+
+    def __getitem__(self, key: str) -> Header:
+        return self._raw[key]
+
+    def __iter__(self):
+        return iter(self._raw)
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+class Guarded(dict[str, Header]):
+    def get(self, key, default=None):
+        if key is None:
+            return default
+        return super().get(key.lower(), default)
+
+
+class Wrapped(dict[str, Header]):
+    def get(self, key, default=None):
+        return [super().get(key.lower(), default)]
+
+
+class Base(dict[str, Header]):
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+class Overridden(Base):
+    def get(self, key, default=None):
+        return "x"
+
+
+class View:
+    def __init__(self, header: Header) -> None:
+        self.header = header
+
+    def fields(self, sep: str) -> list[str]:
+        return list(self.header.fields(sep))
+
+    @cache
+    def tags(self, key: str) -> list[str]:
+        return [key]
+
+
+class Viewed(dict[str, Header]):
+    def get(self, key, default=None) -> View | None:
+        return View(self[key]) if key in self else default
+
+
+class FoldedViewed(Viewed):
+    def get(self, key):
+        return Viewed.get(self, key.lower())
+
+
+class Chained(ChainMap[str, Header]):
+    def get(self, key, default=None):
+        return ChainMap.get(self, key.lower(), default=default)
+
+
+class Versioned(dict[str, Header]):
+    if sys.version_info >= (3, 10):
+        def get(self, key, default=None):
+            return super().get(key.lower(), default)
+    else:
+        def get(self, key, default=None, /):
+            return dict.get(self, key.lower(), default)
+
+
+class Lowered(dict[str, Header]):
+    def __getitem__(self, key):
+        return super().__getitem__(key.lower())
+
+
+class LoweredDict(dict[str, Header]):
+    def __getitem__(self, key):
+        return dict.__getitem__(self, key.lower())
+
+
+def direct(headers: Headers) -> None:
+    row = headers.get("content")
+    row.fields(",").append("x")
+
+
+def pattern(headers: Headers) -> None:
+    match headers:
+        case {"content": row}:
+            row.fields(",").append("x")
+
+
+def given_none(headers: Headers) -> None:
+    headers.get("content", None).fields(",").append("x")
+
+
+def given_same(headers: Headers, fallback: Header) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def given_keyword(headers: Headers, fallback: Header) -> None:
+    headers.get("content", default=fallback).fields(",").append("x")
+
+
+def given_other(headers: Headers, fallback: Other) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def given_unknown(headers: Headers, fallback) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def spelled(headers: Spelled) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def local(headers: Local) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def no_default(headers: NoDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def ordered(headers: Ordered) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def user(headers: User) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def mapped(headers: Mapped) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def guarded(headers: Guarded) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def wrapped(headers: Wrapped) -> None:
+    headers.get("content")[0].fields(",").append("x")
+
+
+def overridden(headers: Base) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def through_base(headers: FoldedViewed) -> None:
+    view = headers.get("content")
+    if view is not None:
+        view.tags("x").append("x")
+
+
+def through_base_copy(headers: FoldedViewed) -> None:
+    view = headers.get("content")
+    if view is not None:
+        view.fields(",").append("x")
+
+
+def chained(headers: Chained) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def chained_other(headers: Chained, fallback: Other) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def chain_keyword(headers: ChainMap[str, Header], fallback: Other) -> None:
+    headers.get("content", default=fallback).fields(",").append("x")
+
+
+def keyword_forwarded(headers: Headers, defaults: ChainMap[str, Header], fallback: Other) -> None:
+    backup = defaults.get("content", default=fallback)
+    headers.get("content", backup).fields(",").append("x")
+
+
+def versioned_keyword(headers: Versioned, fallback: Other) -> None:
+    headers.get("content", default=fallback).fields(",").append("x")
+
+
+def lowered(headers: Lowered) -> None:
+    headers["content"].fields(",").append("x")
+
+
+def lowered_dict(headers: LoweredDict) -> None:
+    headers["content"].fields(",").append("x")
+
+
+def loose(headers: Loose) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def untyped(headers, key: str) -> None:
+    dict.get(headers, key).fields(",").append("x")
+"#;
+
+/// A class's own `get` without a return annotation that hands back what `super().get` or
+/// `dict.get(self, ...)` reads gives the value its `dict` base declares, as `dict.get` does, to a
+/// direct call and to a mapping pattern, which Python reads by that `get`, also in another
+/// module: the method the class defines is not the one its `super()` call runs. The default the
+/// call passes joins the value: nothing for none or `None`, the same class exact, another class
+/// heuristic, and a parameter of no known class leaves it open. So for a local holding the value,
+/// a `get` without a default, and an `OrderedDict` base, which keeps `dict.get`. Nothing where the
+/// class takes `get` from `UserDict` (as without the override), from `Mapping` or `ChainMap`
+/// (which run `self[key]`, which a subclass in another module may bind), where `get` hands back
+/// its default on another path or wraps the value, where a subclass's `get` returns something
+/// else, where the base declares no value class, where `dict.get` is handed an object of no known
+/// class, and where `get` is defined twice with parameters taken otherwise. Nor for an own
+/// `__getitem__` handing back `super().__getitem__` or `dict.__getitem__`, which runs a
+/// `__missing__` a subclass may define, nor for `dict.values(self)`. A project base's `get`
+/// called through its class (`Viewed.get(self, key)`) gives what that `get` declares. A default
+/// passed by keyword to `ChainMap.get`, which takes it by name too, joins the value, and a value
+/// of two classes handed on as the default of an own `get` leaves what it returns open.
+#[test]
+fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
+    let p = Project::new("mut114_own_gets");
+    p.write("headers.py", OWN_GETS).write(
+        "use.py",
+        "from headers import Headers\n\n\ndef elsewhere(headers: Headers) -> None:\n    headers.get(\"content\").fields(\",\").append(\"x\")\n\n\ndef elsewhere_pattern(headers: Headers) -> None:\n    match headers:\n        case {\"content\": row}:\n            row.fields(\",\").append(\"x\")\n",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("direct", "exact"),
+            ("pattern", "exact"),
+            ("given_none", "exact"),
+            ("given_same", "exact"),
+            ("given_keyword", "exact"),
+            ("given_other", "heuristic"),
+            ("spelled", "exact"),
+            ("local", "exact"),
+            ("no_default", "exact"),
+            ("ordered", "exact"),
+            ("through_base", "exact"),
+            ("chain_keyword", "heuristic"),
+            ("elsewhere", "exact"),
+            ("elsewhere_pattern", "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 const LAMBDA_DEFAULTS: &str = r#"from functools import cache
 
 

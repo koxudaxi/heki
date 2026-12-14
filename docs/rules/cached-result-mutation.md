@@ -83,7 +83,11 @@ set that a cached function returned:
   run instead, what it yields is a heuristic guess. A value a mapping pattern takes from a `dict`
   subclass with its own `__getitem__` is of the class its base declares
   (`class Headers(dict[str, Header])`), the value `dict.get` reads. From a class with its own
-  `get`, the value is what the call of that `get` gives.
+  `get`, the value is what the call of that `get` gives. An own `get` without a return annotation
+  that hands back what `super().get(key, default)` or `dict.get(self, key, default)` reads gives
+  the class its `dict` base declares (also an `OrderedDict`, `defaultdict` or `Counter` base),
+  joined with the class of the default the call passes: none or `None` adds nothing, a default of
+  another class makes the report heuristic, and one of no known class leaves the value unknown.
 - the line is an in-place change of a container of that kind: an item store or delete on a list
   or dict, a method that changes it (`append`, `update`, `pop`, `add`, ...), or an augmented
   assignment that changes it in place (`+=` on a list, `|=` on a dict or set), and no project
