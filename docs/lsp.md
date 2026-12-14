@@ -179,6 +179,7 @@ Contracts reach further when a function changes its calls:
 | an ownership or `invalidation` contract | every function below it | whether a function only runs inside allowed callers, or whether its callers announce its writes, depends on all callers above it |
 | a contract on calls (`call-owners`, an effect boundary's `forbid-calls`) | every function above it | a call of a target is reported at the callers of the private helper making it, and at the scope functions reaching it |
 | an effect boundary, when the function changes its calls of library APIs, or the calls, module attribute reads, and import probes outside the project that a boundary forbids | every function above it | a boundary may allow one API and forbid another of the same effect, counts every call it reaches, and no summary records an access outside the project |
+| an effect boundary that skips unknown calls, with `EFF201` selected, when a function changes a call that hands an object of a project class to a helper's untyped parameter that the helper uses (it calls a method on it, reads or writes an attribute of it, or hands it on) | every function above it | the boundary still judges what the helper does to an object of the class a call hands it, so a caller whose call hands over another class, or no longer hands one over, is reported differently while no summary changes |
 | an `import-boundaries` contract with `reach`, when a file's imports change | every module the contract judges | an importer's report follows the imports of every module its walk reaches, and the walks share one budget |
 | `IMP101` selected, when a file's imports change | the files reporting a cycle before and after the change | which modules import each other, and which import closes a group's cycle, depend on the imports of every module |
 | `IMP102` selected, when a file's imports, or what its body binds and runs between them, change | the files reporting a failing import before and after the change | which import fails, and for which modules imported first, depends on the imports and the order of the module bodies of every module of the cycle |
@@ -220,6 +221,7 @@ $ heki check --watch
 - It re-checks the changed files and the files affected by them, with the same incremental
   engine, and prints the full list of diagnostics after every change, compared with the Ratchet
   baseline as `heki check` compares them.
+- It prints the warning about a contract that sets `unresolved` to `"report"` or `"unique"` while the rule it reports through is not selected when it loads and again on each reload, where `heki check` prints it once per run.
 - It only reports: `--fix`, `--diff`, and `--update-baseline` are ignored, with a warning.
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or
   the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, or the

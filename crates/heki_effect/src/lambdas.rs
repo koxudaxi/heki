@@ -10,7 +10,7 @@ use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
 use heki_env::PassedTo;
-use heki_ir::walk::FnShape;
+use heki_ir::walk::{self, Budget, FnShape, Visit};
 use heki_ir::{FunctionId, InstKind, IrFunction, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -34,36 +34,60 @@ impl PassedLambda {
 }
 
 /// Whether the lambda `id` is an argument of a call in the function that makes it, itself or
-/// through copies. A lambda that is not (returned, stored, called in place) is passed to no
-/// callable, so neither the callable's parameter nor a `lambda-parameters` table can type it.
+/// through copies and the joins of branches (`(lambda x: x.a()) if debug else (lambda x: x.b())`).
+/// A lambda that is not (returned, stored, called in place) is passed to no callable, so neither
+/// the callable's parameter nor a `lambda-parameters` table can type it.
 pub fn is_call_argument(ir: &heki_ir::ModuleIr, id: FunctionId) -> bool {
     ir.functions.iter().any(|f| {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
-        let mut made: FxHashSet<VarId> = FxHashSet::default();
+        let mut made: Vec<VarId> = Vec::new();
+        // The values a value flows into: copies and the joins of branches.
+        let mut flows: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         for inst in insts() {
             match &inst.kind {
                 InstKind::MakeClosure {
                     dst,
                     func_id: Some(made_id),
                     ..
-                } if *made_id == id => {
-                    made.insert(*dst);
-                }
-                InstKind::Copy { dst, src } if made.contains(src) => {
-                    made.insert(*dst);
-                }
+                } if *made_id == id => made.push(*dst),
+                InstKind::Copy { dst, src } => flows.entry(*src).or_default().push(*dst),
                 _ => {}
             }
         }
-        !made.is_empty()
-            && insts().any(|inst| match &inst.kind {
+        if made.is_empty() {
+            return false;
+        }
+        for phi in f.blocks.iter().flat_map(|b| &b.phis) {
+            for (_, src) in &phi.incoming {
+                flows.entry(*src).or_default().push(phi.dst);
+            }
+        }
+        let arguments: FxHashSet<VarId> = insts()
+            .flat_map(|inst| match &inst.kind {
                 InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
                     (args.iter())
                         .chain(kwargs.iter().map(|(_, v)| v))
-                        .any(|v| made.contains(v))
+                        .copied()
+                        .collect()
                 }
-                _ => false,
+                _ => Vec::new(),
             })
+            .collect();
+        let budget = Budget::of_function("lambdas::is_call_argument", f);
+        let found = walk::reach(
+            &budget,
+            made,
+            |v, next| next.extend(flows.get(&v).into_iter().flatten()),
+            |v| {
+                if arguments.contains(&v) {
+                    Visit::Stop(())
+                } else {
+                    Visit::Expand
+                }
+            },
+        );
+        // A walk that ran out of steps does not know: the lambda counts as passed.
+        found.open_means(Some(())).is_some()
     })
 }
 

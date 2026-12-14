@@ -2133,6 +2133,45 @@ fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
     );
 }
 
+/// A lambda that reaches a call through a conditional expression is passed to it: the join of the
+/// two branches is the argument. One that is never passed stays `unpassed-lambda-parameter`.
+#[test]
+fn a_lambda_passed_through_a_conditional_expression_is_a_passed_lambda() {
+    let p = Project::new("recommend_lambda_conditional");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/m.py",
+        "def register(callback):\n    return callback\n\n\n\
+         def passed(debug):\n    callback = (lambda x: x.trace()) if debug else (lambda x: x.run())\n    \
+         return register(callback)\n\n\n\
+         def kept(debug):\n    callback = (lambda y: y.trace()) if debug else (lambda y: y.run())\n    \
+         return callback\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let reasons: Vec<(&str, &str, &str)> = report["blind_spots"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["function"].as_str().unwrap(),
+                g["reason"].as_str().unwrap(),
+                g["parameter"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            (
+                "pkg.m.kept.<locals>.<lambda>",
+                "unpassed-lambda-parameter",
+                "y"
+            ),
+            ("pkg.m.passed.<locals>.<lambda>", "lambda-parameter", "x"),
+        ]
+    );
+}
+
 /// A subdirectory application whose directories are imported as top-level packages.
 fn subdirectory_app(name: &str) -> Project {
     let p = Project::new(name);

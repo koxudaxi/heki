@@ -10651,6 +10651,31 @@ fn the_trial_of_library_names_without_an_entry_tries_a_bounded_number() {
     assert_eq!(blind["truncated"], json!(true));
 }
 
+/// One function handing `n` callbacks to a call, each a conditional expression of two lambdas
+/// that call a method of their parameter: every lambda is an argument through the join of its
+/// branches, whatever the number of lambdas of the function. The decision is one walk over the
+/// copies and joins of one function, bounded by its budget (`lambdas::is_call_argument`).
+#[test]
+fn lambdas_passed_through_many_joins_are_decided_per_function() {
+    let n = 500;
+    let mut source =
+        String::from("def register(callback):\n    return callback\n\n\ndef f(flag):\n");
+    for i in 0..n {
+        source += &format!(
+            "    c{i} = (lambda x: x.run()) if flag else (lambda x: x.go())\n    register(c{i})\n"
+        );
+    }
+    let p = Project::new("bounds_recommend_joined_lambdas");
+    p.write("m.py", &source);
+    let report = recommend(&p);
+    assert_eq!(
+        report["blind_spots"]["totals"]["unresolved_by_reason"],
+        json!({"lambda-parameter": 2 * n}),
+        "{:#}",
+        report["blind_spots"]["totals"]
+    );
+}
+
 /// A file of 5,000 lines with 200 groups, every twentieth changing a fact: the annotation trial
 /// analyzes the file with every group's edits, then without the ten it withholds, and checks its
 /// reports once, not once per group.
