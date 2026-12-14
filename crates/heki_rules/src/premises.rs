@@ -724,7 +724,7 @@ pub const ITEM_TYPE_UNKNOWN: OpenCause = OpenCause {
 pub const KEY_LOAD_MAY_RUN_CODE: OpenCause = OpenCause {
     id: "key-load-may-run-code",
     premise: &EQUALITY_OF_KEYS,
-    states: "a key the inner loop loads from an item of a known type may run code of the project: no plain attribute of that name (a property, a method, another descriptor, `__getattr__` or `__getattribute__` along the class's MRO or in a project subclass, a base heki does not know, or a metaclass), or a subscript of a value that is no builtin container",
+    states: "a key the inner loop loads from an item of a known type may run code of the project: no plain attribute of that name (a property, a method, another descriptor, `__getattr__` or `__getattribute__` along the class's MRO or in a project subclass, a base heki does not know, or a metaclass), a subscript or an unpacking of a value that is no builtin container, or a membership test it answers, or one of these on a builtin container whose project subclass defines the method it calls (`__getitem__`, `__missing__`, `__iter__`, `__contains__`)",
     closer: Closer::None,
 };
 
@@ -771,7 +771,7 @@ pub const ITERABLE_TYPE_UNKNOWN: OpenCause = OpenCause {
 pub const ADVANCING_RUNS_CODE: OpenCause = OpenCause {
     id: "advancing-runs-code",
     premise: &IDLE_ON_A_MISMATCH,
-    states: "advancing the inner loop may run code of the project: its iterable is a call's result (a generator, `map`, `filter`, a project function), or a container whose class or a project subclass of a builtin container defines its own `__iter__`",
+    states: "advancing the inner loop may run code of the project: its iterable is a call's result (a generator, `map`, `filter`, a project function), or a container whose class or a project subclass of a builtin container defines its own `__iter__` (for `reversed`, `__reversed__`, `__len__` or `__getitem__`)",
     closer: Closer::None,
 };
 

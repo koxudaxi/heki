@@ -860,8 +860,8 @@ fn an_iterable_that_may_be_a_generator_runs_code_to_advance() {
 /// `class Color(str, Enum)` or a `str` subclass that defines `__iter__`, a join over a list is
 /// exact. A `str` value may be either: the subclass's `__iter__` may run, while `enum.Enum`
 /// defines no `__iter__` of its instances, so the loop over the `str` stays exact beside
-/// `Color` alone. A value typed with `Color` is no builtin container by its type, and a
-/// `StrEnum` is not taken for a `str` subclass.
+/// `Color` alone, and beside a `StrEnum` that defines no `__iter__`. A value typed with `Color`
+/// is no builtin container by its type.
 #[test]
 fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
     let color = "from enum import Enum\n\n\nclass Color(str, Enum):\n    RED = \"red\"\n\n\n";
@@ -930,6 +930,67 @@ fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
         "OPT113",
         &[("Idle on a mismatch", "iterable-type-unknown")],
     );
+}
+
+/// Each builtin operation on a value of a builtin container asks whether a project subclass of
+/// that container defines the method it calls: an unpacking `__iter__`, a subscript
+/// `__getitem__` or `__missing__`, a membership test `__contains__`, `reversed` `__reversed__`,
+/// and a method call the method itself. Without such a subclass the same join is exact.
+#[test]
+fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
+    let cases: [(&str, &str, &str, &str, (&str, &str)); 5] = [
+        (
+            "unpack",
+            "class Row(tuple):\n    def __iter__(self):\n        yield from tuple.__iter__(self)\n\n\n",
+            "ids: list[int], rows: list[tuple[int, str]]",
+            "    for key in ids:\n        for ident, name in rows:\n            if key == ident:\n                out.append(name)\n",
+            ("Equality of keys", "key-load-may-run-code"),
+        ),
+        (
+            "missing",
+            "class Headers(dict):\n    def __missing__(self, key):\n        return \"\"\n\n\n",
+            "ids: list[str], rows: list[dict[str, str]]",
+            "    for key in ids:\n        for row in rows:\n            if key == row[\"id\"]:\n                out.append(row)\n",
+            ("Equality of keys", "key-load-may-run-code"),
+        ),
+        (
+            "contains",
+            "class Names(set):\n    def __contains__(self, name):\n        return super().__contains__(name.lower())\n\n\n",
+            "ids: list[str], groups: list[set[str]]",
+            "    for key in ids:\n        for group in groups:\n            if key in group:\n                out.append(group)\n",
+            ("Equality of keys", "key-load-may-run-code"),
+        ),
+        (
+            "reversed",
+            "class History(list):\n    def __reversed__(self):\n        return iter(self[::-1])\n\n\n",
+            "ids: list[str], rows: list[str]",
+            "    for key in ids:\n        for row in reversed(rows):\n            if key == row:\n                out.append(row)\n",
+            ("Idle on a mismatch", "advancing-runs-code"),
+        ),
+        (
+            "method",
+            "class Batches(list):\n    def append(self, batch):\n        batch.sort()\n        super().append(batch)\n\n\n",
+            "ids: list[str], rows: list[str], batches: list[list[str]]",
+            "    for key in ids:\n        batches.append(rows)\n        for row in rows:\n            if key == row:\n                out.append(key)\n",
+            ("Same collection, same keys", "collection-may-change"),
+        ),
+    ];
+    for (name, subclass, params, loops, open) in cases {
+        let source = format!("def join({params}):\n    out = []\n{loops}    return out\n");
+        exact(
+            &format!("op_item_{name}_alone"),
+            "OPT113",
+            &source,
+            "OPT113",
+        );
+        heuristic(
+            &format!("op_item_{name}_beside_subclass"),
+            "OPT113",
+            &format!("{subclass}{source}"),
+            "OPT113",
+            &[open],
+        );
+    }
 }
 
 #[test]

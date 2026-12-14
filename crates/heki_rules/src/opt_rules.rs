@@ -20,6 +20,7 @@ use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::text::{KeyText, Text};
 use heki_ast::{Place, Span, key_text, text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, TextEdit};
+use heki_effect::consumption::is_unpacking;
 use heki_effect::{Items, ProjectDecls, TypeCtx, Val, container_mutator};
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use};
 use heki_ir::{
@@ -1862,6 +1863,9 @@ const VIEWS: &[(&str, &[&str])] = &[
     ("splitlines", &["builtins.str", "builtins.bytes"]),
 ];
 
+/// The method stepping through a value calls.
+const ITERATES: &[&str] = &["__iter__"];
+
 /// The builtin containers whose iteration runs no code of the project.
 const CONTAINERS: &[&str] = &[
     "builtins.list",
@@ -2016,18 +2020,23 @@ impl JoinPremises<'_, '_, '_> {
         })
     }
 
-    /// Whether iterating `v` runs no code of the project: its type is a builtin container, and
-    /// no project subclass of that container defines its own `__iter__`.
-    fn iterates_as_builtin(&self, v: VarId) -> bool {
-        known_classes(self.types, v, CONTAINERS)
-            .is_some_and(|own| self.not_overridden(&own, "__iter__", false))
+    /// Whether an operation on `v` that calls `methods` of its class runs no code of the project:
+    /// its type is one of `classes`, and no project subclass of that type defines its own one of
+    /// `methods`, looked up `by_name` or called implicitly.
+    fn runs_as_builtin(&self, v: VarId, classes: &[&str], methods: &[&str], by_name: bool) -> bool {
+        known_classes(self.types, v, classes).is_some_and(|own| {
+            methods
+                .iter()
+                .all(|m| self.not_overridden(&own, m, by_name))
+        })
     }
 
     /// Whether running `inst` may run code of the project that reaches a value `hit` accepts: a
-    /// call (but an inert builtin, or a method of a builtin container, which only stores or
-    /// reads its arguments) that receives one or a closure capturing one, a call of such a
-    /// closure, a method of one that is not a reading one, an in-place operator on one, the making
-    /// of a closure that captures one, or a `yield` or `await`, after which other code may run.
+    /// call (but an inert builtin, or a method of a builtin container that no project subclass of
+    /// it defines, which only stores or reads its arguments) that receives one or a closure
+    /// capturing one, a call of such a closure, a method of one that is not a reading one, an
+    /// in-place operator on one, the making of a closure that captures one, or a `yield` or
+    /// `await`, after which other code may run.
     fn runs_code_reaching(&self, inst: &Inst, hit: &dyn Fn(VarId) -> bool) -> bool {
         let shape = &self.sizes.ix.shape;
         let captures = |v: VarId| {
@@ -2061,7 +2070,8 @@ impl JoinPremises<'_, '_, '_> {
                 ..
             } => {
                 (hit(*recv) && !READING_METHODS.contains(&method.as_str()))
-                    || (!self.builtin_type(*recv, CONTAINERS) && handed(args, kwargs))
+                    || (!self.runs_as_builtin(*recv, CONTAINERS, &[method.as_str()], true)
+                        && handed(args, kwargs))
             }
             InstKind::MakeClosure { captured, .. } => captured.iter().any(|c| hit(*c)),
             // `rows += [...]` extends a list in place.
@@ -2158,8 +2168,9 @@ impl JoinPremises<'_, '_, '_> {
             })
         };
         // A key load runs no code of the project: a plain attribute of an item whose class heki
-        // knows, an item of a builtin container, or a component of the tuple the inner loop's
-        // builtin step makes (`for k, v in d.items()`).
+        // knows, an item of a builtin container whose method that reads it no project subclass
+        // defines, or a component of the tuple the inner loop's builtin step makes (`for k, v in
+        // d.items()`).
         let tuple_item = self
             .steps_through_tuples(inner)
             .then(|| self.defs.next_of(inner.lp).map(|(e, _)| e))
@@ -2175,8 +2186,18 @@ impl JoinPremises<'_, '_, '_> {
                     PairWork::KeyLoad(self.key_load_cause(*obj))
                 }
             }
-            InstKind::SubscriptLoad { dst, obj, .. } if key(dst) => {
-                if self.builtin_type(*obj, CONTAINERS) || tuple_item == Some(shape.copy_root(*obj))
+            InstKind::SubscriptLoad {
+                dst, obj, index, ..
+            } if key(dst) => {
+                // An unpacking iterates the item, a subscript reads it through `__getitem__`,
+                // which runs a `dict` subclass's `__missing__` for a missing key.
+                let methods: &[&str] = if is_unpacking(shape, *index, inst.span) {
+                    ITERATES
+                } else {
+                    &["__getitem__", "__missing__"]
+                };
+                if tuple_item == Some(shape.copy_root(*obj))
+                    || self.runs_as_builtin(*obj, CONTAINERS, methods, false)
                 {
                     PairWork::Idle
                 } else {
@@ -2184,9 +2205,11 @@ impl JoinPremises<'_, '_, '_> {
                 }
             }
             // A membership test runs the inner item's `__contains__`: a builtin container's
-            // runs no code of the project.
+            // runs no code of the project, unless a project subclass of it defines its own.
             InstKind::Compare { dst, .. } if *dst == cmp => {
-                if !join.membership || self.builtin_type(join.inner_side, CONTAINERS) {
+                if !join.membership
+                    || self.runs_as_builtin(join.inner_side, CONTAINERS, &["__contains__"], false)
+                {
                     PairWork::Idle
                 } else {
                     PairWork::KeyLoad(self.key_load_cause(join.inner_side))
@@ -2271,7 +2294,14 @@ impl JoinPremises<'_, '_, '_> {
         let f = self.defs.f;
         let shape = &self.sizes.ix.shape;
         let ix = &self.sizes.ix;
-        fn lazy<'i>(ix: &FnIndex<'_>, shape: &FnShape<'_>, inst: &'i Inst) -> Option<&'i [VarId]> {
+        // The arguments of a lazy builtin, which steps through them, and the methods of theirs
+        // it calls to do so: `reversed` calls `__reversed__`, or `__len__` and `__getitem__` of
+        // a sequence without one, the others `__iter__`.
+        fn lazy<'i>(
+            ix: &FnIndex<'_>,
+            shape: &FnShape<'_>,
+            inst: &'i Inst,
+        ) -> Option<(&'i [VarId], &'static [&'static str])> {
             match &inst.kind {
                 InstKind::Call {
                     dst,
@@ -2279,30 +2309,34 @@ impl JoinPremises<'_, '_, '_> {
                     callee,
                     args,
                     ..
-                } if matches!(
-                    ix.builtin(*callee_var, callee),
-                    Some("enumerate" | "zip" | "reversed" | "iter")
-                ) =>
-                {
+                } => {
+                    let methods = match ix.builtin(*callee_var, callee)? {
+                        "enumerate" | "zip" | "iter" => ITERATES,
+                        "reversed" => &["__reversed__", "__len__", "__getitem__"],
+                        _ => return None,
+                    };
                     (0..args.len())
                         .all(|i| !shape.is_starred(*dst, i))
-                        .then_some(args.as_slice())
+                        .then_some((args.as_slice(), methods))
                 }
                 _ => None,
             }
         }
+        // A value and the methods of it that stepping through it calls.
         let found = walk::reach(
             self.budget,
-            [inner.iterable],
-            |v, out| {
+            [(inner.iterable, ITERATES)],
+            |(v, methods), out| {
                 let v = shape.copy_root(v);
                 if let Def::Phi(b, i) = shape.def(v) {
-                    out.extend(f.block(b).phis[i as usize].incoming.iter().map(|(_, x)| *x));
-                } else if let Some(args) = shape.inst(v).and_then(|i| lazy(ix, shape, i)) {
-                    out.extend(args.iter().copied());
+                    let incoming = f.block(b).phis[i as usize].incoming.iter();
+                    out.extend(incoming.map(|(_, x)| (*x, methods)));
+                } else if let Some((args, methods)) = shape.inst(v).and_then(|i| lazy(ix, shape, i))
+                {
+                    out.extend(args.iter().map(|a| (*a, methods)));
                 }
             },
-            |v| {
+            |(v, methods)| {
                 let v = shape.copy_root(v);
                 let inst = shape.inst(v);
                 // A phi through its inputs, a lazy builtin through its arguments.
@@ -2311,9 +2345,10 @@ impl JoinPremises<'_, '_, '_> {
                 {
                     return walk::Visit::Expand;
                 }
+                let of_type = || self.runs_as_builtin(v, CONTAINERS, methods, false);
                 // Whether the value builds a container, and whether its type decides that.
                 let (builds, by_type) = inst.map_or_else(
-                    || (self.iterates_as_builtin(v), true),
+                    || (of_type(), true),
                     |inst| match &inst.kind {
                         InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. } => {
                             (true, false)
@@ -2337,20 +2372,20 @@ impl JoinPremises<'_, '_, '_> {
                         ),
                         InstKind::MethodCall { recv, method, .. } => (
                             VIEWS.iter().any(|(m, classes)| {
-                                m == method
-                                    && known_classes(self.types, *recv, classes)
-                                        .is_some_and(|own| self.not_overridden(&own, m, true))
+                                m == method && self.runs_as_builtin(*recv, classes, &[*m], true)
                             }),
                             false,
                         ),
-                        _ => (self.iterates_as_builtin(v), true),
+                        _ => (of_type(), true),
                     },
                 );
                 // A type annotation closes an unknown type, unless a project subclass of a
-                // builtin container defines its own `__iter__`.
+                // builtin container defines its own one of those methods.
                 let unknown_type = by_type
                     && !matches!(self.types.get(&v), Some(Val::Inst(_, _) | Val::Union(_)))
-                    && self.not_overridden(CONTAINERS, "__iter__", false);
+                    && methods
+                        .iter()
+                        .all(|m| self.not_overridden(CONTAINERS, m, false));
                 if builds {
                     walk::Visit::Prune
                 } else if unknown_type {
