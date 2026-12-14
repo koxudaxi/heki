@@ -338,9 +338,11 @@ that holds only them is a configuration error.
 
 A run over part of the project (`heki check pkg_a --baseline heki-baseline.toml`) compares and
 updates only the entries of the files below its paths: the entries of the other files stay as
-they are, since the run did not analyze them. A baseline written before version 3, or of version
-5, 6, or 7, is updated whole first (or upgraded with `heki baseline upgrade`): its kept entries
-could not take the keys of the version it is written as. `--update-baseline` takes directories: a file given to `heki check` selects what is
+they are, since the run did not analyze them. A baseline written before version 3 is updated
+whole first, and so is a file of version 5, 6, or 7 when the run keeps entries of `MUT101`,
+`MUT111`, or a contract rule other than `MUT202` (or it is upgraded with `heki baseline
+upgrade`): those kept entries could not take the keys of the version it is written as.
+`--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:

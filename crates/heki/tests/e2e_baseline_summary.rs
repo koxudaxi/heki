@@ -172,7 +172,7 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     let mut expected = json!({
         "version": 2,
         "baseline": "base.toml",
-        "baseline_version": 7,
+        "baseline_version": 8,
         "written_by": RUNNING,
         "total": count(3, 4, 1, 3),
         "rules": [eff101(), mut204(count(2, 3, 0, 3))],

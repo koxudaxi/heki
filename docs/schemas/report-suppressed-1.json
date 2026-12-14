@@ -62,7 +62,7 @@
           "type": "string"
         },
         "function": {
-          "description": "The qualified name of the function the report is in; none at module level.",
+          "description": "The qualified name of the function of the report's Ratchet baseline key: the function the\nreport is in, or the cached property of a `MUT101` or `MUT111` report. None at module\nlevel.",
           "type": [
             "string",
             "null"

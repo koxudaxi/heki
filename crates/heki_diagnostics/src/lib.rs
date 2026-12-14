@@ -1615,13 +1615,15 @@ impl BaselineVersion {
         if self.is_inline() { Self::V8 } else { Self::V3 }
     }
 
-    /// Whether a rewrite of a file of this format keys some reports another way
-    /// ([`Self::rewritten_keys`]): its entries cannot be keyed again without the reports they
-    /// matched, so a run that keeps entries it does not decide cannot rewrite it.
-    pub fn rewrite_rekeys(self) -> bool {
+    /// Whether a rewrite of a file of this format keys a report of a rule another way
+    /// ([`Self::rewritten_keys`]): some exact reports of every file before version 3, and of a
+    /// file of versions 5 to 7 the reports of a rule version 8 keys by what its code reaches
+    /// (`by_code`). Such entries cannot be keyed again without the reports they matched, so a
+    /// run that keeps them without deciding them cannot rewrite the file.
+    pub fn rewrite_rekeys(self, by_code: bool) -> bool {
         let rewritten = self.rewritten_keys();
         self.keys_by_chain_call() != rewritten.keys_by_chain_call()
-            || self.keys_by_code() != rewritten.keys_by_code()
+            || (by_code && self.keys_by_code() != rewritten.keys_by_code())
     }
 
     /// Whether entries can be in groups.

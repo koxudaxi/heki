@@ -2030,11 +2030,18 @@ fn report(
         // some exact EFF101 and EFF103 reports by another call than version 3 does, and a file
         // of versions 5 to 7 keys contract reports by their contracts' entries, which version 8
         // keys by what the code reaches. Its kept entries cannot be keyed again without the
-        // reports of the files the run does not cover.
+        // reports of the files the run does not cover. An upgrade keeps no entry it does not
+        // decide.
+        let rekeyed = |key: &BaselineKey| {
+            let by_code = upgrade.is_none() && heki_rules::keyed_anew_in_version_8(&key.rule_code);
+            recorded
+                .as_ref()
+                .is_some_and(|b| b.version.rewrite_rekeys(by_code))
+        };
         let legacy_kept = recorded
             .as_ref()
             .map(|b| b.version)
-            .filter(|version| !kept.is_empty() && version.rewrite_rekeys());
+            .filter(|_| kept.iter().any(|(key, _)| rekeyed(key)));
         if regressions > 0 {
             let refused = Problem::new(format!(
                 "baseline `{}` not updated: {regressions} entry(ies) grew",

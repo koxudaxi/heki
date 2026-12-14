@@ -304,6 +304,27 @@ fn a_version_7_file_matches_its_own_keys_until_it_is_rewritten() {
         written.contains("target = \"pkg.core.store.Store._count\""),
         "{written}"
     );
+
+    // A run over part of the project rewrites the entries it decides when it keeps only entries
+    // whose keys stay: an `EFF101` entry names its call in every version.
+    p.write("jobs/__init__.py", "").write(
+        "jobs/io.py",
+        "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+    );
+    let both = p
+        .read("cfg/split.toml")
+        .replace("select = [\"MUT201\"]", "select = [\"MUT201\", \"EFF101\"]");
+    p.write("cfg/both.toml", &both);
+    let sleeping = "{ rule_code = \"EFF101\", path = \"jobs/io.py\", qualname = \"handler\", target = \"time.sleep\" }";
+    p.write(
+        "base.toml",
+        &version_7().replace("entries = [\n", &format!("entries = [\n{sleeping},\n")),
+    );
+    let (code, _, stderr) = check(&p, "both", &["--update-baseline", "pkg"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    let kept = expected.replace("entries = [\n", &format!("entries = [\n  {sleeping},\n"));
+    assert!(written.ends_with(&kept), "{written}");
 }
 
 const ENVIRONMENT: &str = "\
