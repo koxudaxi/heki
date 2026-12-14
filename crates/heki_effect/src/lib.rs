@@ -1800,8 +1800,9 @@ pub struct EffectSummary {
     /// The cached properties whose entries the function removes from its own instance's
     /// `__dict__`, itself or through its calls: a method's `self`, or the object a function
     /// defined outside a class binds to its first parameter, which a call handing it an instance
-    /// binds to that instance. `*` stands for every entry (`__dict__.clear()`), and
-    /// [`entry_named_by_param`] for the entry under the name one of its parameters binds.
+    /// binds to that instance. `*` stands for every entry (`__dict__.clear()`, or one under a name
+    /// a call passes in a form heki cannot read), and [`entry_named_by_param`] for the entry under
+    /// the name one of its parameters binds.
     pub invalidates_cached: BTreeSet<String>,
     /// The drops of what a cache or a lazy initialization may keep that the function makes, in
     /// its body and through the project functions its calls run ([`CallDrop`]; read through
