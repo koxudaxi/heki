@@ -790,6 +790,139 @@ fn a_clause_raising_into_an_enclosing_try_retries_through_its_clause() {
     assert_eq!(reports(&p), expected);
 }
 
+/// A clause that runs the call again only for some classes: checks of the exception it binds
+/// (`isinstance`, a class pattern, a `TypeGuard` function, a test joined with `or`) send the
+/// other classes out of it. `_read` raises `Interrupted` before it changes anything and
+/// `KeyError` after it moved on.
+const BY_CLASS: &str = r#"from typing import TypeGuard
+
+
+class Interrupted(Exception):
+    pass
+
+
+def is_interrupted(error: BaseException) -> TypeGuard[Interrupted]:
+    return isinstance(error, Interrupted)
+
+
+class Stream:
+    def __init__(self, frames: list[dict[str, str]]) -> None:
+        self.frames = frames
+        self.position = 0
+        self.sequence = 0
+        self.handlers: dict[str, str] = {"a": "A"}
+
+    def _next_frame(self) -> dict[str, str]:
+        if self.position >= len(self.frames):
+            raise Interrupted
+        frame = self.frames[self.position]
+        self.position += 1
+        return frame
+
+    def _read(self) -> str:
+        frame = self._next_frame()
+        self.sequence += 1
+        handler = self.handlers.get(frame["type"])
+        if handler is None:
+            raise KeyError(frame["type"])
+        return handler
+
+    def reopen(self) -> None:
+        self.position = 0
+
+    def step_direct(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_continue(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if isinstance(error, Interrupted):
+                    self.reopen()
+                    continue
+                raise
+
+    def step_matched(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                match error:
+                    case Interrupted():
+                        self.reopen()
+                    case _:
+                        raise
+
+    def step_guarded(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not is_interrupted(error):
+                    raise
+            self.reopen()
+
+    def step_counted(self) -> str:
+        tries = 0
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                tries += 1
+                if tries > 3 or not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_lookup(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not isinstance(error, LookupError):
+                    raise
+            self.reopen()
+
+    def read_twice(self) -> str:
+        try:
+            return self._read()
+        except Exception as error:
+            if not isinstance(error, Interrupted):
+                raise
+            self.reopen()
+            return self._read()
+
+    def read_twice_lookup(self) -> str:
+        try:
+            return self._read()
+        except Exception as error:
+            if not isinstance(error, LookupError):
+                raise
+            return self._read()
+"#;
+
+#[test]
+fn a_clause_running_the_call_again_for_some_classes_counts_those() {
+    let p = Project::new("eff124_by_class");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/stream.py", BY_CLASS);
+    // No report: `step_direct`, `step_continue`, `step_matched`, `step_guarded`, `step_counted`
+    // and `read_twice` raise `KeyError` again and run the call again only after `Interrupted`,
+    // raised before any change.
+    let expected = [
+        "pkg/stream.py:111: This second attempt of `_read` over the same input may repeat what the call at line 107 changed before it raised `KeyError`: `self.position`, `self.sequence`",
+        "pkg/stream.py:90: This retried call of `_read` may repeat in its next iteration what it changed before it raised `KeyError`: `self.position`, `self.sequence`",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

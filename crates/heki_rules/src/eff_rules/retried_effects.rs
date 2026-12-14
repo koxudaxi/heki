@@ -7,7 +7,9 @@
 //!   built from it.
 //! - **Classes**: for a handler retry or a retry loop, the classes the callee may raise
 //!   (`MayRaise::classes`) that the clause takes and every clause before it is known not to
-//!   take: a clause whose classes heki cannot tell may take it first.
+//!   take: a clause whose classes heki cannot tell may take it first. The checks of the
+//!   exception the clause binds must let the class on to the second call or round the loop
+//!   (`Attempt::runs_again_as`): `if not isinstance(error, C): raise` lets only `C` on.
 //! - **Repeat**: an effect of the callee that may run before a raise of such a class
 //!   (`MayRaise::around`, `before`), or for a redo any effect of it (the first call completed),
 //!   on a target both attempts share: the output, module globals, the receiver when both calls
@@ -35,7 +37,6 @@ use heki_effect::{BoundCallee, CallSite, FuncKey, SiteRole, TypeCtx, Val};
 use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{IrFunction, VarId};
 use rustc_hash::FxHashMap;
-use std::cell::OnceCell;
 
 /// The class every exception derives from: its clause takes any exception.
 const BASE_EXCEPTION: &str = "builtins.BaseException";
@@ -87,11 +88,10 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         let values = Values::of(f, &unit.input.ir.constants);
         // A value whose `len` runs no `__len__` of the project: an instance of a builtin
         // container no project class derives from. The types are inferred on the first ask.
-        let types = OnceCell::new();
         let builtin = |v: VarId| {
-            matches!(types.get_or_init(|| tcx.infer(f)).get(&v), Some(Val::Inst(class, _))
+            matches!(values.val(&tcx, v), Some(Val::Inst(class, _))
                 if CONTAINERS.contains(&class.as_str())
-                    && (tcx.project.subclasses_of(class, tcx.asker())).is_empty())
+                    && (tcx.project.subclasses_of(&class, tcx.asker())).is_empty())
         };
         // Past the budget no attempt is known, and none is reported.
         let found = attempts(&shape, &budget, &values, callee, &builtin).open_means(Vec::new());
@@ -163,14 +163,15 @@ impl Judge<'_, '_> {
                 continue;
             };
             for (class, ways) in &raises.classes {
-                if !self.reaches_last_clause(a, ways.mro.as_deref()) {
+                let mro = ways.mro.as_deref();
+                if !self.reaches_last_clause(a, mro) {
                     continue;
                 }
                 let Some(sides) = raises.around.get(class) else {
                     continue;
                 };
                 let repeated = pair.shared(&sides.before);
-                if repeated.is_empty() || finding.class.is_some() {
+                if repeated.is_empty() || finding.class.is_some() || !self.runs_again(a, mro) {
                     continue;
                 }
                 finding.class = Some(class.clone());
@@ -185,22 +186,33 @@ impl Judge<'_, '_> {
     /// clause whose classes are not all known may take it first, so it gives no report.
     fn reaches_last_clause(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
         let takes = |clause| {
-            clause_takes(
-                self.shape,
-                self.tcx,
-                self.cx.decls,
-                clause,
-                |_, fqn| match (fqn, mro) {
-                    (Some(BASE_EXCEPTION), _) => Takes::Yes,
-                    (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
-                    (Some(_), Some(_)) => Takes::No,
-                    _ => Takes::Unknown,
-                },
-            )
+            clause_takes(self.shape, self.tcx, self.cx.decls, clause, |_, fqn| {
+                instance_of(mro, fqn)
+            })
         };
         (a.clauses.split_last()).is_some_and(|(last, earlier)| {
             takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) == Takes::No)
         })
+    }
+
+    /// Whether the attempt runs again after an exception of a class with the MRO `mro` that its
+    /// last clause takes ([`Attempt::runs_again_as`]): a check of the exception in the clause
+    /// may raise it again or leave the loop. Past the budget it gives no report.
+    fn runs_again(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
+        let of_class = |fqn: &str| instance_of(mro, Some(fqn));
+        (a.runs_again_as(self.shape, self.budget, &self.values, self.tcx, of_class))
+            .open_means(false)
+    }
+}
+
+/// Whether an exception of a class with the MRO `mro` is an instance of the class named `fqn`
+/// (`None` for a class heki cannot name).
+fn instance_of(mro: Option<&[String]>, fqn: Option<&str>) -> Takes {
+    match (fqn, mro) {
+        (Some(BASE_EXCEPTION), _) => Takes::Yes,
+        (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
+        (Some(_), Some(_)) => Takes::No,
+        _ => Takes::Unknown,
     }
 }
 

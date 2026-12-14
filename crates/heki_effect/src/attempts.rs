@@ -24,17 +24,21 @@
 //!   method call is no input. A call unpacking arguments (`*xs`, `**kw`) is left out.
 //!
 //! Which classes a clause takes, and whether the effects of the attempts reach one target, are
-//! the rule's questions. Every walk spends the function's budget, and past it the answer is
-//! open. The walks asking whether an attribute may be stored between two places spend a budget
-//! of their own ([`Values::attr_stored_between`]): past it an attribute read twice holds no
-//! object both reads share, and the rest of the rule goes on.
+//! the rule's questions. For one class, [`Attempt::runs_again_as`] tells whether the checks of
+//! the exception a clause binds let it run the call again. Every walk spends the function's
+//! budget, and past it the answer is open. The walks asking whether an attribute may be stored
+//! between two places spend a budget of their own ([`Values::attr_stored_between`]): past it an
+//! attribute read twice holds no object both reads share, and the rest of the rule goes on.
 
-use crate::handlers::{Clause, clause_chain, dispatch_blocks, with_exit};
+use crate::handlers::{Clause, Takes, clause_chain, dispatch_blocks, with_exit};
+use crate::infer::Inferred;
+use crate::{TypeCtx, Val};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, ModuleConstants, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
 /// The most first calls a second call is tried against: past them a second call over the same
 /// input as a later one is not found.
@@ -203,6 +207,8 @@ pub struct Values<'f> {
     filled: FxHashMap<VarId, Vec<VarId>>,
     /// The value each value walked by [`Self::root`] is a copy of.
     roots: RefCell<FxHashMap<VarId, VarId>>,
+    /// The types of the values, inferred on the first ask ([`Self::types`]).
+    types: OnceCell<Rc<Inferred>>,
 }
 
 impl<'f> Values<'f> {
@@ -220,6 +226,7 @@ impl<'f> Values<'f> {
             uses: FxHashMap::default(),
             filled: FxHashMap::default(),
             roots: RefCell::default(),
+            types: OnceCell::new(),
         };
         for b in &f.blocks {
             for phi in &b.phis {
@@ -656,12 +663,32 @@ fn reaching(
 }
 
 /// Whether the code from block `from` can go round loop `li` (an index into the loops of the
-/// function of `shape`): reach its header without leaving its body. A `raise` goes on in the
-/// block its exception goes to ([`handler_of`]), where a clause of a `try` in the loop may go
-/// round it.
-fn goes_round(shape: &FnShape<'_>, budget: &Budget, li: usize, from: BlockId) -> Answer<bool> {
+/// function of `shape`): reach its header without leaving its body ([`reaches`]), through
+/// blocks `here` holds for.
+fn goes_round(
+    shape: &FnShape<'_>,
+    budget: &Budget,
+    li: usize,
+    from: BlockId,
+    here: impl Fn(BlockId) -> bool,
+) -> Answer<bool> {
+    let header = shape.f.loops[li].header;
+    reaches(shape, budget, from, header, |b| {
+        shape.in_loop(li, b) && here(b)
+    })
+}
+
+/// Whether the code from block `from` reaches block `to` through blocks `keep` holds for, `to`
+/// among them. A `raise` goes on in the block its exception goes to ([`handler_of`]), where a
+/// clause of an enclosing `try` may run on.
+fn reaches(
+    shape: &FnShape<'_>,
+    budget: &Budget,
+    from: BlockId,
+    to: BlockId,
+    keep: impl Fn(BlockId) -> bool,
+) -> Answer<bool> {
     let f = shape.f;
-    let header = f.loops[li].header;
     let found = reach(
         budget,
         [from],
@@ -674,16 +701,60 @@ fn goes_round(shape: &FnShape<'_>, budget: &Budget, li: usize, from: BlockId) ->
             }
         },
         |b| {
-            if b == header {
-                Visit::Stop(())
-            } else if shape.in_loop(li, b) {
-                Visit::Expand
-            } else {
+            if !keep(b) {
                 Visit::Prune
+            } else if b == to {
+                Visit::Stop(())
+            } else {
+                Visit::Expand
             }
         },
     );
     found.map(|f| f.is_some())
+}
+
+impl Attempt<'_> {
+    /// Whether the attempt runs again after the first call raised an exception of one class
+    /// its last clause takes: the clause body reaches the second call (a handler retry) or goes
+    /// round the loop (a retry loop) through blocks where the checks of the name the clause
+    /// binds leave an instance of that class possible. The checks narrow the name as the types
+    /// of `flow` say ([`Inferred::ty_in`]: `isinstance`, a class pattern, a call of a function
+    /// declared to return `TypeIs` or `TypeGuard`). `of_class` tells, given a class's fqn,
+    /// whether the exception is an instance of it, as [`crate::handlers::clause_takes`] asks: a
+    /// block where the name holds only classes it answers `No` for is one the exception never
+    /// reaches. A clause binding no name runs again for every class it takes.
+    pub fn runs_again_as(
+        &self,
+        shape: &FnShape<'_>,
+        budget: &Budget,
+        flow: &Values<'_>,
+        tcx: &TypeCtx<'_>,
+        of_class: impl Fn(&str) -> Takes,
+    ) -> Answer<bool> {
+        let Some((clause, caught)) = (self.clauses.last()).and_then(|c| Some((c, c.caught?)))
+        else {
+            return Answer::Known(true);
+        };
+        let types = flow.types(tcx);
+        let here = |b: BlockId| {
+            types.ty_in(b, caught).is_none_or(|t| {
+                let members = t.members();
+                members.is_empty() || members.iter().any(|o| of_class(&o.class) != Takes::No)
+            })
+        };
+        match shape.innermost_index(self.first.block) {
+            Some(li) if self.kind == AttemptKind::Loop => {
+                goes_round(shape, budget, li, clause.body, here)
+            }
+            // The dispatch of the `try` starts the handling of another exception.
+            _ => {
+                let dispatch = self.clauses[0].test;
+                reaches(shape, budget, clause.body, self.second.block, |b| {
+                    b != dispatch && here(b)
+                })
+            }
+        }
+    }
 }
 
 /// The second attempts in the function of `shape`, whose values are `flow`. `callee` gives what
@@ -821,7 +892,7 @@ fn retries<'f, K: Eq + std::hash::Hash>(
                 let round = match rounds.get(&(clause.body, li)).copied() {
                     Some(round) => round,
                     None => {
-                        let round = known(goes_round(shape, budget, li, clause.body))?;
+                        let round = known(goes_round(shape, budget, li, clause.body, |_| true))?;
                         rounds.insert((clause.body, li), round);
                         round
                     }
@@ -916,6 +987,18 @@ impl<'f> Values<'f> {
         // Past the budget they count as different objects: no target is shared.
         (self.same(budget, a, b)).open_means(false)
             && !inside.is_some_and(|li| self.defined_in(shape, budget, a, li))
+    }
+
+    /// The types of the function's values, inferred on the first ask in `tcx`, the context of
+    /// its module.
+    fn types(&self, tcx: &TypeCtx<'_>) -> &Inferred {
+        self.types.get_or_init(|| tcx.infer_types(self.f))
+    }
+
+    /// The value `v` holds as `tcx`, the context of the function's module, infers it
+    /// ([`TypeCtx::infer`]).
+    pub fn val(&self, tcx: &TypeCtx<'_>, v: VarId) -> Option<Val> {
+        self.types(tcx).seen_val(v)
     }
 
     /// Whether the value `v` is a copy of one defined in the body of loop `li` (an index into
