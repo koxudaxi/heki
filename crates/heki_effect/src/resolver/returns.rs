@@ -1251,48 +1251,51 @@ impl<'f> ReturnFacts<'_, 'f> {
         each.all(|t| t.as_ref() == Some(&first)).then_some(first)
     }
 
-    /// [`Self::returned_type`] of definitions each of whose values is what a call gives
-    /// ([`Returned::Called`]), where a value is of no one class only by what it hands on of the
-    /// parameters that default to `None` and no annotation types ([`forwardable_params`]):
-    /// inferred with those holding `None` (no value), every value is an instance of the one
-    /// class they agree on, and inferred with each holding an instance of a class of its own
-    /// that no code names, every value is that instance joined with the instances of the
-    /// parameters it holds as they are, and of no other class. Those parameters are the
-    /// [`ReturnFact::forwarded`] ones: a call of the function gives the instance joined with
-    /// what it passes them. A parameter the value holds otherwise (an item of a list it makes,
-    /// the result of calling one of its methods) leaves the value open.
+    /// [`Self::returned_type`] of the one definition of a function (a function defined twice may
+    /// take its parameters otherwise in each, while a call binds them by the declaration kept),
+    /// each of whose values is what a call gives ([`Returned::Called`]), where a value is of no
+    /// one class only by what it hands on of the parameters that default to `None` and no
+    /// annotation types ([`forwardable_params`]): inferred with those holding `None` (no
+    /// value), every value is an instance of the one class they agree on, and inferred with each
+    /// holding an instance of a class of its own that no code names, every value is that
+    /// instance joined with the instances of the parameters it holds as they are, and of no
+    /// other class. Those parameters are the [`ReturnFact::forwarded`] ones: a call of the
+    /// function gives the instance joined with what it passes them. A parameter the value holds
+    /// otherwise (an item of a list it makes, the result of calling one of its methods) leaves
+    /// the value open.
     fn forwarding_type(&self, definitions: &[TypedReturns<'_>]) -> Option<(Ty, u64)> {
+        let [d] = definitions else {
+            return None;
+        };
+        let Returned::Called = d.returned else {
+            return None;
+        };
+        let params = forwardable_params(d.f);
+        if params.is_empty() {
+            return None;
+        }
+        let seeded = |seed: &dyn Fn(usize) -> Option<Ty>| {
+            let seeds = params.iter().map(|&i| (i, seed(i))).collect();
+            self.cx.infer_with_params(d.f, seeds)
+        };
+        let none = seeded(&|_| None);
+        let own = seeded(&|i| Some(own_instance(i)));
         let mut agreed: Option<Ty> = None;
         let mut forwarded = 0u64;
-        for d in definitions {
-            let Returned::Called = d.returned else {
-                return None;
-            };
-            let params = forwardable_params(d.f);
-            if params.is_empty() {
-                return None;
-            }
-            let seeded = |seed: &dyn Fn(usize) -> Option<Ty>| {
-                let seeds = params.iter().map(|&i| (i, seed(i))).collect();
-                self.cx.infer_with_params(d.f, seeds)
-            };
-            let none = seeded(&|_| None);
-            let own = seeded(&|i| Some(own_instance(i)));
-            for v in &d.values {
-                let ty = none.ty(*v).filter(|t| matches!(t, Ty::Inst(_)))?;
-                let held = own.ty(*v)?;
-                let mut joined = ty.clone();
-                for &i in &params {
-                    let instance = own_instance(i);
-                    let class = instance.obj().map(|o| &o.class);
-                    if held.members().iter().any(|o| Some(&o.class) == class) {
-                        joined = self.cx.join(&joined, &instance)?;
-                        forwarded |= 1 << i;
-                    }
+        for v in &d.values {
+            let ty = none.ty(*v).filter(|t| matches!(t, Ty::Inst(_)))?;
+            let held = own.ty(*v)?;
+            let mut joined = ty.clone();
+            for &i in &params {
+                let instance = own_instance(i);
+                let class = instance.obj().map(|o| &o.class);
+                if held.members().iter().any(|o| Some(&o.class) == class) {
+                    joined = self.cx.join(&joined, &instance)?;
+                    forwarded |= 1 << i;
                 }
-                (joined == *held && agreed.as_ref().is_none_or(|a| a == ty)).then_some(())?;
-                agreed = Some(ty.clone());
             }
+            (joined == *held && agreed.as_ref().is_none_or(|a| a == ty)).then_some(())?;
+            agreed = Some(ty.clone());
         }
         (forwarded != 0).then_some(())?;
         Some((agreed?, forwarded))

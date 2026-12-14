@@ -2159,8 +2159,9 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     );
 }
 
-const OWN_GETS: &str = r#"from collections import OrderedDict, UserDict
-from collections.abc import Mapping
+const OWN_GETS: &str = r#"import sys
+from collections import ChainMap, OrderedDict, UserDict
+from collections.abc import Mapping, MutableMapping
 from functools import cache
 
 
@@ -2254,6 +2255,42 @@ class Overridden(Base):
         return "x"
 
 
+class View:
+    def __init__(self, header: Header) -> None:
+        self.header = header
+
+    def fields(self, sep: str) -> list[str]:
+        return list(self.header.fields(sep))
+
+    @cache
+    def tags(self, key: str) -> list[str]:
+        return [key]
+
+
+class Viewed(dict[str, Header]):
+    def get(self, key, default=None) -> View | None:
+        return View(self[key]) if key in self else default
+
+
+class FoldedViewed(Viewed):
+    def get(self, key):
+        return Viewed.get(self, key.lower())
+
+
+class Chained(ChainMap[str, Header]):
+    def get(self, key, default=None):
+        return ChainMap.get(self, key.lower(), default=default)
+
+
+class Versioned(dict[str, Header]):
+    if sys.version_info >= (3, 10):
+        def get(self, key, default=None):
+            return super().get(key.lower(), default)
+    else:
+        def get(self, key, default=None, /):
+            return dict.get(self, key.lower(), default)
+
+
 class Lowered(dict[str, Header]):
     def __getitem__(self, key):
         return super().__getitem__(key.lower())
@@ -2331,6 +2368,38 @@ def overridden(headers: Base) -> None:
     headers.get("content").fields(",").append("x")
 
 
+def through_base(headers: FoldedViewed) -> None:
+    view = headers.get("content")
+    if view is not None:
+        view.tags("x").append("x")
+
+
+def through_base_copy(headers: FoldedViewed) -> None:
+    view = headers.get("content")
+    if view is not None:
+        view.fields(",").append("x")
+
+
+def chained(headers: Chained) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def chained_other(headers: Chained, fallback: Other) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def chain_keyword(headers: ChainMap[str, Header], fallback: Other) -> None:
+    headers.get("content", default=fallback).fields(",").append("x")
+
+
+def pop_keyword(headers: MutableMapping[str, Header], fallback: Other) -> None:
+    headers.pop("content", default=fallback).fields(",").append("x")
+
+
+def versioned_keyword(headers: Versioned, fallback: Other) -> None:
+    headers.get("content", default=fallback).fields(",").append("x")
+
+
 def lowered(headers: Lowered) -> None:
     headers["content"].fields(",").append("x")
 
@@ -2357,9 +2426,12 @@ def untyped(headers, key: str) -> None:
 /// `__getitem__` handing back `super().__getitem__` or `dict.__getitem__`. Nothing where the class
 /// takes `get` from `UserDict` (as without the override) or from `Mapping` (which subscripts the
 /// object), where `get` hands back its default on another path or wraps the value, and where a
-/// subclass's `get` returns something else, where the base declares no value class, and where
-/// `dict.get` is handed an object of no known class. `dict.values(self)` iterates the stored
-/// values too.
+/// subclass's `get` returns something else, where the base declares no value class, where
+/// `dict.get` is handed an object of no known class, and where `get` is defined twice with
+/// parameters taken otherwise. `dict.values(self)` iterates the stored values too. A project
+/// base's `get` called through its class (`Viewed.get(self, key)`) gives what that `get`
+/// declares, and `ChainMap.get` and `MutableMapping.pop`, which take `default` by keyword too,
+/// join a keyword default.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -2391,6 +2463,11 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
             ("local", "exact"),
             ("no_default", "exact"),
             ("ordered", "exact"),
+            ("through_base", "exact"),
+            ("chained", "exact"),
+            ("chained_other", "heuristic"),
+            ("chain_keyword", "heuristic"),
+            ("pop_keyword", "heuristic"),
             ("lowered", "exact"),
             ("lowered_dict", "exact"),
             ("elsewhere", "exact"),

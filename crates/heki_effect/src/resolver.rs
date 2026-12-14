@@ -8805,7 +8805,8 @@ impl ProjectDecls {
     /// where it reads the items the instance stores itself ([`STORED_READS`] of a builtin
     /// container or a standard-library class deriving from one). Past the class, a class the
     /// lookup may find the method in first binds it ([`Self::binds_beyond`]). A class that does
-    /// not derive from the library class it is handed to gets none: the call raises.
+    /// not derive from the library class it is handed to gets none (the call raises), and so does
+    /// a project class called the same way (`Base.get(self, key)`), whose own `get` runs.
     pub(crate) fn reached_view(
         &self,
         class: &str,
@@ -8821,8 +8822,7 @@ impl ProjectDecls {
             ReachedMethod::PastClass => self.library_base(&class)?,
             ReachedMethod::OfLibrary(library) => {
                 let mro = self.declared_mro(&class);
-                mro.iter()
-                    .any(|c| c == library)
+                (!self.is_project_class(library) && mro.iter().any(|c| c == library))
                     .then(|| library.to_owned())?
             }
         };
