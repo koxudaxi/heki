@@ -1074,6 +1074,153 @@ fn a_declared_cached_producer_reports_under_its_contract() {
     );
 }
 
+const TAKEN_CACHES: &str = r#"import functools
+
+_MEMO: dict[str, dict[str, list[str]]] = {}
+
+
+@functools.lru_cache(maxsize=None)
+def load_shallow(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+@functools.lru_cache(maxsize=None)
+def load_deep(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+def memo_shallow(key: str) -> dict[str, list[str]]:
+    if key in _MEMO:
+        return _MEMO[key]
+    value: dict[str, list[str]] = {key: []}
+    _MEMO[key] = value
+    return value
+"#;
+
+const TAKEN_USES: &str = r#"from app.settings import load_deep, load_shallow, memo_shallow
+
+
+def top_shallow() -> None:
+    load_shallow("a")["b"] = []
+
+
+def below_shallow() -> None:
+    load_shallow("a")["a"].append("x")
+
+
+def top_deep() -> None:
+    load_deep("a")["b"] = []
+
+
+def below_deep() -> None:
+    load_deep("a")["a"].append("x")
+
+
+def below_memo() -> None:
+    memo_shallow("a")["a"].append("x")
+
+
+def top_memo() -> None:
+    memo_shallow("a")["b"] = []
+"#;
+
+/// A contract naming a cached or memo function takes `MUT114`'s report of a change of what it
+/// returns only where `MUT202` runs on the file, and then with that report's tier, severity, and
+/// failing of the run, also under `fail = false`: adding a contract weakens and drops nothing
+/// the default rule reports. Where `MUT202` does not run (not selected, ignored, ignored for the
+/// file), `MUT114` reports as with no contract.
+#[test]
+fn a_contract_takes_a_cached_report_only_where_it_runs_and_as_strong() {
+    let p = Project::new("mut114_taken_by_contract");
+    let config = |lint: &str, deep_fail: &str| {
+        format!(
+            "[project]\nname = \"app\"\n{lint}\n[[tool.heki.readonly-returns]]\nname = \"shallow\"\nfail = false\nproducers = [\"app.settings.load_shallow\", \"app.settings.memo_shallow\"]\n\n[[tool.heki.readonly-returns]]\nname = \"deep\"\nproducers = [\"app.settings.load_deep\"]\ndeep = true\n{deep_fail}"
+        )
+    };
+    p.write("app/__init__.py", "")
+        .write("app/settings.py", TAKEN_CACHES)
+        .write("app/use.py", TAKEN_USES)
+        .write("pyproject.toml", &config("", ""));
+    let found = |args: &[&str]| -> Vec<(u64, String, String, String)> {
+        (diagnostics(&p, args).iter())
+            .map(|d| {
+                let text = |k: &str| d[k].as_str().unwrap().to_owned();
+                let line = d["line"].as_u64().unwrap();
+                (line, text("rule_code"), text("certainty"), text("severity"))
+            })
+            .collect()
+    };
+    let r = |line: u64, rule: &str, certainty: &str, severity: &str| {
+        (
+            line,
+            rule.to_owned(),
+            certainty.to_owned(),
+            severity.to_owned(),
+        )
+    };
+    // As with no contract.
+    let default_rule = vec![
+        r(5, "MUT114", "exact", "error"),
+        r(9, "MUT114", "heuristic", "warning"),
+        r(13, "MUT114", "exact", "error"),
+        r(17, "MUT114", "heuristic", "warning"),
+        r(21, "MUT114", "heuristic", "warning"),
+        r(25, "MUT114", "exact", "error"),
+    ];
+    assert_eq!(
+        found(&["--select", "MUT114,MUT202"]),
+        vec![
+            r(5, "MUT202", "exact", "error"),
+            r(9, "MUT114", "heuristic", "warning"),
+            r(13, "MUT202", "exact", "error"),
+            r(17, "MUT202", "heuristic", "error"),
+            r(21, "MUT114", "heuristic", "warning"),
+            r(25, "MUT202", "exact", "error"),
+        ]
+    );
+    assert_eq!(found(&["--select", "MUT114"]), default_rule);
+    assert_eq!(
+        found(&["--select", "MUT114,MUT202", "--ignore", "MUT202"]),
+        default_rule
+    );
+    // Without `MUT114`, the contract's report is its own.
+    assert_eq!(
+        found(&["--select", "MUT202"]),
+        vec![
+            r(5, "MUT202", "heuristic", "warning"),
+            r(13, "MUT202", "heuristic", "error"),
+            r(17, "MUT202", "heuristic", "error"),
+            r(25, "MUT202", "heuristic", "warning"),
+        ]
+    );
+    // A run with no option fails on the exact error `fail = false` does not take away.
+    let (code, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("app/use.py:5:5: MUT202 [error] `top_shallow`"),
+        "{stdout}"
+    );
+    p.write(
+        "pyproject.toml",
+        &config(
+            "\n[tool.heki.lint]\nper-file-ignores = { \"app/use.py\" = [\"MUT202\"] }\n",
+            "",
+        ),
+    );
+    assert_eq!(found(&["--select", "MUT114,MUT202"]), default_rule);
+    // `lint.fail` naming `MUT114` makes the heuristic report the contract takes fail the run.
+    for (lint, severity) in [
+        ("", "warning"),
+        ("\n[tool.heki.lint]\nfail = [\"MUT114\"]\n", "error"),
+    ] {
+        p.write("pyproject.toml", &config(lint, "fail = false\n"));
+        let below_deep = found(&["--select", "MUT114,MUT202"])
+            .into_iter()
+            .find(|d| d.0 == 17);
+        assert_eq!(below_deep, Some(r(17, "MUT202", "heuristic", severity)));
+    }
+}
+
 const MEMO_OR_DECLARED: &str = r#"_CACHE = {}
 
 
