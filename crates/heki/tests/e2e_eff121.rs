@@ -307,7 +307,7 @@ fn reexported_scripts_and_main_blocks_after_the_same_call() {
 }
 
 /// A `with` statement lets an exception through to the clauses of the `try` around it, nested
-/// and of any manager, a parameter included; a `contextlib.suppress` manager takes its classes
+/// and of any manager, a parameter included. A `contextlib.suppress` manager takes its classes
 /// (imported by name or read off the module), and one whose classes come from a `*` argument
 /// may take any. A `with` with no `try` around it still lets the exception out.
 #[test]

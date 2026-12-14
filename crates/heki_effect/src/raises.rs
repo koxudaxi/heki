@@ -6,8 +6,8 @@
 //!   some value the call is given is no constant.
 //! - **Handlers**: each origin and each call of a project function records the `except` clauses
 //!   around it, innermost first ([`Level`]), past the `with` statements around it to the `try`
-//!   around those (a `contextlib.suppress` manager counts as a clause of its classes): a clause
-//!   taking the class removes it, unless the clause raises the exception again; a clause heki
+//!   around those (a `contextlib.suppress` manager counts as a clause of its classes). A clause
+//!   taking the class removes it, unless the clause raises the exception again. A clause heki
 //!   cannot decide keeps it with [`RaiseWay::maybe_taken`]. Whether a clause takes a class is the class's MRO
 //!   ([`crate::exc_classes::ExcClasses`]), carried with the class so that callers in other
 //!   modules decide their clauses without the declarations.
