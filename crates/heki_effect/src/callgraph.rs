@@ -1475,7 +1475,9 @@ fn instance_facts_at<'i>(
 /// ([`instance_facts_at`]), and some of them remove the entry by those facts (every entry, for
 /// every entry at once: a removal by name is one of a name the caller walks on its own) while
 /// none may remove it otherwise, it leaves what they may return holding and hold where they
-/// raise, as the targets of a `self` call do ([`leaves_of_targets`]). Otherwise, where it is handed the
+/// raise, as the targets of a `self` call do ([`leaves_of_targets`]), with the value from before
+/// as it may remain ([`ReturnsHolding::may_remain`]) where one of them keeps it. Otherwise, where
+/// it is handed the
 /// instance and every target it can run changes the parameter it binds it to under the name
 /// (under some name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may
 /// remove the value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a
@@ -1527,7 +1529,20 @@ fn handed_call_leaves(
         && targets.iter().any(|(bc, t)| removes(t, bc))
     {
         let known = ReturnsHolding::default();
-        return leaves_of_targets(&targets, name, (known, known), true, false);
+        let leaves = leaves_of_targets(&targets, name, (known, known), true, false);
+        // A function that keeps the entry on some path may still remove it at this call, as
+        // its paths may turn on what the call passes (`if force:`): the value from before may
+        // remain there, as after the call of a function the facts say nothing of.
+        let may_remain = |held: ReturnsHolding| ReturnsHolding {
+            kept: false,
+            may_remain: held.may_remain || held.kept,
+            ..held
+        };
+        return CallLeaves {
+            holding: may_remain(leaves.holding),
+            raised: may_remain(leaves.raised),
+            ..leaves
+        };
     }
     if calls && callees.iter().all(may_remove) {
         let may_remain = ReturnsHolding {
