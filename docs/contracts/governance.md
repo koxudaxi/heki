@@ -1,7 +1,7 @@
 # Governance and baselines
 
 Named groups, reasons for allowances, unused allowances, included files, and baseline exclusions
-apply across contracts. [Contracts](index.md) lists every kind and the keys they share.
+apply across contracts, and `heki inspect --contracts` summarizes them. [Contracts](index.md) lists every kind and the keys they share.
 
 ## Named groups
 
@@ -77,9 +77,20 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]
   place a contract report points at (``from group `g`, reason "..."``), and the JSON of
   `heki recommend` (`reason` beside `group` in `written_at` and `entry_at`). A reason of several
   lines is shown on one, escaped.
-- A project that wants a reason for each allowance can check its configuration in a test: each
-  entry of an allowing key (`allowed-*`, the `exclude` of `import-boundaries`, `allow-writes`,
-  `allow-reads`) is an `@name` of a group with a reason.
+- A project that wants a reason for each allowance can check its configuration in a test over
+  the [summary of the contracts](#a-summary-of-the-contracts), which gives the reason of each
+  entry of an allowing key:
+
+  ```python
+  # tests/test_heki_reasons.py
+  import json, subprocess
+
+  def test_every_allowance_has_a_reason():
+      out = subprocess.run(["heki", "inspect", "--contracts", "--output-format", "json"], capture_output=True, text=True, check=True).stdout
+      missing = [(c["name"], e["key"], e["entry"]) for c in json.loads(out)["contracts"] for e in c["entries"] if "reason" not in e["at"]]
+      assert not missing, missing
+  ```
+
 - A reason is metadata: it changes no match, no report, and no baseline key.
 - Errors (exit code 2), each at its file and line: a reason that is empty or only blanks. A
   group table with a key other than `reason` and `entries`. A group table without `entries` is
@@ -395,3 +406,85 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `written_at`. A group that no contract uses is reported under the same setting:
   ``warning: the group `old` (pyproject.toml:12) is used by no contract``.
 - `--watch` and the language server do not report them.
+
+## A summary of the contracts
+
+`heki inspect --contracts` (experimental) prints every contract of the configuration with the
+entries of its allowing keys, counted by what they name, and lists the entries that allow
+nothing, that name nothing, and that another entry of their list covers. It takes the
+options of `heki check` that choose the files, the configuration, the rules, and the baseline,
+changes no file, and exits with 0, or 2 when the configuration has an error or a file could not
+be read. For a `write-owners` contract that names each method of `Store` beside `Store.*`, and a
+`call-owners` contract that still allows a package the project no longer has:
+
+```console
+$ heki inspect --contracts
+Contracts of heki.toml: 2 table(s), 10 allowing entry(ies) (1 module(s), 7 named, 2 pattern(s)), judged over the whole project
+
+Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered  Baseline sites
+write-owners  `order-status`         8        0      7         1              1             0        6               1
+call-owners   `commit`               2        1      0         1              1             1        0               2
+
+Allowing: the entries of the allowing keys, groups, included files, and defaults written out.
+Modules: a module or package (`pkg.*`). Named: one function, method, class, or attribute.
+Patterns: other globs (`Store.*`) and tables.
+Allow nothing: allowed no access in this run, as `unused-allowances` judges.
+Name nothing: names nothing in the analyzed files, as `unmatched-contract-entries` judges.
+Covered: another entry of the same list of code names everything it names, so heki reports the same without it.
+Baseline sites: the old violations of the contract that the baseline records.
+Allow nothing, Name nothing, and Covered overlap (a covered entry may allow nothing too): they do not add up.
+
+write-owners `order-status` (heki.toml:1):
+  heki.toml:6   `shop.core.store.Store.pay` (named): covered by `shop.core.store.Store.*`
+  heki.toml:7   `shop.core.store.Store.ship` (named): covered by `shop.core.store.Store.*`
+  heki.toml:8   `shop.core.store.Store.refund` (named): covered by `shop.core.store.Store.*`
+  heki.toml:9   `shop.core.store.Store.hold` (named): covered by `shop.core.store.Store.*`
+  heki.toml:10  `shop.core.store.Store.release` (named): covered by `shop.core.store.Store.*`
+  heki.toml:11  `shop.core.store.Store.archive` (named): allows nothing, covered by `shop.core.store.Store.*`
+
+call-owners `commit` (heki.toml:16):
+  heki.toml:19  `shop.legacy.*` (pattern): names nothing, allows nothing
+
+Modules named one function at a time:
+  write-owners `order-status`: 7 of the 7 functions of `shop.core.store`
+```
+
+- Every entry of an allowing key (`allowed-writers`, `allowed-readers`, `allowed-callers`,
+  `allowed-protocols`, `allowed-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
+  `allow-writes`, `allow-reads`) counts once in each contract that holds it, with groups,
+  included files, and defaults tables written out. An entry naming a module or a package
+  (`pkg.store`, `pkg.store.*`) is a module, one naming one function, method, class, or attribute
+  is named (and so is `f.*` when it names only the function `f` and the code nested in it), and
+  the other globs and tables are patterns. An import entry naming a module outside the project
+  is a module.
+- Allow nothing is judged as [`unused-allowances`](#unused-allowances) judges it, for every
+  contract whose rule runs, whether the contract sets `unused-allowances` or not. Name nothing
+  is judged as [entries that match nothing](#entries-that-match-nothing) are, and an entry with
+  a `{...}` group of names counts only when none of them names anything.
+- Covered applies to the lists of code (`allowed-writers`, `allowed-readers`,
+  `allowed-callers`, `allow-calls`): an entry is covered when another entry of the same list
+  names every function, class body, and module body it names. Of entries naming the same code,
+  the first is not covered. The text names the entry that covers each, one that no other
+  covers.
+- Baseline sites counts the sites that the
+  [Ratchet baseline](../adoption.md#ratchet-baselines) records for each contract. Only a
+  baseline of version 7 names the contracts of its entries: with an older one the column is
+  `-`, and a note says that `heki baseline upgrade` rewrites it.
+- Only a run over the whole project judges Allow nothing and Covered, and Name nothing without
+  `unmatched-contract-entries` set, as `heki check` judges them. Another run shows `-` and
+  prints the note `heki check` prints, and tells modules from other names only by the files it
+  analyzes. A contract whose rules do not run shows `-` too.
+- The text shows the 20 contracts with the most entries, at most 10 entries of each, and the
+  lists naming at least 3 functions or methods of one module one at a time. JSON output
+  (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
+  every contract with its counts and `named_by_module`, and every entry with its `key`,
+  `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`, and
+  `covered_by`.
+
+A test over the JSON output can hold the configuration to a rule of the project: each allowance
+has a reason (see [Reasons for allowances](#reasons-for-allowances)), or the entries naming one
+function at a time do not grow:
+
+```python
+assert json.loads(out)["total"]["named"] <= 12885
+```

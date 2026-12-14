@@ -451,6 +451,15 @@ impl<'c> Key<'c> {
     }
 }
 
+/// Whether the entries of the contracts of `kind` are judged when the rules `selection` runs:
+/// one of the rules reporting for the kind ([`crate::contract_table_of_rule`]) runs. A contract
+/// whose rules do not run guards nothing either way, and is not validated.
+pub(crate) fn judges_entries_of(kind: &str, selection: &RuleSelection) -> bool {
+    (crate::CORE_RULES.iter()).any(|r| {
+        crate::contract_table_of_rule(r.code) == Some(kind) && selection.is_enabled(r.code)
+    })
+}
+
 /// Every key of the contracts of `config` whose entries are judged, in configuration order, of
 /// the kinds whose rules `selection` runs: a contract whose rules do not run guards nothing
 /// either way, and is not validated.
@@ -475,17 +484,17 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
     // The contracts of a kind, when one of its rules runs.
     fn running<'c, T>(
         contracts: &'c [T],
-        codes: &[&str],
+        kind: &str,
         selection: Option<&RuleSelection>,
     ) -> &'c [T] {
-        if selection.is_none_or(|s| codes.iter().any(|c| s.is_enabled(c))) {
+        if selection.is_none_or(|s| judges_entries_of(kind, s)) {
             contracts
         } else {
             &[]
         }
     }
     let mut out = Vec::new();
-    let write_owners = running(&config.write_owners, &["MUT201", "MUT205"], selection);
+    let write_owners = running(&config.write_owners, "write-owners", selection);
     for (i, r) in write_owners.iter().enumerate() {
         let lists = [
             (
@@ -516,7 +525,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let read_owners = running(&config.read_owners, &["MUT203", "MUT206"], selection);
+    let read_owners = running(&config.read_owners, "read-owners", selection);
     for (i, r) in read_owners.iter().enumerate() {
         let lists = [
             (
@@ -547,7 +556,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let call_owners = running(&config.call_owners, &["MUT204", "MUT207"], selection);
+    let call_owners = running(&config.call_owners, "call-owners", selection);
     for (i, r) in call_owners.iter().enumerate() {
         let lists = [
             (
@@ -573,7 +582,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let boundaries = running(&config.effect_boundaries, &["EFF201"], selection);
+    let boundaries = running(&config.effect_boundaries, "effect-boundaries", selection);
     for (i, r) in boundaries.iter().enumerate() {
         let lists = [
             (
@@ -619,7 +628,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let returns = running(&config.readonly_returns, &["MUT202"], selection);
+    let returns = running(&config.readonly_returns, "readonly-returns", selection);
     for (i, r) in returns.iter().enumerate() {
         let lists = [(
             "readonly-returns.producers",
@@ -628,7 +637,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         )];
         push(&mut out, (i, &r.name), &lists);
     }
-    let invalidation = running(&config.invalidation, &["MUT208"], selection);
+    let invalidation = running(&config.invalidation, "invalidation", selection);
     for (i, r) in invalidation.iter().enumerate() {
         let lists = [
             ("invalidation.targets", Listed::Texts(&r.targets), Attribute),
@@ -645,7 +654,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let imports = running(&config.import_boundaries, &["IMP201", "IMP202"], selection);
+    let imports = running(&config.import_boundaries, "import-boundaries", selection);
     for (i, r) in imports.iter().enumerate() {
         let lists = [
             (

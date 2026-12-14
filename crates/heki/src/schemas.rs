@@ -9,6 +9,7 @@ use crate::inspect::{Entry, InspectError};
 use crate::{AssumptionRecord, JsonSchemaTarget, RemovedRecord, RuleRecord};
 use heki_diagnostics::{BaselineVersion, Diagnostic};
 use heki_env::published_schema;
+use heki_rules::contract_view::ContractsReport;
 use heki_rules::import_view::ImportsReport;
 use heki_rules::snapshot::SummarySnapshot;
 use schemars::JsonSchema;
@@ -75,6 +76,10 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
         T::InspectImports1 => published_schema::<ImportsOutput>(
             "inspect-imports-1",
             "heki inspect --imports --output-format json",
+        ),
+        T::InspectContracts1 => published_schema::<ContractsReport>(
+            "inspect-contracts-1",
+            "heki inspect --contracts --output-format json",
         ),
         T::Rule3 => published_schema::<RuleOutput>("rule-3", "heki rule --output-format json"),
         T::Assumptions1 => {

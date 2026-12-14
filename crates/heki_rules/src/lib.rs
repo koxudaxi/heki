@@ -15,6 +15,7 @@
 pub mod allowance_uses;
 pub mod blind_spots;
 pub mod census;
+pub mod contract_view;
 mod contracts;
 mod data_rules;
 mod eff_rules;

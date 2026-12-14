@@ -135,6 +135,9 @@ enum JsonSchemaTarget {
     /// The output of `heki inspect --imports --output-format json`.
     #[value(name = "inspect-imports-1")]
     InspectImports1,
+    /// The output of `heki inspect --contracts --output-format json`.
+    #[value(name = "inspect-contracts-1")]
+    InspectContracts1,
     /// The output of `heki rule --output-format json`.
     #[value(name = "rule-3")]
     Rule3,
@@ -574,8 +577,8 @@ struct InspectArgs {
     /// glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input,
     /// one per line, and reports on every function they name, a glob on each function it
     /// matches, from one analysis: a JSON array, or one text section per function. With
-    /// `--project` there is no symbol: every argument is a path.
-    #[arg(required_unless_present = "project")]
+    /// `--project` or `--contracts` there is no symbol: every argument is a path.
+    #[arg(required_unless_present_any = ["project", "contracts"])]
     symbol: Option<String>,
     /// The project to analyze, as for `heki check` (default: `.`).
     paths: Vec<PathBuf>,
@@ -602,6 +605,13 @@ struct InspectArgs {
     /// module loads while it loads.
     #[arg(long, conflicts_with = "callers")]
     imports: bool,
+    /// Summarize the contracts of the configuration: for each, the entries of its allowing keys
+    /// by what they name (a module, one function, method, class, or attribute, or a pattern),
+    /// the entries that allowed nothing in this run, that name nothing, and that another entry
+    /// of their list covers, each at its place, and the violations the baseline records of it.
+    /// Changes no file.
+    #[arg(long, conflicts_with_all = ["callers", "imports", "project"])]
+    contracts: bool,
     #[command(flatten)]
     color: ColorArgs,
     #[command(flatten)]

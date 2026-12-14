@@ -1,0 +1,422 @@
+{
+  "$defs": {
+    "BaselineFile": {
+      "additionalProperties": false,
+      "description": "The Ratchet baseline a run reads.",
+      "properties": {
+        "path": {
+          "description": "The file, as reports print paths.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its `version`. Only version 7 and later name the contracts of entries, which\n`baseline_sites` counts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ContractReport": {
+      "additionalProperties": false,
+      "description": "One contract table.",
+      "properties": {
+        "allow_nothing": {
+          "description": "The entries that allowed no access in the run, as `unused-allowances` judges them. None\nin a run over part of the project, and for a contract whose rule does not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "allowing": {
+          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntryPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where its table is defined."
+        },
+        "baseline_sites": {
+          "description": "The violation sites of the contract that the baseline records. None without a baseline,\nor with one before version 7.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "covered": {
+          "description": "The entries of a list of code (`allowed-writers`, `allowed-readers`, `allowed-callers`,\n`allow-calls`) whose every function, class body, and module body another entry of the\nsame list names. None in a run over part of the project, and for a contract without a\nlist of code.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "entries": {
+          "description": "Each entry of its allowing keys, by key, each key's entries in list order.",
+          "items": {
+            "$ref": "#/$defs/EntryReport"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "description": "The contract's kind, the table it is written in (`write-owners`).",
+          "type": "string"
+        },
+        "modules": {
+          "description": "The entries naming a module or a package (`pkg.*`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Its `name`, or the name heki gives a contract without one.",
+          "type": "string"
+        },
+        "name_nothing": {
+          "description": "The entries that name nothing in the analyzed files, as `unmatched-contract-entries`\njudges them. None in a run over part of the project without that key, and for a contract\nwhose rules do not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "named": {
+          "description": "The entries naming one function, method, class, or attribute.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "named_by_module": {
+          "description": "The modules whose functions and methods its list of code names one at a time (`named`\nentries), the most first.",
+          "items": {
+            "$ref": "#/$defs/ModuleNamed"
+          },
+          "type": "array"
+        },
+        "patterns": {
+          "description": "The other entries: globs (`Store.*`) and tables.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "at",
+        "allowing",
+        "modules",
+        "named",
+        "patterns",
+        "allow_nothing",
+        "name_nothing",
+        "covered",
+        "baseline_sites",
+        "entries",
+        "named_by_module"
+      ],
+      "type": "object"
+    },
+    "EntryPlace": {
+      "additionalProperties": false,
+      "description": "A place of the configuration: where a file writes a contract table or an entry of one (in a\ntable, or in a group).",
+      "properties": {
+        "file": {
+          "description": "The file, relative to the project root when it is below it.",
+          "type": "string"
+        },
+        "group": {
+          "description": "The group that holds the entry, when it comes from one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line (from 1).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why the entry is listed: the reason of the innermost group with one that the entry\ncomes through.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "line"
+      ],
+      "type": "object"
+    },
+    "EntryReport": {
+      "additionalProperties": false,
+      "description": "One entry of an allowing key.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntryPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the entry is written: its table, or the group it comes from, with the group's\nreason."
+        },
+        "covered_by": {
+          "description": "The entry of the same list that names everything it names. Left out when none does,\nand when the run does not judge it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry": {
+          "description": "The entry as written out of its group: a pattern, or a table in its inline form.",
+          "type": "string"
+        },
+        "granularity": {
+          "$ref": "#/$defs/Granularity",
+          "description": "What it is counted as: `module`, `named`, or `pattern`."
+        },
+        "key": {
+          "description": "The key holding it (`allowed-writers`).",
+          "type": "string"
+        },
+        "matches": {
+          "description": "False when it names nothing in the analyzed files, as `unmatched-contract-entries` judges\nit (an entry naming code outside the project by its full name is not judged, and is\ntrue). None when the run does not judge its contract.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "used": {
+          "description": "Whether it allowed an access in the run, as `unused-allowances` judges it. None when the\nrun does not judge its contract.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "entry",
+        "at",
+        "granularity",
+        "used",
+        "matches"
+      ],
+      "type": "object"
+    },
+    "Granularity": {
+      "description": "What an allowing entry names, as the counts `modules`, `named`, and `patterns` count it.",
+      "oneOf": [
+        {
+          "const": "module",
+          "description": "A module or a package (`pkg.*`).",
+          "type": "string"
+        },
+        {
+          "const": "named",
+          "description": "One function, method, class, or attribute.",
+          "type": "string"
+        },
+        {
+          "const": "pattern",
+          "description": "Another glob, or a table.",
+          "type": "string"
+        }
+      ]
+    },
+    "ModuleNamed": {
+      "additionalProperties": false,
+      "description": "The functions and methods of one module a list of code names one at a time.",
+      "properties": {
+        "functions": {
+          "description": "The functions and methods the module defines (not those nested in a function).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "module": {
+          "description": "The module, by its dotted name.",
+          "type": "string"
+        },
+        "named": {
+          "description": "The functions and methods of the module that `named` entries of the list name.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "module",
+        "named",
+        "functions"
+      ],
+      "type": "object"
+    },
+    "Total": {
+      "additionalProperties": false,
+      "description": "The counts of every contract.",
+      "properties": {
+        "allow_nothing": {
+          "description": "The entries that allowed no access in the run, as `unused-allowances` judges them. None\nin a run over part of the project, and for a contract whose rule does not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "allowing": {
+          "description": "The entries of the allowing keys (`allowed-writers`, `allowed-readers`,\n`allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import\nboundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and\ndefaults tables written out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "baseline_sites": {
+          "description": "The violation sites of the contract that the baseline records. None without a baseline,\nor with one before version 7.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "covered": {
+          "description": "The entries of a list of code (`allowed-writers`, `allowed-readers`, `allowed-callers`,\n`allow-calls`) whose every function, class body, and module body another entry of the\nsame list names. None in a run over part of the project, and for a contract without a\nlist of code.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "modules": {
+          "description": "The entries naming a module or a package (`pkg.*`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name_nothing": {
+          "description": "The entries that name nothing in the analyzed files, as `unmatched-contract-entries`\njudges them. None in a run over part of the project without that key, and for a contract\nwhose rules do not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "named": {
+          "description": "The entries naming one function, method, class, or attribute.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "patterns": {
+          "description": "The other entries: globs (`Store.*`) and tables.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tables": {
+          "description": "The contract tables.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tables",
+        "allowing",
+        "modules",
+        "named",
+        "patterns",
+        "allow_nothing",
+        "name_nothing",
+        "covered",
+        "baseline_sites"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://heki.koxudaxi.dev/schemas/inspect-contracts-1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What `heki inspect --contracts --output-format json` prints.",
+  "properties": {
+    "baseline": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BaselineFile"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The Ratchet baseline the run reads (`--baseline`, or `baseline` of the configuration);\nnone without one."
+    },
+    "config": {
+      "description": "The main configuration file, relative to the project root when it is below it. None when\nthe project has none.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "contracts": {
+      "description": "Every contract table, by kind (`write-owners`, `read-owners`, `call-owners`,\n`import-boundaries`, `invalidation`, `effect-boundaries`, `readonly-returns`), then in\nconfiguration order.",
+      "items": {
+        "$ref": "#/$defs/ContractReport"
+      },
+      "type": "array"
+    },
+    "total": {
+      "$ref": "#/$defs/Total",
+      "description": "The counts of every contract."
+    },
+    "version": {
+      "const": 1,
+      "description": "The version of this object: 1.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "whole_project": {
+      "description": "Whether the run analyzed every Python file of the project. Only such a run judges which\nentries allow nothing and which another entry covers, and which name nothing unless\n`unmatched-contract-entries` is set.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "version",
+    "config",
+    "whole_project",
+    "baseline",
+    "total",
+    "contracts"
+  ],
+  "title": "heki inspect --contracts --output-format json",
+  "type": "object"
+}
