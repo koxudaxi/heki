@@ -1013,7 +1013,7 @@ impl CacheFlow {
             matches!(b.terminator, Terminator::Raise(_))
                 || b.insts.iter().any(|i| i.kind.may_raise())
         });
-        (is_method(f) && (returns || raises)).then(|| Self {
+        ((is_method(f) || is_plain_function(f)) && (returns || raises)).then(|| Self {
             names: Vec::new(),
             writes: Vec::new(),
             blocks: vec![FlowBlock {
@@ -1034,11 +1034,12 @@ impl CacheFlow {
     }
 }
 
-/// The `MUT101` facts of `f` (`None` for a function that is no method, or that writes no `self`
-/// attribute, removes or stores no entry of its own instance's `__dict__`, and makes no `self`
-/// call). `sites` are the function's call sites, `types` its inferred values, and
-/// `kept` the points of it that may remove a kept value (`None` unless
-/// [`crate::OptInFacts::kept_values`]).
+/// The `MUT101` facts of `f` (`None` for a method that writes no `self` attribute, removes or
+/// stores no entry of its own instance's `__dict__`, makes no `self` call, and hands its instance
+/// to no project function while `kept` is known, and for a function defined outside a class
+/// that removes no entry of the object its first parameter binds, its own instance). `sites` are
+/// the function's call sites, `types` its inferred values, and `kept` the points of it that may
+/// remove a kept value (`None` unless [`crate::OptInFacts::kept_values`]).
 pub(crate) fn cache_flow(
     shape: &FnShape<'_>,
     key: &FuncKey,
@@ -1048,18 +1049,26 @@ pub(crate) fn cache_flow(
     kept: Option<&[KeptPoint]>,
 ) -> Option<CacheFlow> {
     let f = shape.f;
-    if !is_method(f) {
-        return None;
-    }
-    let writes = attr_write_ops(shape, &self_objects(f), &[]);
     let own = OwnInstance::of(f, types);
-    // A `self` call may remove an entry: a read after it computes the value again.
-    let calls_on_self = || sites.iter().any(|s| s.recv_is_self && &s.caller == key);
-    if writes.is_empty()
-        && !own.removes_an_entry(f, key_names(shape, tcx, types))
-        && !calls_on_self()
-        && !own.stores_an_entry(tcx, shape)
-    {
+    let removes = || own.removes_an_entry(f, key_names(shape, tcx, types));
+    let writes = if is_method(f) {
+        attr_write_ops(shape, &self_objects(f), &[])
+    } else if is_plain_function(f) && removes() {
+        // A helper handed an instance (`invalidate(self)`): what its callers read of it is
+        // what it leaves of the entries of that instance.
+        attr_write_ops(shape, &self_objects(f), &[])
+    } else {
+        return None;
+    };
+    // A `self` call may remove an entry, and so may a project function handed the instance:
+    // a read after it computes the value again.
+    let calls = || {
+        (sites.iter()).any(|s| {
+            &s.caller == key
+                && (s.recv_is_self || (kept.is_some() && crate::callgraph::hands_instance(s)))
+        })
+    };
+    if writes.is_empty() && !removes() && !calls() && !own.stores_an_entry(tcx, shape) {
         return None;
     }
     let mut names = Names::default();
@@ -1086,6 +1095,12 @@ pub(crate) fn cache_flow(
 /// Whether `f` is a method a class body defines, which may have a cache flow ([`cache_flow`]).
 pub(crate) fn is_method(f: &IrFunction) -> bool {
     !f.is_class_body && !f.is_module_body && f.owner_class_qualname.is_some()
+}
+
+/// Whether `f` is a function defined outside a class, whose own instance is the object its
+/// first parameter binds ([`crate::EffectSummary::invalidates_cached`]).
+pub(crate) fn is_plain_function(f: &IrFunction) -> bool {
+    !f.is_class_body && !f.is_module_body && f.owner_class_qualname.is_none()
 }
 
 impl KeptWrite {
@@ -2870,18 +2885,25 @@ fn first_raise_of_each_run(blocks: &mut [FlowBlock], writes: &[SelfAttrWrite]) {
     }
 }
 
-/// The name a variable holding a key names: a string literal or a `Final` string constant.
+/// The name a variable holding a key names: a string literal, a `Final` string constant, or a
+/// parameter of the function itself ([`param_named`]).
 fn key_names<'s>(
     shape: &'s FnShape<'_>,
     tcx: &'s TypeCtx<'_>,
     types: &'s FxHashMap<VarId, Val>,
 ) -> impl Fn(VarId) -> Option<String> + 's {
     move |v| {
-        shape
-            .str_const(v)
-            .map(str::to_owned)
+        (shape.str_const(v).map(str::to_owned))
             .or_else(|| tcx.str_constant_in(shape, v, types))
+            .or_else(|| param_named(shape.f, shape.copy_root(v)))
     }
+}
+
+/// [`crate::entry_named_by_param`] of the parameter `v` is, itself: the name a call passes for
+/// it.
+fn param_named(f: &IrFunction, v: VarId) -> Option<String> {
+    let p = (f.params.iter()).position(|p| p.var == v && !p.is_vararg && !p.is_kwarg)?;
+    u8::try_from(p).ok().map(crate::entry_named_by_param)
 }
 
 /// The blocks of `f` (whose variables have the inferred values of `own`) with the points that

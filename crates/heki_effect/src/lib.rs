@@ -653,6 +653,20 @@ pub const ELEMENTS_PATH: &str = "[]";
 /// write, not a change of the argument in place.
 pub const COMPUTED_ATTR_PATH: &str = "*";
 
+/// The name in [`EffectSummary::invalidates_cached`] (and among the keys of
+/// [`KeptFacts::returns_holding_cached`]) of the entry a function removes under the name its
+/// parameter `p` binds (`obj.__dict__.pop(name, None)`): a call removes the entry under the string
+/// it passes for the parameter, or under its literal default ([`BoundCallee::passed_key`]). No
+/// attribute has this name.
+pub fn entry_named_by_param(p: u8) -> String {
+    format!("({p})")
+}
+
+/// The parameter whose name [`entry_named_by_param`] spells `name`.
+pub fn param_naming_entry(name: &str) -> Option<u8> {
+    name.strip_prefix('(')?.strip_suffix(')')?.parse().ok()
+}
+
 /// The [`TypedFieldWriteSite::attr`] of a write of the items of an instance of a project class
 /// deriving from a builtin `dict`, `list`, or `set` (`imports["k"] = v`, `imports.add(x)`): the
 /// instance is the container, and `key` the entry's. No attribute has this name.
@@ -1783,6 +1797,11 @@ pub struct EffectSummary {
     /// these, as most functions; read through [`Self::iteration_facts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<Box<IterationFacts>>,
+    /// The cached properties whose entries the function removes from its own instance's
+    /// `__dict__`, itself or through its calls: a method's `self`, or the object a function
+    /// defined outside a class binds to its first parameter, which a call handing it an instance
+    /// binds to that instance. `*` stands for every entry (`__dict__.clear()`), and
+    /// [`entry_named_by_param`] for the entry under the name one of its parameters binds.
     pub invalidates_cached: BTreeSet<String>,
     /// The drops of what a cache or a lazy initialization may keep that the function makes, in
     /// its body and through the project functions its calls run ([`CallDrop`]; read through
