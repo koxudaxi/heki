@@ -1265,6 +1265,41 @@ impl<'t> OwnInstance<'t> {
         }
     }
 
+    /// The successor of the branch `bb` ends with that only a `None` instance enters (the true
+    /// side of `obj is None`, the false side of `obj is not None`): a method's `self` is never
+    /// `None`, nor the instance a call hands a function's first parameter, which the facts of its
+    /// own instance are read for ([`crate::EffectSummary::invalidates_cached`]).
+    fn none_side(&self, shape: &FnShape<'_>, bb: &heki_ir::BasicBlock) -> Option<BlockId> {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = &bb.terminator
+        else {
+            return None;
+        };
+        let InstKind::Compare { op, lhs, rhs, .. } = &shape.inst(shape.copy_root(*cond))?.kind
+        else {
+            return None;
+        };
+        let none = |v: VarId| {
+            matches!(
+                shape.inst(shape.copy_root(v)).map(|i| &i.kind),
+                Some(InstKind::Const {
+                    literal: ConstLiteral::None,
+                    ..
+                })
+            )
+        };
+        let instance = |v: &VarId| self.self_vars.contains(v);
+        let tests = (instance(lhs) && none(*rhs)) || (instance(rhs) && none(*lhs));
+        match op {
+            CompareOpKind::Is if tests => Some(*then_bb),
+            CompareOpKind::IsNot if tests => Some(*else_bb),
+            _ => None,
+        }
+    }
+
     /// The edge of the branch `bb` ends with along which `self.__dict__` lacks the entry of a
     /// name ([`FlowBlock::lacks_along`]), as the block it enters and the name. The test tells
     /// what the namespace holds at the branch only where it is evaluated in `bb` with nothing
@@ -3067,8 +3102,11 @@ fn flow_blocks(
         }
         // The index keeps the flow for the whole run: no room for more events.
         events.shrink_to_fit();
+        let instance_none = own.none_side(shape, bb);
         blocks[bb.id.0 as usize] = FlowBlock {
-            succs: bb.terminator.successors(),
+            succs: (bb.terminator.successors().into_iter())
+                .filter(|succ| Some(*succ) != instance_none)
+                .collect(),
             returns: matches!(bb.terminator, Terminator::Return(_)),
             exc_target: bb.exc_target,
             raises,
