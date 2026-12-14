@@ -1480,6 +1480,111 @@ def gate_locked(p: Parser) -> None:
     assert_eq!(actual, expected, "{out}");
 }
 
+/// A helper's entry write on objects several calls pass with several keys: heki does not pair
+/// each object with its key, so the write is under one of the keys. Known keys none of which
+/// the boundary forbids report nothing, as a new object alone does, and a forbidden key or one
+/// heki cannot tell among them leaves a key heki cannot tell, under either setting.
+#[test]
+fn a_helpers_entry_write_under_several_passed_keys() {
+    let p = Project::new("unattributed_entry_keys");
+    let boundary = |name: &str, setting: &str| {
+        format!(
+            r#"
+[[tool.heki.effect-boundaries]]
+name = "{name}"
+scopes = ["m.put_*"]
+forbid-writes = ['m.Extras.values["init"]']
+{setting}"#
+        )
+    };
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[tool.heki.lint]\nselect = [\"EFF201\"]\n{}{}",
+            boundary("told", "unresolved = \"report\"\n"),
+            boundary("quiet", "")
+        ),
+    );
+    p.write(
+        "m.py",
+        r#"class Extras:
+    def __init__(self):
+        self.values = {}
+
+
+def set_value(x, key, value):
+    x.values[key] = value
+
+
+def put_both(e: Extras):
+    set_value(Extras(), "foo", 1)
+    set_value(e, "bar", 2)
+
+
+def put_init(e: Extras):
+    set_value(e, "foo", 1)
+    set_value(e, "init", 2)
+
+
+def put_new() -> None:
+    set_value(Extras(), "init", 1)
+
+
+def put_new_foo(e: Extras):
+    set_value(Extras(), "foo", 1)
+    set_value(e, "init", 2)
+
+
+def put_param(e: Extras, k: str):
+    set_value(Extras(), "foo", 1)
+    set_value(e, k, 2)
+"#,
+    );
+    let (rc, out, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mut actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let unknown = message.contains("under a key heki cannot tell");
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap(),
+                unknown,
+            )
+        })
+        .collect();
+    actual.sort();
+    let expected = [
+        (17, r#"quiet:m.Extras.values["init"]"#, false),
+        (17, r#"told:m.Extras.values["init"]"#, false),
+        (26, "quiet:m.Extras.values[?]", true),
+        (26, "told:m.Extras.values[?]", true),
+        (31, "quiet:m.Extras.values[?]", true),
+        (31, "told:m.Extras.values[?]", true),
+    ];
+    assert_eq!(actual, expected, "{out}");
+
+    // Keys the allowances name are no report either. Which object each allowance allowed is not
+    // known, so both count as used, although only the new object is passed "foo".
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "listed"
+scopes = ["m.put_both"]
+forbid-writes = ["m.Extras.values"]
+allow-writes = ['m.Extras.values["foo"]', 'm.Extras.values["bar"]']
+unused-allowances = "error"
+"#,
+    );
+    let (rc, out, err) = p.check(&[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(!err.contains("allowed no access"), "{err}");
+}
+
 const DECORATED_MODEL: &str = r#"class Parser:
     results: list[int] = []
 
@@ -1979,13 +2084,15 @@ fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_h
     expected.sort();
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 
-    // Without `unresolved = "report"` the boundary judges the writes through an untyped parameter
-    // alone: the write the decorator hands on stays, the injector's write is no report.
+    // Without `unresolved = "report"` the classes still decide the reads and writes the
+    // decorators hand on. Only the accesses on an object of unknown class, where a decorator may
+    // hand the helper other arguments, go unreported.
     p.write(
         "pyproject.toml",
         &PASSED_BOUNDARY.replace("unresolved = \"report\"\n", ""),
     );
-    expected.retain(|r| r.2.contains("writes `pkg.model.Parser.results`"));
+    expected.retain(|r| !r.2.contains("cannot tell"));
+    assert_eq!(expected.len(), 11);
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 }
 

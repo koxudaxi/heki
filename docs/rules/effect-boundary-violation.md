@@ -269,7 +269,10 @@ or key it could not follow as unknown. With
 `fresh-objects = "allow"`,
 heki checks each call separately. If the helper writes to a new copy and then to the original
 in separate calls, only the call passing the original gets a report for that write. A shallow
-copy still shares its containers with the original.
+copy still shares its containers with the original. When the calls pass a helper several objects
+and several keys, heki does not tell which key comes with which object, so the store is under one
+of the keys: no report when every key is known and the boundary forbids none of them, and a store
+under a key heki cannot tell otherwise.
 
 A call of a decorated helper hands the helper its arguments only when every decorator passes
 them on as the call wrote them: `staticmethod`, `classmethod`, the `functools` caches,

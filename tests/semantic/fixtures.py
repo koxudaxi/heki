@@ -1211,6 +1211,22 @@ def build_aliased_node_tn() -> None:
     _write_then_publish(node, node)
 
 
+def _store_entry(node, key: str) -> None:
+    node.entries[key] = 1
+
+
+def build_two_keys_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: neither key the calls pass is "locked"
+    _store_entry(FreshNode(), "fresh")
+    _store_entry(node, "other")
+
+
+def build_locked_key_tp(node: FreshNode) -> None:
+    _store_entry(FreshNode(), "fresh")
+    # EXPECT: EFF201 (one of the keys passed beside the objects is "locked")
+    _store_entry(node, "locked")
+
+
 # ==============================================================================
 # EFF201: A decorator binds the call's arguments only where it hands them on
 # Scopes: decorated_* | Forbidden writes: FreshNode.flag
