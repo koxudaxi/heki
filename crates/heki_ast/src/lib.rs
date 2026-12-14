@@ -739,11 +739,10 @@ pub fn decorator_is_plain(text: &str) -> bool {
     {
         return true;
     }
-    match parse_expression(text) {
-        Some(ruff_python_ast::Expr::Call(c)) => dotted_name(&c.func).is_some(),
-        Some(e) => dotted_name(&e).is_some(),
-        None => false,
-    }
+    parse_expression(text).is_some_and(|e| match e {
+        ruff_python_ast::Expr::Call(c) => dotted_name(&c.func).is_some(),
+        e => dotted_name(&e).is_some(),
+    })
 }
 
 /// The heads of the subscripts in the type expression `text` that hold, past their first
