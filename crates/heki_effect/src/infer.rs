@@ -4160,7 +4160,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             },
             // `next(it, default)`: a `None` default adds nothing.
             "builtins.next" if !args.is_empty() => {
-                return item_ty(items(0).join(&self.passed_default(call, 1)));
+                return item_ty(items(0).join(&self.passed_default(call, 1, None)));
             }
             "functools.partial" if !args.is_empty() => {
                 let held = crate::partial::parts(args, call.kwargs, call.star_from)
@@ -4445,15 +4445,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         let symbol = format!("{}.{method}", cx.project.canonical(&o.class));
         let returns = cx.catalog(&symbol)?.returns_held?;
         Some(match returns.default {
-            Some(at) => held.join(&self.passed_default(call, at)),
+            Some(at) => held.join(&self.passed_default(call, at, None)),
             None => (**held).clone(),
         })
     }
 
-    /// The item the default a call passes by position `at` adds to what the method returns:
-    /// none when the call passes none, unknown when `*` unpacking may pass it.
-    fn passed_default(&self, call: Passed<'_>, at: u8) -> Elem {
-        bound_elem(call.bound(at, None), |d| self.fact(d).elem())
+    /// The item the default a call passes by position `at`, or by `keyword` where the method
+    /// takes it by name too (`ChainMap.get(key, default=fallback)`), adds to what the method
+    /// returns: none when the call passes none, unknown when `*` unpacking may pass it.
+    fn passed_default(&self, call: Passed<'_>, at: u8, keyword: Option<&str>) -> Elem {
+        bound_elem(call.bound(at, keyword), |d| self.fact(d).elem())
     }
 
     /// The type of an instance's own namespace loaded by `kind` (`obj.__dict__`, `vars(obj)`:
@@ -4916,7 +4917,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn container_method(&self, o: &Obj, method: &str, call: Passed<'_>) -> Option<Elem> {
         let view = |class: &str, item: Elem| Elem::Of(Ty::container(class, Args::items(item)));
         // A `None` default adds nothing.
-        let or_default = |v: &Elem| match (v, self.passed_default(call, 1)) {
+        let or_default = |v: &Elem| match (v, self.passed_default(call, 1, Some("default"))) {
             (Elem::Of(a), Elem::Of(b)) => Elem::of(self.cx.join(a, &b)),
             (v, default) => v.join(&default),
         };

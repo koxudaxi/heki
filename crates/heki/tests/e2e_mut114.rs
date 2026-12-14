@@ -2388,14 +2388,13 @@ def chained_other(headers: Chained, fallback: Other) -> None:
     headers.get("content", fallback).fields(",").append("x")
 
 
-MISSING = object()
+def chain_keyword(headers: ChainMap[str, Header], fallback: Other) -> None:
+    headers.get("content", default=fallback).fields(",").append("x")
 
 
-def sentinel_keyword(headers: ChainMap[str, Header]) -> None:
-    value = headers.get("content", default=MISSING)
-    if value is MISSING:
-        return
-    value.fields(",").append("x")
+def keyword_forwarded(headers: Headers, defaults: ChainMap[str, Header], fallback: Other) -> None:
+    backup = defaults.get("content", default=fallback)
+    headers.get("content", backup).fields(",").append("x")
 
 
 def versioned_keyword(headers: Versioned, fallback: Other) -> None:
@@ -2432,8 +2431,9 @@ def untyped(headers, key: str) -> None:
 /// class, and where `get` is defined twice with parameters taken otherwise. Nor for an own
 /// `__getitem__` handing back `super().__getitem__` or `dict.__getitem__`, which runs a
 /// `__missing__` a subclass may define, nor for `dict.values(self)`. A project base's `get`
-/// called through its class (`Viewed.get(self, key)`) gives what that `get` declares, and a value
-/// read with a sentinel default the code returns on keeps its report.
+/// called through its class (`Viewed.get(self, key)`) gives what that `get` declares. A default
+/// passed by keyword to `ChainMap.get`, which takes it by name too, joins the value, and a value
+/// of two classes handed on as the default of an own `get` leaves what it returns open.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -2465,7 +2465,7 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
             ("no_default", "exact"),
             ("ordered", "exact"),
             ("through_base", "exact"),
-            ("sentinel_keyword", "exact"),
+            ("chain_keyword", "heuristic"),
             ("elsewhere", "exact"),
             ("elsewhere_pattern", "exact"),
         ],
