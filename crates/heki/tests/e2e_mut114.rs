@@ -2154,15 +2154,18 @@ def fast_unpacked(grid: FastGrid) -> None:
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
 /// a subscript is: CPython unpacks the subject, which runs `__iter__` (here a new list per row),
-/// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
-/// a nested pattern. With `*_` CPython reads the item by a subscript: exact. The item's class is
+/// as `first, _ = rows` and a `for` loop do, so a change of the item changes no cached list, also
+/// with a named star and in a nested pattern. With `*_` CPython reads the item by a subscript:
+/// exact. The item's class is
 /// what the iteration yields: a `list` subclass yields its stored items, not what its
 /// `__getitem__` makes (nothing for a lambda default or an unpacking of plain strings, exact for
 /// stored instances in an unpacking and a `for` loop), while a class taking `__iter__` from
 /// `Sequence` yields what its `__getitem__` gives, in a pattern and a `for` loop, and a `dict`
 /// yields its keys. Iterating a class taking `__iter__` from `Sequence` runs its cached
-/// `__getitem__`, so a sequence pattern changing the item is exact, and heuristic where the class
-/// binds `__iter__` to another function or the subject may be one of two classes. A subclass's
+/// `__getitem__`, so a sequence pattern, an unpacking (also with a star), a `for` loop, and a
+/// comprehension changing the item are exact, and heuristic where the class binds `__iter__` to
+/// another function, a subclass defines its own, or the subject may be one of two classes. An
+/// instance of that subclass runs no cached `__getitem__` there. A subclass's
 /// own `__iter__` is one of the methods iterating may run: heuristic. A mapping pattern reads a
 /// value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
 /// subscripts the object, or defines its own whose annotation gives the value's class,
@@ -2190,9 +2193,6 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     assert_eq!(
         reports,
         [
-            ("fixed", "heuristic"),
-            ("named_star", "heuristic"),
-            ("nested", "heuristic"),
             ("wildcard_star", "exact"),
             ("subscript", "exact"),
             ("local_index", "exact"),
@@ -2215,6 +2215,12 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("kept_loop", "exact"),
             ("aliased_pattern", "heuristic"),
             ("either_cells", "heuristic"),
+            ("cells_unpacked", "exact"),
+            ("cells_starred", "exact"),
+            ("cells_loop", "exact"),
+            ("cells_comprehension", "exact"),
+            ("grid_unpacked", "heuristic"),
+            ("grid_loop", "heuristic"),
         ],
         "{diags:#?}"
     );

@@ -1084,6 +1084,45 @@ def pattern_iterated_item_tn(lines: _LineRows) -> str:
     return ""
 
 
+class _CachedCells(Sequence[list[str]]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    @lru_cache(maxsize=32)
+    def __getitem__(self, index: int) -> list[str]:
+        return self.lines[index].split(",")
+
+
+class _FreshCells(Sequence[list[str]]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __iter__(self) -> Iterator[list[str]]:
+        return (line.split(",") for line in self.lines)
+
+    @lru_cache(maxsize=32)
+    def __getitem__(self, index: int) -> list[str]:
+        return self.lines[index].split(",")
+
+
+def unpacked_sequence_item_tp(cells: _CachedCells) -> None:
+    # EXPECT: MUT114 (`Sequence.__iter__` runs the cached `__getitem__` for each item)
+    first, *rest = cells
+    first.append("x")
+
+
+def unpacked_own_iter_item_tn(cells: _FreshCells) -> None:
+    # MUST NOT report MUT114: the class's own `__iter__` builds a new list for each item
+    first, *rest = cells
+    first.append("x")
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================
