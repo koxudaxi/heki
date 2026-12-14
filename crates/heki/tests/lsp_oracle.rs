@@ -11990,8 +11990,8 @@ fn steps_eff115() -> Vec<Step> {
 /// in another module that replaces the writing method or calls it through `super()`. Whether a
 /// lazy initialization of an attribute the constructor binds is reported comes from a subclass
 /// in another module whose constructor skips the base class's or calls it, or binds a parameter
-/// whose annotation allows `None` or not, and from a function of a third module deleting the
-/// attribute.
+/// whose annotation allows `None` or not (also through a type alias of a third module), and from
+/// a function of a third module deleting the attribute.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -12070,6 +12070,12 @@ fn steps_eff117() -> Vec<Step> {
         "    def __init__(self):\n        self._lock = threading.Lock()\n",
         "    def __init__(self, given: dict[str, str] | None):\n        super().__init__()\n        self._pending = given\n",
     );
+    let pending_aliased = pending_given
+        .replace(
+            "from pkg.pending_base import Pending\n",
+            "from pkg.pending_base import Pending\nfrom pkg.pending_types import Given\n",
+        )
+        .replace("dict[str, str] | None", "Given");
     let claim_super = CLAIM_LOCKED.replace(
         "        with self._lock:\n            self.held = False\n",
         "        super().release()\n",
@@ -12464,6 +12470,22 @@ fn steps_eff117() -> Vec<Step> {
                 "pkg/pending_sub.py",
                 &pending_given.replace("dict[str, str] | None", "dict[str, str]"),
             )],
+        )
+        .absent(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "the annotation becomes a type alias of another module that allows `None`",
+            vec![
+                Action::Create(
+                    "pkg/pending_types.py",
+                    "Given = dict[str, str] | None\n".to_owned(),
+                ),
+                save("pkg/pending_sub.py", &pending_aliased),
+            ],
+        )
+        .present(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "the alias leaves `None` out",
+            vec![save("pkg/pending_types.py", "Given = dict[str, str]\n")],
         )
         .absent(&[("pkg/pending_base.py", "EFF117")]),
     ]
