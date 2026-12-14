@@ -1015,14 +1015,22 @@ fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
         assert_eq!(found[0]["certainty"], "exact", "{found:#?}");
         assert!(open_of(&found[0]).is_empty(), "{found:#?}");
     }
-    // A list the function makes itself, a display or a comprehension's, is a `list`, whatever
-    // a project subclass of `list` defines.
+    // A list the function makes itself, a display, `list[str]()` or a comprehension's, is a
+    // `list`, whatever a project subclass of `list` defines.
     let batches = cases[4].1;
     exact(
         "op_item_made_here_beside_subclass",
         "OPT113",
         &format!(
             "{batches}def join(ids: list[str], rows: list[str]):\n    out = []\n    for key in ids:\n        for row in rows:\n            if key == row:\n                out.append(row)\n    return out\n"
+        ),
+        "OPT113",
+    );
+    exact(
+        "op_item_generic_constructor_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str]):\n    out = list[str]()\n    for key in ids:\n        for row in rows:\n            if key == row:\n                out.append(row)\n    return out\n"
         ),
         "OPT113",
     );

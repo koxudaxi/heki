@@ -2038,15 +2038,31 @@ impl JoinPremises<'_, '_, '_> {
     /// comprehension's result, or what a builtin that builds one returns (`sorted`, `list`,
     /// `range`, ...).
     fn made_here(&self, v: VarId) -> bool {
-        let shape = &self.sizes.ix.shape;
-        match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+        const BUILDS: &[&str] = &[
+            "sorted",
+            "list",
+            "tuple",
+            "set",
+            "frozenset",
+            "dict",
+            "range",
+        ];
+        let (ix, shape) = (&self.sizes.ix, &self.sizes.ix.shape);
+        let kind = |v: VarId| shape.inst(v).map(|i| &i.kind);
+        match kind(shape.copy_root(v)) {
             Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. }) => true,
             Some(InstKind::Call {
                 callee_var, callee, ..
-            }) => matches!(
-                self.sizes.ix.builtin(*callee_var, callee),
-                Some("sorted" | "list" | "tuple" | "set" | "frozenset" | "dict" | "range")
-            ),
+            }) => {
+                // `list[str]()` makes a `list` as `list()` does.
+                let builtin = match callee_var.and_then(kind) {
+                    Some(InstKind::SubscriptLoad { obj, .. }) => {
+                        BUILDS.iter().find_map(|b| ix.builtin(Some(*obj), b))
+                    }
+                    _ => ix.builtin(*callee_var, callee),
+                };
+                builtin.is_some_and(|b| BUILDS.contains(&b))
+            }
             _ => false,
         }
     }
