@@ -704,14 +704,60 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
     out
 }
 
+/// [`ModuleDecls::table_registers`]: the classes whose own `def register`, with the functions
+/// nested in it, makes no call but of builtins (`raise KeyError(name)`), as one filling a dict
+/// does.
+fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
+    let (mut own, mut calling) = (BTreeSet::new(), BTreeSet::new());
+    for f in &input.ir.functions {
+        let mut around = std::iter::successors(Some(f), |g| Some(input.ir.function(g.enclosing?)));
+        let Some(class) = around.find_map(|g| {
+            let class = g.owner_class_qualname.as_ref()?;
+            (g.qualname.strip_prefix(class.as_str()) == Some(".register")).then_some(class)
+        }) else {
+            continue;
+        };
+        let reads = (f.scope_id)
+            .and_then(|id| {
+                input
+                    .semantic
+                    .scopes
+                    .get(id.0 as usize)
+                    .filter(|s| s.id == id)
+            })
+            .map_or(&[][..], |s| &s.reads[..]);
+        let builtin = |name: &str| {
+            (reads.iter()).any(|(n, how)| n == name && *how == NameResolution::Builtin)
+        };
+        let shape = FnShape::new(f);
+        let calls = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => !matches!(
+                shape.inst(shape.copy_root(*callee)).map(|i| &i.kind),
+                Some(InstKind::LoadGlobal { name, .. }) if builtin(name)
+            ),
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
+            _ => false,
+        });
+        let class = format!("{}.{class}", decls.module_name);
+        if calls {
+            calling.insert(class.clone());
+        }
+        own.insert(class);
+    }
+    own.difference(&calling).cloned().collect()
+}
+
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
 /// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
 /// receiver heki names no global or attribute chain for (a local, `self`) is not read, but for
 /// the `cls` of a class method (`cls.register(C)`, `@cls.register`), also as a function nested
 /// in it reads it (a decorator the method returns), whose class comes second
-/// ([`ModuleDecls::cls_registrations`]). Third come the classes whose own `register` calls a
-/// `register` in turn ([`ModuleDecls::forwarding_registers`]).
+/// ([`ModuleDecls::cls_registrations`]). Third come the classes whose own `register` calls
+/// nothing but builtins ([`ModuleDecls::table_registers`]).
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
@@ -722,7 +768,6 @@ pub(super) fn abc_registrations(
 ) {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut through_cls = BTreeSet::new();
-    let mut forwarding = BTreeSet::new();
     let cells = std::cell::OnceCell::new();
     let cells = || cells.get_or_init(|| crate::infer::ParamCells::of(input.ir));
     // The class of the class method whose first parameter (`cls`) `owner`'s parameter
@@ -768,15 +813,6 @@ pub(super) fn abc_registrations(
         });
         if !mentions {
             continue;
-        }
-        // A class's own `register`, or a function nested in it, calling a `register` in turn
-        // (`ABCMeta.register(cls, other)`).
-        let mut around = std::iter::successors(Some(f), |g| Some(input.ir.function(g.enclosing?)));
-        if let Some(class) = around
-            .find(|g| g.name == "register" && g.owner_class_qualname.is_some())
-            .and_then(|g| g.owner_class_qualname.as_ref())
-        {
-            forwarding.insert(format!("{}.{class}", decls.module_name));
         }
         let shape = FnShape::new(f);
         let stored_as: FxHashMap<VarId, &str> = (f.blocks.iter().flat_map(|b| &b.insts))
@@ -852,7 +888,7 @@ pub(super) fn abc_registrations(
             out.entry(receiver).or_default().insert(class);
         }
     }
-    (out, through_cls, forwarding)
+    (out, through_cls, table_registers(input, decls))
 }
 
 /// The receivers (`collections.abc.Mapping`) of the `register` methods the module-level `name`

@@ -3179,6 +3179,45 @@ class CsvReader:
 Plugins.register("json", CsvReader)
 
 
+class Feeds(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Checked(Feeds):
+    @classmethod
+    def install(cls, other):
+        return ABCMeta.register(cls, other)
+
+    @classmethod
+    def register(cls, other):
+        return cls.install(other)
+
+
+@Checked.register
+class Rss:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Streams(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Stream(Streams):
+    def __init__(self, register):
+        self.register = register
+
+
+@Stream.register
+class Atom:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
 class Structural(ABC):
     @cache
     def items(self, key: str) -> list[str]:
@@ -3308,6 +3347,16 @@ def kept_by_registry(source):
         source.items("new").append("x")
 
 
+def fed(source):
+    if isinstance(source, Feeds):
+        source.items("new").append("x")
+
+
+def streamed(source):
+    if isinstance(source, Streams):
+        source.items("new").append("x")
+
+
 def hooked(source):
     if isinstance(source, Structural):
         source.items("new").append("x")
@@ -3332,8 +3381,9 @@ def own_register(source):
 /// class pattern, for a registration through `cls` in a class method an ABC inherits from a
 /// plain mixin and calls on a subclass, also in the decorator such a method returns, and
 /// `@cls.register` on a class a class method or a function nested in it defines, or through a
-/// subclass's own `register` that calls `ABCMeta.register` (one that only fills a table keeps
-/// the test exact), and for a class whose base heki cannot name, whose metaclass is unknown. An
+/// subclass's own `register` that calls `ABCMeta.register` or another method (one calling
+/// nothing but builtins, filling a table, keeps the test exact, and an instance attribute
+/// named `register` takes no call), and for a class whose base heki cannot name, whose metaclass is unknown. An
 /// ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
 /// nothing is registered with, and a class with no ABC along its MRO whose own `register`
 /// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
@@ -3372,6 +3422,8 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("defined_by_decorator", "heuristic"),
             ("adapted", "heuristic"),
             ("kept_by_registry", "exact"),
+            ("fed", "heuristic"),
+            ("streamed", "heuristic"),
             ("hooked", "heuristic"),
             ("unregistered", "exact"),
             ("own_register", "exact"),

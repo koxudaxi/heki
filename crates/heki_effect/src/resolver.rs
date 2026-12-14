@@ -2632,11 +2632,11 @@ pub struct ModuleDecls {
     /// by fqn: a call through the class or a subclass registers with that class.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cls_registrations: BTreeSet<String>,
-    /// The classes whose own `register`, which a `register` call through them or a subclass
-    /// runs in place of `ABCMeta.register`, calls a `register` in turn
-    /// (`ABCMeta.register(cls, other)`), by fqn.
+    /// The classes whose own `def register`, which a `register` call through them or a
+    /// subclass runs in place of `ABCMeta.register`, calls nothing but builtins, as a plugin
+    /// table filling a dict does: it registers no class with the ABC. By fqn.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub forwarding_registers: BTreeSet<String>,
+    pub table_registers: BTreeSet<String>,
     /// What the module binds its globals to (in its body, and in functions declaring them
     /// `global`), for the globals one binding of which is a queue: the join of every binding
     /// (`crate::capacity`). Any other global has an unknown capacity.
@@ -9013,16 +9013,16 @@ impl ProjectDecls {
     /// method or any subclass, an ABC below a plain mixin too, `ModuleDecls::cls_registrations`,
     /// where the class may be an ABC: one
     /// [`Self::nominal_classes`] leaves to `type`, or one along whose MRO a project class defines
-    /// a `register` that calls none in turn, runs its own `register`), and those a
+    /// a `register` calling nothing but builtins, runs its own `register`), and those a
     /// `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
     /// registered with or taking a hook is one, with the project classes along its MRO.
     fn open_instance_tests(&self) -> FxHashSet<String> {
-        let forwarding: FxHashSet<String> = (self.modules.values())
-            .flat_map(|m| &m.forwarding_registers)
+        let tables: FxHashSet<String> = (self.modules.values())
+            .flat_map(|m| &m.table_registers)
             .map(|c| self.canonical(c))
             .collect();
-        // A `register` call through the class runs `ABCMeta.register`: no project class along
-        // its MRO defines `register`, or the first that does calls a `register` in turn.
+        // A `register` call through the class may run `ABCMeta.register`: the first project
+        // class along its MRO that defines `register`, if any, is no plugin table.
         let abc = |r: &String| {
             let along = self.mro(r);
             let defines = |c: &&String| {
@@ -9034,7 +9034,7 @@ impl ProjectDecls {
                 && along
                     .iter()
                     .find(defines)
-                    .is_none_or(|d| forwarding.contains(d))
+                    .is_none_or(|d| !tables.contains(d))
         };
         let with_subclasses = |class: String| {
             let below = self.subclasses_of(&class, Asker::Tests);
@@ -13198,7 +13198,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     (
         decls.abc_registrations,
         decls.cls_registrations,
-        decls.forwarding_registers,
+        decls.table_registers,
     ) = sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);
     getattr_exports::record(input, &mut decls, kb);
@@ -17717,7 +17717,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
     cls_registrations: BTreeSet::new(),
-    forwarding_registers: BTreeSet::new(),
+    table_registers: BTreeSet::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
     sparse: None,
