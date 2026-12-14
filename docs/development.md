@@ -608,9 +608,9 @@ a budget). A walk made quadratic spends its budget, and a walk without one takes
 either fails. The entries the metered tables hand out count as the steps of an owner named after
 the table (`index ProjectDecls::modules`), so a loop that reads a table of the project-wide indexes
 once per item takes the extra steps too, without a budget of its own. `KNOWN_READS` in the test
-lists, by test, the tables whose reads a shape is known to grow faster than the shape, each with
-the loop behind them, and only shrinks: a listed table whose reads no longer grow that fast fails
-the test. Work neither counts (the IR builder, the tables of a module or a file, the language
+lists, by test and the size the test checks the shape at, the tables whose reads a shape is known
+to grow faster than the shape, each with the loop behind them, and only shrinks: a listed table
+whose reads no longer grow that fast fails the test. Work neither counts (the IR builder, the tables of a module or a file, the language
 server's engine) shows only in time, which these tests do not compare:
 `scripts/check_walk_shapes.py` times its own shapes on the release build, and here a run fails only once it hangs (`HANG` in
 `crates/heki/tests/common/mod.rs`). The shapes: comparisons sharing an operand thirty deep, many
