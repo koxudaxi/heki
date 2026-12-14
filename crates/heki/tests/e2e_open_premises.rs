@@ -876,37 +876,59 @@ fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
             "OPT113",
         );
     }
-    let chars = |prefix: &str, word: &str| {
+    let chars = |prefix: &str, param: &str| {
         format!(
-            "{prefix}def common(lefts: list[str], word: {word}):\n    out = []\n    for a in lefts:\n        for b in word:\n            if a == b:\n                out.append(a)\n    return out\n"
+            "{prefix}def common(lefts: list[str], {param}):\n    out = []\n    for a in lefts:\n        for b in word:\n            if a == b:\n                out.append(a)\n    return out\n"
         )
     };
     exact(
         "op_join_str_beside_enum",
         "OPT113",
-        &chars(color, "str"),
+        &chars(color, "word: str"),
         "OPT113",
     );
     exact(
         "op_join_str_beside_strenum",
         "OPT113",
-        &chars(strenum, "str"),
+        &chars(strenum, "word: str"),
         "OPT113",
     );
     let advancing = [("Idle on a mismatch", "advancing-runs-code")];
     heuristic(
         "op_join_str_beside_letters",
         "OPT113",
-        &chars(letters, "str"),
+        &chars(letters, "word: str"),
         "OPT113",
         &advancing,
     );
     heuristic(
         "op_join_enum_value",
         "OPT113",
-        &chars(color, "Color"),
+        &chars(color, "word: Color"),
         "OPT113",
         &advancing,
+    );
+    // Each member of a union decides for itself.
+    exact(
+        "op_join_union_beside_letters",
+        "OPT113",
+        &chars(letters, "word: list[str] | tuple[str, ...]"),
+        "OPT113",
+    );
+    heuristic(
+        "op_join_union_str_beside_letters",
+        "OPT113",
+        &chars(letters, "word: list[str] | str"),
+        "OPT113",
+        &advancing,
+    );
+    // An annotation would close an iterable of unknown type, `Color` notwithstanding.
+    heuristic(
+        "op_join_untyped_beside_enum",
+        "OPT113",
+        &chars(color, "word"),
+        "OPT113",
+        &[("Idle on a mismatch", "iterable-type-unknown")],
     );
 }
 
