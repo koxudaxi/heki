@@ -1301,11 +1301,12 @@ fn caller_entry_name(name: &str, bc: &BoundCallee) -> Option<String> {
 }
 
 /// Whether the callee `t`, called binding `bc`, may remove the entry `name` of the instance it
-/// is handed (`None`: some entry) by its facts ([`EffectSummary::invalidates_cached`], each name
-/// as the call makes it, [`caller_entry_name`]): a name heki cannot read may be `name`.
+/// is handed by its facts ([`EffectSummary::invalidates_cached`], each name as the call makes
+/// it, [`caller_entry_name`]): a name heki cannot read may be `name`. `None` asks for some entry
+/// it names itself: one it removes under the name a call passes is walked by that name.
 fn removes_at_call(t: &EffectSummary, bc: &BoundCallee, name: Option<&str>) -> bool {
     match name {
-        None => !t.invalidates_cached.is_empty(),
+        None => (t.invalidates_cached.iter()).any(|k| crate::param_naming_entry(k).is_none()),
         Some(name) => (t.invalidates_cached.iter())
             .any(|k| k == "*" || caller_entry_name(k, bc).is_none_or(|n| n == name)),
     }
