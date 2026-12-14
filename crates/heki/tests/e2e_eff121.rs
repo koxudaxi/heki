@@ -441,3 +441,62 @@ def run_bare(path: str) -> str:
         ]
     );
 }
+
+/// A clause that raises its exception again by another name hands it on: stored and raised
+/// after a loop of attempts, or through `with_traceback`. A `contextlib.suppress` given a tuple
+/// of classes takes those classes.
+#[test]
+fn clauses_raising_their_exception_by_another_name() {
+    let cli = r#"import json
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+
+def stored(path: str) -> object:
+    for _ in range(3):
+        try:
+            with Path(path).open() as stream:
+                return json.loads(stream.read())
+        except ValueError as exc:
+            last_error = exc
+    raise last_error
+
+
+def traced(text: str) -> object:
+    try:
+        with suppress(KeyError):
+            return json.loads(text)
+    except ValueError as exc:
+        raise exc.with_traceback(None) from None
+
+
+def grouped(text: str) -> object:
+    with suppress((KeyError, IndexError)):
+        return json.loads(text)["items"][0]
+    return None
+
+
+def fail(error: Exception) -> None:
+    raise error
+
+
+def main() -> int:
+    stored(sys.argv[1])
+    traced(sys.argv[2])
+    grouped(sys.argv[3])
+    return 0
+"#;
+    let p = project("eff121_handed_on", PYPROJECT, &[("pkg/cli.py", cli)]);
+    // `except ValueError` takes the `json.JSONDecodeError` of `stored` and `traced` but hands
+    // it on, and `suppress((KeyError, IndexError))` does not take it.
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:10: `pathlib.Path.open` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cli.py:11: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cli.py:20: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cli.py:27: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+        ]
+    );
+}
