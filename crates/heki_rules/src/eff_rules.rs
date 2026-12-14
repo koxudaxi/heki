@@ -26,7 +26,7 @@ use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
-    Access, AccessKind, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
+    Access, AccessKind, Asker, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
     CallSite, CallTarget, ClassOwner, ComputedRead, Construction, Delivery, EffectSummary,
     EntryKey, ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewCond, PerItem, ReadKind, Runner,
     SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
@@ -3067,6 +3067,24 @@ enum PassedObject {
     },
 }
 
+impl PassedObject {
+    /// Whether the object may be an instance of the project class `class`, the class of a typed
+    /// site (a member of a union annotation, or a class a test in the helper narrows to). The
+    /// class an object is passed as holds it or a subclass, so it may be of `class` where a class
+    /// derives from both. A protocol `class` may be implemented by any class, and a new object
+    /// is of a class the walk does not tell. An object of another class shares no subclass with
+    /// a class a target names ([`object_classes`]).
+    fn may_be(&self, decls: &ProjectDecls, class: &str) -> bool {
+        decls.is_protocol(class)
+            || match self {
+                Self::Class { name, .. } => (std::iter::once(class.to_owned()))
+                    .chain(decls.subclasses_of(class, Asker::Tests))
+                    .any(|both| decls.derives_from(&both, name)),
+                other => matches!(other, Self::New { .. }),
+            }
+    }
+}
+
 /// What a followed call passes to a slot of its callee ([`Reach::passed_values`]).
 enum Passes<V, P = u8> {
     /// Values of its own (`None`: one heki cannot tell).
@@ -3086,6 +3104,16 @@ enum RouteStep<P = u8> {
     Passed(usize),
     /// The followed call (by index) hands on the slot of the state above, its caller's.
     HandedOn(RouteState<P>, usize),
+}
+
+/// A step of the walk handing the values down ([`Reach::passed_values`]), one per hop: a state,
+/// the middle of a call two hops long (`delivery.via`, [`call_hops`]) on the way to a state, or
+/// the walk reaching a route length, where the values passed on routes of that length enter it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DownStep<P> {
+    At(RouteState<P>),
+    Halfway(RouteState<P>),
+    Length(usize),
 }
 
 /// The node, parameter and stores preceding a write. Earlier writes may still construct
@@ -3207,14 +3235,16 @@ impl Followed<'_> {
 }
 
 /// The objects the call `edge` binds to parameter `p` of its callee where the callee does not
-/// type it ([`EffectSummary::untyped_param_classes`]): a class the boundary `b` names or a
-/// protocol declares, or another object, which owns its containers when `owns_containers`.
+/// type it ([`EffectSummary::untyped_param_classes`]), and with `annotated` also where it does: a
+/// class the boundary `b` names, a base of one, or a protocol declares, or another object, which
+/// owns its containers when `owns_containers`.
 fn object_classes(
     cx: &CheckContext<'_>,
     b: &Boundary,
     edge: &Followed<'_>,
     p: u8,
     owns_containers: bool,
+    annotated: bool,
 ) -> Vec<Option<PassedObject>> {
     let bc = edge.bc();
     let origin = bc.params.get(usize::from(p));
@@ -3228,12 +3258,19 @@ fn object_classes(
             .implementers
             .as_ref()
             .and(o.typed_instance.as_deref());
-        for class in s.untyped_param_classes(p, o) {
+        let held: Vec<&String> = if annotated {
+            o.instance_classes().collect()
+        } else {
+            s.untyped_param_classes(p, o).collect()
+        };
+        let named = |class: &str| {
+            (b.forbid_reads.iter().chain(&b.forbid_writes)).any(|t| t.classes.contains(class))
+        };
+        for class in held {
+            // An object passed as a base of a named class may be an instance of the named one.
             let relevant = protocol.is_some()
-                || b.forbid_reads
-                    .iter()
-                    .chain(&b.forbid_writes)
-                    .any(|t| t.classes.contains(class));
+                || named(class)
+                || (cx.decls.subclasses_of(class, Asker::Tests).iter()).any(|sub| named(sub));
             let object = if relevant {
                 PassedObject::Class {
                     name: Rc::from(class.as_str()),
@@ -3250,6 +3287,24 @@ fn object_classes(
         }
     }
     classes
+}
+
+/// The objects of the argument the call `edge` binds to parameter `p` of its callee, where the
+/// walks know no more of it ([`object_classes`] with `annotated`; `None`: one heki cannot tell).
+/// A callee typing the parameter with a union has a typed site for each member, and the
+/// argument's own class tells which member the object is.
+fn argument_objects(
+    cx: &CheckContext<'_>,
+    b: &Boundary,
+    edge: &Followed<'_>,
+    p: u8,
+    owns_containers: bool,
+) -> Vec<Option<PassedObject>> {
+    let mut objects = object_classes(cx, b, edge, p, owns_containers, true);
+    if objects.is_empty() {
+        objects.push(None);
+    }
+    objects
 }
 
 /// What the call `edge` passes as the object of parameter `p` of its callee, for writes after
@@ -3269,17 +3324,17 @@ fn passed_object(
             Construction::Param { param, cond, .. } => return Passes::Param(param, cond),
             other => other == Construction::Yes,
         };
-    let classes = object_classes(cx, b, edge, p, owns);
+    let classes = object_classes(cx, b, edge, p, owns, false);
     let origin = edge.bc().params.get(usize::from(p));
     match origin.and_then(|o| o.param.as_ref()) {
         _ if !classes.is_empty() => Passes::Values(classes),
         Some(&(q, None)) => Passes::Param(q, NewCond::default()),
-        _ => {
-            let new = b.allow_fresh && edge.construction(cx, p, false, prior) == Construction::Yes;
-            Passes::Values(vec![new.then_some(PassedObject::New {
+        _ if b.allow_fresh && edge.construction(cx, p, false, prior) == Construction::Yes => {
+            Passes::Values(vec![Some(PassedObject::New {
                 owns_containers: owns,
             })])
         }
+        _ => Passes::Values(argument_objects(cx, b, edge, p, owns)),
     }
 }
 
@@ -3303,7 +3358,7 @@ fn forwarded_objects(
         ) => *owns_containers,
         _ => false,
     };
-    let mut rebound = object_classes(cx, b, edge, p, owns);
+    let mut rebound = object_classes(cx, b, edge, p, owns, false);
     if rebound.is_empty() {
         // A helper retaining the object ends its freshness, but preserves its class.
         let inherited = value.cloned().and_then(|mut object| {
@@ -3329,7 +3384,10 @@ fn forwarded_objects(
             }
             Some(object)
         });
-        rebound.push(inherited);
+        match inherited {
+            Some(object) => rebound.push(Some(object)),
+            None => rebound = argument_objects(cx, b, edge, p, false),
+        }
     }
     rebound
 }
@@ -5059,9 +5117,9 @@ impl<'a> Reach<'a> {
     }
 
     /// Judge the deferred writes and names under each key their calls pass beside an object the
-    /// write does not construct (`keys`), or under the literal key the helper uses on an object
-    /// passed by the caller. A write heki ties to a class only on one route of `objects` takes
-    /// the keys passed beside that route's object.
+    /// write does not construct and that may be of the write's class (`keys`), or under the
+    /// literal key the helper uses on an object passed by the caller. A write heki ties to a
+    /// class only on one route of `objects` takes the keys passed beside that route's object.
     fn judge_keyed_writes(
         &mut self,
         cx: &CheckContext<'_>,
@@ -5074,6 +5132,11 @@ impl<'a> Reach<'a> {
             let object = pair.as_ref().and_then(|p| p.object.as_ref());
             object.is_some_and(|object| constructs(object, construction))
         };
+        // The site of one member of a union annotation writes only an object of that member.
+        let held_as = |pair: &Option<KeyedObject>, class: &str| {
+            let object = pair.as_ref().and_then(|p| p.object.as_ref());
+            object.is_none_or(|object| object.may_be(cx.decls, class))
+        };
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
             let slots = (Some(p), object_param(w.obj_params));
             let routes = keys.get(i, slots, Some(&w.construction));
@@ -5081,8 +5144,12 @@ impl<'a> Reach<'a> {
                 let func = self.nodes[i].0.clone();
                 self.judge_unjudged_write(cx, i, &func, &w, b, None);
             }
+            let class = match &w.what {
+                Unresolved::Name(class) | Unresolved::Existing(class) => Some(class.as_str()),
+                _ => None,
+            };
             for &(ref pair, state, length) in routes {
-                if built(pair, &w.construction) {
+                if built(pair, &w.construction) || class.is_some_and(|c| !held_as(pair, c)) {
                     continue;
                 }
                 let chain = |nodes: &Nodes, edges: &[Followed<'a>]| keys.route(nodes, edges, state);
@@ -5096,7 +5163,7 @@ impl<'a> Reach<'a> {
                 (write.slots()).map(|slots| keys.get(i, slots, Some(&write.site.construction)));
             let mut site = write.site;
             let literal = site.key.take();
-            let construction = site.construction.clone();
+            let (construction, class) = (site.construction.clone(), site.class_qualname.clone());
             let mut judge = |key: Option<String>, len, chain: Chain<'_, 'a>| {
                 site.key_from = if key.is_some() {
                     EntryKey::Written
@@ -5136,7 +5203,7 @@ impl<'a> Reach<'a> {
                 });
             }
             for &(ref pair, state, length) in
-                paired.filter(|(pair, ..)| !built(pair, &construction))
+                paired.filter(|(pair, ..)| !built(pair, &construction) && held_as(pair, &class))
             {
                 judge(key_of(pair), Some(length), &|nodes, edges| {
                     keys.route(nodes, edges, state)
@@ -5293,12 +5360,23 @@ impl<'a> Reach<'a> {
                 values.len() - 1
             })
         };
-        let mut from = FxHashMap::default();
+        // Nodes are in parent-first order, each at the depth of its route from the scope.
+        let mut depths = Vec::with_capacity(self.nodes.len());
+        for (_, _, parent) in &self.nodes {
+            let depth = parent
+                .as_ref()
+                .map_or(0, |(j, hops)| depths[*j] + hops.len());
+            depths.push(depth);
+        }
+        let hops = |e: usize| 1 + usize::from(self.edges[e].delivery.via.is_some());
+        // Every route a value enters the walk down by, with its length: a state may be passed a
+        // value by several calls, and the walk down may hand it the same value on.
+        let mut seeds = Vec::new();
         let mut below: FxHashMap<RouteState<P>, Vec<(RouteState<P>, usize)>> = FxHashMap::default();
         let mut up = |state @ (j, p, id): RouteState<P>, out: &mut Vec<RouteState<P>>| {
             if j == 0 {
                 let value = intern(&mut values, id, None);
-                from.entry((j, p, value)).or_insert(RouteStep::ScopeParam);
+                seeds.push((0, (j, p, value), RouteStep::ScopeParam));
             }
             for &e in into[j].iter().take_while(|_| budget.take(1)) {
                 let edge = &self.edges[e];
@@ -5311,7 +5389,8 @@ impl<'a> Reach<'a> {
                     Passes::Values(passed) => {
                         for value in passed {
                             let value = intern(&mut values, id, value);
-                            from.entry((j, p, value)).or_insert(RouteStep::Passed(e));
+                            let length = depths[edge.from] + hops(e);
+                            seeds.push((length, (j, p, value), RouteStep::Passed(e)));
                         }
                     }
                 }
@@ -5319,28 +5398,58 @@ impl<'a> Reach<'a> {
         };
         let _ =
             walk::reach(budget, queries, &mut up, |_| walk::Visit::<()>::Expand).open_means(None);
-        let mut starts: Vec<_> = from.keys().copied().collect();
-        starts.sort_unstable();
-        let mut down = |state @ (j, p, value): RouteState<P>, out: &mut Vec<RouteState<P>>| {
-            let query = (j, p, values[value].0);
-            let calls = below.get(&query).into_iter().flatten();
-            for &((to, r, id), e) in calls.take_while(|_| budget.take(1)) {
-                let passed = forward(
-                    &self.edges[e],
-                    r,
-                    &stores.conditions[id],
-                    values[value].1.as_ref(),
-                );
-                for forwarded in passed.into_iter().take_while(|_| budget.take(1)) {
-                    let next = (to, r, intern(&mut values, id, forwarded));
-                    from.entry(next).or_insert(RouteStep::HandedOn(state, e));
-                    out.push(next);
+        // The walk down is breadth first, one step per hop, and keeps the first route it lists a
+        // state by. Each seed enters it when the walk reaches the seed's length, so that first
+        // route is one of the fewest calls, whether a call passes the value or hands it on.
+        seeds.sort_by_key(|&(length, state, _)| (length, state));
+        let longest = seeds.last().map_or(0, |&(length, ..)| length);
+        let mut seeds = seeds.into_iter().peekable();
+        let mut from = FxHashMap::default();
+        let mut halfway = FxHashMap::default();
+        let mut down = |step: DownStep<P>, out: &mut Vec<DownStep<P>>| match step {
+            DownStep::Length(length) => {
+                if length < longest {
+                    out.push(DownStep::Length(length + 1));
+                }
+                while let Some((_, state, first)) = seeds.next_if(|&(l, ..)| l == length) {
+                    from.entry(state).or_insert(first);
+                    out.push(DownStep::At(state));
+                }
+            }
+            DownStep::Halfway(next) => {
+                from.entry(next).or_insert(halfway[&next]);
+                out.push(DownStep::At(next));
+            }
+            DownStep::At(state @ (j, p, value)) => {
+                let query = (j, p, values[value].0);
+                let calls = below.get(&query).into_iter().flatten();
+                for &((to, r, id), e) in calls.take_while(|_| budget.take(1)) {
+                    let passed = forward(
+                        &self.edges[e],
+                        r,
+                        &stores.conditions[id],
+                        values[value].1.as_ref(),
+                    );
+                    for forwarded in passed.into_iter().take_while(|_| budget.take(1)) {
+                        let next = (to, r, intern(&mut values, id, forwarded));
+                        let handed = RouteStep::HandedOn(state, e);
+                        if hops(e) == 1 {
+                            from.entry(next).or_insert(handed);
+                            out.push(DownStep::At(next));
+                        } else {
+                            halfway.entry(next).or_insert(handed);
+                            out.push(DownStep::Halfway(next));
+                        }
+                    }
                 }
             }
         };
         let mut reached: Vec<RouteState<P>> = Vec::new();
-        let _ = walk::reach_breadth_first(budget, starts, &mut down, |state| {
-            reached.push(state);
+        let start = [DownStep::Length(0)];
+        let _ = walk::reach_breadth_first(budget, start, &mut down, |step| {
+            if let DownStep::At(state) = step {
+                reached.push(state);
+            }
             walk::Visit::<()>::Expand
         })
         .open_means(None);
@@ -5351,17 +5460,9 @@ impl<'a> Reach<'a> {
         // Each access uses every value reaching its parameter. A single helper with
         // many stores can otherwise retain a site for each store and receiver pair.
         let mut by_param: FxHashMap<RouteState<P>, Vec<Passed<V, P>>> = FxHashMap::default();
-        // Nodes and route states are both in parent-first order. Keep lengths so a
-        // shorter inferred access can displace a typed one without rebuilding each path.
-        let mut depths = Vec::with_capacity(self.nodes.len());
-        for (_, _, parent) in &self.nodes {
-            let depth = parent
-                .as_ref()
-                .map_or(0, |(j, hops)| depths[*j] + hops.len());
-            depths.push(depth);
-        }
+        // Route states are in parent-first order. Keep lengths so a shorter inferred
+        // access can displace a typed one without rebuilding each path.
         let mut lengths = FxHashMap::default();
-        let hops = |e: usize| 1 + usize::from(self.edges[e].delivery.via.is_some());
         for state @ (j, p, id) in reached {
             let length = match from[&state] {
                 RouteStep::ScopeParam => 0,

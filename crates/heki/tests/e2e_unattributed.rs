@@ -1693,6 +1693,356 @@ def put_two(e: Extras):
     assert!(unused[0].contains(r#"values["foo"]"#), "{out}{err}");
 }
 
+const UNION_HELPERS: &str = r#"from typing import Protocol
+
+
+class Extras:
+    def __init__(self):
+        self.values = {}
+        self.init = 0
+
+
+class Sub(Extras):
+    pass
+
+
+class Cache:
+    def __init__(self):
+        self.values = {}
+
+
+CACHE = Cache()
+EXTRAS = Extras()
+SUB = Sub()
+
+
+def make():
+    return object()
+
+
+def set_value(x: Extras | Cache, key: str, value):
+    x.values[key] = value
+
+
+def set_attr(x: Extras | Cache, name: str, value):
+    setattr(x, name, value)
+
+
+def relay_value(x, key, value):
+    set_value(x, key, value)
+
+
+def store_cache(c: Cache, key: str):
+    set_value(c, key, 1)
+
+
+def store_init(x):
+    x.values["init"] = 1
+
+
+def relay_either(x: Extras | Cache):
+    store_init(x)
+
+
+def put_shared(e: Extras):
+    relay_value(CACHE, "init", 1)
+    relay_value(e, "bar", 2)
+
+
+def put_direct(e: Extras):
+    set_value(CACHE, "init", 1)
+    set_value(e, "bar", 2)
+
+
+def put_cache_param(c: Cache):
+    set_value(c, "init", 1)
+
+
+def put_typed_relay(e: Extras):
+    store_cache(CACHE, "init")
+
+
+def put_attr_cache(e: Extras):
+    set_attr(CACHE, "init", 1)
+
+
+def put_either_cache(e: Extras):
+    relay_either(CACHE)
+
+
+def put_extras_shared(e: Extras):
+    set_value(EXTRAS, "init", 1)
+
+
+def put_sub(e: Extras):
+    set_value(SUB, "init", 1)
+
+
+def put_unknown(o):
+    set_value(o, "init", 1)
+
+
+def put_made(e: Extras):
+    set_value(make(), "init", 1)
+
+
+def put_attr_extras(e: Extras):
+    set_attr(EXTRAS, "init", 1)
+
+
+def put_either_extras(e: Extras):
+    relay_either(EXTRAS)
+
+
+def put_either_own(e: Extras):
+    relay_either(e)
+
+
+def both_cache(e: Extras):
+    set_value(CACHE, "init", 1)
+
+
+def both_sub(e: Extras):
+    set_value(SUB, "init", 1)
+
+
+class Entries(Protocol):
+    values: dict[str, int]
+
+
+class Table:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+
+
+class Base:
+    pass
+
+
+class Child(Base):
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+
+
+def store_entries(x: Entries, k: str):
+    x.values[k] = 1
+
+
+def store_child(x: Base, k: str):
+    if isinstance(x, Child):
+        x.values[k] = 1
+
+
+def narrow_protocol(t: Table):
+    store_entries(t, "locked")
+
+
+def narrow_child(x: Base):
+    store_child(x, "locked")
+"#;
+
+/// A helper parameter annotated with a union of classes stores into the member the object passed
+/// beside each key is, where heki knows the object's class: a module-level instance, a
+/// parameter annotated with one class, an untyped relay passing it on. An object of unknown
+/// class keeps the store under every member, and so does an object passed as a base of the
+/// member (a test in the helper narrowing it) or to a protocol, which other classes implement.
+#[test]
+fn a_union_annotation_takes_the_class_of_the_object_passed_beside_each_key() {
+    let p = Project::new("unattributed_union_keys");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "told"
+scopes = ["m.put_*"]
+forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
+unresolved = "report"
+
+[[tool.heki.effect-boundaries]]
+name = "quiet"
+scopes = ["m.put_*"]
+forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
+
+[[tool.heki.effect-boundaries]]
+name = "both"
+scopes = ["m.both_*"]
+forbid-writes = ['m.Extras.values["init"]', 'm.Cache.values["init"]']
+
+[[tool.heki.effect-boundaries]]
+name = "narrow"
+scopes = ["m.narrow_*"]
+forbid-writes = ['m.Entries.values["locked"]', 'm.Child.values["locked"]']
+"#,
+    );
+    p.write("m.py", UNION_HELPERS);
+    let (rc, out, err) = p.check(&["--output-format", "json", "--no-cache"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mut actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            let target = d["target"].as_str().unwrap().to_owned();
+            (d["line"].as_u64().unwrap(), target)
+        })
+        .collect();
+    actual.sort();
+    // The line of the first statement of `scope`.
+    let line = |scope: &str| {
+        let def = format!("def {scope}(");
+        UNION_HELPERS
+            .lines()
+            .position(|l| l.starts_with(&def))
+            .unwrap() as u64
+            + 2
+    };
+    let mut expected = Vec::new();
+    let values = r#"m.Extras.values["init"]"#;
+    for (scope, target) in [
+        ("put_extras_shared", values),
+        ("put_sub", values),
+        ("put_unknown", values),
+        ("put_made", values),
+        ("put_attr_extras", "m.Extras.init"),
+        ("put_either_extras", values),
+        ("put_either_own", values),
+    ] {
+        for name in ["quiet", "told"] {
+            expected.push((line(scope), format!("{name}:{target}")));
+        }
+    }
+    expected.push((
+        line("both_cache"),
+        r#"both:m.Cache.values["init"]"#.to_owned(),
+    ));
+    expected.push((line("both_sub"), format!("both:{values}")));
+    let narrowed = [
+        ("narrow_protocol", r#"m.Entries.values["locked"]"#),
+        ("narrow_child", r#"m.Child.values["locked"]"#),
+    ];
+    for (scope, target) in narrowed {
+        expected.push((line(scope), format!("narrow:{target}")));
+    }
+    expected.sort();
+    assert_eq!(actual, expected, "{out}");
+}
+
+const ROUTES: &str = r#"class Parser:
+    results: dict[str, int]
+
+
+DEFAULT = Parser()
+
+
+def store(x: Parser, k: str):
+    x.results[k] = 1
+
+
+def store_key(k: str):
+    store(DEFAULT, k)
+
+
+def r2():
+    store(DEFAULT, "locked")
+
+
+def r1():
+    r2()
+
+
+def relay():
+    store(DEFAULT, "locked")
+
+
+def fill(x: Parser, k: str):
+    x.results[k] = 1
+    yield k
+
+
+def drain(items):
+    for _ in items:
+        pass
+
+
+def gate_seeded(p: Parser):
+    store_key("locked")
+    r1()
+
+
+def gate_direct(p: Parser):
+    store(p, "locked")
+    relay()
+
+
+def gate_drained(p: Parser):
+    drain(fill(p, "locked"))
+"#;
+
+/// A scope reaching one forbidden store through several chains of calls is reported with a
+/// chain of the fewest calls, whether a call passes the key or hands its caller's parameter
+/// on, and a call iterating a generator another call made counts as two.
+#[test]
+fn a_store_reached_through_several_chains_names_one_of_the_fewest_calls() {
+    let p = Project::new("unattributed_shortest_routes");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate_*"]
+forbid-writes = ['m.Parser.results["locked"]']
+"#,
+    );
+    p.write("m.py", ROUTES);
+    let (rc, out, err) = p.check(&["--output-format", "json", "--no-cache"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let line = |text: &str| ROUTES.lines().position(|l| l == text).unwrap() as u64 + 1;
+    let mut actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            let related = (d["related"].as_array().unwrap().iter())
+                .map(|r| (r["line"].as_u64().unwrap(), r["message"].as_str().unwrap()))
+                .map(|(l, m)| format!("{l}: {m}"))
+                .collect::<Vec<_>>();
+            (d["line"].as_u64().unwrap(), related)
+        })
+        .collect();
+    actual.sort();
+    let at = |text: &str, message: &str| format!("{}: {message}", line(text));
+    let expected = vec![
+        (
+            line("    store_key(\"locked\")"),
+            vec![
+                at(
+                    "    store_key(\"locked\")",
+                    "`gate_seeded` calls `m.store_key`",
+                ),
+                at("    store(DEFAULT, k)", "`store_key` calls `m.store`"),
+            ],
+        ),
+        (
+            line("    store(p, \"locked\")"),
+            vec![at(
+                "    store(p, \"locked\")",
+                "`gate_direct` calls `m.store`",
+            )],
+        ),
+        (
+            line("    drain(fill(p, \"locked\"))"),
+            vec![
+                at(
+                    "    drain(fill(p, \"locked\"))",
+                    "`gate_drained` calls `m.drain`",
+                ),
+                at("    drain(fill(p, \"locked\"))", "`drain` calls `m.fill`"),
+            ],
+        ),
+    ];
+    assert_eq!(actual, expected, "{out}");
+}
+
 const DECORATED_MODEL: &str = r#"class Parser:
     results: list[int] = []
 
