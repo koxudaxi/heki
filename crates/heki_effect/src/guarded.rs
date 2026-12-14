@@ -752,7 +752,7 @@ fn attribute_got(
 }
 
 /// Whether `var` is the constant `None` (through copies).
-fn is_none(shape: &FnShape<'_>, var: VarId) -> bool {
+pub(crate) fn is_none(shape: &FnShape<'_>, var: VarId) -> bool {
     shape.inst(shape.copy_root(var)).is_some_and(|i| {
         matches!(
             i.kind,

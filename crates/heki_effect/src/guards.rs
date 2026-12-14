@@ -1508,16 +1508,6 @@ impl Found {
     }
 }
 
-fn is_none_const(k: &InstKind) -> bool {
-    matches!(
-        k,
-        InstKind::Const {
-            literal: ConstLiteral::None,
-            ..
-        }
-    )
-}
-
 /// Whether the value `v` a phi of the block `to` takes from its predecessor `pred` comes from a
 /// test of `v` itself finding it set, truthy or not `None`: on the edge from `pred`, or, when
 /// `pred` has one predecessor and only jumps on, on the edge into `pred` (`v or {}`, `v if v is
@@ -1541,7 +1531,7 @@ pub(crate) fn tested_set_on(shape: &FnShape<'_>, pred: BlockId, to: BlockId, v: 
     let root = shape.copy_root(v);
     let same = |x: &VarId| shape.copy_root(*x) == root;
     let def = |x: &VarId| shape.inst(shape.copy_root(*x)).map(|i| &i.kind);
-    let none = |x: &VarId| def(x).is_some_and(is_none_const);
+    let none = |x: &VarId| crate::guarded::is_none(shape, *x);
     match def(cond) {
         _ if same(cond) => taken_then,
         Some(InstKind::UnaryOp {

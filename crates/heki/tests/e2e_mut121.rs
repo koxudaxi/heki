@@ -817,6 +817,10 @@ def clone_of(other):
     return other.__class__.__new__(other.__class__)
 
 
+def bare(kind):
+    return object.__new__(kind)
+
+
 class Duplicate:
     """A copy through the class's own `__new__` that sets every attribute: not reported."""
 
