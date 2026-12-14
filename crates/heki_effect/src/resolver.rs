@@ -8730,6 +8730,17 @@ impl ProjectDecls {
         }
         let mro = self.declared_mro(&class);
         let base = (mro.iter()).find_map(|c| self.class(c)?.container_base.as_deref())?;
+        if self.binds_any(&class, names, asker) {
+            return None;
+        }
+        self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()
+    }
+
+    /// Whether a class an instance of the project class `class` may be
+    /// ([`Self::value_classes`]) binds one of `names`, in its body or by a store after it
+    /// ([`Self::lookup_rebound`], [`Self::bound_after_body`]): by a `def`, an assignment
+    /// (`__iter__ = iter_rows`), an alias, or a decorator's result.
+    pub(crate) fn binds_any(&self, class: &str, names: &[&str], asker: Asker) -> bool {
         let binds = |c: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_none_or(|d| {
@@ -8738,12 +8749,9 @@ impl ProjectDecls {
                 })
             })
         };
-        let classes = self.value_classes(&class);
+        let classes = self.value_classes(&self.canonical(class));
         let after_body = |n: &&str| self.bound_after_body(&classes, n, asker);
-        if classes.iter().any(binds) || names.iter().any(after_body) {
-            return None;
-        }
-        self.declared_ty(&Ty::Inst(base.clone()))?.obj().cloned()
+        classes.iter().any(binds) || names.iter().any(after_body)
     }
 
     /// Whether `class` is a nominal container ABC ([`ContainerFamily::nominal_abc`]) whose
@@ -17112,9 +17120,7 @@ pub(crate) enum PatternGet {
     /// As `dict.get` does, whatever a project `__getitem__` gives: a value the instance of this
     /// library container holds ([`ProjectDecls::stored_view`]).
     Stored(Obj),
-    /// As the call `obj.get(key)` does: a project `get` reads what it chooses.
-    Method,
-    /// By code heki does not follow: another library's `get` over a project `__getitem__`.
+    /// By code heki does not follow: a project `get`, or another library's.
     Open,
 }
 
@@ -18261,7 +18267,7 @@ impl<'a> TypeCtx<'a> {
     /// standard-library class deriving from it that keeps its `get` (`defaultdict`), what its
     /// container base holds. Another library's `get` reads what a subscript reads while
     /// `__getitem__` is no project function. A project `get` in the class or a subclass reads
-    /// what it chooses: the value is what the call gives.
+    /// what it chooses.
     pub(crate) fn pattern_get(&self, obj: Option<&Val>) -> PatternGet {
         let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
             return PatternGet::Open;
@@ -18273,7 +18279,7 @@ impl<'a> TypeCtx<'a> {
             )
         };
         if project("get") {
-            return PatternGet::Method;
+            return PatternGet::Open;
         }
         let base = self.project.library_base(class);
         if base
@@ -18296,7 +18302,8 @@ impl<'a> TypeCtx<'a> {
 
     /// Whether iterating `obj`, an instance of a project class, reads its items by subscripts:
     /// the class takes `__iter__` from a base of [`SEQUENCE_ITER_BASES`], the first base outside
-    /// the project along its MRO, and no project class it may be defines one.
+    /// the project along its MRO, and no project class it may be binds one
+    /// ([`ProjectDecls::binds_any`]).
     pub(crate) fn iterates_by_subscript(&self, obj: Option<&Val>) -> bool {
         let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
             return false;
@@ -18306,6 +18313,7 @@ impl<'a> TypeCtx<'a> {
             && (project.library_base(class))
                 .is_some_and(|b| SEQUENCE_ITER_BASES.contains(&b.as_str()))
             && !project.member_rebound(class, "__iter__", false, self.asker())
+            && !project.binds_any(class, &["__iter__"], self.asker())
             && !matches!(
                 self.resolve_method(obj, "__iter__"),
                 Callee::Project(..) | Callee::TooMany(..)

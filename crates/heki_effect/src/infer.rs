@@ -3577,26 +3577,6 @@ impl<'e, 'a> Engine<'e, 'a> {
             return match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
                 PatternGet::Subscript => self.instance_item(span, obj, index, o, false),
                 PatternGet::Stored(view) => self.instance_item(span, obj, index, &view, false),
-                PatternGet::Method => {
-                    let subject = Ty::Inst(o.clone());
-                    let value = self.member_call(
-                        &subject,
-                        "get",
-                        Passed::new(std::slice::from_ref(&index), &[], None),
-                    );
-                    // Where the `get` methods the call resolves to are not every one it may
-                    // run, what they give is one candidate of the value.
-                    let subject = subject.val();
-                    let callee = self.cx.resolve_method(subject.as_ref(), "get");
-                    if self
-                        .cx
-                        .method_targets_complete(subject.as_ref(), "get", &callee)
-                    {
-                        Ok(value)
-                    } else {
-                        Ok(value.map(|t| t.opened()))
-                    }
-                }
                 PatternGet::Open => Ok(None),
             };
         }
