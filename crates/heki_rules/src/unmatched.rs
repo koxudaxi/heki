@@ -64,8 +64,8 @@ pub struct UnmatchedEntry {
     /// The entry as configured, or a `lambda-parameters` table as the passed-to table it names
     /// (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`).
     pub entry: String,
-    /// The contracts holding it, in configuration order: a name, or `#<position>` (from 1) for
-    /// a contract without one. Empty for a `lambda-parameters` table, which is no contract.
+    /// The names of the contracts holding it, in configuration order. Empty for a
+    /// `lambda-parameters` table, which is no contract.
     pub contracts: Vec<String>,
     /// What it names none of, in the words of the message (`function or method`).
     pub names_no: String,
@@ -121,10 +121,7 @@ impl UnmatchedEntry {
                 if !entries.is_empty() {
                     places.push(format!("from {}", entries.join(", ")));
                 }
-                let contracts = listed(contracts, |c| match c.strip_prefix('#') {
-                    Some(_) => c.to_owned(),
-                    None => format!("`{c}`"),
-                });
+                let contracts = listed(contracts, |c| format!("`{c}`"));
                 let (key, entry, kind) = (&self.key, &self.entry, &self.kind);
                 format!("`{key}` entry `{entry}` of {kind} {contracts}")
             }
@@ -256,7 +253,7 @@ impl Definition {
 
 /// One key of one contract whose entries are judged.
 struct Key<'c> {
-    /// The contract's name, or `#<position>`.
+    /// The contract's name.
     contract: String,
     /// The contract's position among those of its kind.
     index: usize,
@@ -465,14 +462,9 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         (index, name): (usize, &str),
         lists: &[(&'static str, Listed<'c>, Shape)],
     ) {
-        let contract = if name.is_empty() {
-            format!("#{}", index + 1)
-        } else {
-            name.to_owned()
-        };
         for &(context, entries, shape) in lists {
             out.push(Key {
-                contract: contract.clone(),
+                contract: name.to_owned(),
                 index,
                 context,
                 entries,

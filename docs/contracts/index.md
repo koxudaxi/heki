@@ -269,7 +269,7 @@ private names included.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports and baselines. |
+| `name` | its subject | The contract's name in reports and baselines ([below](#naming-a-contract)). |
 | `message` | none | The help of every report of the contract, such as the function to call instead. |
 | `fail` | `true` | `false` keeps the contract advisory ([below](#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline)). |
@@ -280,6 +280,20 @@ may not ([Allowed and forbidden functions](ownership.md#allowed-and-forbidden-fu
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](governance.md#named-groups).
+
+## Naming a contract
+
+A contract without `name` is named by the first entry of its subject, with ` +N` after it for the
+N other entries. The subject is `targets`, the `scopes` of an effect boundary, the `importers` of
+an import boundary (its `entry-packages` without `importers`), and the `producers` of
+`readonly-returns`. A group counts as one entry, written `@name`. So a `write-owners` table with
+three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.status +2`, and a
+contract with an empty subject is named by its kind. Two contracts of one kind with the same name,
+one of them named this way, are a configuration error that asks for a `name`.
+
+The name changes with the first entry and with the number of entries. An `EFF201` baseline entry
+keys its report by the name of its effect boundary, so a boundary whose reports a baseline holds
+keeps them under a `name` written for it.
 
 ## Failing on a contract
 

@@ -2285,14 +2285,9 @@ pub(crate) enum EnvironmentUse {
     Random,
 }
 
-/// `effect boundary `name``, or the position of a boundary without a name.
-fn boundary_label(index: usize, name: &str) -> String {
-    let label = heki_env::contract_label("effect-boundaries", index, name);
-    if name.is_empty() {
-        label
-    } else {
-        format!("effect boundary {label}")
-    }
+/// `effect boundary `name``.
+fn boundary_label(name: &str) -> String {
+    format!("effect boundary {}", heki_env::contract_label(name))
 }
 
 /// The project's resolved call edges: what the bare searches of `unused-allowances` are
@@ -2388,7 +2383,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let mut contract = BoundaryContract {
             index,
             name: b.name.clone(),
-            label: boundary_label(index, &b.name),
+            label: boundary_label(&b.name),
             scopes,
             passed_to: passed_to.into_iter().cloned().collect(),
             effects,

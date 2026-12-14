@@ -62,6 +62,7 @@ docs_pages! {
     InlineSuppressions => "configuration/#denying-inline-suppressions",
     Contracts => "configuration/#contracts",
     MigratingContracts => "contracts/migrating/#removed-forms-and-keys",
+    ContractNames => "contracts/#naming-a-contract",
     WriteOwners => "configuration/#write-owners",
     ReadOwners => "configuration/#read-owners",
     CallOwners => "configuration/#call-owners",

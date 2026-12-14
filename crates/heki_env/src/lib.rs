@@ -43,7 +43,7 @@ pub use selector::{
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -967,14 +967,68 @@ pub enum CopySanitizerSetting {
     Depth(String),
 }
 
-/// How a report names the contract at `index` (0-based, in configuration order) of the
-/// `[[tool.heki.<table>]]` array: by its `name`, or by its position when it has none.
-pub fn contract_label(table: &str, index: usize, name: &str) -> String {
-    if name.is_empty() {
-        format!("the `{table}` contract at position {}", index + 1)
-    } else {
-        format!("`{name}`")
+/// How a report names a contract: by its `name`, which the loaders give a contract without one
+/// ([`HekiConfig::derived_names`]).
+pub fn contract_label(name: &str) -> String {
+    format!("`{name}`")
+}
+
+/// The name of a contract of `kind` without `name`: the first entry of its subject
+/// ([`subject_keys`]), then ` +N` for the N others, or the kind when it has none.
+fn derived_name(kind: &str, subject: &[String]) -> String {
+    match subject {
+        [] => kind.to_owned(),
+        [first] => first.clone(),
+        [first, others @ ..] => format!("{first} +{}", others.len()),
     }
+}
+
+/// The keys whose entries name a contract of `kind` without `name`: the first that is not
+/// empty. An import boundary without `importers` (every module) is named by its
+/// `entry-packages`.
+pub(crate) fn subject_keys(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "effect-boundaries" => &["scopes"],
+        "import-boundaries" => &["importers", "entry-packages"],
+        "readonly-returns" => &["producers"],
+        _ => &["targets"],
+    }
+}
+
+/// Two contracts of a kind with one name, one of them named by [`derived_name`]: the derived
+/// one, at `index`, and the other.
+struct SameName {
+    kind: &'static str,
+    index: usize,
+    other: usize,
+    name: String,
+}
+
+impl SameName {
+    /// The error, at the table of the derived name as `sources` places it, else in `path`.
+    fn error(self, sources: &ConfigSources, path: &Path) -> ConfigError {
+        let at = sources.contract(self.kind, self.index);
+        ConfigError::SameName {
+            path: at.map_or_else(|| path.to_path_buf(), |at| at.path.clone()),
+            position: at.map(|at| (at.place.line, at.column)),
+            named: Box::new(NamedTwice {
+                kind: self.kind,
+                name: self.name,
+                other: sources
+                    .contract(self.kind, self.other)
+                    .map(|at| at.place.clone()),
+            }),
+        }
+    }
+}
+
+/// The name two contracts of a kind share ([`ConfigError::SameName`]).
+#[derive(Debug)]
+pub struct NamedTwice {
+    pub kind: &'static str,
+    pub name: String,
+    /// Where the other contract is defined.
+    pub other: Option<EntryPlace>,
 }
 
 /// Top-level `[tool.heki]` or `heki.toml` configuration.
@@ -1038,6 +1092,10 @@ pub struct HekiConfig {
     /// a `[tool.heki]` key).
     #[serde(skip)]
     pub sources: ConfigSources,
+    /// The contracts written without `name`, by kind and position among those of the kind:
+    /// the loaders name each by the first entry of its subject key (not a `[tool.heki]` key).
+    #[serde(skip)]
+    pub derived_names: BTreeSet<(&'static str, usize)>,
     /// The version `project.requires-python` of the project's `pyproject.toml` selects
     /// ([`requires_python_lower_bound`]): the `target-version` default (read by the loaders,
     /// not a `[tool.heki]` key).
@@ -1149,6 +1207,13 @@ pub enum ConfigError {
         position: Option<(u32, u32)>,
         problem: FoldProblem,
     },
+    /// Two contracts of a kind with one name, the one at `position` without `name`.
+    #[error("two `{}` contracts are named `{}`", .named.kind, .named.name)]
+    SameName {
+        path: PathBuf,
+        position: Option<(u32, u32)>,
+        named: Box<NamedTwice>,
+    },
 }
 
 impl Explain for ConfigError {
@@ -1218,6 +1283,22 @@ impl Explain for ConfigError {
                 position,
                 problem: fold,
             } => fold.explain(at(problem, path, position)),
+            Self::SameName {
+                path,
+                position,
+                named,
+            } => {
+                let NamedTwice { kind, other, .. } = &**named;
+                let other = other
+                    .as_ref()
+                    .map_or_else(String::new, |at| format!(", as the contract at {at} is"));
+                at(problem, path, position)
+                    .help(format!(
+                        "this contract has no `name`, so it is named by the first entry of `{}` and the count of the others{other}: give one of them a `name`",
+                        subject_keys(kind)[0]
+                    ))
+                    .docs(Docs::ContractNames)
+            }
             Self::SourceRoot { path, entry, .. } => problem
                 .help("list directories relative to the project root: `src = [\"src\"]`")
                 .docs(Docs::SourceRoots)
@@ -1302,18 +1383,23 @@ impl ConfigLayout {
         let written = self.read(path, text, root).map_err(lambda_tables)?;
         let files = fold::read_files(self, path, text, root).map_err(lambda_tables)?;
         let folded = fold::fold(&files, root)?;
-        let Some(text) = folded.text else {
-            return Ok(HekiConfig {
+        let mut config = match folded.text {
+            None => HekiConfig {
                 sources: folded.sources,
                 ..written
-            });
+            },
+            Some(text) => HekiConfig {
+                groups: written.groups,
+                sources: folded.sources,
+                configured: written.configured,
+                ..self.read(path, &text, root)?
+            },
         };
-        Ok(HekiConfig {
-            groups: written.groups,
-            sources: folded.sources,
-            configured: written.configured,
-            ..self.read(path, &text, root)?
-        })
+        // A contract without `name` is named by its subject as the configuration writes it.
+        if let Err(same) = config.name_contracts() {
+            return Err(same.error(&config.sources, path));
+        }
+        Ok(config)
     }
 
     /// The configuration of `text` as written: the defaults tables are read, not yet applied.
@@ -1770,6 +1856,103 @@ impl HekiConfig {
         "invalidation",
         "import-boundaries",
     ];
+
+    /// Name each contract without `name` by the first entry of its subject key and the count
+    /// of the others ([`derived_name`]), and record which in [`Self::derived_names`]. A derived
+    /// name another contract of the kind has is refused: the two would share the names of
+    /// their reports and baseline entries.
+    fn name_contracts(&mut self) -> Result<(), SameName> {
+        /// Names the contracts `rules` of `kind` without one, by the entries of their subject
+        /// keys as the configuration writes them (`sources`).
+        fn name_all<R>(
+            kind: &'static str,
+            rules: &mut [R],
+            name: fn(&mut R) -> &mut String,
+            sources: &ConfigSources,
+            derived: &mut BTreeSet<(&'static str, usize)>,
+        ) -> Result<(), SameName> {
+            for (i, rule) in rules.iter_mut().enumerate() {
+                if name(rule).is_empty() {
+                    let subject = (subject_keys(kind).iter())
+                        .filter_map(|key| sources.written_subject(kind, i, key))
+                        .find(|entries| !entries.is_empty())
+                        .unwrap_or_default();
+                    *name(rule) = derived_name(kind, subject);
+                    derived.insert((kind, i));
+                }
+            }
+            let names: Vec<String> = rules.iter_mut().map(|r| name(r).clone()).collect();
+            let mut first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+            for (i, n) in names.iter().enumerate() {
+                first.entry(n.as_str()).or_default().push(i);
+            }
+            let same = (derived.iter())
+                .filter(|(k, _)| *k == kind)
+                .find_map(|&(_, i)| {
+                    let other = *first[names[i].as_str()].iter().find(|&&j| j != i)?;
+                    Some(SameName {
+                        kind,
+                        index: i,
+                        other,
+                        name: names[i].clone(),
+                    })
+                });
+            same.map_or(Ok(()), Err)
+        }
+        let (sources, derived) = (&self.sources, &mut self.derived_names);
+        name_all(
+            "write-owners",
+            &mut self.write_owners,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )?;
+        name_all(
+            "read-owners",
+            &mut self.read_owners,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )?;
+        name_all(
+            "call-owners",
+            &mut self.call_owners,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )?;
+        let boundaries = &mut self.effect_boundaries;
+        name_all(
+            "effect-boundaries",
+            boundaries,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )?;
+        let producers = &mut self.readonly_returns;
+        name_all(
+            "readonly-returns",
+            producers,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )?;
+        name_all(
+            "invalidation",
+            &mut self.invalidation,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )?;
+        let importers = &mut self.import_boundaries;
+        name_all(
+            "import-boundaries",
+            importers,
+            |r| &mut r.name,
+            sources,
+            derived,
+        )
+    }
 
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
     pub fn declares_contracts(&self) -> bool {
@@ -2332,6 +2515,7 @@ data-key = true
             include: Vec::new(),
             groups: BTreeMap::new(),
             sources: ConfigSources::default(),
+            derived_names: BTreeSet::new(),
             requires_python: None,
             project_name: None,
             workspaces: Vec::new(),

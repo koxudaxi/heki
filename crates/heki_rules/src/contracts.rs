@@ -1251,11 +1251,11 @@ pub fn unselected_unresolved_warnings(
     fn modes<'c, T>(
         contracts: &'c [T],
         key: impl Fn(&'c T) -> (&'c str, Option<&'c str>) + 'c,
-    ) -> impl Iterator<Item = (usize, &'c str, &'c str)> + 'c {
-        contracts.iter().enumerate().filter_map(move |(i, r)| {
+    ) -> impl Iterator<Item = (&'c str, &'c str)> + 'c {
+        contracts.iter().filter_map(move |r| {
             let (name, mode) = key(r);
             mode.filter(|m| UnresolvedMode::named(Some(m)).is_strict())
-                .map(|m| (i, name, m))
+                .map(|m| (name, m))
         })
     }
     let all = [
@@ -1272,12 +1272,8 @@ pub fn unselected_unresolved_warnings(
         if selection.is_enabled(code) {
             continue;
         }
-        for (i, name, mode) in found {
-            let contract = if name.is_empty() {
-                format!("#{}", i + 1)
-            } else {
-                format!("`{name}`")
-            };
+        for (name, mode) in found {
+            let contract = heki_env::contract_label(name);
             out.push(format!(
                 "`{table}` contract {contract} sets `unresolved = \"{mode}\"`, which reports \
                  through `{code}`, but `{code}` does not run: select it in `select` or \

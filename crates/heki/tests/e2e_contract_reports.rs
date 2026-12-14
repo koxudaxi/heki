@@ -584,24 +584,58 @@ fn an_access_matching_several_targets_of_one_contract_is_reported_once() {
     );
 }
 
+/// The message of the one `MUT201` report of `p`.
+fn mut201_message(p: &Project) -> String {
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201", "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
+    let [d] = diags.as_slice() else {
+        panic!("{stdout}{stderr}")
+    };
+    d["message"].as_str().unwrap().to_owned()
+}
+
 #[test]
-fn a_contract_without_a_name_is_named_by_its_position() {
+fn a_contract_without_a_name_is_named_by_its_first_target_and_the_count_of_the_others() {
     let p = project(
         "unnamed_contract",
-        "[[tool.heki.write-owners]]\nname = \"first\"\ntargets = [\"Other.fields\"]\n\n[[tool.heki.write-owners]]\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.models.Store.*\"]\n",
+        "[[tool.heki.write-owners]]\nname = \"first\"\ntargets = [\"Other.fields\"]\n\n[[tool.heki.write-owners]]\ntargets = [\"Model.fields\", \"Other.items\", \"Other.more\"]\nallowed-writers = [\"pkg.models.Store.*\"]\n",
     );
     p.write("pkg/__init__.py", "")
         .write("pkg/models.py", MODEL_FIELDS);
-    let (_, stdout, stderr) = p.check(&["--select", "MUT201", "--output-format", "json"]);
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
     assert_eq!(
-        diags[0]["message"],
-        "`outside` writes `Model.fields` (by attribute) outside the write owners of the `write-owners` contract at position 2"
+        mut201_message(&p),
+        "`outside` writes `Model.fields` (by attribute) outside the write owners of `Model.fields +2`"
+    );
+    // One target is the name.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.models.Store.*\"]\n",
+    );
+    assert_eq!(
+        mut201_message(&p),
+        "`outside` writes `Model.fields` (by attribute) outside the write owners of `Model.fields`"
+    );
+    // A group counts as one entry, as written; so does a table.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.groups]\nfields = [\"Model.fields\", \"Other.items\"]\n\n[[tool.heki.write-owners]]\ntargets = [\"@fields\", \"Other.more\"]\nallowed-writers = [\"pkg.models.Store.*\"]\n",
+    );
+    assert_eq!(
+        mut201_message(&p),
+        "`outside` writes `Model.fields` (by attribute) outside the write owners of `@fields +1`"
+    );
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\ntargets = [{ classes = \"Model\", attributes = \"fields\" }]\nallowed-writers = [\"pkg.models.Store.*\"]\n",
+    );
+    assert_eq!(
+        mut201_message(&p),
+        "`outside` writes `pkg.models.Model.fields` (by attribute) outside the write owners of `{ classes = \"Model\", attributes = \"fields\" }`"
     );
 }
 
 #[test]
-fn an_effect_boundary_without_a_name_is_named_by_its_position() {
+fn an_effect_boundary_without_a_name_is_named_by_its_first_scope() {
     let p = project(
         "unnamed_boundary",
         "[[tool.heki.effect-boundaries]]\nname = \"first\"\nscopes = [\"pkg.other\"]\nforbid-calls = [\"Store.*\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render\"]\nforbid-calls = [\"Store.*\"]\n",
@@ -619,6 +653,107 @@ fn an_effect_boundary_without_a_name_is_named_by_its_position() {
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
     assert_eq!(
         diags[0]["message"],
-        "`page` calls `Store.*`, which the `effect-boundaries` contract at position 2 forbids"
+        "`page` calls `Store.*`, which effect boundary `pkg.render` forbids"
     );
+    assert_eq!(diags[0]["target"], "pkg.render:calls:Store.*");
+    // `scopes` from the defaults table names it as well.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.effect-boundaries-defaults]\nscopes = [\"pkg.render\", \"pkg.other\"]\n\n[[tool.heki.effect-boundaries]]\nforbid-calls = [\"Store.*\"]\n",
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
+    assert_eq!(
+        diags[0]["target"], "pkg.render +1:calls:Store.*",
+        "{stderr}"
+    );
+}
+
+#[test]
+fn each_kind_is_named_by_its_subject_and_an_empty_subject_by_the_kind() {
+    let p = project(
+        "unnamed_kinds",
+        "[tool.heki.lint]\nselect = [\"MUT202\", \"MUT208\", \"IMP201\"]\n\n\
+         [[tool.heki.readonly-returns]]\nproducers = [\"pkg.models.settings\", \"pkg.models.other\"]\n\n\
+         [[tool.heki.invalidation]]\ntargets = [\"Model.fields\"]\ninvalidators = [\"pkg.models.changed\"]\n\n\
+         [[tool.heki.import-boundaries]]\nimporters = [\"pkg.models\"]\nforbidden-imports = [\"json\"]\n\n\
+         [[tool.heki.import-boundaries]]\nentry-packages = [\"pkg.inner\"]\n\n\
+         [[tool.heki.import-boundaries]]\nforbidden-imports = [\"csv\"]\n",
+    );
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/models.py",
+            "import csv\nimport json\n\nfrom pkg.inner.impl import run\n\n\nclass Model:\n    def __init__(self) -> None:\n        self.fields: list[int] = []\n\n\n\
+             SETTINGS: dict[str, int] = {}\n\n\ndef settings() -> dict[str, int]:\n    return SETTINGS\n\n\ndef other() -> int:\n    return 1\n\n\n\
+             def changed() -> None:\n    pass\n\n\ndef use(m: Model) -> None:\n    m.fields = [1]\n    settings()[\"a\"] = 1\n",
+        )
+        .write("pkg/inner/__init__.py", "")
+        .write("pkg/inner/impl.py", "def run() -> None:\n    pass\n");
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
+    let mut labels: Vec<String> = (diags.iter())
+        .flat_map(|d| d["contract_locations"].as_array().unwrap().clone())
+        .map(|c| c["message"].as_str().unwrap().to_owned())
+        .filter(|m| m.contains(" contract "))
+        .collect();
+    labels.sort();
+    labels.dedup();
+    assert_eq!(
+        labels,
+        [
+            "import-boundaries contract `import-boundaries`",
+            "import-boundaries contract `pkg.inner`",
+            "import-boundaries contract `pkg.models`",
+            "invalidation contract `Model.fields`",
+            "readonly-returns contract `pkg.models.settings +1`",
+        ],
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
+fn two_contracts_of_a_kind_with_one_derived_name_are_an_error() {
+    let owner = "[[tool.heki.write-owners]]\ntargets = [\"Model.fields\"]\nallowed-writers = [\"pkg.models.Store.*\"]\n";
+    for (config, expected) in [
+        (
+            format!("{owner}\n{owner}"),
+            "pyproject.toml:4:1: two `write-owners` contracts are named `Model.fields`",
+        ),
+        (
+            format!(
+                "{owner}\n[[tool.heki.write-owners]]\nname = \"Model.fields\"\ntargets = [\"Other.fields\"]\n"
+            ),
+            "pyproject.toml:4:1: two `write-owners` contracts are named `Model.fields`",
+        ),
+        (
+            format!(
+                "[[tool.heki.write-owners]]\nname = \"Model.fields\"\ntargets = [\"Other.fields\"]\n\n{owner}"
+            ),
+            "pyproject.toml:8:1: two `write-owners` contracts are named `Model.fields`",
+        ),
+    ] {
+        let p = project("unnamed_twice", &config);
+        p.write("pkg/__init__.py", "")
+            .write("pkg/models.py", MODEL_FIELDS);
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{stdout}{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(
+            stderr.contains("this contract has no `name`, so it is named by the first entry of `targets` and the count of the others, as the contract at pyproject.toml:"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("give one of them a `name`"), "{stderr}");
+        assert!(stderr.contains("contracts/#naming-a-contract"), "{stderr}");
+    }
+    // Contracts of two kinds may share a name.
+    let p = project(
+        "unnamed_two_kinds",
+        &format!(
+            "{owner}\n[[tool.heki.read-owners]]\ntargets = [\"Model.fields\"]\nallowed-readers = [\"pkg.models.Store.*\"]\n"
+        ),
+    );
+    p.write("pkg/__init__.py", "")
+        .write("pkg/models.py", MODEL_FIELDS);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
 }

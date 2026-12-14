@@ -25,7 +25,8 @@ and a configuration that still writes one fails every command that reads it with
    (`re-keyed, target changed`) when one new report takes its place. When several do, as
    `Order.status` and `Order.total` for an entry of `Order.*`, the entry is removed and the new
    reports are recorded in the group `heki-<version>` for review. The entries of `EFF202` are
-   removed.
+   removed. The `EFF201` entries of an effect boundary without a name move to its new name
+   ([Contracts without a name](#contracts-without-a-name)).
 
 ## Removed forms and keys
 
@@ -139,6 +140,21 @@ These names still parse, so no error points at them.
   `Order.status` and `Order.total`). `write-targets` and `read-targets` gave one report per
   entry, so the baseline entries of such a boundary change their keys in `heki baseline upgrade`
   ([Steps](#steps)).
+
+## Contracts without a name
+
+A contract without `name` is named by the first entry of its subject and the count of the others,
+as `pkg.models.Order.status +2` ([Naming a contract](index.md#naming-a-contract)). Reports,
+`contract_locations`, and the `contracts` of baseline entries name it so. heki named it by its
+position before, as in "the `write-owners` contract at position 2". Two contracts of one kind
+with the same name, one of them named this way, are a configuration error that asks for a `name`.
+
+The `EFF201` target of an effect boundary starts with its name, so the `EFF201` entries of a
+boundary without a name have new keys. `heki baseline upgrade` moves each to the new name and
+keeps its group and reason (`re-keyed, target changed`). It finds the boundary by the position
+the entry names in `contracts`, and in a file before version 7, where entries name no contract,
+it takes the one boundary without a name. The entries of the other rules keep their keys, and the
+upgrade writes the new names into their `contracts`.
 
 ## Class names and `exclude`
 

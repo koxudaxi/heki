@@ -78,7 +78,7 @@ fn a_report_points_at_its_contract_and_the_entry_it_names() {
             ),
         ]
     );
-    // A contract without a name is named by its position.
+    // A contract without a name is named by its first target.
     let p = project(
         "locations_unnamed",
         &OWNER.replace("name = \"fields\"\n", ""),
@@ -89,7 +89,7 @@ fn a_report_points_at_its_contract_and_the_entry_it_names() {
             "pyproject.toml",
             4,
             1,
-            "the `write-owners` contract at position 1"
+            "write-owners contract `pkg.m.Model.fields`"
         )
     );
 }

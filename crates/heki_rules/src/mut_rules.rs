@@ -4866,7 +4866,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 index,
             ));
         rules.push(OwnerRule {
-            label: heki_env::contract_label("write-owners", index, &rule.name),
+            label: heki_env::contract_label(&rule.name),
             targets,
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
@@ -7694,7 +7694,7 @@ pub(crate) fn mut203<'c>(
         .map(|name| FunctionMatcher::named(name, context))
         .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
-            label: heki_env::contract_label("read-owners", index, &rule.name),
+            label: heki_env::contract_label(&rule.name),
             targets,
             external: FunctionMatchers::new(external, context)?,
             allowance: Allowance::new(

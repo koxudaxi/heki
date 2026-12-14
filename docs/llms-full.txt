@@ -951,13 +951,15 @@ entries = [
 One entry takes one line, and `count = 1` and `heuristic = 0` are left out. Version 3 and 4 files
 write each entry as a `[[entries]]` table with every key, and are read the same way.
 
-An entry of a contract rule names, in `contracts`, the contracts its reports are of: each by its
-`name`, or by its position among the contracts of its kind (from 1) when it has none. The kind
-is the rule's: `call-owners` for `MUT204` (`heki rule --all --output-format json` gives each
-rule's `contract_kind`). The names are no part of the key: renaming or moving a contract never
+An entry of a contract rule names, in `contracts`, the contracts its reports are of, each by its
+`name` ([a contract without one is named by its subject](https://heki.koxudaxi.dev/contracts/#naming-a-contract)).
+A file an older heki wrote names a contract without `name` by its position among the contracts
+of its kind (from 1). The kind is the rule's: `call-owners` for `MUT204` (`heki rule --all
+--output-format json` gives each rule's `contract_kind`). The names are no part of the key: renaming or moving a contract never
 makes an entry fail, and the next `--update-baseline` writes the new names. The one exception is
 older than version 7: an `EFF201` target starts with the name of its effect boundary, so renaming
-an effect boundary gives its `EFF201` reports new keys. They are new findings, which
+an effect boundary gives its `EFF201` reports new keys, and so does a change of the first scope
+or of the number of scopes of a boundary without a name. They are new findings, which
 `--update-baseline` does not record: record them on purpose as below the table. Files before
 version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as version 7.
 An entry whose target is `*` (a name computed at run time, or a module heki cannot name) may be
@@ -1040,7 +1042,9 @@ Repair the file, then run the upgrade. It does three things:
 - An entry that matched no report and one new report in the same file that differ in only one
   part of the key (the function, or the target) are the same site: the entry is written under the
   new key and keeps its group and reason. A pair that is not one entry for one report is not
-  paired.
+  paired. An `EFF201` entry an older heki wrote for an effect boundary without a name moves to
+  the name the boundary has now in the same way
+  ([Contracts without a name](https://heki.koxudaxi.dev/contracts/migrating/#contracts-without-a-name)).
 - The other new reports (a report with no entry, more sites than an entry allows, or an exact
   report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
   with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
@@ -1100,7 +1104,7 @@ A ratchet per rule or per contract, such as a CI step that fails when a count gr
 - `rules` has a row per rule code, with the `contract_kind` of a contract rule (`null` for the
   others).
 - `contracts` has a row per contract the entries name, by `kind` and `name`, or `position` for a
-  contract without a name, with its rows per rule. An entry of two contracts counts in each.
+  contract an older heki named by its position, with its rows per rule. An entry of two contracts counts in each.
   A row with `"any_contract": true` counts the entries of the kind whose target is `*`, which
   may be of any of its contracts (`any contract` in the text). A row with neither `name` nor
   `position` nor `any_contract` counts the entries of the kind that name no contract, those of a
@@ -4178,7 +4182,7 @@ private names included.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports and baselines. |
+| `name` | its subject | The contract's name in reports and baselines ([below](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `message` | none | The help of every report of the contract, such as the function to call instead. |
 | `fail` | `true` | `false` keeps the contract advisory ([below](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline)). |
@@ -4189,6 +4193,20 @@ may not ([Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/o
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](https://heki.koxudaxi.dev/contracts/governance/#named-groups).
+
+## Naming a contract
+
+A contract without `name` is named by the first entry of its subject, with ` +N` after it for the
+N other entries. The subject is `targets`, the `scopes` of an effect boundary, the `importers` of
+an import boundary (its `entry-packages` without `importers`), and the `producers` of
+`readonly-returns`. A group counts as one entry, written `@name`. So a `write-owners` table with
+three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.status +2`, and a
+contract with an empty subject is named by its kind. Two contracts of one kind with the same name,
+one of them named this way, are a configuration error that asks for a `name`.
+
+The name changes with the first entry and with the number of entries. An `EFF201` baseline entry
+keys its report by the name of its effect boundary, so a boundary whose reports a baseline holds
+keeps them under a `name` written for it.
 
 ## Failing on a contract
 
@@ -4249,7 +4267,7 @@ unresolved = "report"
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets, as patterns or [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables). |
 | `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](https://heki.koxudaxi.dev/contracts/ownership/#locks). |
@@ -4606,7 +4624,7 @@ typed with it included (see [How contracts report](https://heki.koxudaxi.dev/con
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) are taken as for `write-owners`, without `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](https://heki.koxudaxi.dev/contracts/ownership/#reads-under-a-lock). |
@@ -4639,7 +4657,7 @@ The call side of `write-owners`.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
@@ -5050,7 +5068,7 @@ deep = true
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name. |
+| `name` | its first producer | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
 | `message` | none | The help of every report of the contract, before the advice to change a copy. |
@@ -5075,7 +5093,7 @@ message = "tell the store which models changed"
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
 | `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
 | `allowed-writers` | `[]` | Functions that may write the targets without the announcement: the owner's operations, which announce or batch the change themselves, and construction methods. |
@@ -5236,7 +5254,7 @@ forbid = ["reads-environment", "import-probes"]
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The boundary's name in reports. |
+| `name` | its first scope | The boundary's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so are the body of a class a pattern names and the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes)). |
 | `exclude` | `[]` | Patterns or [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) whose code every entry of `scopes` leaves out, with the code nested in it, as the `exclude` of a table does (`exclude = ["shop.settings"]`, [Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
@@ -5758,7 +5776,7 @@ a module pattern of `exclude`, or the importer of an import pair is a configurat
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first importer | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `importers` | every module | The modules judged. |
 | `exclude` | `[]` | What the contract leaves out. A module pattern names modules of `importers` that are not judged. An import pair, a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`), names imports the contract accepts. `imported = "pkg.db.Session"` accepts one name of the module, as in `allowed-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `allowed-imports` | `[]` | The modules the importers may import: every other import is reported, but those of `relative-imports`. `"pkg.db.Session"` allows one name the module `pkg.db` binds: only `from pkg.db import Session` imports it, and another name of `pkg.db` is still reported. A glob, and a dotted name of a module outside the project (`"yaml.safe_load"`), name the modules they match and the names a `from` import takes alike. |
@@ -7074,7 +7092,8 @@ and a configuration that still writes one fails every command that reads it with
    (`re-keyed, target changed`) when one new report takes its place. When several do, as
    `Order.status` and `Order.total` for an entry of `Order.*`, the entry is removed and the new
    reports are recorded in the group `heki-<version>` for review. The entries of `EFF202` are
-   removed.
+   removed. The `EFF201` entries of an effect boundary without a name move to its new name
+   ([Contracts without a name](https://heki.koxudaxi.dev/contracts/migrating/#contracts-without-a-name)).
 
 ## Removed forms and keys
 
@@ -7188,6 +7207,21 @@ These names still parse, so no error points at them.
   `Order.status` and `Order.total`). `write-targets` and `read-targets` gave one report per
   entry, so the baseline entries of such a boundary change their keys in `heki baseline upgrade`
   ([Steps](https://heki.koxudaxi.dev/contracts/migrating/#steps)).
+
+## Contracts without a name
+
+A contract without `name` is named by the first entry of its subject and the count of the others,
+as `pkg.models.Order.status +2` ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). Reports,
+`contract_locations`, and the `contracts` of baseline entries name it so. heki named it by its
+position before, as in "the `write-owners` contract at position 2". Two contracts of one kind
+with the same name, one of them named this way, are a configuration error that asks for a `name`.
+
+The `EFF201` target of an effect boundary starts with its name, so the `EFF201` entries of a
+boundary without a name have new keys. `heki baseline upgrade` moves each to the new name and
+keeps its group and reason (`re-keyed, target changed`). It finds the boundary by the position
+the entry names in `contracts`, and in a file before version 7, where entries name no contract,
+it takes the one boundary without a name. The entries of the other rules keep their keys, and the
+upgrade writes the new names into their `contracts`.
 
 ## Class names and `exclude`
 
@@ -8196,7 +8230,7 @@ added field: read a value you do not know as unknown.
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
 | `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places, for `call-owners` the methods of the first 32 classes), which no trial declared, for `effect-boundaries` per family with the family's `forbid` |
-| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position; none for a `lambda-parameters` table, whose kind is `lambda-parameters`, key `passed-to`, and entry the passed-to table it names), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
+| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the names of the contracts holding it (none for a `lambda-parameters` table, whose kind is `lambda-parameters`, key `passed-to`, and entry the passed-to table it names), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
 | `notes` | the notes |
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |
 | `content` | the report as the text output prints it |

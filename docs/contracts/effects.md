@@ -34,7 +34,7 @@ forbid = ["reads-environment", "import-probes"]
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The boundary's name in reports. |
+| `name` | its first scope | The boundary's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so are the body of a class a pattern names and the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `exclude` | `[]` | Patterns or [function tables](advanced.md#function-tables) whose code every entry of `scopes` leaves out, with the code nested in it, as the `exclude` of a table does (`exclude = ["shop.settings"]`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |

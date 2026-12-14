@@ -122,7 +122,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                             "`{}` writes `{named}` ({}){via} and returns on some path without calling an invalidator of {}",
                             key.qualname,
                             u.kind.describe(),
-                            heki_env::contract_label("invalidation", usize::from(u.contract), &rule.name)
+                            heki_env::contract_label(&rule.name)
                         )
                     },
                     || heki_effect::owned_chain(&u.via_chain),

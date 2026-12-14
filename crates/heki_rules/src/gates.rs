@@ -7,8 +7,9 @@
 use crate::contracts::contract_table_of_rule;
 use crate::find_rule;
 use crate::selection::RuleSelection;
-use heki_diagnostics::{ContractLocation, Diagnostic, EntryContract};
+use heki_diagnostics::{BaselineKey, ContractLocation, Diagnostic, EntryContract};
 use heki_env::{BaselineMode, DefinedAt, HekiConfig};
+use std::collections::BTreeSet;
 
 /// What a contract says about its reports besides what they are: `fail = true`, and
 /// `baseline = "never"`.
@@ -57,15 +58,45 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
     Some(name)
 }
 
-/// The contracts of `config` a report is of, as a baseline entry names them: by `name`, or by
-/// position for a contract without one ([`Diagnostic::contracts`]).
+/// The contracts of `config` a report is of, as a baseline entry names them: by `name`
+/// ([`Diagnostic::contracts`]).
 pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<EntryContract> + '_ {
     move |d| {
         let kind = contract_table_of_rule(&d.rule_code);
         (kind.into_iter())
             .flat_map(|kind| d.contracts.iter().map(move |&c| (kind, c as usize)))
-            .map(|(kind, c)| EntryContract::of(c, name_of(config, kind, c).unwrap_or_default()))
+            .map(|(kind, c)| {
+                EntryContract::Name(name_of(config, kind, c).unwrap_or_default().to_owned())
+            })
             .collect()
+    }
+}
+
+/// The target an `EFF201` entry of an older baseline has now, when its effect boundary has no
+/// `name`: such a boundary had an empty name, which started its targets (`:reads:pkg.LIMIT`),
+/// and the loaders name it now ([`HekiConfig::derived_names`]). The contracts the entry names
+/// say which boundary it is, else the one boundary without a name.
+pub fn renamed_entry_target(
+    config: &HekiConfig,
+) -> impl Fn(&BaselineKey, Option<&BTreeSet<EntryContract>>) -> Option<String> + '_ {
+    move |key, contracts| {
+        if key.rule_code != "EFF201" || !key.target.starts_with(':') {
+            return None;
+        }
+        let unnamed: Vec<usize> = (config.derived_names.iter())
+            .filter(|(kind, _)| *kind == "effect-boundaries")
+            .map(|&(_, i)| i)
+            .collect();
+        let named: Vec<&EntryContract> = contracts.into_iter().flatten().collect();
+        let index = match (&named[..], &unnamed[..]) {
+            ([EntryContract::Position(position)], _) => position.get() as usize - 1,
+            (_, [only]) => *only,
+            _ => return None,
+        };
+        let boundary = config.effect_boundaries.get(index)?;
+        unnamed
+            .contains(&index)
+            .then(|| format!("{}{}", boundary.name, key.target))
     }
 }
 
@@ -131,10 +162,7 @@ fn contract_locations(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<Co
             continue;
         };
         let name = name_of(config, kind, c).unwrap_or_default();
-        let label = match heki_env::contract_label(kind, c, name) {
-            named if !name.is_empty() => format!("{kind} contract {named}"),
-            unnamed => unnamed,
-        };
+        let label = format!("{kind} contract {}", heki_env::contract_label(name));
         out.push(location(table, label));
         let matched = (d.contract_entries.iter())
             .find(|e| e.contract as usize == c)

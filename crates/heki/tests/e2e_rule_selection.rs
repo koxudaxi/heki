@@ -834,7 +834,7 @@ fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
         [
             "warning: `write-owners` contract `w` sets `unresolved = \"unique\"`, which reports through `MUT205`, but `MUT205` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
             "warning: `read-owners` contract `r` sets `unresolved = \"report\"`, which reports through `MUT206`, but `MUT206` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
-            "warning: `call-owners` contract #1 sets `unresolved = \"report\"`, which reports through `MUT207`, but `MUT207` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
+            "warning: `call-owners` contract `pkg.m.Parser.results` sets `unresolved = \"report\"`, which reports through `MUT207`, but `MUT207` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
             "warning: `import-boundaries` contract `i` sets `unresolved = \"report\"`, which reports through `IMP202`, but `IMP202` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
         ],
         "{err}"

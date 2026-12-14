@@ -35,7 +35,7 @@ a module pattern of `exclude`, or the importer of an import pair is a configurat
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first importer | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `importers` | every module | The modules judged. |
 | `exclude` | `[]` | What the contract leaves out. A module pattern names modules of `importers` that are not judged. An import pair, a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`), names imports the contract accepts. `imported = "pkg.db.Session"` accepts one name of the module, as in `allowed-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `allowed-imports` | `[]` | The modules the importers may import: every other import is reported, but those of `relative-imports`. `"pkg.db.Session"` allows one name the module `pkg.db` binds: only `from pkg.db import Session` imports it, and another name of `pkg.db` is still reported. A glob, and a dotted name of a module outside the project (`"yaml.safe_load"`), name the modules they match and the names a `from` import takes alike. |

@@ -924,3 +924,149 @@ fn an_entry_of_a_report_withheld_by_the_heuristic_setting_stays() {
         "{written}"
     );
 }
+
+/// A project whose baseline is `base.toml`, with `boundaries` as its effect boundaries: `page`
+/// in `pkg/render.py` calls `Store.save` and `Store.load`, and so does `keep` in `pkg/other.py`.
+fn boundary_project(name: &str, boundaries: &str) -> Project {
+    let p = Project::new(name);
+    let calls = "from pkg.store import Store\n\n\ndef {f}(store: Store) -> None:\n    store.save()\n    store.load()\n";
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nselect = [\"EFF201\"]\n\n{boundaries}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/store.py", STORE)
+    .write("pkg/render.py", &calls.replace("{f}", "page"))
+    .write("pkg/other.py", &calls.replace("{f}", "keep"));
+    p
+}
+
+/// The `EFF201` entry of `page` for the call of `Store.<method>` under the target `target`,
+/// with `rest` before its closing brace.
+fn page_entry(target: &str, method: &str, rest: &str) -> String {
+    format!(
+        "  {{ rule_code = \"EFF201\", path = \"pkg/render.py\", qualname = \"page\", \
+         target = \"{target}calls:Store.{method}\", heuristic = 1{rest} }},\n"
+    )
+}
+
+const RENDER_BOUNDARY: &str = "\
+[[tool.heki.effect-boundaries]]
+scopes = [\"pkg.render\"]
+forbid-calls = [\"Store.save\", \"Store.load\"]
+";
+
+#[test]
+fn the_entries_of_an_effect_boundary_without_a_name_move_to_its_name() {
+    // An older heki named the boundary by its position: its targets started with an empty name,
+    // and its entries named it by position 2.
+    let named = "[[tool.heki.effect-boundaries]]\nname = \"other\"\nscopes = [\"pkg.other\"]\nforbid-calls = [\"Store.save\", \"Store.load\"]\n\n";
+    let p = boundary_project("up_unnamed_boundary", &format!("{named}{RENDER_BOUNDARY}"));
+    let other = |method: &str| {
+        format!(
+            "  {{ rule_code = \"EFF201\", path = \"pkg/other.py\", qualname = \"keep\", \
+             target = \"other:calls:Store.{method}\", heuristic = 1, contracts = [\"other\"] }},\n"
+        )
+    };
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 7\nwritten-by = \"0.28.0\"",
+            &[
+                other("load"),
+                other("save"),
+                page_entry(":", "load", ", contracts = [2], group = \"legacy\""),
+                page_entry(":", "save", ", contracts = [2], group = \"legacy\""),
+            ],
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "the new keys are new findings:\n{stderr}");
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        flat(&stderr).contains("re-keyed, target changed: EFF201 2\n"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("recorded"), "{stderr}");
+    let written = p.read("base.toml");
+    let expected = format!(
+        "{}{}{}{}]\n",
+        other("load"),
+        other("save"),
+        page_entry(
+            "pkg.render:",
+            "load",
+            ", contracts = [\"pkg.render\"], group = \"legacy\""
+        ),
+        page_entry(
+            "pkg.render:",
+            "save",
+            ", contracts = [\"pkg.render\"], group = \"legacy\""
+        ),
+    );
+    assert!(written.ends_with(&expected), "{written}");
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+
+    // A file before version 7 names no contract: the one boundary without a name takes them.
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 5",
+            &[
+                page_entry(":", "load", LEGACY),
+                page_entry(":", "save", LEGACY),
+                other("load").replace(", contracts = [\"other\"]", ""),
+                other("save").replace(", contracts = [\"other\"]", ""),
+            ],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        flat(&stderr).contains("re-keyed, target changed: EFF201 2\n"),
+        "{stderr}"
+    );
+    assert!(
+        p.read("base.toml").ends_with(&expected),
+        "{}",
+        p.read("base.toml")
+    );
+}
+
+#[test]
+fn entries_of_one_of_two_boundaries_without_a_name_in_an_older_file_are_recorded_again() {
+    // Without the contracts of the entries, two boundaries without a name leave the boundary of
+    // an entry open, and two reports one target away leave its report open.
+    let p = boundary_project(
+        "up_two_unnamed",
+        &format!(
+            "{RENDER_BOUNDARY}\n[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.other\"]\nforbid-calls = [\"Store.save\"]\n"
+        ),
+    );
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 5",
+            &[
+                page_entry(":", "load", LEGACY),
+                page_entry(":", "save", LEGACY),
+            ],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("re-keyed"), "{stderr}");
+    assert!(
+        flat(&stderr).contains("recorded, new report: EFF201 3\n"),
+        "{stderr}"
+    );
+    assert!(
+        flat(&stderr).contains("removed, matched no report: EFF201 2\n"),
+        "{stderr}"
+    );
+}

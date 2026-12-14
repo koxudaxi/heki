@@ -557,10 +557,7 @@ impl AllowanceUses {
                         entry: defined
                             .map_or(entries[position], |(text, _)| text)
                             .to_owned(),
-                        contract: match heki_env::contract_label(kind, c.index, c.name) {
-                            label if c.name.is_empty() => label,
-                            label => format!("{kind} {label}"),
-                        },
+                        contract: format!("{kind} {}", heki_env::contract_label(c.name)),
                         error: c.judged == Some(UnusedAllowances::Error),
                         entry_at: defined.map(|(_, at)| at.place.clone()),
                         contract_at: (sources.contract(kind, c.index)).map(|t| t.place.clone()),

@@ -776,7 +776,7 @@ impl<'c> ImportContracts<'c> {
                 .collect::<Result<Vec<_>, _>>()?;
             (forbidden.patterns).extend(entries.iter().cloned().map(ImportPattern::Entry));
             contracts.push(ImportContract {
-                label: heki_env::contract_label(SECTION, c, &rule.name),
+                label: heki_env::contract_label(&rule.name),
                 note: rule.message.as_deref(),
                 allowed,
                 forbidden,

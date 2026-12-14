@@ -81,7 +81,13 @@ struct ContractPlaces {
     table: DefinedAt,
     /// By key, each entry with its place, in list order.
     entries: Vec<(String, Vec<(String, DefinedAt)>)>,
+    /// By key, the lists of its subject keys ([`crate::subject_keys`]) as the table or the
+    /// defaults table it takes the key from writes them, a group as its `@name` entry.
+    subjects: Subjects,
 }
+
+/// By key, the entries of the subject keys of a contract as written ([`ContractPlaces::subjects`]).
+type Subjects = Vec<(String, Vec<String>)>;
 
 /// A group of `[groups]` that no contract uses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -146,6 +152,15 @@ impl ConfigSources {
             let (_, at) = entries.iter().find(|(text, _)| text == entry)?;
             Some((key.as_str(), at))
         })
+    }
+
+    /// The entries of the subject key `key` ([`crate::subject_keys`]) of that contract as its
+    /// table, or the defaults table it takes the key from, writes them, a group as its `@name`
+    /// entry.
+    pub fn written_subject(&self, kind: &str, table: usize, key: &str) -> Option<&[String]> {
+        let contract = self.contracts.get(&(kind.to_owned(), table))?;
+        let (_, entries) = contract.subjects.iter().find(|(k, _)| k == key)?;
+        Some(entries)
     }
 
     /// The text of the entry at `position` of the key `key` of that contract, and where it is
@@ -1061,6 +1076,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
     let Merged {
         tables: merged,
         origins,
+        mut subjects,
         main_defaults,
         used,
     } = merge(files, &settings, &groups)?;
@@ -1093,7 +1109,8 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         .collect();
     for (k, tables) in merged.iter().enumerate() {
         for (i, (table, origin)) in tables.iter().zip(&origins[k]).enumerate() {
-            let places = defined.contract(table, origin);
+            let mut places = defined.contract(table, origin);
+            places.subjects = std::mem::take(&mut subjects[k][i]);
             sources.contracts.insert((kinds[k].to_owned(), i), places);
             for (key, field) in table {
                 let Field::List(entries) = field else {
@@ -1155,6 +1172,9 @@ struct Merged {
     tables: Vec<Vec<Table>>,
     /// Where each table of `tables` is written.
     origins: Vec<Vec<Origin>>,
+    /// The lists of the subject keys of each table of `tables` as it writes them
+    /// ([`ContractPlaces::subjects`]).
+    subjects: Vec<Vec<Subjects>>,
     /// By kind, the main file's defaults table with its lists written out.
     main_defaults: Vec<Option<Defaults>>,
     /// The groups a table uses.
@@ -1185,10 +1205,28 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     }
     let mut merged: Vec<Vec<Table>> = vec![Vec::new(); kinds.len()];
     let mut origins: Vec<Vec<Origin>> = vec![Vec::new(); kinds.len()];
+    let mut subjects: Vec<Vec<_>> = vec![Vec::new(); kinds.len()];
     for (f, s) in settings.iter().enumerate() {
         for (k, tables) in s.tables.iter().enumerate() {
             origins[k].extend(s.origins[k].iter().cloned());
             for table in tables {
+                // As the table takes each key below: its own, else a defaults table's.
+                let raw_defaults = [&s.defaults[k], &settings[0].defaults[k]];
+                let written = (crate::subject_keys(kinds[k]).iter())
+                    .filter_map(|&key| {
+                        let field = table.get(key).or_else(|| {
+                            raw_defaults.into_iter().flatten().find_map(|d| d.get(key))
+                        });
+                        match field? {
+                            Field::List(entries) => {
+                                let texts = entries.iter().map(|e| e.text.clone()).collect();
+                                Some((key.to_owned(), texts))
+                            }
+                            Field::Value(_) => None,
+                        }
+                    })
+                    .collect();
+                subjects[k].push(written);
                 let mut expanded = Table::new();
                 for (key, field) in table {
                     expanded.insert(key.clone(), groups.expand_field(files, field, &mut used)?);
@@ -1211,6 +1249,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     Ok(Merged {
         tables: merged,
         origins,
+        subjects,
         main_defaults,
         used,
     })
@@ -1243,6 +1282,7 @@ impl Defined<'_> {
         ContractPlaces {
             table: self.written(origin.file, origin.offset),
             entries,
+            subjects: Vec::new(),
         }
     }
 

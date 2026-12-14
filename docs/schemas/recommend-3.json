@@ -2351,7 +2351,7 @@
           "type": "array"
         },
         "contracts": {
-          "description": "The contracts holding it, in configuration order: a name, or `#<position>` (from 1) for\na contract without one. Empty for a `lambda-parameters` table, which is no contract.",
+          "description": "The names of the contracts holding it, in configuration order. Empty for a\n`lambda-parameters` table, which is no contract.",
           "items": {
             "type": "string"
           },

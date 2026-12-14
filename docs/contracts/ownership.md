@@ -18,7 +18,7 @@ unresolved = "report"
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api.run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets, as patterns or [function tables](advanced.md#function-tables). |
 | `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module.NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
@@ -375,7 +375,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api.LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](advanced.md#attribute-tables) are taken as for `write-owners`, without `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](#reads-under-a-lock). |
@@ -408,7 +408,7 @@ The call side of `write-owners`.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `subclasses` | `true` | `false`: a class target means constructing exactly the class, not a subclass (an exception class whose subclasses anyone may raise). `Class.method` targets keep covering overrides. |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
@@ -819,7 +819,7 @@ deep = true
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name. |
+| `name` | its first producer | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `producers` | `[]` | Functions, methods, external symbols, or attributes (`Class.attr`) whose result every caller shares. |
 | `deep` | `false` | Protect the values below the result too: its attributes, items, and elements. |
 | `message` | none | The help of every report of the contract, before the advice to change a copy. |
@@ -844,7 +844,7 @@ message = "tell the store which models changed"
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports. |
+| `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
 | `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
 | `allowed-writers` | `[]` | Functions that may write the targets without the announcement: the owner's operations, which announce or batch the change themselves, and construction methods. |

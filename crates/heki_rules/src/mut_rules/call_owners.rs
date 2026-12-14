@@ -878,7 +878,7 @@ pub(crate) fn mut204<'c>(
         // is made, so what the operation does inside is part of it.
         let guarded = Arc::clone(&targets.functions);
         rules.push(CallOwnerRule {
-            label: heki_env::contract_label("call-owners", index, &rule.name),
+            label: heki_env::contract_label(&rule.name),
             targets,
             allowance: Allowance::new(
                 &AllowanceKeys {

@@ -77,13 +77,13 @@
           "type": "string"
         },
         {
-          "description": "The position of a contract without a `name`, from 1.",
+          "description": "The position of a contract without a `name`, from 1, as an older heki named it: this\none names such a contract by its subject.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
         }
       ],
-      "description": "A contract the reports of a baseline entry are of: its `name`, or, for a contract without\none, its position in the configuration's array of its kind, from 1. The kind is the one of\nthe entry's rule (`call-owners` for `MUT204`)."
+      "description": "A contract the reports of a baseline entry are of: its `name`, or, in a file an older heki\nwrote, the position of a contract without one in the configuration's array of its kind, from\n1. The kind is the one of the entry's rule (`call-owners` for `MUT204`)."
     }
   },
   "$id": "https://heki.koxudaxi.dev/schemas/baseline-7.json",
