@@ -4904,7 +4904,7 @@ pub struct ProjectDecls {
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
-    /// The answers of [`Self::binds_any`] and [`Self::binds_past`] so far, by class, names,
+    /// The answers of [`Self::binds_any`] and [`Self::binds_beyond`] so far, by class, names,
     /// whether only the classes past it count, and asker. Cleared with the indexes.
     binds: KeptAnswers<(String, String, bool, Asker), bool>,
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
@@ -8804,7 +8804,7 @@ impl ProjectDecls {
     /// reads through the instance (`__getitem__`, `__missing__`, `__iter__`) count, and none
     /// where it reads the items the instance stores itself ([`STORED_READS`] of a builtin
     /// container or a standard-library class deriving from one). Past the class, a class the
-    /// lookup may find the method in first binds it ([`Self::binds_past`]). A class that does
+    /// lookup may find the method in first binds it ([`Self::binds_beyond`]). A class that does
     /// not derive from the library class it is handed to gets none: the call raises.
     pub(crate) fn reached_view(
         &self,
@@ -8833,7 +8833,7 @@ impl ProjectDecls {
         let through: Vec<&str> = (["__getitem__", "__missing__", "__iter__"].into_iter())
             .filter(|n| !reads_stored && *n != method)
             .collect();
-        if matches!(reached, ReachedMethod::PastClass) && self.binds_past(&class, method, asker) {
+        if matches!(reached, ReachedMethod::PastClass) && self.binds_beyond(&class, method, asker) {
             return None;
         }
         self.container_view(&class, &through, asker)
@@ -8873,12 +8873,12 @@ impl ProjectDecls {
     /// after it, and those along the MRO of a subclass that its other bases put after it. A
     /// subclass comes before the class in the MRO of each of its instances, so what it or the
     /// class binds is never found there.
-    pub(crate) fn binds_past(&self, class: &str, method: &str, asker: Asker) -> bool {
+    pub(crate) fn binds_beyond(&self, class: &str, method: &str, asker: Asker) -> bool {
         self.binds_among(class, &[method], true, asker)
     }
 
     /// [`Self::binds_any`], among the classes past `class` only where `past` says so
-    /// ([`Self::binds_past`]).
+    /// ([`Self::binds_beyond`]).
     fn binds_among(&self, class: &str, names: &[&str], past: bool, asker: Asker) -> bool {
         let class = self.canonical(class);
         let key = (class.clone(), names.join(" "), past, asker);
