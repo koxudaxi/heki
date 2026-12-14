@@ -996,6 +996,23 @@ impl CacheFlow {
             .collect()
     }
 
+    /// The flow of the method definition `f` that writes no `self` attribute, removes and stores
+    /// no entry, and makes no `self` call ([`cache_flow`] has none for it), for the join with a
+    /// definition of its name that has a flow: it returns holding every entry as it was, where it
+    /// returns normally at all (`None` for a body that only raises, which adds no path to a
+    /// return).
+    pub(crate) fn keeping(f: &IrFunction) -> Option<Self> {
+        let returns = (f.blocks.iter()).any(|b| matches!(b.terminator, Terminator::Return(_)));
+        (is_method(f) && returns).then(|| Self {
+            names: Vec::new(),
+            writes: Vec::new(),
+            blocks: vec![FlowBlock {
+                returns: true,
+                ..FlowBlock::default()
+            }],
+        })
+    }
+
     /// The attributes the method initializes lazily (a write of
     /// [`SelfAttrWrite::lazy_init`]).
     pub fn lazily_initialized(&self) -> impl Iterator<Item = &str> {
@@ -1020,7 +1037,7 @@ pub(crate) fn cache_flow(
     kept: Option<&[KeptPoint]>,
 ) -> Option<CacheFlow> {
     let f = shape.f;
-    if f.is_class_body || f.is_module_body || f.owner_class_qualname.is_none() {
+    if !is_method(f) {
         return None;
     }
     let writes = attr_write_ops(shape, &self_objects(f), &[]);
@@ -1053,6 +1070,11 @@ pub(crate) fn cache_flow(
         writes,
         blocks,
     })
+}
+
+/// Whether `f` is a method a class body defines, which may have a cache flow ([`cache_flow`]).
+pub(crate) fn is_method(f: &IrFunction) -> bool {
+    !f.is_class_body && !f.is_module_body && f.owner_class_qualname.is_some()
 }
 
 impl KeptWrite {
@@ -1150,6 +1172,32 @@ impl<'t> OwnInstance<'t> {
             .any(|i| self.entry_store(tcx, shape, &i.kind).is_some())
     }
 
+    /// The attribute of the instance `kind` reads, which runs the getter of a property named so
+    /// where its entry is absent: `self.<name>`, `getattr(self, name)`, `hasattr(self, name)`
+    /// and `object.__getattribute__(self, name)` (`Some(None)`: under a name heki cannot read).
+    /// The namespace itself (`self.__dict__`) is no attribute a property reads.
+    fn read_of<'k>(&self, shape: &FnShape<'k>, kind: &'k InstKind) -> Option<Option<&'k str>> {
+        let name = match kind {
+            InstKind::AttrLoad { obj, attr, .. } => self
+                .self_vars
+                .contains(obj)
+                .then_some(Some(attr.as_str()))?,
+            _ => {
+                let fqns = [
+                    "builtins.getattr",
+                    "builtins.hasattr",
+                    "builtins.object.__getattribute__",
+                ];
+                let (_, _, args) = plain_call(kind, &fqns, |v| self.types.get(&v))?;
+                let (obj, key) = args.first().zip(args.get(1))?;
+                self.self_vars
+                    .contains(obj)
+                    .then(|| shape.str_const(*key))?
+            }
+        };
+        (name != Some("__dict__")).then_some(name)
+    }
+
     /// What `kind` removes from the instance's `__dict__`: the entry of a name, however the
     /// deletion of the attribute is spelled (`del self.<name>`, `delattr(self, name)`,
     /// `object.__delattr__(self, name)`, [`stores::attr_op`]) or removed from the namespace
@@ -1191,25 +1239,33 @@ impl<'t> OwnInstance<'t> {
         }
     }
 
-    /// The edge of the branch `term` ends a block with along which `self.__dict__` lacks the
-    /// entry of a name ([`FlowBlock::lacks_along`]), as the block it enters and the name.
+    /// The edge of the branch `bb` ends with along which `self.__dict__` lacks the entry of a
+    /// name ([`FlowBlock::lacks_along`]), as the block it enters and the name. The test tells
+    /// what the namespace holds at the branch only where it is evaluated in `bb` with nothing
+    /// after it that may run code: a read of the property between them (`cached = "data" in
+    /// self.__dict__`, then `self.data`, then `if cached:`) computes the entry again.
     fn lacking_along(
         &self,
         shape: &FnShape<'_>,
-        term: &Terminator,
+        bb: &heki_ir::BasicBlock,
         key_name: impl Fn(VarId) -> Option<String>,
     ) -> Option<(BlockId, String)> {
         let Terminator::Branch {
             cond,
             then_bb,
             else_bb,
-        } = term
+        } = &bb.terminator
         else {
             return None;
         };
-        let Some(InstKind::Compare { op, lhs, rhs, .. }) =
-            shape.inst(shape.copy_root(*cond)).map(|i| &i.kind)
-        else {
+        let Def::Inst(tested_in, at) = shape.def(shape.copy_root(*cond)) else {
+            return None;
+        };
+        let after = bb.insts.get(at as usize + 1..).unwrap_or_default();
+        if tested_in != bb.id || after.iter().any(|i| i.kind.may_raise()) {
+            return None;
+        }
+        let InstKind::Compare { op, lhs, rhs, .. } = &bb.insts[at as usize].kind else {
             return None;
         };
         let lacking = match op {
@@ -1235,32 +1291,46 @@ enum OwnRemoval {
 }
 
 /// What the `self` calls at one span leave of the entry of a cached property in the caller's
-/// instance ([`returns_keeping`]).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct CallLeaves {
+/// instance (`callgraph::self_call_leaves`), as the walk of a cache flow reads them
+/// ([`Holds::after`]): in [`returns_keeping`], and in `MUT101` and `MUT111`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallLeaves {
     /// What the targets may return holding, joined.
-    pub(crate) holding: ReturnsHolding,
-    /// Some target removes the entry on some path: nothing may be there after the call.
-    pub(crate) removes: bool,
-    /// Some target that may return keeping the entry reads the property, which computes the
-    /// value where the entry is absent.
-    pub(crate) reads: bool,
+    pub holding: ReturnsHolding,
+    /// Some callee removes the entry on some path: nothing may be there after the call.
+    pub removes: bool,
+    /// Some callee reads the property, which computes the value where the entry is absent.
+    pub reads: bool,
 }
 
 impl CallLeaves {
-    pub(crate) fn join(self, other: Self) -> Self {
+    /// What a call of a method that removes no entry leaves: the entry as it was.
+    pub const KEEPS: Self = Self {
+        holding: ReturnsHolding::KEPT,
+        removes: false,
+        reads: false,
+    };
+
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
         Self {
             holding: self.holding.join(other.holding),
             removes: self.removes || other.removes,
             reads: self.reads || other.reads,
         }
     }
+
+    /// The call removes the entry whenever it returns, as heki can tell: no target may return
+    /// with the value from before, and none leaves an open answer.
+    pub fn removes_on_every_return(self) -> bool {
+        self.removes && !self.holding.kept && !self.holding.open
+    }
 }
 
-/// What the entry under one name holds along a path of [`returns_keeping`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Hold {
-    /// The value it held when the method was called.
+/// What the entry under one name holds along a path of the walk of a cache flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hold {
+    /// The value it held when the method was called (a value the getter computed before).
     Kept,
     /// Nothing: removed, and not read since.
     Absent,
@@ -1268,7 +1338,8 @@ enum Hold {
     Computed,
     /// Such a value with a write or call since.
     Changed,
-    /// What a `self` call heki cannot tell about left of the value from before the call.
+    /// What a `self` call heki cannot tell about left of the value from before the call: it may
+    /// be there, but no exact claim stands on it.
     Open,
     /// A value a store under the name put there, which no getter computed.
     Stored,
@@ -1279,19 +1350,6 @@ impl Hold {
     fn changed(self) -> Self {
         [
             Self::Kept,
-            Self::Absent,
-            Self::Changed,
-            Self::Changed,
-            Self::Open,
-            Self::Stored,
-        ][self as usize]
-    }
-
-    /// What a project call on another receiver leaves: it counts as removing a value kept from
-    /// before, and as a change of a value computed after the removal.
-    fn killed(self) -> Self {
-        [
-            Self::Absent,
             Self::Absent,
             Self::Changed,
             Self::Changed,
@@ -1340,9 +1398,9 @@ impl Hold {
     }
 }
 
-/// The [`Hold`] the paths through a block may carry, as a set.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Holds(u8);
+/// The [`Hold`] the paths to a point may carry, as a set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Holds(u8);
 
 impl Holds {
     const ALL: [Hold; 6] = [
@@ -1354,25 +1412,27 @@ impl Holds {
         Hold::Stored,
     ];
 
-    fn of(held: Hold) -> Self {
+    pub fn of(held: Hold) -> Self {
         Self(1 << held as u8)
     }
 
-    fn with(self, held: Hold) -> Self {
+    #[must_use]
+    pub fn with(self, held: Hold) -> Self {
         Self(self.0 | Self::of(held).0)
     }
 
-    fn each(self) -> impl Iterator<Item = Hold> {
+    pub fn each(self) -> impl Iterator<Item = Hold> {
         Self::ALL
             .into_iter()
             .filter(move |h| self.0 & Self::of(*h).0 != 0)
     }
 
-    fn has(self, held: Hold) -> bool {
+    pub fn has(self, held: Hold) -> bool {
         self.0 & Self::of(held).0 != 0
     }
 
-    fn join(self, other: Self) -> Self {
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
@@ -1387,69 +1447,390 @@ impl Holds {
             .filter(|(on, _)| *on)
             .fold(Self::default(), |out, (_, h)| out.with(h))
     }
+
+    /// Only the paths that may still hold every entry: walking every name at once
+    /// ([`returns_keeping`]) follows a path only while each entry may be kept.
+    fn of_every_entry(self) -> Self {
+        Self(self.0 & (Self::of(Hold::Kept).0 | Self::of(Hold::Open).0))
+    }
+
+    /// A value a getter computed may be there: one from before, one a read computed, or an open
+    /// one.
+    pub fn computed_possible(self) -> bool {
+        [Hold::Kept, Hold::Computed, Hold::Changed, Hold::Open]
+            .into_iter()
+            .any(|h| self.has(h))
+    }
+
+    /// A read here may return a value it did not just compute, or one computed in the method
+    /// that a write or call since may have made stale: a value from before, an open one, one a
+    /// store put there, or a changed one.
+    pub fn stale_possible(self) -> bool {
+        [Hold::Kept, Hold::Open, Hold::Stored, Hold::Changed]
+            .into_iter()
+            .any(|h| self.has(h))
+    }
+
+    /// What the entry may hold after `step` ([`EntryStep`]), `leaves` saying what the `self` call
+    /// at a span leaves.
+    #[must_use]
+    pub fn after(self, step: EntryStep, leaves: impl Fn(Span) -> CallLeaves) -> Self {
+        match step {
+            EntryStep::Removes => self.map(|_| Self::of(Hold::Absent)),
+            EntryStep::SelfCall(span) => {
+                let leaves = leaves(span);
+                self.map(|h| after_call(h, leaves))
+            }
+            EntryStep::Reads => self.map(|h| Self::of(h.read())),
+            EntryStep::Stores => self.map(|h| Self::of(Hold::Stored).with(h.stored_over())),
+            EntryStep::StoresAny => self.map(|h| Self::of(h).with(Hold::Stored)),
+            EntryStep::Changes => self.map(|h| Self::of(h.changed())),
+        }
+    }
+
+    /// What the entry may hold where an exception from `step` goes, `step` having raised partway:
+    /// a `self` call may leave what its targets may hold at any point ([`raised_call`]). Any
+    /// other step leaves what it leaves after it: a removal raises only when the entry is
+    /// absent, and the others raise before they change it (the state before them is taken
+    /// at their own index).
+    #[must_use]
+    pub fn raised(self, step: EntryStep, leaves: impl Fn(Span) -> CallLeaves) -> Self {
+        match step {
+            EntryStep::SelfCall(span) => {
+                let leaves = leaves(span);
+                self.map(|h| raised_call(h, leaves))
+            }
+            _ => self.after(step, leaves),
+        }
+    }
 }
 
 /// What the entry under one name holds after a `self` call that leaves `leaves`, along a path
-/// holding `held` before it (`every`: every entry at once, of which only what is kept or open is
-/// followed). A call heki cannot tell about leaves the value from before it open, and may leave
-/// nothing ([`Hold::opened`]). A call keeping the entry leaves what was there (a value computed
-/// after a removal changed by the call, which also computes the value where it is absent when
-/// it reads the property), and a call removing it leaves nothing or what it put there again,
-/// whatever was there before.
-fn after_call(held: Hold, leaves: CallLeaves, every: bool) -> Holds {
+/// holding `held` before it. A call heki cannot tell about leaves the value from before it open,
+/// and may leave nothing ([`Hold::opened`]). A call keeping the entry leaves what was there (a
+/// value computed after a removal changed by the call, which also computes the value where it is
+/// absent when it reads the property), and a call removing it leaves nothing or what it put
+/// there again, whatever was there before.
+fn after_call(held: Hold, leaves: CallLeaves) -> Holds {
     let kept = if leaves.reads { held.read() } else { held }.changed();
     let open = leaves.holding.open;
     Holds::of_each([
         (open, held.opened()),
-        (open && !every, Hold::Absent),
+        (open, Hold::Absent),
         (leaves.holding.kept, kept),
-        (!every && leaves.removes, Hold::Absent),
-        (!every && leaves.holding.computed, Hold::Computed),
-        (!every && leaves.holding.changed, Hold::Changed),
-        (!every && leaves.holding.stored, Hold::Stored),
+        (leaves.removes, Hold::Absent),
+        (leaves.holding.computed, Hold::Computed),
+        (leaves.holding.changed, Hold::Changed),
+        (leaves.holding.stored, Hold::Stored),
     ])
 }
 
-/// What one instruction does in [`returns_keeping`].
-#[derive(Clone, Copy)]
-enum Step {
-    /// A removal of the entry under a name (`del self.<name>`, a removal from `self.__dict__`,
-    /// or one that may be another object's: [`CacheEvent::MayRemove`]).
-    Removes(u32),
-    Clears,
-    /// A project call on another receiver ([`CacheEvent::Calls`]).
-    Calls,
-    /// A point that may change what a getter reads: a write of `self.<name>` or a store in
-    /// `self.__dict__` under it (`Some((name, fills))`, `fills` when it may put a value under
-    /// that name: a store, a write that rebinds the attribute), or one that may run code heki
-    /// cannot follow (`None`).
-    Changes(Option<(u32, bool)>),
-    /// A store in `self.__dict__` under keys heki cannot list ([`CacheEvent::StoresAnyEntry`]).
-    StoresAny,
-    Reads(u32),
+/// What the entry under one name may hold where a `self` call that leaves `leaves` raised
+/// partway, along a path holding `held` before it: what its targets may hold at any point, as far
+/// as their facts tell. That is what was there, also changed by writes and calls done, nothing
+/// where a target removes the entry, a value computed where one reads the property (also changed
+/// since), a value stored where one stores under the name, and what a normal return leaves (an
+/// open value where heki cannot tell).
+fn raised_call(held: Hold, leaves: CallLeaves) -> Holds {
+    let read = leaves.reads.then(|| held.read());
+    Holds::of_each([
+        (true, held),
+        (true, held.changed()),
+        (leaves.removes, Hold::Absent),
+        (leaves.reads && leaves.removes, Hold::Computed),
+        (leaves.reads && leaves.removes, Hold::Changed),
+        (leaves.holding.stored, Hold::Stored),
+    ])
+    .join(Holds::of_each(
+        read.into_iter()
+            .flat_map(|r| [(true, r), (true, r.changed())]),
+    ))
+    .join(after_call(held, leaves))
+}
+
+/// What one instruction of a cache flow does to the entry under one name: the first of what
+/// its events and writes do, in this order ([`FlowSteps::of_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryStep {
+    /// A removal of the entry (`del self.<name>`, a removal from `self.__dict__`, `clear()`).
+    Removes,
+    /// A `self` call: what it leaves is in its targets' summaries ([`CallLeaves`]).
     SelfCall(Span),
+    /// A read of the property: its getter runs only where the entry is absent.
+    Reads,
+    /// A store that puts a value under the name (an item store or `update` naming it,
+    /// `setdefault`, a write that rebinds `self.<name>`).
+    Stores,
+    /// A store in `self.__dict__` under keys heki cannot list: it may put a value under the
+    /// name, or not.
+    StoresAny,
+    /// Anything else that may change what the getter reads: a write of another attribute, a
+    /// store or removal under another name, a removal that may be another object's
+    /// ([`CacheEvent::MayRemove`]), a project call on another receiver or the getter of another
+    /// property ([`CacheEvent::Calls`]), and code heki cannot follow
+    /// ([`CacheEvent::MayRemoveAny`]).
+    Changes,
+}
+
+impl EntryStep {
+    /// The place of the step among the things one instruction may do: an instruction that does
+    /// several counts as the first of them (a read of `self.<name>` runs its getter, which is a
+    /// call: the read decides).
+    fn rank(self) -> u8 {
+        match self {
+            Self::Removes => 0,
+            Self::SelfCall(_) => 1,
+            Self::Reads => 2,
+            Self::Stores => 3,
+            Self::StoresAny => 4,
+            Self::Changes => 5,
+        }
+    }
+
+    /// The step `self` covers a write before it with: a removal, or a `self` call that removes
+    /// the entry whenever it returns ([`CallLeaves::removes_on_every_return`]).
+    pub fn removes_on_every_path(self, leaves: impl Fn(Span) -> CallLeaves) -> bool {
+        match self {
+            Self::Removes => true,
+            Self::SelfCall(span) => leaves(span).removes_on_every_return(),
+            _ => false,
+        }
+    }
+}
+
+/// One event or write of a cache flow ([`FlowSteps`]).
+#[derive(Clone, Copy)]
+enum FlowItem {
+    Event(CacheEvent),
+    /// A write of `self.<attr>`, and whether it may put a value under the attribute's name
+    /// ([`CacheFlow::storing`]).
+    Write {
+        attr: u32,
+        stores: bool,
+    },
+}
+
+impl FlowItem {
+    /// What the item does to the entry under `name` ([`FlowSteps::of_block`]).
+    fn step(self, name: Option<u32>) -> Option<EntryStep> {
+        let named = |n: u32| name.is_none_or(|name| name == n);
+        Some(match self {
+            Self::Event(CacheEvent::DeleteAttr(n) | CacheEvent::RemoveEntry(n)) if named(n) => {
+                EntryStep::Removes
+            }
+            Self::Event(CacheEvent::ClearDict) => EntryStep::Removes,
+            Self::Event(CacheEvent::LoadAttr(n, _)) => {
+                return (name == Some(n)).then_some(EntryStep::Reads);
+            }
+            Self::Event(CacheEvent::StoresEntry(n)) if name == Some(n) => EntryStep::Stores,
+            Self::Event(CacheEvent::StoresAnyEntry) => EntryStep::StoresAny,
+            Self::Event(CacheEvent::SelfCall(span)) => EntryStep::SelfCall(span),
+            Self::Write { attr, stores } if name == Some(attr) => {
+                return stores.then_some(EntryStep::Stores);
+            }
+            Self::Event(
+                CacheEvent::DeleteAttr(_)
+                | CacheEvent::RemoveEntry(_)
+                | CacheEvent::StoresEntry(_)
+                | CacheEvent::MayRemove(_)
+                | CacheEvent::MayRemoveAny
+                | CacheEvent::Calls(_),
+            )
+            | Self::Write { .. } => EntryStep::Changes,
+        })
+    }
+}
+
+/// The events and writes of each block of a cache flow, by instruction index in order, which
+/// [`Self::of_block`] resolves for one name at a time: the one list both the summary
+/// ([`returns_keeping`]) and `MUT101` / `MUT111` walk.
+pub struct FlowSteps {
+    blocks: Vec<Vec<(u32, FlowItem)>>,
+}
+
+impl FlowSteps {
+    pub fn of(flow: &CacheFlow) -> Self {
+        let mut blocks: Vec<Vec<(u32, FlowItem)>> = (flow.blocks.iter())
+            .map(|b| {
+                (b.events.iter())
+                    .map(|&(i, event)| (i, FlowItem::Event(event)))
+                    .collect()
+            })
+            .collect();
+        for (w, stores) in flow.writes.iter().zip(flow.storing()) {
+            if let Some(block) = blocks.get_mut(w.block.0 as usize) {
+                block.push((
+                    w.index,
+                    FlowItem::Write {
+                        attr: w.attr,
+                        stores,
+                    },
+                ));
+            }
+        }
+        for block in &mut blocks {
+            block.sort_by_key(|(i, _)| *i);
+        }
+        Self { blocks }
+    }
+
+    /// How many events and writes `block` has: what a visit of it costs.
+    fn len(&self, block: usize) -> usize {
+        self.blocks.get(block).map_or(0, Vec::len)
+    }
+
+    /// The steps of `block` for the entry under `name`, by instruction index in order: an index
+    /// of [`CacheFlow::names`] (one the flow does not name sees only what every name sees), or
+    /// `None` for every name at once, along which any removal ends the path. Each instruction
+    /// that does something to the entry gives the first of what it does ([`EntryStep::rank`]).
+    pub fn of_block(
+        &self,
+        block: usize,
+        name: Option<u32>,
+    ) -> impl Iterator<Item = (u32, EntryStep)> + '_ {
+        let items = self.blocks.get(block).map_or(&[][..], Vec::as_slice);
+        let mut next = 0;
+        std::iter::from_fn(move || {
+            while let Some(&(index, _)) = items.get(next) {
+                let at_index = items[next..].iter().take_while(|(i, _)| *i == index);
+                let count = at_index.clone().count();
+                next += count;
+                let first = (at_index.filter_map(|(_, item)| item.step(name)))
+                    .min_by_key(|step| step.rank());
+                if let Some(step) = first {
+                    return Some((index, step));
+                }
+            }
+            None
+        })
+    }
+}
+
+/// What the entry under `name` holds where `block` starts, entered by paths holding `at`: after
+/// the removal the block starts with ([`FlowBlock::removed_on_entry`]), nothing, or a value its
+/// loop stored back. Every name at once (`None`) ends at any such removal.
+fn entering(block: &FlowBlock, name: Option<u32>, at: Holds) -> Holds {
+    let gone = &block.removed_on_entry;
+    match name {
+        None if !gone.is_empty() => Holds::default(),
+        Some(n) if gone.contains(&n) => {
+            let absent = at.map(|_| Holds::of(Hold::Absent));
+            if block.stored_on_entry.contains(&n) {
+                absent.map(|h| Holds::of(h).with(Hold::Stored))
+            } else {
+                absent
+            }
+        }
+        _ => at,
+    }
+}
+
+/// Carries `at`, what the entry under one name holds where `block` starts, through its steps
+/// (`steps`, [`FlowSteps::of_block`]) with `after`, and returns what it holds at the block's end.
+/// `enter` is called with the block's handler and what the entry may hold at the points an
+/// exception may leave the block from ([`FlowBlock::raises`]: after the steps before each,
+/// the step right before it as it is where it raised partway, `raised`), and with each successor
+/// and what it holds at the block's end (nothing along `lacks_to`, the edge along which the
+/// entry is absent: [`FlowBlock::lacks_along`]).
+fn through_block(
+    block: &FlowBlock,
+    steps: impl Iterator<Item = (u32, EntryStep)>,
+    at: Holds,
+    after: impl Fn(Holds, EntryStep) -> Holds,
+    raised: impl Fn(Holds, EntryStep) -> Holds,
+    lacks_to: Option<BlockId>,
+    mut enter: impl FnMut(BlockId, Holds),
+) -> Holds {
+    let mut at = at;
+    let mut steps = steps.peekable();
+    if let Some(handler) = block.exc_target {
+        let mut caught = Holds::default();
+        for &point in &block.raises {
+            while let Some((index, step)) = steps.next_if(|(i, _)| *i < point) {
+                if index.saturating_add(1) == point {
+                    caught = caught.join(raised(at, step));
+                }
+                at = after(at, step);
+            }
+            caught = caught.join(at);
+        }
+        enter(handler, caught);
+    }
+    let at = steps.fold(at, |at, (_, step)| after(at, step));
+    for &succ in &block.succs {
+        if lacks_to == Some(succ) {
+            enter(succ, after(at, EntryStep::Removes));
+        } else {
+            enter(succ, at);
+        }
+    }
+    at
+}
+
+/// What the entry under `name` may hold where each block of `flow` starts (`steps`, its steps),
+/// as the method's start holds the value from before ([`Hold::Kept`]): a reach over `(block,
+/// what the entry holds at its start)`, each pair carried through the block ([`through_block`]),
+/// each visit of a block paying for its events and writes. Open when the budget runs out: the
+/// blocks a path not walked enters may hold more.
+pub fn at_block_starts(
+    flow: &CacheFlow,
+    steps: &FlowSteps,
+    name: Option<u32>,
+    budget: &Budget,
+    after: impl Fn(Holds, EntryStep) -> Holds,
+    raised: impl Fn(Holds, EntryStep) -> Holds,
+) -> Answer<Vec<Holds>> {
+    // A walk after the budget ran out builds nothing: the names of one flow share it.
+    if budget.spent() {
+        return Answer::Open;
+    }
+    let mut at_start = vec![Holds::default(); flow.blocks.len()];
+    let starts: Vec<(usize, Hold)> = (flow.blocks.first().into_iter())
+        .flat_map(|first| entering(first, name, Holds::of(Hold::Kept)).each())
+        .map(|h| (0, h))
+        .collect();
+    let lacks_to = |block: &FlowBlock| match block.lacks_along {
+        Some((to, lacking)) if name.is_none_or(|n| n == lacking) => Some(to),
+        _ => None,
+    };
+    let next = |(b, held): (usize, Hold), out: &mut Vec<(usize, Hold)>| {
+        let block = &flow.blocks[b];
+        let _ = budget.take(steps.len(b));
+        let enter = |s: BlockId, at: Holds| {
+            let s = s.0 as usize;
+            let entered = flow.blocks.get(s).into_iter();
+            out.extend(entered.flat_map(|b| entering(b, name, at).each().map(move |h| (s, h))));
+        };
+        let steps = steps.of_block(b, name);
+        through_block(
+            block,
+            steps,
+            Holds::of(held),
+            &after,
+            &raised,
+            lacks_to(block),
+            enter,
+        );
+    };
+    let walked = walk::reach(budget, starts, next, |(b, held)| {
+        at_start[b] = at_start[b].with(held);
+        Visit::<()>::Expand
+    });
+    walked.map(|_| at_start)
 }
 
 /// [`crate::KeptFacts::returns_holding_cached`] of a method from its cache flow: for each name
 /// (`*`: every name, only [`ReturnsHolding::kept`] and [`ReturnsHolding::open`]), what the entry
-/// may hold at a normal return. A reach over `(block, name, what the entry holds at its
-/// start)`, each pair carried through the block's points in order, to its successors and to its
-/// handler from each point an exception may leave it from ([`FlowBlock::raises`]). The value
-/// held when the method was called stays only along a path that passes no removal under the name
-/// (its own, or one that may be another object's), no `self.__dict__.clear()`, no project call on
-/// another receiver, no edge along which the entry is absent ([`FlowBlock::lacks_along`]), and
-/// only `self` calls that may return with it kept (`call_leaves`, `None`: with every entry
-/// kept). A point that may run code heki cannot follow ([`CacheEvent::MayRemoveAny`], such as
-/// the truth test of an object of unknown class) leaves the entry as it is, as `MUT101` takes it.
-/// A point that raised counts as passed: a removal raises only when the entry is absent, and a
-/// call may have removed it before raising. After a removal, a read of the name computes the
-/// value again, and a write, a store under another name or a call may change it. A store under
-/// the name, or under keys heki cannot list, may put a value there that no getter computed. A
-/// removal leaves nothing again. Each name the method removes itself and each of `also` (those
-/// it removes through its calls) is decided on its own, and so are the names it reads when it
-/// clears its namespace, itself or through a call (`every`): `*` only stands for the others.
-/// Where the budget runs out, the paths not walked hold nothing, as after a `self` call of the
-/// function's own call-graph component ([`CallLeaves::removes`]).
+/// may hold at a normal return, from what it holds where each block starts
+/// ([`at_block_starts`]) carried to the block's return. The value held when the method was
+/// called stays along a path that passes no removal under the name and no
+/// `self.__dict__.clear()`, and only `self` calls that may return with it kept (`call_leaves`,
+/// `None`: with every entry kept), as `MUT101` and `MUT111` read the same steps
+/// ([`FlowSteps::of_block`]). Each name the method removes itself (and each it may remove from
+/// another object) and each of `also` (those it removes through its calls) is decided on its
+/// own, and so are the names it reads when it clears its namespace, itself or through a call
+/// (`every`): `*` only stands for the others. A walk that runs out of budget establishes no
+/// removal: the names it walks are open, as after a `self` call heki cannot tell about.
 pub(crate) fn returns_keeping<'a>(
     flow: &'a CacheFlow,
     budget: &Budget,
@@ -1457,170 +1838,86 @@ pub(crate) fn returns_keeping<'a>(
     every: bool,
     call_leaves: impl Fn(Span, Option<&str>) -> CallLeaves,
 ) -> BTreeMap<String, ReturnsHolding> {
-    /// Every name at once: a path that removes nothing.
-    const ALL: u32 = u32::MAX;
-    // Per block, its steps in order.
-    let mut steps: Vec<Vec<(u32, Step)>> = Vec::with_capacity(flow.blocks.len());
+    let steps = FlowSteps::of(flow);
     let mut names: BTreeSet<u32> = BTreeSet::new();
     let mut read: FxHashSet<u32> = FxHashSet::default();
     let mut clears = false;
     for block in &flow.blocks {
-        let mut own: Vec<(u32, Step)> = (block.events.iter())
-            .map(|&(i, event)| {
-                let step = match event {
-                    CacheEvent::DeleteAttr(n)
-                    | CacheEvent::RemoveEntry(n)
-                    | CacheEvent::MayRemove(n) => {
-                        names.insert(n);
-                        Step::Removes(n)
-                    }
-                    CacheEvent::ClearDict => {
-                        clears = true;
-                        Step::Clears
-                    }
-                    CacheEvent::Calls(_) => Step::Calls,
-                    CacheEvent::SelfCall(span) => Step::SelfCall(span),
-                    CacheEvent::LoadAttr(n, _) => {
-                        read.insert(n);
-                        Step::Reads(n)
-                    }
-                    CacheEvent::StoresEntry(n) => Step::Changes(Some((n, true))),
-                    CacheEvent::MayRemoveAny => Step::Changes(None),
-                    CacheEvent::StoresAnyEntry => Step::StoresAny,
-                };
-                (i, step)
-            })
-            .collect();
+        for &(_, event) in &block.events {
+            match event {
+                CacheEvent::DeleteAttr(n)
+                | CacheEvent::RemoveEntry(n)
+                | CacheEvent::MayRemove(n) => {
+                    names.insert(n);
+                }
+                CacheEvent::ClearDict => clears = true,
+                CacheEvent::LoadAttr(n, _) => {
+                    read.insert(n);
+                }
+                _ => {}
+            }
+        }
         names.extend(&block.removed_on_entry);
-        steps.push(std::mem::take(&mut own));
-    }
-    for (w, stores) in flow.writes.iter().zip(flow.storing()) {
-        steps[w.block.0 as usize].push((w.index, Step::Changes(Some((w.attr, stores)))));
-    }
-    for block in &mut steps {
-        block.sort_by_key(|(i, _)| *i);
     }
     if every || clears {
         names.extend(&read);
     }
     // The names of `also` the flow does not name are numbered after the flow's own.
     let index: FxHashMap<&str, u32> = (flow.names.iter().enumerate())
-        .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap_or(ALL)))
+        .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap_or(u32::MAX)))
         .collect();
     let mut extra: Vec<&str> = Vec::new();
     for name in also {
         names.insert(index.get(name).copied().unwrap_or_else(|| {
             extra.push(name);
-            u32::try_from(flow.names.len() + extra.len() - 1).unwrap_or(ALL)
+            u32::try_from(flow.names.len() + extra.len() - 1).unwrap_or(u32::MAX)
         }));
     }
     let name_of = |n: u32| match flow.names.get(n as usize) {
         Some(name) => name.as_str(),
         None => extra[n as usize - flow.names.len()],
     };
-    // What the `self` calls at a span leave, once per pair.
-    let leaves: RefCell<FxHashMap<(Span, u32), CallLeaves>> = RefCell::default();
-    // Each visit of a block pays for its steps, its `self` calls included.
-    let leaves_at = |span: Span, name: u32| {
-        *(leaves.borrow_mut().entry((span, name)))
-            .or_insert_with(|| call_leaves(span, (name != ALL).then(|| name_of(name))))
-    };
-    // What a step leaves of the entry of `name`. Every name at once is only followed while
-    // each entry may be kept.
-    let after = |at: Holds, step: Step, name: u32| -> Holds {
-        let out = match step {
-            Step::Removes(_) | Step::Clears | Step::Calls if name == ALL => Holds::default(),
-            Step::Removes(n) if n == name => Holds::of(Hold::Absent),
-            Step::Clears => Holds::of(Hold::Absent),
-            Step::Calls => at.map(|h| Holds::of(h.killed())),
-            Step::Reads(n) if n == name => at.map(|h| Holds::of(h.read())),
-            Step::Changes(Some((n, true))) if n == name => {
-                at.map(|h| Holds::of(Hold::Stored).with(h.stored_over()))
-            }
-            Step::Removes(_) | Step::Changes(None) => at.map(|h| Holds::of(h.changed())),
-            Step::Changes(Some((n, _))) if n != name => at.map(|h| Holds::of(h.changed())),
-            Step::StoresAny => at.with(Hold::Stored),
-            Step::Changes(Some(_)) | Step::Reads(_) => at,
-            Step::SelfCall(span) => {
-                let leaves = leaves_at(span, name);
-                at.map(|h| after_call(h, leaves, name == ALL))
-            }
-        };
-        let followed = |h: &Hold| matches!(h, Hold::Kept | Hold::Open) || name != ALL;
-        out.each()
-            .filter(followed)
-            .fold(Holds::default(), Holds::with)
-    };
-    // What a path entering `block` holding `at` holds at its start: after the removal it starts
-    // with, nothing, or a value its loop stored back.
-    let entering = |block: usize, at: Holds, name: u32| -> Holds {
-        let block = &flow.blocks[block];
-        let gone = &block.removed_on_entry;
-        let removed = (name == ALL && !gone.is_empty()) || gone.contains(&name);
-        if !removed {
-            at
-        } else if block.stored_on_entry.contains(&name) {
-            after(at, Step::Removes(name), name).with(Hold::Stored)
-        } else {
-            after(at, Step::Removes(name), name)
-        }
-    };
-    let mut holding: FxHashMap<u32, ReturnsHolding> = FxHashMap::default();
-    let mut record = |name: u32, at: Holds| {
-        let held = holding.entry(name).or_default();
-        held.kept |= at.has(Hold::Kept);
-        held.computed |= at.has(Hold::Computed);
-        held.changed |= at.has(Hold::Changed);
-        held.stored |= at.has(Hold::Stored);
-        held.open |= at.has(Hold::Open);
-    };
-    let starts: Vec<(usize, u32, Hold)> = (names.iter().chain([&ALL]))
-        .flat_map(|&n| {
-            entering(0, Holds::of(Hold::Kept), n)
-                .each()
-                .map(move |h| (0, n, h))
-        })
-        .collect();
-    let next = |(b, name, held): (usize, u32, Hold), out: &mut Vec<(usize, u32, Hold)>| {
-        let block = &flow.blocks[b];
-        let mut enter = |s: usize, at: Holds| {
-            out.extend(entering(s, at, name).each().map(|h| (s, name, h)));
-        };
-        let mut at = Holds::of(held);
-        let mut steps = steps[b].iter().peekable();
-        let _ = budget.take(steps.len());
-        // What the entry may hold at the points an exception may leave the block from.
-        let mut caught = Holds::default();
-        for &raised in &block.raises {
-            while let Some(&(_, step)) = steps.next_if(|(i, _)| *i <= raised) {
-                at = after(at, step, name);
-            }
-            caught = caught.join(at);
-        }
-        if let Some(handler) = block.exc_target {
-            enter(handler.0 as usize, caught);
-        }
-        let at = steps.fold(at, |at, &(_, step)| after(at, step, name));
-        if block.returns {
-            record(name, at);
-        }
-        for s in &block.succs {
-            match block.lacks_along {
-                Some((to, lacking)) if to == *s && [lacking, ALL].contains(&name) => {
-                    enter(s.0 as usize, after(at, Step::Removes(name), name));
-                }
-                _ => enter(s.0 as usize, at),
-            }
-        }
-    };
-    // Where the budget runs out, a path not walked holds nothing, as `MUT101` takes an
-    // undecided removal.
-    let _ = walk::reach(budget, starts, next, |_| Visit::<()>::Expand);
     let mut out: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
-    for n in names.into_iter().chain([ALL]) {
-        let held = holding.get(&n).copied().unwrap_or_default();
+    for name in names.into_iter().map(Some).chain([None]) {
+        // What the `self` calls at a span leave, once per span.
+        let leaves: RefCell<FxHashMap<Span, CallLeaves>> = RefCell::default();
+        let leaves_at = |span: Span| {
+            *(leaves.borrow_mut().entry(span))
+                .or_insert_with(|| call_leaves(span, name.map(name_of)))
+        };
+        // Every name at once is only followed while each entry may be kept.
+        let followed = |out: Holds| match name {
+            Some(_) => out,
+            None => out.of_every_entry(),
+        };
+        let after = |at: Holds, step: EntryStep| followed(at.after(step, leaves_at));
+        let raised = |at: Holds, step: EntryStep| followed(at.raised(step, leaves_at));
+        let held = match at_block_starts(flow, &steps, name, budget, after, raised) {
+            Answer::Known(at_start) => {
+                let mut at_return = Holds::default();
+                for (b, block) in flow.blocks.iter().enumerate() {
+                    if block.returns && at_start[b] != Holds::default() {
+                        let end = (steps.of_block(b, name))
+                            .fold(at_start[b], |at, (_, step)| after(at, step));
+                        at_return = at_return.join(end);
+                    }
+                }
+                ReturnsHolding {
+                    kept: at_return.has(Hold::Kept),
+                    computed: at_return.has(Hold::Computed),
+                    changed: at_return.has(Hold::Changed),
+                    stored: at_return.has(Hold::Stored),
+                    open: at_return.has(Hold::Open),
+                }
+            }
+            // An undecided walk establishes no removal, nor any value at a return.
+            Answer::Open => ReturnsHolding {
+                open: true,
+                ..ReturnsHolding::default()
+            },
+        };
         if held != ReturnsHolding::default() {
-            out.insert(if n == ALL { "*" } else { name_of(n) }.to_owned(), held);
+            out.insert(name.map_or("*", name_of).to_owned(), held);
         }
     }
     out
@@ -2408,32 +2705,13 @@ impl LoopRemovals<'_, '_> {
         effect
     }
 
-    /// Whether `inst` may compute one of `names` again: it reads one on `self`, calls a method
-    /// on `self`, or evaluates one through `getattr`, `hasattr`, or
-    /// `object.__getattribute__`, also as an argument of a store under another key
-    /// (`update(stamp=getattr(self, attr))`).
+    /// Whether `inst` may compute one of `names` again: it reads one on `self`
+    /// ([`OwnInstance::read_of`], also as an argument of a store under another key:
+    /// `update(stamp=getattr(self, attr))`), or calls a method on `self`.
     fn computes_again(&self, inst: &heki_ir::Inst, names: &[String]) -> bool {
-        let on_self = |obj: &VarId| self.own.self_vars.contains(obj);
-        let named = |name: Option<&str>| name.is_none_or(|n| names.iter().any(|m| m == n));
-        match &inst.kind {
-            InstKind::AttrLoad { obj, attr, .. } => on_self(obj) && names.contains(attr),
-            kind @ (InstKind::MethodCall { .. } | InstKind::Call { .. }) => {
-                let reads = plain_call(
-                    kind,
-                    &[
-                        "builtins.getattr",
-                        "builtins.hasattr",
-                        "builtins.object.__getattribute__",
-                    ],
-                    |v| self.types.get(&v),
-                );
-                self.self_calls.contains(&inst.span)
-                    || reads.is_some_and(|(_, _, args)| {
-                        matches!(args, [obj, key, ..] if on_self(obj) && named(self.shape.str_const(*key)))
-                    })
-            }
-            _ => false,
-        }
+        self.self_calls.contains(&inst.span)
+            || (self.own.read_of(self.shape, &inst.kind))
+                .is_some_and(|name| name.is_none_or(|n| names.iter().any(|m| m == n)))
     }
 }
 
@@ -2555,32 +2833,27 @@ fn flow_blocks(
                 && inst.kind.may_raise()
                 && namespace_load(&inst.kind, |v| types.get(&v))
                     .is_none_or(|(_, obj)| !self_vars.contains(&obj));
+            // `getattr(self, "data")` calls the getter as `self.data` does: a read, whose getter
+            // run is a project call as the attribute load's is, not a `self` call of the getter.
+            let read = own.read_of(shape, &inst.kind).flatten();
             let self_call = matches!(
                 inst.kind,
                 InstKind::MethodCall { .. } | InstKind::Call { .. }
-            ) && self_calls.contains(&inst.span);
+            ) && read.is_none()
+                && self_calls.contains(&inst.span);
             if kept.is_some() && !self_call && project_calls.contains(&inst.span) {
                 events.push((at, CacheEvent::Calls(inst.span)));
             }
-            let event = match (own.removal(&inst.kind, &key_name), &inst.kind) {
-                (Some(OwnRemoval::Attr(name)), _) => {
+            let event = match own.removal(&inst.kind, &key_name) {
+                Some(OwnRemoval::Attr(name)) => {
                     name.map(|n| CacheEvent::DeleteAttr(names.index(&n)))
                 }
-                (Some(OwnRemoval::Entry(name)), _) => {
+                Some(OwnRemoval::Entry(name)) => {
                     name.map(|n| CacheEvent::RemoveEntry(names.index(&n)))
                 }
-                (Some(OwnRemoval::All), _) => Some(CacheEvent::ClearDict),
-                (None, InstKind::AttrLoad { obj, attr, .. })
-                    if self_vars.contains(obj) && attr != "__dict__" =>
-                {
-                    Some(CacheEvent::LoadAttr(names.index(attr), inst.span))
-                }
-                (None, InstKind::MethodCall { .. } | InstKind::Call { .. })
-                    if self_calls.contains(&inst.span) =>
-                {
-                    Some(CacheEvent::SelfCall(inst.span))
-                }
-                _ => None,
+                Some(OwnRemoval::All) => Some(CacheEvent::ClearDict),
+                None if self_call => Some(CacheEvent::SelfCall(inst.span)),
+                None => read.map(|name| CacheEvent::LoadAttr(names.index(name), inst.span)),
             };
             if raises_from {
                 // A removal raises only when the entry is absent: it is gone after it either
@@ -2645,7 +2918,7 @@ fn flow_blocks(
                 .flat_map(|(removed, _)| removed)
                 .map(|name| names.index(name))
                 .collect(),
-            lacks_along: (own.lacking_along(shape, &bb.terminator, &key_name))
+            lacks_along: (own.lacking_along(shape, bb, &key_name))
                 .map(|(succ, name)| (succ, names.index(&name))),
         };
     }

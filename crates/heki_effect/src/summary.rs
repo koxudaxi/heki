@@ -337,6 +337,9 @@ fn extract_module(
     let module_used_environment = used_environment.get();
     // The qualnames defined more than once, whose merged shared state is normalized once.
     let mut merged: FxHashSet<FuncKey> = FxHashSet::default();
+    // The methods with a definition that has no cache flow, with the flow it joins the others'
+    // with ([`cache_flow::CacheFlow::keeping`]).
+    let mut flowless_methods: Vec<(FuncKey, cache_flow::CacheFlow)> = Vec::new();
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
@@ -471,6 +474,8 @@ fn extract_module(
         if let Some(flow) = cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept) {
             summary.lazily_read_self_attrs = flow.lazily_initialized().map(str::to_owned).collect();
             file.cache_flows.entry(key.clone()).or_default().push(flow);
+        } else if let Some(keeping) = cache_flow::CacheFlow::keeping(f) {
+            flowless_methods.push((key.clone(), keeping));
         }
         // Same qualname defined twice (conditional definitions): its origin nodes follow the
         // first definition's.
@@ -527,6 +532,13 @@ fn extract_module(
             None => {
                 file.local_functions.insert(key, Arc::new(summary));
             }
+        }
+    }
+    // A definition of a method with none beside one with a flow (a conditional `def`) keeps
+    // every entry, and the facts of the name join what each definition does.
+    for (key, keeping) in flowless_methods {
+        if let Some(flows) = file.cache_flows.get_mut(&key) {
+            flows.push(keeping);
         }
     }
     // Once per qualname, not once per definition: the generator expressions of a function share

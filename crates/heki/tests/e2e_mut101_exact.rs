@@ -2253,9 +2253,9 @@ fn a_caller_or_an_override_covers_a_write_only_when_it_removes_the_entry_on_ever
 /// whenever it returns, also through another `self` call, makes the read compute the value again,
 /// as the removal written in the reader does, so the read is not reported (a property read
 /// between them changes nothing). One that removes it on some paths only (`maybe_reset`) keeps
-/// the read reported, and so does one whose code heki cannot see (a decorated `reset`), at the
-/// tier the read has without the call, while `MUT101` takes that call as an invalidation of a
-/// write before it (`rename`). A second read after a call that may change what the getter reads
+/// the read reported, and so does one whose code heki cannot see (a decorated `reset`),
+/// heuristic as heki cannot tell whether the call returns holding the value, while `MUT101` takes
+/// that call as an invalidation of a write before it (`rename`). A second read after a call that may change what the getter reads
 /// may return the value the first one computed, which the call made stale: heuristic.
 const READ_AFTER_REMOVING_CALLS: &str = r#"from functools import cached_property
 
@@ -2352,7 +2352,7 @@ fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fre
             report("MUT111", 52, true),
             report("MUT111", 58, false),
             report("MUT101", 71, true),
-            report("MUT111", 83, true),
+            report("MUT111", 83, false),
         ]
     );
 }
@@ -2499,9 +2499,9 @@ fn a_guard_on_another_name_leaves_the_entry_a_call_removes_held() {
 }
 
 /// A `self` call of a helper whose own call heki cannot follow (a decorator may replace the method
-/// it calls) may leave the entry held: the read after it stays reported, as after a direct call of
-/// the decorated method. A helper whose calls each remove the entry, or one that removes it after
-/// the call heki cannot follow, leaves no value for the read.
+/// it calls) may leave the entry held: the read after it stays reported, heuristic, as after a
+/// direct call of the decorated method. A helper whose calls each remove the entry, or one that
+/// removes it after the call heki cannot follow, leaves no value for the read.
 const OPEN_THROUGH_HELPERS: &str = r#"import functools
 from functools import cached_property
 
@@ -2560,7 +2560,7 @@ fn a_helper_calling_a_method_heki_cannot_follow_may_leave_the_entry() {
     let p = project("mut111_open_through_helpers", OPEN_THROUGH_HELPERS);
     assert_eq!(
         tiers(&p),
-        vec![report("MUT101", 22, true), report("MUT111", 33, true)]
+        vec![report("MUT101", 22, true), report("MUT111", 33, false)]
     );
 }
 
@@ -3041,5 +3041,410 @@ fn a_call_whose_helper_only_removes_keeps_the_reports_exact() {
     assert_eq!(
         tiers(&p),
         vec![report("MUT101", 14, true), report("MUT111", 17, true)]
+    );
+}
+
+/// `self` calls whose methods remove the entry on some paths only, each read after them reported
+/// as a read after a direct call of such a method is: `reload` removes it under `if force:` and
+/// then reads the property, which runs the getter where it removed the entry and returns the
+/// value from before where it did not. `relabel` reads another cached property after the
+/// removal, whose getter changes nothing the first one reads. `Pair.forget` deletes the entry of
+/// `self` on one path and of another object on the other, which may be another instance.
+const REMOVED_ON_SOME_PATHS: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path, name):
+        self.path = path
+        self.name = name
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    @cached_property
+    def label(self):
+        return "config:" + self.name
+
+    def set_path(self, path):
+        self.path = path
+
+    def reload(self, force):
+        if force:
+            self.__dict__.pop("data", None)
+        return self.data
+
+    def view(self, force):
+        self.reload(force)
+        return self.data
+
+    def relabel(self, force):
+        if force:
+            self.__dict__.pop("data", None)
+        return self.label
+
+    def labelled(self, force):
+        self.relabel(force)
+        return self.data
+
+
+class Pair:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def forget(self, other):
+        if other is None:
+            del self.data
+        else:
+            del other.data
+
+    def view(self, other):
+        self.forget(other)
+        return self.data
+"#;
+
+#[test]
+fn reads_after_calls_that_remove_the_entry_on_some_paths_stay_reported() {
+    let p = project("mut111_removed_on_some_paths", REMOVED_ON_SOME_PATHS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 19, true),
+            report("MUT111", 24, true),
+            report("MUT111", 28, true),
+            report("MUT111", 37, true),
+            report("MUT101", 50, false),
+            report("MUT111", 60, false),
+        ]
+    );
+}
+
+/// A `self` call in a `try` that raises before its method removes the entry brings the value from
+/// before to the handler, and returns with it when the handler ends: the read after `reset` is
+/// reported. A call that reads the property and then raises (`validate_and_clear`) may leave the
+/// value it computed in the handler, where a write leaves it stale and a read gets it: both are
+/// reported, heuristic.
+const RAISED_BEFORE_THE_REMOVAL: &str = r#"from functools import cached_property
+
+
+class Loader:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def invalidate(self, path):
+        if not path:
+            raise ValueError("no path")
+        self.__dict__.pop("data", None)
+
+    def reset(self, path):
+        try:
+            self.invalidate(path)
+        except ValueError:
+            pass
+
+    def view(self, path):
+        self.reset(path)
+        return self.data
+
+
+class Checked:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def validate_and_clear(self):
+        if self.data == "":
+            raise ValueError("empty")
+        del self.data
+
+    def reload(self):
+        self.__dict__.pop("data", None)
+        try:
+            self.validate_and_clear()
+        except ValueError:
+            self.path = "fallback"
+            return self.data
+"#;
+
+#[test]
+fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
+    let p = project(
+        "mut111_raised_before_the_removal",
+        RAISED_BEFORE_THE_REMOVAL,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 14, true),
+            report("MUT111", 29, true),
+            report("MUT111", 42, false),
+            report("MUT101", 51, false),
+            report("MUT111", 52, false),
+        ]
+    );
+}
+
+/// A method the class body defines under an `if`, once removing the entry and once doing
+/// nothing: a call may run either, so the read after it may find the value from before. One
+/// whose other definition only raises (`Strict`) removes the entry whenever a call returns.
+const REMOVED_BY_ONE_DEFINITION: &str = r#"import os
+from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def view(self):
+        self.reset()
+        return self.data
+
+    if os.getenv("HOT_RELOAD"):
+        def reset(self):
+            self.__dict__.pop("data", None)
+    else:
+        def reset(self):
+            pass
+
+
+class Strict:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def view(self):
+        self.reset()
+        return self.data
+
+    if os.getenv("HOT_RELOAD"):
+        def reset(self):
+            self.__dict__.pop("data", None)
+    else:
+        def reset(self):
+            raise NotImplementedError("reload is off")
+"#;
+
+#[test]
+fn a_call_of_a_method_defined_twice_removes_the_entry_only_where_both_do() {
+    let p = project(
+        "mut111_removed_by_one_definition",
+        REMOVED_BY_ONE_DEFINITION,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 15, true),
+            report("MUT111", 19, true),
+            report("MUT101", 39, true),
+        ]
+    );
+}
+
+/// `getattr(self, "data")` and `hasattr(self, "data")` run the getter where the entry is absent,
+/// as `self.data` does, so neither is reported right after the removal. The method returns
+/// holding the value it computed, which its write of an attribute the getter reads leaves stale:
+/// the write is reported, and so is the read after the call, heuristic.
+const READ_BY_NAME_AFTER_THE_REMOVAL: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def view(self, fallback):
+        self.reset(fallback)
+        return self.data
+
+    def reset(self, fallback):
+        self.__dict__.pop("data", None)
+        value = getattr(self, "data")
+        if not value:
+            self.path = fallback
+        return value
+
+    def view_checked(self, fallback):
+        self.reset_checked(fallback)
+        return self.data
+
+    def reset_checked(self, fallback):
+        self.__dict__.pop("data", None)
+        if not hasattr(self, "data"):
+            self.path = fallback
+"#;
+
+#[test]
+fn getattr_and_hasattr_compute_the_value_after_a_removal() {
+    let p = project(
+        "mut111_read_by_name_after_the_removal",
+        READ_BY_NAME_AFTER_THE_REMOVAL,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 14, true),
+            report("MUT111", 18, false),
+            report("MUT101", 24, true),
+            report("MUT111", 29, false),
+            report("MUT101", 34, true),
+        ]
+    );
+}
+
+/// A test of the entry that the branch takes later, after a read that computes it again
+/// (`cached = "data" in self.__dict__`, then `self.data`), tells nothing of what the namespace
+/// holds at the branch: the write before the branch is reported, heuristic, and so are the reads
+/// it may leave stale. The same test at the branch (`replace`) finds the entry there, and the
+/// write is covered.
+const SAVED_MEMBERSHIP_TEST: &str = r#"from functools import cached_property
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def refresh(self, path):
+        cached = "data" in self.__dict__
+        old = self.data
+        self.path = path
+        if cached:
+            del self.data
+        return old
+
+    def replace(self, path):
+        old = self.data
+        self.path = path
+        if "data" in self.__dict__:
+            del self.data
+        return old
+"#;
+
+#[test]
+fn a_membership_test_saved_before_a_read_counts_as_any_condition() {
+    let p = project("mut101_saved_membership_test", SAVED_MEMBERSHIP_TEST);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT111", 15, false),
+            report("MUT101", 16, false),
+            report("MUT111", 22, false),
+        ]
+    );
+}
+
+/// A recursive helper that removes the entry where its recursion ends (`reset`) removes it
+/// whenever it returns, so the read after the call computes the value again. One whose recursion
+/// may end without the removal (`maybe_reset`, `depth == 0`) keeps the read reported.
+const RECURSIVE_REMOVALS: &str = r#"from functools import cached_property
+
+
+class Tree:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def reset(self, depth):
+        if depth:
+            self.reset(depth - 1)
+        else:
+            self.__dict__.pop("data", None)
+
+    def view(self, depth):
+        self.reset(depth)
+        return self.data
+
+    def maybe_reset(self, depth):
+        if depth:
+            self.maybe_reset(depth - 1)
+        elif depth is None:
+            self.__dict__.pop("data", None)
+
+    def maybe_view(self, depth):
+        self.maybe_reset(depth)
+        return self.data
+"#;
+
+#[test]
+fn a_recursive_helper_removes_the_entry_where_its_recursion_ends() {
+    let p = project("mut111_recursive_removals", RECURSIVE_REMOVALS);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 14, true), report("MUT111", 34, true)]
+    );
+}
+
+/// A method removing many cached entries under one test, the property's last: the walk of its
+/// paths runs out of steps before it decides whether the method may return holding the
+/// property's value, so the read after the call is reported, heuristic.
+#[test]
+fn a_read_after_a_call_heki_runs_out_of_steps_on_is_heuristic() {
+    let mut source = String::from(
+        "from functools import cached_property\n\n\nclass Config:\n    def __init__(self, path):\n        self.path = path\n\n    @cached_property\n    def data(self):\n        with open(self.path) as f:\n            return f.read()\n\n    def set_path(self, path):\n        self.path = path\n\n    def view(self, force):\n        self.reset(force)\n        return self.data\n\n    def reset(self, force):\n        if force:\n",
+    );
+    for i in 0..75 {
+        source.push_str(&format!(
+            "            self.__dict__.pop(\"field{i}\", None)\n"
+        ));
+    }
+    source.push_str("            self.__dict__.pop(\"data\", None)\n");
+    let p = project("mut111_removals_past_the_budget", &source);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 14, true), report("MUT111", 18, false)]
     );
 }

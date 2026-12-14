@@ -26,7 +26,8 @@ on a parameter, attribute, or value whose class heki knows (as for `MUT203`),
 `getattr(obj, "prop")`, and `obj.__dict__["prop"]` / `obj.__dict__.get("prop")` and the
 namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) when the function
 uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
-nothing. A read of `self.prop` in a method that removed the entry on every path before it,
+nothing. A read of `self.prop` (also `getattr(self, "prop")` and `hasattr(self, "prop")`) in a
+method that removed the entry on every path before it,
 itself or through a `self` call of a method that removes it on every path on which it returns
 normally, as `MUT101` counts a removal (`delattr(self, "prop")`, a removal in a `try` whose
 handler takes the error it raises, and one under `if "prop" in self.__dict__:` included),
@@ -40,9 +41,12 @@ change what the getter reads. A `self` call of a method that removes the entry a
 the property returns holding the value it computed, which a write or call after it may make
 stale, and one that stores a value under the name after the removal, itself or through a method
 it calls, returns holding a value no getter computed: a read after the call is then heuristic. A `self`
-call of a method that removes the entry on some paths only (`if force:`), or of one whose code
-heki cannot see (a decorator may replace it), also through a method it calls, keeps a read after
-it reported. A read that
+call of a method that removes the entry on some paths only (`if force:`), also one bound to
+several definitions of which one removes nothing (a `def` under `if` in the class body), or one
+that raises before its removal into a handler of the caller, keeps a read after it reported. So
+does a call of one whose code heki cannot see (a decorator may replace it), also through a method
+it calls, or of one whose paths heki runs out of steps to walk: heki cannot tell whether the call
+returns holding the value, and the read is heuristic. A read that
 may find only a value a store put back after the removal (`self.__dict__.update(other)`) is
 heuristic too. The
 object may be an instance of the read's class or of any project subclass of

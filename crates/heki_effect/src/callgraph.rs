@@ -1194,9 +1194,11 @@ fn returns_keeping_through_self_calls(
     // A function that removes no entry leaves each one held, whatever its flows say.
     if !s.invalidates_cached.is_empty() {
         let call_leaves = |span: Span, name: Option<&str>| {
-            (by_span.get(&span).into_iter().flatten())
-                .map(|site| self_call_leaves(index, site, name, in_scc))
-                .fold(CallLeaves::default(), CallLeaves::join)
+            by_span.get(&span).map_or(CallLeaves::KEEPS, |sites| {
+                (sites.iter())
+                    .map(|site| self_call_leaves(index, site, name, in_scc))
+                    .fold(CallLeaves::default(), CallLeaves::join)
+            })
         };
         let every = s.invalidates_cached.contains("*");
         for flow in flows {
@@ -1247,10 +1249,13 @@ fn returns_keeping_through_self_calls(
 /// What the `self` call `site` leaves of the entry of the cached property `name` in the caller's
 /// instance (`None`: of every entry at once, [`ReturnsHolding::kept`] and
 /// [`ReturnsHolding::open`] only): what each of its targets ([`self_call_targets`]) may return
-/// holding ([`EffectSummary::returns_holding_cached`]), joined. Open when heki cannot list the
-/// targets, or one has no facts that hold for the caller's instance. A callee of `in_scc`, the
-/// caller's own call-graph component whose facts are not final yet, counts as removing the
-/// entry whenever it returns, as `MUT101` takes an undecided call.
+/// holding ([`EffectSummary::returns_holding_cached`]), joined, and whether some callee heki
+/// sees removes the entry or reads the property (a target a decorator may replace included).
+/// Open where some callee removes the entry and heki cannot list the targets or one has no facts
+/// that hold for the caller's instance: a call whose callees remove the entry nowhere keeps it, as
+/// any call. A callee of `in_scc`, the caller's own call-graph component whose facts are not final
+/// yet, counts as removing the entry whenever it returns: of a recursion that ends, the calls
+/// that return are those of the paths that do.
 fn self_call_leaves(
     index: &ProjectIndex,
     site: &CallSite,
@@ -1260,40 +1265,37 @@ fn self_call_leaves(
     let targets = self_call_targets(index, site, in_scc);
     let cyclic = (site.project_callees().iter()).any(|bc| in_scc(&bc.callee));
     let unknown = (targets.as_ref()).is_none_or(|t| t.iter().any(Option::is_none));
-    let open = ReturnsHolding {
-        open: unknown && !cyclic,
+    let callees = || (site.project_callees().iter()).filter_map(|bc| index.summary(&bc.callee));
+    let (removes, reads) = match name {
+        Some(name) => (
+            callees()
+                .any(|s| s.invalidates_cached.contains(name) || s.invalidates_cached.contains("*")),
+            callees().any(|s| s.reads_self_attrs.iter().any(|r| r.attr == name)),
+        ),
+        None => (callees().any(|s| !s.invalidates_cached.is_empty()), false),
+    };
+    let removes = removes || cyclic;
+    let holding = |t: &EffectSummary| match name {
+        Some(name) => t.returns_holding_cached(name),
+        None if t.invalidates_cached.is_empty() => ReturnsHolding::KEPT,
+        None => (t.kept.as_ref())
+            .and_then(|k| k.returns_holding_cached.get("*"))
+            .copied()
+            .unwrap_or_default(),
+    };
+    // A call whose callees remove the entry nowhere keeps it, as any call.
+    let known = ReturnsHolding {
+        kept: !removes,
+        open: unknown && removes && !cyclic,
         ..ReturnsHolding::default()
     };
-    let leaves = |t: &EffectSummary| match name {
-        Some(name) => {
-            let holding = t.returns_holding_cached(name);
-            let removes = |set: &BTreeSet<String>| set.contains(name) || set.contains("*");
-            CallLeaves {
-                holding,
-                removes: removes(&t.invalidates_cached),
-                reads: holding.kept && t.reads_self_attrs.iter().any(|r| r.attr == name),
-            }
-        }
-        None if t.invalidates_cached.is_empty() => CallLeaves {
-            holding: ReturnsHolding::KEPT,
-            ..CallLeaves::default()
-        },
-        None => {
-            let every = (t.kept.as_ref()).and_then(|k| k.returns_holding_cached.get("*"));
-            CallLeaves {
-                holding: every.copied().unwrap_or_default(),
-                ..CallLeaves::default()
-            }
-        }
-    };
-    let known = CallLeaves {
-        holding: open,
-        removes: cyclic,
-        reads: false,
-    };
-    (targets.into_iter().flatten().flatten())
-        .map(leaves)
-        .fold(known, CallLeaves::join)
+    CallLeaves {
+        holding: (targets.into_iter().flatten().flatten())
+            .map(holding)
+            .fold(known, ReturnsHolding::join),
+        removes,
+        reads,
+    }
 }
 
 /// The targets of the `self` call `site` whose facts hold for the caller's instance once the call
@@ -1333,13 +1335,13 @@ fn self_call_targets<'i>(
 }
 
 impl ProjectIndex {
-    /// What the entry of the cached property `prop` in the instance may hold once the `self`
-    /// call `site` returns ([`self_call_leaves`]): [`ReturnsHolding::kept`] when one of its
-    /// targets removes no entry named so or keeps it on some path, nothing when every target
-    /// removes it whenever it returns, and [`ReturnsHolding::open`] when heki cannot list the
-    /// targets or one of them cannot tell.
-    pub fn self_call_leaves_cached(&self, site: &CallSite, prop: &str) -> ReturnsHolding {
-        self_call_leaves(self, site, Some(prop), &|_| false).holding
+    /// What the `self` call `site` leaves of the entry of the cached property `prop` in the
+    /// instance ([`self_call_leaves`]): what its targets may return holding
+    /// ([`ReturnsHolding::kept`] when one removes no entry named so or keeps it on some path,
+    /// [`ReturnsHolding::open`] when heki cannot tell), and whether a callee removes the entry or
+    /// reads the property.
+    pub fn self_call_leaves_cached(&self, site: &CallSite, prop: &str) -> CallLeaves {
+        self_call_leaves(self, site, Some(prop), &|_| false)
     }
 }
 

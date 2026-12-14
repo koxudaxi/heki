@@ -10,12 +10,14 @@
 //! invalidating the property themselves. A property getter or a helper that reads the property is
 //! the function reported; the functions calling it are not.
 
-use super::{CacheEvents, Holding, Holds, OpenCall, StaleWrite};
+use super::{CacheEvents, OpenCall, StaleWrite};
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
 use heki_effect::Asker;
-use heki_effect::{CacheEvent, FuncKey, ProjectDecls, ProjectIndex, ReadKind, TypedFieldReadSite};
+use heki_effect::{
+    CacheEvent, FuncKey, Hold, Holds, ProjectDecls, ProjectIndex, ReadKind, TypedFieldReadSite,
+};
 use heki_ir::BlockId;
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
@@ -39,17 +41,19 @@ struct CachedRead<'a> {
     /// whose instances run a `@cached_property` getter for the attribute.
     props: Vec<(String, FuncKey)>,
     /// No value the getter computed before the reader removed the entry may be at the read: only
-    /// one a store put back, or one a read of the reader computed that a write or call since may
-    /// have made stale ([`holding_at_reads`]). The exact claim does not hold for those.
+    /// one a store put back, one a read of the reader computed that a write or call since may
+    /// have made stale, or an open one a `self` call heki cannot tell about may have left
+    /// ([`holding_at_reads`]). The exact claim does not hold for those.
     after_removal: bool,
 }
 
 /// What the entry of a cached property may hold at each read of it, by the read's span
 /// ([`holding_at_reads`]).
-type HoldingAtReads = FxHashMap<Span, Holding>;
+type HoldingAtReads = FxHashMap<Span, Holds>;
 
 /// What the entry of `attr` may hold at each read of `self.<attr>` in the method `reader`
-/// (defined in `path`), by the read's span ([`Holds`]). A read after the method removed the entry
+/// (defined in `path`), also with `getattr` or `hasattr` and the name, by the read's span
+/// ([`Holds`]). A read after the method removed the entry
 /// on every path to it, with nothing stored back since, computes the value from the attributes
 /// as they are then (`self.__dict__.pop("config", None)`, then `return self.config`), and a
 /// later read gets that value, which a write or call between them may have made stale. The
@@ -400,8 +404,12 @@ impl<'a> CachedReads<'a> {
                 continue;
             }
             // A read heki has no facts for may find a value computed before.
-            let before = Holding::of(Holds::Before);
-            let at = if site.kind == ReadKind::DirectAttr && site.obj_params == 1 {
+            let before = Holds::of(Hold::Kept);
+            let by_name = matches!(
+                site.kind,
+                ReadKind::DirectAttr | ReadKind::GetAttr | ReadKind::HasAttr
+            );
+            let at = if by_name && site.obj_params == 1 {
                 let path = unit.input.path.as_path();
                 let at = (after_removal.entry((reader, site.attr.as_str()))).or_insert_with(|| {
                     holding_at_reads(cx.index, by_caller, path, reader, &site.attr)
@@ -420,7 +428,7 @@ impl<'a> CachedReads<'a> {
                     site,
                     asker,
                     props,
-                    after_removal: !at.before(),
+                    after_removal: !at.has(Hold::Kept),
                 });
             }
         }

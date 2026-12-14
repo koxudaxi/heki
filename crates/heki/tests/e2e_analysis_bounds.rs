@@ -9428,9 +9428,9 @@ fn reads_on_every_path_through_a_long_chain_of_self_helpers_are_joined_once() {
 
 /// A method removing a thousand cached entries, each on both sides of a branch, called after a
 /// write: the walk for each name goes as far as its branch, so the names walk the function's
-/// blocks again and again until its budget is spent. A name the walk leaves undecided counts as
-/// removed whenever the method returns, as one removed on both sides is, and the call covers
-/// the write before it.
+/// blocks again and again until its budget is spent. A name the walk leaves undecided is open,
+/// which `MUT101` takes as a removal, as it takes one removed on both sides: the call covers the
+/// write before it.
 #[test]
 fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
     let keeping = "heki_effect::callgraph::returns_keeping";
