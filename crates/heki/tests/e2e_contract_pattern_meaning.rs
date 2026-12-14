@@ -1500,20 +1500,12 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
             "pkg/store.py:24 run"
         ]
     );
-    // A module part with a glob names the classes of several modules: the table says where `M`
-    // is the module of the class. In a list of forbidden callers the note reads the same.
+    // A module part with a glob names the classes of several modules: no note, the table is
+    // the entry's form and one exclusion cannot name every module.
     let (code, _, stdout) = check_config(&p, &owners("\"pkg.*:Store\""), "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
-    let removed = &error["error"]["entries"][0];
-    assert_eq!(
-        removed["instead"],
-        serde_json::json!(["{ modules = [\"pkg.?*\"], names = [\"Store\"] }"])
-    );
-    assert_eq!(
-        removed["differs"],
-        "also names the methods when `Store` is a class: `{ modules = [\"pkg.?*\"], names = [\"Store\"], exclude = [\"M.Store.?*\"] }` keeps the class body only, where `M` is the module of the class"
-    );
+    assert_eq!(error["error"]["entries"][0].get("differs"), None);
     // A class defined in a function has no form: the entry is left to its rule's error.
     let (_, stderr, _) = check_config(&p, &owners("\"pkg.store:make.<locals>.Local\""), "concise");
     assert!(!stderr.contains("no longer reads"), "{stderr}");

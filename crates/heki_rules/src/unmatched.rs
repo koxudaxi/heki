@@ -2721,17 +2721,12 @@ fn lambda_form(entry: &str) -> Option<NewForm> {
 }
 
 /// How a class `name` in the module part `part`, written in a list of code, differs from the
-/// colon form: the colon form named its body only, and the dotted name or the table names its
-/// methods too. The table in the note keeps the body only. Only the project says whether `name`
-/// is a class.
-fn class_body_note(part: ModulePart<'_>, name: &str) -> String {
-    let (module, of) = match part {
-        ModulePart::Named(module) if part.plain() => (module, ""),
-        _ => ("M", ", where `M` is the module of the class"),
-    };
-    let modules = part.modules();
+/// colon form: the colon form named its body only, and the dotted name names its methods too.
+/// The table in the note keeps the body only. Only the project says whether `name` is a class.
+/// A module part with a glob has no such table: the exclusion names one module.
+fn class_body_note(module: &str, name: &str) -> String {
     format!(
-        "also names the methods when `{name}` is a class: `{{ modules = [\"{modules}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only{of}"
+        "also names the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
     )
 }
 
@@ -2829,8 +2824,10 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
     if part.plain() && literal {
         // In a list of code a class is its body and its methods now: the colon form named the
         // body only, and only the project says whether the name is a class.
-        if reading == Reading::Code && !nested && stem != "<module>" {
-            let differs = class_body_note(part, name);
+        if let (Reading::Code, ModulePart::Named(module), false) = (reading, part, nested)
+            && stem != "<module>"
+        {
+            let differs = class_body_note(module, name);
             return Some(NewForm::differing(kind, part.dotted(&dotted), differs));
         }
         return Some(NewForm::same(kind, part.dotted(&dotted)));
@@ -2863,10 +2860,7 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
                 format!("leaves out the names the modules of `{module}` bind by an import"),
             ),
         },
-        _ if reading.function_tables() => match reading == Reading::Code && !nested && literal {
-            true => NewForm::differing(kind, vec![table], class_body_note(part, name)),
-            false => NewForm::same(kind, vec![table]),
-        },
+        _ if reading.function_tables() => NewForm::same(kind, vec![table]),
         Reading::Names => NewForm::same(kind, part.dotted(&dotted)),
         // An import list reads a glob as modules and names alike, the glob of a module part too.
         Reading::Imports => {
