@@ -708,7 +708,8 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
 /// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
 /// receiver heki names no global or attribute chain for (a local, `self`) is not read, but for
-/// the `cls` of a class method (`cls.register(C)`), whose class comes second
+/// the `cls` of a class method (`cls.register(C)`, `@cls.register`), also as a function nested
+/// in it reads it (a decorator the method returns), whose class comes second
 /// ([`ModuleDecls::cls_registrations`]).
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
@@ -725,6 +726,7 @@ pub(super) fn abc_registrations(
         }
     }
     let bound = register_bindings(input, decls);
+    let cells = std::cell::OnceCell::new();
     for f in &input.ir.functions {
         let mentions = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
             InstKind::MethodCall { method, .. } => method == "register",
@@ -745,9 +747,22 @@ pub(super) fn abc_registrations(
             })
             .collect();
         let dotted = |var: VarId| dotted_name(&shape, &stored_as, var, decls);
-        let cls = (f.params.first())
-            .filter(|_| f.has_decorator(&["classmethod"]))
-            .map(|p| p.var);
+        // The class of the class method whose `cls` `var` holds: the function's own first
+        // parameter, or one an enclosing class method binds (`crate::infer::ParamCells`).
+        let cls_class = |var: VarId| {
+            let root = shape.copy_root(var);
+            let (owner, position) = match shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::LoadDeref { name, .. }) => {
+                    let cells = cells.get_or_init(|| crate::infer::ParamCells::of(input.ir));
+                    let (owner, position) = cells.param(input.ir, f, name)?;
+                    (owner, usize::from(position))
+                }
+                _ => (f, f.params.iter().position(|p| p.var == root)?),
+            };
+            let class = owner.owner_class_qualname.as_ref()?;
+            (position == 0 && owner.has_decorator(&["classmethod"]))
+                .then(|| format!("{}.{class}", decls.module_name))
+        };
         let called: FxHashSet<VarId> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| match &i.kind {
                 InstKind::Call {
@@ -775,10 +790,8 @@ pub(super) fn abc_registrations(
                 InstKind::MethodCall {
                     recv, method, args, ..
                 } if method == "register" => {
-                    if let Some(class) = f.owner_class_qualname.as_ref()
-                        && cls == Some(shape.copy_root(*recv))
-                    {
-                        through_cls.insert(format!("{}.{class}", decls.module_name));
+                    if let Some(class) = cls_class(*recv) {
+                        through_cls.insert(class);
                         continue;
                     }
                     (dotted(*recv), args)
@@ -788,6 +801,15 @@ pub(super) fn abc_registrations(
                     args,
                     ..
                 } => match dotted(*callee) {
+                    // `@cls.register` on a class a class method defines.
+                    None if let Some(InstKind::AttrLoad { obj, attr, .. }) =
+                        shape.inst(shape.copy_root(*callee)).map(|i| &i.kind)
+                        && attr == "register"
+                        && let Some(class) = cls_class(*obj) =>
+                    {
+                        through_cls.insert(class);
+                        continue;
+                    }
                     Some(name) if name.ends_with(".register") => (
                         Some(name[..name.len() - ".register".len()].to_owned()),
                         args,

@@ -3093,6 +3093,44 @@ class Hosts(Hosted):
 Hosts.register(Loaded)
 
 
+class Provides:
+    @classmethod
+    def install(cls, name):
+        def decorate(plugin):
+            cls.register(plugin)
+            plugin.name = name
+            return plugin
+
+        return decorate
+
+
+class Provider(Provides, ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Provider.install("remote")
+class RemoteProvider:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Formats(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def define(cls, suffix: str):
+        @cls.register
+        class Defined:
+            def items(self, key: str) -> list[str]:
+                return [key + suffix]
+
+        return Defined
+
+
 class Structural(ABC):
     @cache
     def items(self, key: str) -> list[str]:
@@ -3202,6 +3240,16 @@ def registered_by_override(source):
         source.items("new").append("x")
 
 
+def installed_by_decorator(source):
+    if isinstance(source, Provider):
+        source.items("new").append("x")
+
+
+def defined_by_decorator(source):
+    if isinstance(source, Formats):
+        source.items("new").append("x")
+
+
 def hooked(source):
     if isinstance(source, Structural):
         source.items("new").append("x")
@@ -3224,7 +3272,8 @@ def own_register(source):
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
 /// and the claim is heuristic, also past a failed identity test with a sentinel and under a
 /// class pattern, for a registration through `cls` in a class method an ABC inherits from a
-/// plain mixin and calls on a subclass, or through a subclass's own `register`, and for a class whose base heki cannot name, whose metaclass is unknown. An
+/// plain mixin and calls on a subclass, also in the decorator such a method returns, and
+/// `@cls.register` on a class a class method defines, or through a subclass's own `register`, and for a class whose base heki cannot name, whose metaclass is unknown. An
 /// ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
 /// nothing is registered with, and a class with no ABC along its MRO whose own `register`
 /// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
@@ -3259,6 +3308,8 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("registered_with_subclass", "heuristic"),
             ("installed", "heuristic"),
             ("registered_by_override", "heuristic"),
+            ("installed_by_decorator", "heuristic"),
+            ("defined_by_decorator", "heuristic"),
             ("hooked", "heuristic"),
             ("unregistered", "exact"),
             ("own_register", "exact"),
