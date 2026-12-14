@@ -1427,6 +1427,67 @@ struct Boundary {
     /// each with the most of `receiver_steps` their closure takes ([`Reach::keep_quiet`]). Kept
     /// for the check, whose searches expand such a state no more ([`Reach::search_from`]).
     quiet: RefCell<FxHashMap<ReachNode, usize>>,
+    /// What its searches ask of the class hierarchy, read once per class for the check.
+    families: ClassFamilies,
+}
+
+/// What the searches with one contract ask of the class hierarchy, each answer read once per
+/// class for the check: every pair of a key and an object a chain of calls passes asks it of the
+/// object's class and the class of a typed site, and every followed call of the class it passes.
+/// A family of thousands of generated subclasses would otherwise be listed again for each.
+struct ClassFamilies {
+    /// By the class of a typed site: each class an instance of it may also be an instance of, the
+    /// MRO of the class and of each of its project subclasses ([`Self::share_instances`]).
+    instances: RefCell<FxHashMap<String, FxHashSet<String>>>,
+    /// By class: whether a target of the contract names one of its project subclasses
+    /// ([`Self::names_subclass`]).
+    named_below: RefCell<FxHashMap<String, bool>>,
+    /// A step for each class these answers read the MRO or the name of.
+    steps: Budget,
+}
+
+impl ClassFamilies {
+    fn new() -> Self {
+        Self {
+            instances: RefCell::default(),
+            named_below: RefCell::default(),
+            steps: Budget::unmetered("eff_rules::ClassFamilies"),
+        }
+    }
+
+    /// Whether a class derives from both the project class `class` and `other`: `other` is in
+    /// the MRO of `class` or of one of its project subclasses.
+    fn share_instances(&self, decls: &ProjectDecls, class: &str, other: &str) -> bool {
+        let other = decls.canonical(other);
+        if let Some(kept) = self.instances.borrow().get(class) {
+            return kept.contains(&other);
+        }
+        let mut instances = FxHashSet::default();
+        for c in std::iter::once(class.to_owned()).chain(decls.subclasses_of(class, Asker::Tests)) {
+            self.steps.take(1);
+            instances.extend(decls.mro_of(&c));
+        }
+        let shared = instances.contains(&other);
+        self.instances.borrow_mut().insert(class.to_owned(), instances);
+        shared
+    }
+
+    /// Whether `named` holds one of the project subclasses of `class`.
+    fn names_subclass(
+        &self,
+        decls: &ProjectDecls,
+        class: &str,
+        named: impl Fn(&str) -> bool,
+    ) -> bool {
+        if let Some(&kept) = self.named_below.borrow().get(class) {
+            return kept;
+        }
+        let subclasses = decls.subclasses_of(class, Asker::Tests);
+        self.steps.take(subclasses.len());
+        let names = subclasses.iter().any(|sub| named(sub));
+        self.named_below.borrow_mut().insert(class.to_owned(), names);
+        names
+    }
 }
 
 /// The call site of the method a call on a helper's parameter runs, by helper, call (its place
@@ -1763,6 +1824,7 @@ impl Boundary {
             search_budget: None,
             parameter_methods: ParameterMethods::default(),
             quiet: RefCell::default(),
+            families: ClassFamilies::new(),
         }
     }
 
@@ -3074,12 +3136,10 @@ impl PassedObject {
     /// derives from both. A protocol `class` may be implemented by any class, and a new object
     /// is of a class the walk does not tell. An object of another class shares no subclass with
     /// a class a target names ([`object_classes`]).
-    fn may_be(&self, decls: &ProjectDecls, class: &str) -> bool {
+    fn may_be(&self, decls: &ProjectDecls, families: &ClassFamilies, class: &str) -> bool {
         decls.is_protocol(class)
             || match self {
-                Self::Class { name, .. } => (std::iter::once(class.to_owned()))
-                    .chain(decls.subclasses_of(class, Asker::Tests))
-                    .any(|both| decls.derives_from(&both, name)),
+                Self::Class { name, .. } => families.share_instances(decls, class, name),
                 other => matches!(other, Self::New { .. }),
             }
     }
@@ -3270,7 +3330,7 @@ fn object_classes(
             // An object passed as a base of a named class may be an instance of the named one.
             let relevant = protocol.is_some()
                 || named(class)
-                || (cx.decls.subclasses_of(class, Asker::Tests).iter()).any(|sub| named(sub));
+                || b.families.names_subclass(cx.decls, class, &named);
             let object = if relevant {
                 PassedObject::Class {
                     name: Rc::from(class.as_str()),
@@ -5135,7 +5195,7 @@ impl<'a> Reach<'a> {
         // The site of one member of a union annotation writes only an object of that member.
         let held_as = |pair: &Option<KeyedObject>, class: &str| {
             let object = pair.as_ref().and_then(|p| p.object.as_ref());
-            object.is_none_or(|object| object.may_be(cx.decls, class))
+            object.is_none_or(|object| object.may_be(cx.decls, &b.families, class))
         };
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
             let slots = (Some(p), object_param(w.obj_params));

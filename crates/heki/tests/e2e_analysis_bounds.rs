@@ -13676,6 +13676,63 @@ forbid-writes = ['m.Parser.results["locked"]']
     assert_eq!(targets, [(line, r#"gate:m.Parser.results["locked"]"#)]);
 }
 
+/// A helper typed with the base of `n` generated subclasses stores under the key it is passed,
+/// twelve times in each subclass's `load` and in each of `n` functions handed the base. Each key
+/// pairs with the class of its object, which may be of the store's class, and each object passed
+/// as the base may be of the subclass the second boundary names: the class hierarchy is read once
+/// per class for the check, not once per pair or call.
+#[test]
+fn keyed_stores_of_many_subclasses_read_each_class_family_once() {
+    let reports = check_linear(512, |n| {
+        let p = Project::new(&format!("bounds_keyed_subclass_families_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "load"
+scopes = ["m.*.load"]
+forbid-writes = ['m.Model.fields["id"]']
+
+[[tool.heki.effect-boundaries]]
+name = "fill"
+scopes = ["m.fill*"]
+forbid-writes = ['m.Model7.fields["id"]']
+"#,
+        );
+        let mut source = "class Model:\n    def __init__(self):\n        self.fields = {}\n\ndef put(obj: Model, name: str, value):\n    obj.fields[name] = value\n".to_owned();
+        let stores = |i: usize, receiver: &str, indent: &str| {
+            (0..12)
+                .map(|j| {
+                    let key = if i == 0 && j == 0 {
+                        "id".to_owned()
+                    } else {
+                        format!("f{j}")
+                    };
+                    format!("{indent}put({receiver}, \"{key}\", row[{j}])\n")
+                })
+                .collect::<String>()
+        };
+        for i in 0..n {
+            source.push_str(&format!("\nclass Model{i}(Model):\n    def load(self, row):\n"));
+            source.push_str(&stores(i, "self", "        "));
+        }
+        for i in 0..n {
+            source.push_str(&format!("\ndef fill{i}(m: Model, row):\n"));
+            source.push_str(&stores(i, "m", "    "));
+        }
+        p.write("m.py", &source);
+        p
+    });
+    let targets: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| (d["line"].as_u64().unwrap(), d["target"].as_str().unwrap()))
+        .collect();
+    assert_eq!(targets, [(10, r#"load:m.Model.fields["id"]"#)]);
+}
+
 /// A shallow helper can have as many stores as it has caller classes. Each use of
 /// each receiver counts, even though no call forwards it.
 #[test]
