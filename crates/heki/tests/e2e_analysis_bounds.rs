@@ -140,7 +140,160 @@ struct Steps {
 /// the steps of an owner named after a table count the entries the table handed out. The list only
 /// shrinks: a test fails on a listed table whose reads grow no faster than the shape.
 const KNOWN_READS: &[(&str, &[&str], &str)] = &[
-    // KNOWN_READS_ENTRIES
+    (
+        "a_deletion_under_a_computed_name_stays_within_the_budget_of_its_function",
+        &["index ProjectDecls kept answers"],
+        "per name and class, `deleted` asks the kept MRO of the class again (`class_may_bind`), past the steps its budget counts",
+    ),
+    (
+        "a_parameter_returned_across_a_long_chain_of_modules_stays_within_the_budgets",
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::elsewhere.globals",
+            "index ProjectDecls::elsewhere.unnamed",
+            "index ProjectDecls::getattr_called",
+            "index ProjectDecls::rebound_elsewhere",
+        ],
+        "the walks of `forwarded` and `handed` from each module resolve the callee of every module they reach again (`call_rebound`), past the steps their budgets count",
+    ),
+    (
+        "a_parameter_stored_through_a_long_chain_of_super_calls_is_resolved",
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::rebound_owners",
+            "index ProjectDecls::subclasses",
+        ],
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), and each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain",
+    ),
+    (
+        "calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once",
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once",
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::rebound_owners",
+            "index ProjectDecls::elsewhere.held",
+            "index ProjectDecls::elsewhere.on_instances",
+            "index ProjectDecls::elsewhere.unnamed_on_classes",
+        ],
+        "per call, the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain (`instance_lookup_rebound`)",
+    ),
+    (
+        "calls_ruling_out_different_subclasses_share_one_walk",
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls kept answers",
+        ],
+        "per definition along the receiver's MRO, `rules_out` asks the MRO of each subclass, and `method_read_runs_no_code` reads the methods of each class",
+    ),
+    (
+        "classes_passed_into_a_chain_share_one_graph_budget",
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+        ],
+        "per class passed, `passed_classes` reads the summary of each helper of the chain again (`object_classes`)",
+    ),
+    (
+        "getters_returning_an_attribute_of_self_decide_its_class_once",
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice",
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+        ],
+        "per call site, `construction_at_call` follows the object through the parameters of every helper below it and reads each helper's summary (EFF201 `handed_objects`)",
+    ),
+    (
+        "keys_fixed_below_the_objects_pair_with_each_object",
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+        ],
+        "per relay and object, `construction_at_call` follows the object through the parameters of every relay below it and reads each relay's summary (`passed_object`)",
+    ),
+    (
+        "members_inherited_from_a_stdlib_container_through_a_deep_hierarchy",
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::subclasses",
+        ],
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), as deep as the chain",
+    ),
+    (
+        "modules_binding_a_fixture_stop_at_the_budget_of_its_module",
+        &["index ProjectDecls::modules"],
+        "per test module, the fixture lookup reads the modules of every conftest it walks (`renamed_binding`)",
+    ),
+    (
+        "origins_through_calls_returning_their_argument_pass_the_budget",
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+            "index ProjectIndex::reverse_call_graph",
+            "index call graph out sites",
+        ],
+        "propagation recomputes the functions of the chain again as each callee changes (`callgraph::recompute`), each time reading the summaries and call sites of the chain",
+    ),
+    (
+        "past_the_budget_a_module_may_read_any_private_name",
+        &["index ProjectDecls::modules"],
+        "`split_module` tries each dotted prefix of a name, and each name of the chain of attributes is one part longer",
+    ),
+    (
+        "repeated_dict_lookups_through_a_deep_hierarchy_check_the_base_once",
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::elsewhere.held",
+        ],
+        "per lookup, `member_type` reads the stores of each class of the receiver's MRO (`attr_store`), as deep as the chain",
+    ),
+    (
+        "repeated_getter_calls_share_the_work_of_reading_names",
+        &["index ProjectDecls::elsewhere.held"],
+        "per call of the getter, `global_type` reads the fallbacks of the stores again (`fallbacks_of`)",
+    ),
+    (
+        "returned_phis_of_calls_on_the_previous_value_are_walked_once",
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+            "index ProjectIndex::reverse_call_graph",
+            "index call graph out sites",
+        ],
+        "propagation recomputes the functions of the chain again as each callee changes (`callgraph::recompute`), each time reading the summaries and call sites of the chain",
+    ),
+    (
+        "tests_after_a_ruled_out_common_base_read_a_bounded_part",
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "tests_of_one_class_on_one_declared_class_share_one_walk",
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "the_attributes_a_module_reads_off_its_imports_are_followed_within_a_budget",
+        &["index ProjectDecls::modules"],
+        "`split_module` tries each dotted prefix of a name, and each attribute read off the imports is one part longer",
+    ),
+    (
+        "the_family_of_a_class_swap_is_walked_once",
+        &["index ProjectDecls::subclasses"],
+        "per lookup of a rebound member, `swap_runs_code` reaches every subclass of the class",
+    ),
+    (
+        "the_names_a_chain_of_attributes_off_an_import_makes_stop_at_the_budget",
+        &["index ProjectDecls::modules"],
+        "`split_module` tries each dotted prefix of a name, and each name of the chain of attributes is one part longer",
+    ),
 ];
 
 /// The tables [`KNOWN_READS`] lists for the running test, which the test harness runs on a

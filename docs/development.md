@@ -606,7 +606,9 @@ its budget on the full shape unless the test names it (`check_past_budgets`: a s
 a budget). A walk made quadratic spends its budget, and a walk without one takes the extra steps:
 either fails. The entries the metered tables hand out count as the steps of an owner named after
 the table (`index ProjectDecls::modules`), so a loop that reads a table of the project-wide indexes
-once per item takes the extra steps too, without a budget of its own. Work neither counts (the IR
+once per item takes the extra steps too, without a budget of its own. `KNOWN_READS` in the test
+lists, by test, the tables whose reads a shape is known to grow faster, each with the loop behind
+them, and only shrinks: a listed table whose reads grow linearly fails the test. Work neither counts (the IR
 builder, the tables of a module or a file, the language server's engine) shows only in time, which
 these tests do not compare: `scripts/check_walk_shapes.py` times its own
 shapes on the release build, and here a run fails only once it hangs (`HANG` in
