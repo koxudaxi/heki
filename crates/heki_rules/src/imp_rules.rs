@@ -9,6 +9,7 @@ mod cycles;
 mod dependencies;
 mod development;
 mod lazy_listing;
+mod shared_walk;
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
@@ -37,6 +38,9 @@ use heki_env::modes::{MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, Closure, ReadLog, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
+use shared_walk::SharedWalk;
+pub use shared_walk::UnjudgedImporters;
+pub(crate) use shared_walk::unjudged_importers;
 use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
 
@@ -857,6 +861,13 @@ impl<'c> ImportContracts<'c> {
         (pairs.iter().filter(|p| p.contract == c)).for_each(|p| marks.set(p.position));
     }
 
+    /// Whether contract `c` judges the import pairs of its `exclude` (`unused-allowances`): the
+    /// walks mark the ones they stop at.
+    fn judges_pairs(&self, c: usize) -> bool {
+        let (_, pairs) = &self.ignored;
+        self.contracts[c].marks.excluded.is_on() && pairs.iter().any(|p| p.contract == c)
+    }
+
     /// Whether the `exclude` of contract `c` holds a pattern of importers.
     fn exempts_importers(&self, c: usize) -> bool {
         self.exempt.1.iter().any(|&(k, _)| k == c)
@@ -1216,6 +1227,22 @@ struct Hop {
 /// module whose site it is, the module the site loads, and the places of the entries.
 type NamedStep = (u32, ModuleRef, Vec<usize>);
 
+/// The hops of the chain a walk found from its importer to a module, each with the module it
+/// enters.
+type HopsTo<'h> = dyn Fn(ModuleRef) -> Vec<(Hop, ModuleRef)> + 'h;
+
+/// What a walk from an importer does with the imports it reached ([`Run::walk`]).
+#[derive(Clone, Copy)]
+enum Findings<'b> {
+    /// Nothing: the importer is not checked.
+    Skipped,
+    /// They are judged, for the allowances they use, and not reported.
+    Judged,
+    /// They are reported, and the searches for the import their chains go through spend the
+    /// budget.
+    Reported(&'b Budget),
+}
+
 /// What judges the `allowed-imports` entries naming the steps the walks of one contract stop,
 /// past them ([`Run::mark_named`]): the contracts with their allowing keys empty, and the budget
 /// those judgments share, apart from the walks' own. A walk enters no module holding its
@@ -1389,42 +1416,81 @@ pub(crate) fn imp201_imp202(
             }
         }
     }
+    let Run { out, .. } = run;
+    // The walks that report judge alike whether or not a contract marks the allowances it uses:
+    // the marks come from walks of their own, each importer's from its own walk.
+    let marking = (contracts.contracts.iter().enumerate()).any(|(k, c)| {
+        c.reach != Reach::Statement && (c.marks.allowed.is_on() || contracts.judges_pairs(k))
+    });
+    let unmarked = (marking)
+        .then(|| ImportContracts::new(&cx.config.import_boundaries, None, Some(cx.decls)))
+        .transpose()?;
+    let mut reporting = Run {
+        cx,
+        contracts: unmarked.as_ref().unwrap_or(&contracts),
+        graph: &graph,
+        out,
+    };
     for (c, contract) in contracts.contracts.iter().enumerate() {
         if contract.reach == Reach::Statement {
             continue;
         }
-        // The importers walk in the order of the modules and share one budget, as `heki check`
-        // and the language server both ask them: a walk after the last checked module changes
-        // no answer before it. The judgments past the steps they stop share another, so that
-        // they change no report of the walks.
-        let budget = graph.budget("import_boundaries");
-        let past = (bare.as_ref())
-            .filter(|_| contract.marks.allowed.is_on())
-            .map(|bare| PastCuts {
-                bare,
-                budget: graph.budget("import_named_cuts"),
-                reaches: Closure::new(),
-                avoiding: Closure::new(),
-                holders: OnceCell::new(),
-                chains: RefCell::default(),
-            });
-        for m in 0..=last {
-            let _judging = Judging::file(graph.path(m));
-            if contracts
-                .judging(graph.name(ModuleRef::Project(m)))
-                .contains(&c)
-                && !run.walk(c, m, &budget, past.as_ref(), ids.binary_search(&m).is_ok())
-            {
-                // A walk that cannot tell where it leads cannot tell which entries it needs.
-                contract.marks.allowed.set_all();
-                contracts.mark_pairs(c);
-            }
+        if contract.marks.allowed.is_on() || contracts.judges_pairs(c) {
+            mark_walked_allowances(cx, (&contracts, bare.as_ref()), &graph, c, (last, &ids));
         }
+        reporting.judge_walks(c, last, &|m| ids.binary_search(&m).is_ok());
     }
     if let Some(bare) = &bare {
         mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
     }
     Ok(())
+}
+
+/// Mark the entries of the allowing keys of the `reach` contract `c` that the walks from its
+/// importers up to the module `last` use, each importer's in its own walk, in the order of the
+/// modules. The walks share one budget, as `heki check` and the language server both ask them:
+/// past it, every entry counts as used. The judgments past the steps they stop share another
+/// ([`PastCuts`]), with the contracts' allowing keys empty (`bare`).
+fn mark_walked_allowances(
+    cx: &CheckContext<'_>,
+    (contracts, bare): (&ImportContracts<'_>, Option<&ImportContracts<'_>>),
+    graph: &ImportGraph<'_>,
+    c: usize,
+    (last, checked): (u32, &[u32]),
+) {
+    // A checked importer's findings use entries too.
+    let judged =
+        |m: u32| (checked.binary_search(&m)).map_or(Findings::Skipped, |_| Findings::Judged);
+    let contract = &contracts.contracts[c];
+    let past = (bare)
+        .filter(|_| contract.marks.allowed.is_on())
+        .map(|bare| PastCuts {
+            bare,
+            budget: graph.budget("import_named_cuts"),
+            reaches: Closure::new(),
+            avoiding: Closure::new(),
+            holders: OnceCell::new(),
+            chains: RefCell::default(),
+        });
+    let budget = graph.budget("import_allowance_walks");
+    let mut run = Run {
+        cx,
+        contracts,
+        graph,
+        out: &mut Vec::new(),
+    };
+    for m in 0..=last {
+        let _judging = Judging::file(graph.path(m));
+        if contracts
+            .judging(graph.name(ModuleRef::Project(m)))
+            .contains(&c)
+            && !run.walk(c, m, &budget, past.as_ref(), judged(m))
+        {
+            // A walk that cannot tell where it leads cannot tell which entries it needs.
+            contract.marks.allowed.set_all();
+            contracts.mark_pairs(c);
+        }
+    }
 }
 
 /// The `import-boundaries` contracts `rules` with their allowing keys empty.
@@ -1478,7 +1544,10 @@ fn mark_exempt_importers(
                     run.statements(c, m);
                     true
                 }
-                _ => run.walk(c, m, &budget, None, true),
+                _ => {
+                    let cut_budget = graph.budget("import_cuts");
+                    run.walk(c, m, &budget, None, Findings::Reported(&cut_budget))
+                }
             };
             if bare.contracts[c].module_reads {
                 run.module_reads(c, m);
@@ -1763,21 +1832,57 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         }
     }
 
+    /// The walks of the `reach` contract `c` from its importers up to the module `last`, in the
+    /// order of the modules, each reported when `checked` holds its importer. They share one
+    /// budget, as `heki check` and the language server both ask them: a walk after the last
+    /// checked module changes no answer before it. Past the budget, the importers left are not
+    /// judged: they are given back, after the number of importers judged.
+    fn judge_walks(
+        &mut self,
+        c: usize,
+        last: u32,
+        checked: &dyn Fn(u32) -> bool,
+    ) -> (usize, Vec<u32>) {
+        let graph = self.graph;
+        let shared = SharedWalk::of(self, c, &graph.budget("import_reach_tables"));
+        let budget = graph.budget("import_boundaries");
+        let (mut judged, mut left) = (0, Vec::new());
+        for m in 0..=last {
+            if !(self.contracts.judging(graph.name(ModuleRef::Project(m)))).contains(&c) {
+                continue;
+            }
+            // One budget for the searches of an importer's reports: past it, a report has the
+            // contract's help alone. It is the importer's own, as only its check spends it.
+            let cut_budget = checked(m).then(|| graph.budget("import_cuts"));
+            let findings = cut_budget
+                .as_ref()
+                .map_or(Findings::Skipped, Findings::Reported);
+            let done = match &shared {
+                Some(shared) => shared.judge(self, c, m, &budget, findings),
+                None => self.walk(c, m, &budget, None, findings),
+            };
+            if done {
+                judged += 1;
+            } else {
+                left.push(m);
+            }
+        }
+        (judged, left)
+    }
+
     /// The walk of contract `c` from the importer `m`: every module a counted import of `m`
-    /// leads to through the project's modules, each by a shortest chain. `report`: `m` is
-    /// checked, so its findings are reported. `past`: the `allowed-imports` entries naming the
-    /// steps it stops are judged past them ([`Self::mark_named`]). `false` when the walk ran out
-    /// of `budget`.
+    /// leads to through the project's modules, each by a shortest chain, its findings judged as
+    /// `findings` says. `past`: the `allowed-imports` entries naming the steps it stops are
+    /// judged past them ([`Self::mark_named`]). `false` when the walk ran out of `budget`.
     fn walk(
         &mut self,
         c: usize,
         m: u32,
         budget: &Budget,
         past: Option<&PastCuts<'_>>,
-        report: bool,
+        findings: Findings<'_>,
     ) -> bool {
-        let (contracts, graph) = (self.contracts, self.graph);
-        let contract = &contracts.contracts[c];
+        let graph = self.graph;
         // The step into each module from the first module listing it: the nearest one.
         let mut into: FxHashMap<ModuleRef, Hop> = FxHashMap::default();
         let mut reached: Vec<ModuleRef> = Vec::new();
@@ -1813,21 +1918,39 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         if let Some(past) = past {
             self.mark_named(c, m, &named, past);
         }
-        if !report {
-            return true;
+        if !matches!(findings, Findings::Skipped) {
+            let hops_to = |module: ModuleRef| {
+                let mut hops = Vec::new();
+                let mut at = module;
+                while at != ModuleRef::Project(m) {
+                    let hop = into[&at];
+                    hops.push((hop, at));
+                    at = ModuleRef::Project(hop.from);
+                }
+                hops.reverse();
+                hops
+            };
+            let listed_by_m = |module: ModuleRef| into[&module].from == m;
+            self.report_reached(c, m, &reached, (&listed_by_m, &hops_to), findings);
         }
-        // The hops from `m` to `module`, each with the module it enters.
-        let hops_to = |module: ModuleRef| {
-            let mut hops = Vec::new();
-            let mut at = module;
-            while at != ModuleRef::Project(m) {
-                let hop = into[&at];
-                hops.push((hop, at));
-                at = ModuleRef::Project(hop.from);
-            }
-            hops.reverse();
-            hops
-        };
+        true
+    }
+
+    /// Report what the walk of contract `c` from the importer `m` reached: `reached` in the order
+    /// of their distance from `m`, `m` first, with whether `m` itself lists a module (a step
+    /// whose import is the importer's own) and the hops from `m` to a module, each with the
+    /// module it enters. Each module the contract does not allow is reported at the site of `m`
+    /// that starts the chain to it, and each site the walk judges where it ends.
+    fn report_reached(
+        &mut self,
+        c: usize,
+        m: u32,
+        reached: &[ModuleRef],
+        (listed_by_m, hops_to): (&dyn Fn(ModuleRef) -> bool, &HopsTo<'_>),
+        findings: Findings<'_>,
+    ) {
+        let (contracts, graph) = (self.contracts, self.graph);
+        let contract = &contracts.contracts[c];
         let chain_of = |hops: &[(Hop, ModuleRef)]| -> Vec<Related<'_>> {
             (hops.iter())
                 .map(|&(hop, at)| Related::Hop(hop, at))
@@ -1839,13 +1962,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             Some(Related::Hop(hop, _)) => graph.sites(m).map(|s| (s[hop.site].0, &s[hop.site].1)),
             _ => None,
         };
-        // One budget for the searches of the walk's reports: past it, a report has the
-        // contract's help alone.
-        let cut_budget = graph.budget("import_cuts");
         let importer = self.importer(m);
         for &module in &reached[1..] {
             // A group naming an import judges only the importer's own: the first step.
-            let own = (into[&module].from == m).then_some(importer);
+            let own = listed_by_m(module).then_some(importer);
             let imported = Imported::of(graph, module).by(own);
             // Only whether the contract allows the module: how the importer's own imports name
             // it is judged at its sites below, and the other steps are not the importer's.
@@ -1853,16 +1973,19 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             else {
                 continue;
             };
+            let Findings::Reported(cut_budget) = findings else {
+                continue;
+            };
             let hops = hops_to(module);
             let chain = chain_of(&hops);
             let site = first_site(&chain).expect("a module reached has a chain to it");
-            let cut = self.cut(c, m, imported.name, &hops, &cut_budget);
+            let cut = self.cut(c, m, imported.name, &hops, cut_budget);
             let verdict = Verdict::Breaks(vec![(imported.name.to_owned(), breach)]);
             self.emit(c, m, site, &chain[1..], verdict, cut);
         }
         // The sites whose module a walk cannot take: judged where the chain to them ends. The
         // importer's own sites are judged also for how they name the modules they import.
-        for &module in &reached {
+        for &module in reached {
             let ModuleRef::Project(r) = module else {
                 continue;
             };
@@ -1874,6 +1997,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     continue;
                 }
                 let mut verdict = self.verdict(c, r, site, target, own, true);
+                if matches!(findings, Findings::Judged) {
+                    continue;
+                }
                 // A step names the name it takes of a module, as the importer's own sites do.
                 if let Verdict::Breaks(broken) = &mut verdict
                     && !own
@@ -1900,7 +2026,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 }
             }
         }
-        true
     }
 
     /// Mark the `allowed-imports` entries of contract `c` naming the steps that the walk from the

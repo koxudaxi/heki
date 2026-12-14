@@ -705,7 +705,8 @@ fn artifact_location(path: &Path) -> serde_json::Value {
 /// configures heki rather than for the developers of the analyzed code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
-    /// A file the run could not read or parse, or a baseline update it refused.
+    /// A file the run could not read or parse, a baseline update it refused, or an analysis it
+    /// could not finish.
     Execution,
     /// An entry of the configuration or of the baseline that a setting judges, named by the
     /// setting (`unmatched-contract-entries`).

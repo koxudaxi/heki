@@ -143,6 +143,12 @@ importers = ["pkg.imp_rt.*"]
 allowed-imports = ["<stdlib>"]
 relative-imports = ["pkg.imp_rt.*"]
 
+[[tool.heki.import-boundaries]]
+name = "shared-startup"
+importers = ["pkg.imp_sh_a", "pkg.imp_sh_b"]
+forbidden-imports = ["pkg.imp_sh_heavy"]
+reach = "import-time"
+
 [[tool.heki.invalidation]]
 name = "dial"
 targets = ["pkg.dials.*.level"]
@@ -15778,8 +15784,46 @@ fn steps_import_boundaries() -> Vec<Step> {
             vec![Action::Delete("pkg/imp_pv/_impl.py")],
         )
         .absent(&[("pkg/imp_pv_user.py", "IMP201")]),
+        Step::new(
+            "two importers of one contract reach a module, one through the other",
+            vec![
+                Action::Create("pkg/imp_sh_heavy.py", String::new()),
+                Action::Create("pkg/imp_sh_mid.py", String::new()),
+                Action::Create("pkg/imp_sh_a.py", "import pkg.imp_sh_mid\n".to_owned()),
+                Action::Create("pkg/imp_sh_b.py", "import pkg.imp_sh_a\n".to_owned()),
+            ],
+        )
+        .absent(SHARED_STARTUP),
+        Step::new(
+            "the module they reach imports the forbidden one",
+            vec![save("pkg/imp_sh_mid.py", "import pkg.imp_sh_heavy\n")],
+        )
+        .present(SHARED_STARTUP),
+        Step::new(
+            "the first importer imports it too, ahead of that module",
+            vec![save(
+                "pkg/imp_sh_a.py",
+                "import pkg.imp_sh_heavy\nimport pkg.imp_sh_mid\n",
+            )],
+        )
+        .present(SHARED_STARTUP),
+        Step::new(
+            "both imports move into functions",
+            vec![
+                save("pkg/imp_sh_a.py", "import pkg.imp_sh_mid\n"),
+                save(
+                    "pkg/imp_sh_mid.py",
+                    "def load():\n    import pkg.imp_sh_heavy\n",
+                ),
+            ],
+        )
+        .absent(SHARED_STARTUP),
     ]
 }
+
+/// The importers of the `shared-startup` contract, one reaching the other.
+const SHARED_STARTUP: &[(&str, &str)] =
+    &[("pkg/imp_sh_a.py", "IMP201"), ("pkg/imp_sh_b.py", "IMP201")];
 
 /// `module-reads = "report"`: a function reads `pkg.mr_pkg.private` through its package, which
 /// is a read of a module only while another file defines that submodule.

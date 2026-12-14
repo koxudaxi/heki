@@ -254,6 +254,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         shared,
         shared_marks,
         unmatched,
+        unjudged,
         library,
     } = state;
 
@@ -481,6 +482,11 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             .transpose()
             .map_err(|_| "the contract entries did not judge")?,
     };
+    let unjudged_importers = match unjudged {
+        kept if ws.stats().shared_judgments == 0 => kept.into_owned(),
+        _ => heki_rules::unjudged_importers(env, ws.index(), ws.declarations(), ws.selection())
+            .map_err(|_| "the import walks did not judge")?,
+    };
     let imports = heki_rules::project::import_candidates_of(
         (checks.iter()).map(|(path, c)| (path.as_path(), c.imported.iter().cloned())),
         ws.index(),
@@ -515,6 +521,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         withheld,
         unused_allowances,
         unmatched_entries,
+        unjudged_importers,
         functions,
     };
     // A path of the Python environment that changed since the run started: the kept summaries
@@ -652,6 +659,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 shared,
                 shared_marks,
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
+                unjudged: Cow::Borrowed(&found.unjudged_importers),
                 library: library.clone(),
             },
         }

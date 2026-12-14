@@ -50,8 +50,8 @@ pub use eff_rules::{
 pub use gates::{entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
-    circular_failure_files, dependency_report_files, development_import_files, import_cycle_files,
-    judges_imports, walking_importers, walks_imports,
+    UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,
+    import_cycle_files, judges_imports, walking_importers, walks_imports,
 };
 pub use mut_rules::{
     AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, SentinelTestKey,
@@ -2427,6 +2427,19 @@ pub fn unmatched_entries(
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
     unmatched::unmatched_entries(&cx)
+}
+
+/// The `import-boundaries` contracts of `env`'s configuration whose walks leave importers of the
+/// files of `index` unjudged, with `decls` their declarations ([`UnjudgedImporters`]).
+pub fn unjudged_importers(
+    env: &project::ProjectEnv,
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+    selection: &RuleSelection,
+) -> Result<Vec<UnjudgedImporters>, RuleConfigError> {
+    let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
+    let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
+    imp_rules::unjudged_importers(&cx)
 }
 
 /// What the contracts of `env`'s configuration already declare (`heki recommend`), over

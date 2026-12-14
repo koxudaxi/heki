@@ -91,9 +91,13 @@ that puts another object there is not modelled.
 - With `reach`, each module reached is reported once per importer, at the import of the importer
   that starts a shortest chain to it, with the other steps as related locations. A step through
   a parent package counts: loading `pkg.models.base` runs `pkg/models/__init__.py` first. The
-  packages holding the importer load before it and are never reached. The walks of one contract
-  share a budget proportional to the import graph, in the order of the modules. Past it, the
-  importers left get no report.
+  packages holding the importer load before it and are never reached. The importers of one
+  contract share their walks, and the chains of their reports share a budget proportional to the
+  import graph, spent in the order of the modules. A long chain of imports whose every module is
+  an importer can use it up, as each report holds the rest of the chain. Past it, the importers
+  left get no report, and `heki check` gives a warning at the contract with the number of
+  importers judged and the number left. The language server logs the warning when it loads the
+  project.
 - Definitions are not import targets: who may use a class or a function is a
   [`call-owners`](ownership.md#call-owners) or [`read-owners`](ownership.md#read-owners) contract.
 

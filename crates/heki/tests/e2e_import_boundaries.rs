@@ -814,6 +814,87 @@ unresolved = "report"
     );
 }
 
+/// A walk enters no package holding its importer, also where a chain from another module leads
+/// back into one: the importer in that package reaches nothing through it, and an importer in
+/// another package is reported with the chain.
+#[test]
+fn reach_enters_no_package_of_the_importer_on_a_chain_back_into_it() {
+    let p = project(
+        "imp_reach_back_into_package",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-json"
+importers = ["pkg.a.x", "pkg.b.y"]
+forbidden-imports = ["json"]
+reach = "all"
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/a/__init__.py", "import json\n");
+    p.write("pkg/a/x.py", "import pkg.mid\n");
+    p.write("pkg/b/__init__.py", "");
+    p.write("pkg/b/y.py", "import pkg.mid\n");
+    p.write("pkg/mid.py", "import pkg.a\n");
+    assert_eq!(reports(&p), ["pkg/b/y.py:1 IMP201 <module> json"]);
+    assert_eq!(
+        related(&p, "pkg/b/y.py:1"),
+        [
+            "pkg/mid.py:1 `pkg.mid` imports `pkg.a` while it loads",
+            "pkg/a/__init__.py:1 `pkg.a` imports `json` while it loads"
+        ]
+    );
+}
+
+/// The chain of imports `c.m0`, `c.m1`, and so on, `modules` long, the last importing `json`, under
+/// the `import-boundaries` contract `contract` over every module of `c`: each report holds the
+/// rest of the chain.
+fn import_chain_under(name: &str, modules: usize, contract: &str) -> Project {
+    let p = project(name, contract);
+    p.write("c/__init__.py", "");
+    for i in 0..modules {
+        let next = if i + 1 < modules {
+            format!("import c.m{}\n", i + 1)
+        } else {
+            "import json\n".to_owned()
+        };
+        p.write(&format!("c/m{i}.py"), &next);
+    }
+    p
+}
+
+/// A contract whose walks reach their budget before every importer is judged warns, at the
+/// contract, how many importers it judged and how many it left, as these get no report. The
+/// warning is written to stderr in every format and is an annotation of the GitHub output.
+#[test]
+fn a_contract_whose_walks_stop_early_warns() {
+    let contract = |name: &str| {
+        format!(
+            "[[tool.heki.import-boundaries]]\n{name}importers = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n"
+        )
+    };
+    let p = import_chain_under("imp_reach_budget", 400, &contract("name = \"no-json\"\n"));
+    let (code, _, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{err}");
+    let warning = "the `import-boundaries` contract `no-json` judged 240 of its 401 importers \
+                   before its walks reached their budget: the 161 left (`c.m313`, `c.m314`, \
+                   `c.m315`, ...) get no report";
+    assert!(err.contains(&format!("warning: {warning}")), "{err}");
+    let (_, out, _) = p.check(&["--output-format", "github"]);
+    let annotation = format!("::warning file=pyproject.toml,line=5,col=1,title=heki::{warning}");
+    assert!(out.contains(&annotation), "{out}");
+    // A contract without a name is named by its first importer.
+    let p = import_chain_under("imp_reach_budget_unnamed", 400, &contract(""));
+    let (_, _, err) = p.check(&[]);
+    assert!(
+        err.contains("warning: the `import-boundaries` contract `c.*` judged"),
+        "{err}"
+    );
+    // A chain the budget covers is judged whole.
+    let p = import_chain_under("imp_reach_budget_short", 40, &contract(""));
+    let (_, _, err) = p.check(&[]);
+    assert!(!err.contains("judged"), "{err}");
+}
+
 /// A contract heki cannot read is a configuration error naming the key.
 #[test]
 fn invalid_contracts_are_configuration_errors() {

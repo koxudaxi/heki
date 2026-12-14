@@ -372,6 +372,7 @@ impl State {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 let environment = environment_warnings(&ws.env.python);
+                let unjudged = unjudged_importers(&ws);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
                 // logged.
@@ -382,6 +383,7 @@ impl State {
                     Some(ws),
                     (failed.iter().map(ToString::to_string))
                         .chain(environment)
+                        .chain(unjudged)
                         .collect(),
                     reported,
                 )
@@ -1525,6 +1527,17 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
     // Neither the blocking thread reading stdin nor an analysis in flight is waited for.
     runtime.shutdown_background();
     Ok(shut_down)
+}
+
+/// The warnings of `heki check` on the `import-boundaries` contracts whose walks leave importers
+/// of the project `ws` indexes unjudged ([`heki_rules::UnjudgedImporters`]). A contract that
+/// does not compile is logged by the checks.
+fn unjudged_importers(ws: &Workspace) -> Vec<String> {
+    let found =
+        heki_rules::unjudged_importers(&ws.env, ws.index(), ws.declarations(), ws.selection());
+    (found.into_iter().flatten())
+        .map(|unjudged| unjudged.message())
+        .collect()
 }
 
 /// The warnings of the Python environment a project took. The editor sends its interpreter to

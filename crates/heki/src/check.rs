@@ -441,6 +441,8 @@ fn find(
         })
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
+    let unjudged_importers =
+        heki_rules::unjudged_importers(env, &indexed.index, &indexed.decls, &indexed.selection)?;
     let imports = indexed.project.import_candidates(&indexed.index);
     let hook_notes = attr_hook_notes(indexed);
     let found = Findings {
@@ -450,6 +452,7 @@ fn find(
         withheld,
         unused_allowances,
         unmatched_entries,
+        unjudged_importers,
         functions: (indexed.project.files.iter())
             .map(|f| f.analysis.ir.functions.len())
             .sum(),
@@ -621,8 +624,19 @@ impl Notices {
         place: Option<(&Path, &str, u32)>,
         message: String,
     ) {
+        self.at(NoticeKind::Configuration(setting), level, place, message);
+    }
+
+    /// A notice at `place` in the configuration (relative to `root`).
+    fn at(
+        &mut self,
+        kind: NoticeKind,
+        level: Severity,
+        place: Option<(&Path, &str, u32)>,
+        message: String,
+    ) {
         let notice = RunNotice {
-            kind: NoticeKind::Configuration(setting),
+            kind,
             level,
             path: place.map(|(root, file, _)| shown_path_from(&root.join(file), &self.base)),
             position: place.map(|(_, _, line)| (line, 1)),
@@ -2076,6 +2090,7 @@ fn report(
 
     report_unmatched_entries(analyzed, &mut notices);
     report_unused_allowances(analyzed, &mut notices)?;
+    report_unjudged_importers(analyzed, &mut notices);
     if !analyzed.whole_project {
         note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     }
@@ -2235,6 +2250,22 @@ fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
         let at = entry.entry_at.iter().chain(&entry.contracts_at).next();
         let place = at.map(|at| (root, at.file.as_str(), at.line));
         notices.entry(SETTING, severity, place, entry.message());
+    }
+}
+
+/// The `import-boundaries` contracts whose walks left importers unjudged, each at its table: a
+/// warning, since the importers left get no report however they break the contract.
+fn report_unjudged_importers(analyzed: &Analyzed, notices: &mut Notices) {
+    let root = analyzed.project.env.root.as_path();
+    for unjudged in &analyzed.found.unjudged_importers {
+        let at = unjudged.contract_at.as_ref();
+        let place = at.map(|at| (root, at.file.as_str(), at.line));
+        notices.at(
+            NoticeKind::Execution,
+            Severity::Warning,
+            place,
+            unjudged.message(),
+        );
     }
 }
 

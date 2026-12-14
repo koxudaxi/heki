@@ -12177,8 +12177,9 @@ fn an_import_contract_walks_a_long_chain_once() {
     assert_eq!(report[0]["related"].as_array().unwrap().len(), modules - 1);
 }
 
-/// Every module of a long chain judged at once: each walks the rest of the chain, so the walks
-/// of the contract share one budget, past which the importers left report nothing.
+/// Every module of a long chain judged at once: the report of each holds the rest of the chain,
+/// so the reports grow with the square of the chain. The importers share one budget, past which
+/// those left report nothing.
 #[test]
 fn the_importers_of_an_import_contract_share_one_budget() {
     let diags = check_past_budgets(2_000, &["import_boundaries"], |n| {
@@ -12190,6 +12191,101 @@ fn the_importers_of_an_import_contract_share_one_budget() {
         .collect();
     assert!(reported.contains(&"c/m0.py"), "{reported:?}");
     assert!(!reported.contains(&"c/m1999.py"), "{reported:?}");
+}
+
+/// The modules of package `c`, each importing up to five of the 200 before it while it loads, the
+/// first one `json`, under an `import-boundaries` contract over all of them that forbids `json`
+/// with `reach = "all"` (and `extra`, more keys of the contract): a large project whose core
+/// module imports a forbidden library.
+fn import_lattice(modules: usize, extra: &str) -> Project {
+    let p = Project::new("bounds_import_lattice");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n{extra}"
+        ),
+    );
+    p.write("c/__init__.py", "");
+    p.write("c/m0.py", "import json\n");
+    for i in 1..modules {
+        let imports: String = ([1, 7, 31, 97, 199].into_iter())
+            .filter(|&back| back <= i)
+            .map(|back| format!("import c.m{}\n", i - back))
+            .collect();
+        p.write(&format!("c/m{i}.py"), &imports);
+    }
+    p
+}
+
+/// The IMP201 reports of `diags`, by file.
+fn import_reports_by_file(diags: &[Value]) -> BTreeMap<&str, usize> {
+    let mut out = BTreeMap::new();
+    for d in diags.iter().filter(|d| d["rule_code"] == "IMP201") {
+        *out.entry(d["path"].as_str().unwrap()).or_default() += 1;
+    }
+    out
+}
+
+/// The walks from the importers of one contract share what they reach: thousands of importers,
+/// each leading through hundreds of the others to the forbidden module, are each reported, from
+/// one walk back from that module instead of a walk over the others from each importer.
+#[test]
+fn the_importers_of_an_import_contract_share_their_walks() {
+    let modules = 2_000;
+    let diags = check_linear(modules, |n| import_lattice(n, ""));
+    let reported = import_reports_by_file(&diags);
+    assert_eq!(reported.len(), modules, "{reported:?}");
+    assert!(reported.values().all(|&n| n == 1), "{reported:?}");
+}
+
+/// The walks that judge which allowance entries of a contract its importers use go from each
+/// importer on its own, as the entries an importer uses are its own, and share one budget, past
+/// which every entry counts as used. The reports still come from the shared walks.
+#[test]
+fn the_walks_judging_the_allowances_of_an_import_contract_share_one_budget() {
+    let modules = 2_000;
+    let extra = "allowed-imports = [\"c.m0\"]\nunused-allowances = \"warning\"\n";
+    let diags = check_past_budgets(modules, &["import_allowance_walks"], |n| {
+        import_lattice(n, extra)
+    });
+    assert_eq!(import_reports_by_file(&diags).len(), modules);
+}
+
+/// The walks back from the modules a contract reports, one from each, share one budget: the head
+/// of a long chain of imports, under a contract forbidding every module of the chain, would walk
+/// back from each over the chain before it. Past it, each importer walks on its own, and the head
+/// reports every module of the chain (counted in the concise output, which leaves out the chains
+/// that the reports grow with the square of).
+#[test]
+fn the_walks_back_from_the_reported_modules_share_one_budget() {
+    let modules = 600;
+    let reports = past_budgets(
+        modules,
+        &["import_reach_tables"],
+        |n| {
+            let p = import_chain(n);
+            p.write(
+                "pyproject.toml",
+                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"chain\"\nimporters = [\"c.m0\"]\nforbidden-imports = [\"c.m*\"]\nreach = \"all\"\n",
+            );
+            p
+        },
+        |p| {
+            let path = p.dir.join(".walk-steps.json");
+            let steps = ["--walk-steps", path.to_str().unwrap(), "."];
+            let args = [
+                &["check"][..],
+                &EVERY_RULE,
+                &["--output-format", "concise"],
+                &steps,
+            ]
+            .concat();
+            let out = String::from_utf8(run(p, &args, &[0, 1])).unwrap();
+            let reports = out.lines().filter(|l| l.contains(" IMP201 ")).count();
+            (reports, walk_steps(&path))
+        },
+    );
+    assert_eq!(reports, modules - 1);
 }
 
 /// `importers` modules `a.r{i}`, each taking a name of `c.f{j}` for every `j` below `takers`,
