@@ -692,6 +692,8 @@ struct ImplicitCall {
     getter: Option<CallbackBinding>,
     /// [`CallSite::gives`].
     gives: Option<ReturnStep>,
+    /// The instruction's value, which `gives` takes from the method's result.
+    value: Option<VarId>,
     at: (BlockId, usize),
     callee: Callee,
     is_awaited: bool,
@@ -8392,6 +8394,7 @@ impl<'a> Extractor<'a> {
             return Vec::new();
         }
         let args = special_method_args(kind);
+        let value = kind.and_then(InstKind::dst);
         let mut calls = Vec::new();
         for method in methods {
             match method {
@@ -8411,6 +8414,7 @@ impl<'a> Extractor<'a> {
                             tuple,
                         }),
                         gives,
+                        value,
                         at: self.pos,
                         callee,
                         is_awaited,
@@ -8426,10 +8430,14 @@ impl<'a> Extractor<'a> {
                     let Some(val) = self.val(s.value) else {
                         continue;
                     };
+                    // `obj[k]` is what `obj.__getitem__(k)` returns.
+                    let gives = matches!(kind, Some(InstKind::SubscriptLoad { obj, .. }) if *obj == s.value)
+                        .then_some(ReturnStep::ITSELF);
                     for callee in self.cx.special_method_targets(val, s.methods) {
                         calls.push(ImplicitCall {
                             getter: None,
-                            gives: None,
+                            gives,
+                            value,
                             at: self.pos,
                             callee,
                             is_awaited: false,
@@ -8491,20 +8499,38 @@ impl<'a> Extractor<'a> {
                 span: c.span,
             };
             let made = self.call(c.at.0, &c.callee, &call);
-            match (made, c.callback, c.getter) {
-                (Some((site, _)), Some(callback), _) => {
+            // No site when every callee runs on a worker (an offloading decorator on the
+            // method) or none resolves: there is no result to give.
+            if let Some((site, _)) = made {
+                if let Some(callback) = c.callback {
                     Self::getter_run(&mut self.sites[site..], *callback, c.recv_var);
+                } else {
+                    if let Some(binding) = c.getter {
+                        self.sites[site].handed_callable = Some(HandedCallable {
+                            position: None,
+                            binding,
+                        });
+                    }
+                    self.give_result(site, c.gives, c.value);
                 }
-                (Some((site, _)), None, Some(binding)) => {
-                    self.sites[site].handed_callable = Some(HandedCallable {
-                        position: None,
-                        binding,
-                    });
-                    self.sites[site].gives = c.gives;
-                }
-                _ => {}
             }
         }
+    }
+
+    /// Records on the implicit site `at` that the instruction's value `value` is what the
+    /// method gives of its result (`gives`), so the function returns the method's result where
+    /// it returns that value, as it returns a call's result ([`CallSite::returned`]).
+    fn give_result(&mut self, at: usize, gives: Option<ReturnStep>, value: Option<VarId>) {
+        let returned = gives
+            .zip(value)
+            .and_then(|(gives, v)| Some(self.returned.get(&v)?.after(gives)));
+        let flows = value
+            .filter(|_| gives == Some(ReturnStep::ITSELF))
+            .and_then(|v| self.returned_result_flows(v));
+        let site = &mut self.sites[at];
+        site.gives = gives;
+        site.returned = returned;
+        site.returned_flows = flows.map(Box::new);
     }
 
     fn getter_run(sites: &mut [CallSite], callback: GetterRun, receiver: Option<VarId>) {

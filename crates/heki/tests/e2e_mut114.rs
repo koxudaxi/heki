@@ -1591,3 +1591,144 @@ fn mut114_takes_no_method_of_a_project_instance_as_a_cache() {
     );
     assert!(claims(&diagnostics(&p, &["--select", "MUT114"])).is_empty());
 }
+
+const SUBSCRIPT_MEMOS: &str = r#"class Vertex:
+    def __init__(self, key):
+        self.key = key
+        self.f = None
+
+
+class Rows:
+    def __init__(self):
+        self._cache = {}
+
+    def __getitem__(self, key):
+        if key not in self._cache:
+            self._cache[key] = [key]
+        return self._cache[key]
+
+
+class Fresh:
+    def __getitem__(self, key):
+        return []
+
+
+class Holder:
+    def __init__(self):
+        self.rows = Rows()
+
+    def row(self, key):
+        return self.rows[key]
+
+
+class Vertices:
+    def __init__(self):
+        self.cache = {}
+
+    def __getitem__(self, key):
+        try:
+            return self.cache[key]
+        except KeyError:
+            vertex = Vertex(key)
+            self.cache[key] = vertex
+            return vertex
+
+    def get(self, key):
+        try:
+            return self.cache[key]
+        except KeyError:
+            vertex = Vertex(key)
+            self.cache[key] = vertex
+            return vertex
+
+    def set_by_subscript(self, key, f):
+        self[key].f = f
+
+    def set_by_call(self, key, f):
+        self.get(key).f = f
+"#;
+
+const SUBSCRIPT_USES: &str = r#"from memos import Fresh, Holder, Rows
+
+
+def direct(rows: Rows):
+    rows["a"].append(1)
+
+
+def bound(rows: Rows):
+    row = rows["a"]
+    row.append(1)
+
+
+def wrapped(holder: Holder):
+    holder.row("a").append(1)
+
+
+def fresh(rows: Fresh):
+    rows["a"].append(1)
+
+
+def fresh_slice(rows: Fresh):
+    rows[1:2].append(1)
+"#;
+
+/// A subscript of an object whose class defines `__getitem__` is a call of that method: the
+/// value is what the method returns. A memo the method fills hands the object it keeps for a key
+/// to every later subscript with that key, read directly, through a local, through a function
+/// returning the subscript, or on `self` inside the class, as a call of a method filling the same
+/// memo does. Which implementation a subscript runs is not established, so each claim is
+/// heuristic. A `__getitem__` building a new list hands out nothing shared, for a key or a slice.
+#[test]
+fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
+    let p = Project::new("mut114_subscript_getitem");
+    p.write("memos.py", SUBSCRIPT_MEMOS)
+        .write("uses.py", SUBSCRIPT_USES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, u64, &str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+                d["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            (
+                "memos.py",
+                51,
+                "heuristic",
+                "`Vertices.set_by_subscript` mutates the shared object returned by cached function `memos.Vertices.__getitem__`"
+            ),
+            (
+                "memos.py",
+                54,
+                "heuristic",
+                "`Vertices.set_by_call` mutates the shared object returned by cached function `memos.Vertices.get`"
+            ),
+            (
+                "uses.py",
+                5,
+                "heuristic",
+                "`direct` mutates the shared object returned by cached function `memos.Rows.__getitem__`"
+            ),
+            (
+                "uses.py",
+                10,
+                "heuristic",
+                "`bound` mutates the shared object returned by cached function `memos.Rows.__getitem__`"
+            ),
+            (
+                "uses.py",
+                14,
+                "heuristic",
+                "`wrapped` mutates the shared object returned by cached function `memos.Rows.__getitem__` through `memos.Holder.row`"
+            ),
+        ],
+        "{diags:#?}"
+    );
+}
