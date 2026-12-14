@@ -337,6 +337,18 @@ fn a_refutable_case_may_not_match() {
     assert_eq!(got, ["value_case", "class_case"]);
 }
 
+/// A mapping pattern reads its value by the subject's `get`: a class's own `get` handing back the
+/// stored client gives the value the class its annotation names, so the blocking call through it
+/// runs on the event loop, as through `clients.get(key)`.
+#[test]
+fn a_mapping_pattern_reads_its_value_by_the_subjects_own_get() {
+    let src = "import time\n\n\nclass Client:\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Clients(dict[str, Client]):\n    def get(self, key, default: Client | None = None) -> Client | None:\n        return super().get(key.lower(), default)\n\n\nasync def refresh(clients: Clients):\n    match clients:\n        case {\"Primary\": client}:\n            client.fetch()\n";
+    assert_eq!(
+        reports("ir_mapping_pattern_own_get", src, "EFF101"),
+        pairs(&[("refresh", "EFF101")])
+    );
+}
+
 #[test]
 fn patterns_bind_the_matched_items() {
     let src = "def items(subject):\n    match subject:\n        case [first, *middle, last]:\n            return first, middle, last\n        case {\"k\": value, **rest}:\n            return value, rest\n        case [only] | (only, 0):\n            return only\n";

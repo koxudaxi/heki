@@ -2104,13 +2104,14 @@ def either_cells(cells: Cells | AliasedCells) -> None:
 /// binds `__iter__` to another function or the subject may be one of two classes. A subclass's
 /// own `__iter__` is one of the methods iterating may run: heuristic. A mapping pattern reads a
 /// value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
-/// subscripts the object, heuristic where it may be either class or defines its own `get` (the
-/// cached `__getitem__` stays a candidate), and nothing where the subject's own `get` or a
-/// subclass's gives the value, which heki does not follow. A `dict` subclass reads the stored
-/// value by `dict.get`: its `__getitem__` does not give the value's class, while the values its
-/// base declares do, also for a lambda default taking the value, as a `dict` of known values
-/// does. The subscripts beside them, with a constant or a local index, stay exact. The items of a
-/// star capture are items of a new list, and a value of no known class gives nothing.
+/// subscripts the object, or defines its own whose annotation gives the value's class,
+/// heuristic where it may be either class, where a subclass defines its own `get`, or where the
+/// subject's own `get` builds a new list (the cached `__getitem__` stays a candidate). A `dict`
+/// subclass reads the stored value by `dict.get`: its `__getitem__` does not give the value's
+/// class, while the values its base declares do, also for a lambda default taking the value, as
+/// a `dict` of known values does. The subscripts beside them, with a constant or a local index,
+/// stay exact. The items of a star capture are items of a new list, and a value of no known class
+/// gives nothing.
 #[test]
 fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     let p = Project::new("mut114_pattern_items");
@@ -2147,6 +2148,8 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("texts_unpacked", "heuristic"),
             ("texts_loop", "heuristic"),
             ("cells_pattern", "exact"),
+            ("folded", "exact"),
+            ("spelled", "heuristic"),
             ("kept_unpacked", "exact"),
             ("kept_loop", "exact"),
             ("aliased_pattern", "heuristic"),
