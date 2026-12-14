@@ -2720,6 +2720,21 @@ fn lambda_form(entry: &str) -> Option<NewForm> {
     })
 }
 
+/// How a class `name` in the module part `part`, written in a list of code, differs from the
+/// colon form: the colon form named its body only, and the dotted name or the table names its
+/// methods too. The table in the note keeps the body only. Only the project says whether `name`
+/// is a class.
+fn class_body_note(part: ModulePart<'_>, name: &str) -> String {
+    let (module, of) = match part {
+        ModulePart::Named(module) if part.plain() => (module, ""),
+        _ => ("M", ", where `M` is the module of the class"),
+    };
+    let modules = part.modules();
+    format!(
+        "also names the methods when `{name}` is a class: `{{ modules = [\"{modules}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only{of}"
+    )
+}
+
 /// How `entry`, an [`OldForm`] in a key read as `reading`, is written now, or `None` for an
 /// entry in the current form. A form naming lambdas or arguments (`m:f(param)`,
 /// `:<lambda>`) is not a name and stays.
@@ -2814,12 +2829,8 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
     if part.plain() && literal {
         // In a list of code a class is its body and its methods now: the colon form named the
         // body only, and only the project says whether the name is a class.
-        if let (Reading::Code, ModulePart::Named(module), false) = (reading, part, nested)
-            && stem != "<module>"
-        {
-            let differs = format!(
-                "also allows the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
-            );
+        if reading == Reading::Code && !nested && stem != "<module>" {
+            let differs = class_body_note(part, name);
             return Some(NewForm::differing(kind, part.dotted(&dotted), differs));
         }
         return Some(NewForm::same(kind, part.dotted(&dotted)));
@@ -2852,7 +2863,10 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
                 format!("leaves out the names the modules of `{module}` bind by an import"),
             ),
         },
-        _ if reading.function_tables() => NewForm::same(kind, vec![table]),
+        _ if reading.function_tables() => match reading == Reading::Code && !nested && literal {
+            true => NewForm::differing(kind, vec![table], class_body_note(part, name)),
+            false => NewForm::same(kind, vec![table]),
+        },
         Reading::Names => NewForm::same(kind, part.dotted(&dotted)),
         // An import list reads a glob as modules and names alike, the glob of a module part too.
         Reading::Imports => {
@@ -2878,9 +2892,16 @@ fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
         // that back. Only the project says whether the body has any, and an entry naming
         // nothing is an error under `unmatched-contract-entries`, so the help adds it as a note.
         (Reading::Scopes, _) => {
-            let nested = part.dotted("<module>.<locals>.*").join("` and `");
+            let nested = part.dotted("<module>.<locals>.*");
+            let when = match nested.as_slice() {
+                [one] => format!("add `{one}` when the module body has some"),
+                [own, below] => format!(
+                    "add `{own}` when the package body has some, and add `{below}` when the body of a module below it has some"
+                ),
+                _ => String::new(),
+            };
             let differs = format!(
-                "leaves out the code nested in the module body (a lambda it passes) with the body: add `{nested}` when the module body has some, for an entry naming no code is an error under `unmatched-contract-entries = \"error\"`"
+                "leaves out the code nested in the module body (a lambda it passes) with the body: {when}, for an entry naming no code is an error under `unmatched-contract-entries = \"error\"`"
             );
             NewForm::differing(ScopeModule, vec![part.without_bodies()], differs)
         }
