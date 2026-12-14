@@ -890,8 +890,8 @@ pub struct FlowBlock {
     /// instruction that may raise (a call also the one after it, as it may raise after doing
     /// part of what it does, and a `self` call or a project call on another receiver only that
     /// one unless it unpacks its arguments: what the walk takes it to leave where it raises
-    /// covers a raise before its first instruction, while an attribute load of the instance that
-    /// runs a getter raises before it stores anything), the block's end for a `raise`, and
+    /// covers a raise before its first instruction, also for one that is no call instruction, as
+    /// the getter an attribute load runs), the block's end for a `raise`, and
     /// the instruction after a removal of an entry (`del self.<name>`, a removal from
     /// `self.__dict__`), which raises only when the entry is absent, so that the entry is gone
     /// after it either way. Loading the instance's own `__dict__` does not raise: the class
@@ -3008,13 +3008,12 @@ fn flow_blocks(
                     } => star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none()),
                     _ => false,
                 };
-                // An attribute load of the instance raises where the getter it runs does
-                // (`self.default_path` opening a file), before it stores anything: the entry
-                // holds there what it held before the load.
-                if !removes && (unpacks || read.is_some() || !(self_call || project_call)) {
+                if !removes && (unpacks || !(self_call || project_call)) {
                     raises.push(at);
                 }
-                if removes || calls {
+                // A project call that is no call instruction (the getter of a property,
+                // `self.default_path`) raises where its target does, as one that is.
+                if removes || calls || project_call {
                     raises.push(at.saturating_add(1));
                 }
             }

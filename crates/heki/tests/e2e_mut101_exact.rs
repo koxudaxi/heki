@@ -3425,7 +3425,9 @@ fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
 /// the write after it is heuristic), a definition of the method that only raises beside one that
 /// removes the entry (`reload`, exact), and a decorator that may raise before the method runs
 /// (`change`, heuristic: heki cannot tell where a call it cannot see raises). A getter that
-/// raises after the removal (`load_fresh`) brings nothing to the handler.
+/// raises after a removal before it (`load_fresh`) brings nothing to the handler, and one that
+/// removes the entry itself before it raises (`text`) leaves no exact claim on the read in the
+/// handler of `show`.
 const RAISED_WITH_THE_ENTRY_KEPT: &str = r#"import sys
 from functools import cached_property, wraps
 
@@ -3494,6 +3496,18 @@ class Config:
             return
         self.path = path
 
+    @property
+    def text(self):
+        self.__dict__.pop("data", None)
+        with open(self.path) as f:
+            return f.read()
+
+    def show(self):
+        try:
+            return self.text
+        except OSError:
+            return self.data
+
     @validate
     def apply(self, path):
         self.__dict__.pop("data", None)
@@ -3518,7 +3532,8 @@ fn a_raise_that_leaves_the_entry_as_it_was_brings_it_to_the_handler() {
             report("MUT101", 32, true),
             report("MUT101", 45, false),
             report("MUT101", 58, true),
-            report("MUT101", 78, false),
+            report("MUT111", 79, false),
+            report("MUT101", 90, false),
         ]
     );
 }
