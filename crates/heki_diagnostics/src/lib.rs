@@ -1277,6 +1277,63 @@ impl BaselineKey {
             .filter(|m| !listed.contains(m))
             .collect()
     }
+
+    /// Whether `other` is in this key's file, of its code, and differs from it in its function
+    /// or its target, not both: an entry and a report an upgrade may pair
+    /// ([`RatchetBaseline::upgraded`]).
+    fn one_part_apart(&self, other: &BaselineKey) -> bool {
+        self.path == other.path
+            && self.rule_code == other.rule_code
+            && ((self.qualname == other.qualname) != (self.target == other.target))
+    }
+}
+
+/// Keys with an item each, by their file, code and function, and by their file, code and target:
+/// a key one part apart from another shares one of the two with it
+/// ([`BaselineKey::one_part_apart`]), so its lookup meets only the keys of that file and code
+/// with its function or its target, never every key.
+struct OnePartApart<'k, T> {
+    by_function: BTreeMap<(&'k str, &'k str, &'k str), Vec<(&'k BaselineKey, T)>>,
+    by_target: BTreeMap<(&'k str, &'k str, &'k str), Vec<(&'k BaselineKey, T)>>,
+}
+
+impl<'k, T: Copy> OnePartApart<'k, T> {
+    fn of(items: impl IntoIterator<Item = (&'k BaselineKey, T)>) -> Self {
+        let mut out = Self {
+            by_function: BTreeMap::new(),
+            by_target: BTreeMap::new(),
+        };
+        for (key, item) in items {
+            let (path, code) = (key.path.as_str(), key.rule_code.as_str());
+            (out.by_function.entry((path, code, key.qualname.as_str())))
+                .or_default()
+                .push((key, item));
+            (out.by_target.entry((path, code, key.target.as_str())))
+                .or_default()
+                .push((key, item));
+        }
+        out
+    }
+
+    /// The items of the keys one part apart from `key`, with `step` called for each key compared
+    /// with it. A key under both of its lookups equals `key`, which is not one part apart from
+    /// itself, so no item comes twice.
+    fn near<'q>(
+        &'q self,
+        key: &'q BaselineKey,
+        step: &'q dyn Fn(),
+    ) -> impl Iterator<Item = T> + 'q {
+        let (path, code) = (key.path.as_str(), key.rule_code.as_str());
+        let of_function = self.by_function.get(&(path, code, key.qualname.as_str()));
+        let of_target = self.by_target.get(&(path, code, key.target.as_str()));
+        (of_function.into_iter().flatten())
+            .chain(of_target.into_iter().flatten())
+            .filter(move |(other, _)| {
+                step();
+                key.one_part_apart(other)
+            })
+            .map(|&(_, item)| item)
+    }
 }
 
 /// The group keys among some keys, by rule and module: the groups a group key shares a module
@@ -2647,18 +2704,20 @@ impl RatchetBaseline {
     /// already match as [`Self::compare`] matches them. Every other report past its allowance is
     /// recorded in the group `heki-<this release>`, and the entries that allow more than they
     /// match shrink or go, as `--update-baseline` does. Each entry names the contracts of its
-    /// reports (`contracts_of` names those of one report).
+    /// reports (`contracts_of` names those of one report). `step` is called once for each key
+    /// the pairing compares with another (`heki baseline upgrade --walk-steps`).
     pub fn upgraded(
         &self,
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
         contracts_of: &dyn Fn(&Diagnostic) -> Vec<EntryContract>,
         renamed: &RenamedTarget<'_>,
+        step: &dyn Fn(),
     ) -> (Self, BaselineUpgrade) {
         let own = self.counts_of(diags, key_path);
         let cmp = self.compare(&own);
         let renamed = self.renamed_pairs(&cmp, renamed);
-        let mut pairs = self.upgrade_pairs(&cmp, &renamed);
+        let mut pairs = self.upgrade_pairs(&cmp, &renamed, step);
         pairs.extend(renamed);
         let mut supplier = self.suppliers(&own);
         supplier.extend(
@@ -2713,14 +2772,16 @@ impl RatchetBaseline {
     }
 
     /// The report keys of `cmp` without an allowance, each with the entry that matched nothing
-    /// it takes the key of: the two are in the same file, of the same code, and differ in their
-    /// function or their target, not both; neither has another such counterpart, and the entry
-    /// allows every site of the report key and its exact ones. Two candidates are never decided
-    /// between: both sides keep their own keys. The pairs of `renamed` are taken already.
+    /// it takes the key of: the two are one part apart ([`BaselineKey::one_part_apart`]),
+    /// neither has another such counterpart, and the entry allows every site of the report key
+    /// and its exact ones. Two candidates are never decided between: both sides keep their own
+    /// keys. The pairs of `renamed` are taken already. Each side is looked up by the parts it
+    /// shares with the other ([`OnePartApart`]), never found by a scan of every key.
     fn upgrade_pairs(
         &self,
         cmp: &RatchetComparison,
         renamed: &BTreeMap<BaselineKey, BaselineKey>,
+        step: &dyn Fn(),
     ) -> BTreeMap<BaselineKey, BaselineKey> {
         let taken: BTreeSet<&BaselineKey> = renamed.values().collect();
         let entries: Vec<&StaleEntry> = (cmp.stale_entries.iter())
@@ -2730,20 +2791,17 @@ impl RatchetBaseline {
             .filter(|r| !r.key.is_group() && r.allowed == Tally::default())
             .filter(|r| !renamed.contains_key(&r.key))
             .collect();
-        let one_part_apart = |entry: &BaselineKey, report: &BaselineKey| {
-            entry.path == report.path
-                && entry.rule_code == report.rule_code
-                && ((entry.qualname == report.qualname) != (entry.target == report.target))
-        };
+        let entries_near = OnePartApart::of(entries.iter().map(|&e| (&e.key, e)));
+        let reports_near = OnePartApart::of(reports.iter().map(|&r| (&r.key, r)));
         (entries.iter())
             .filter_map(|entry| {
-                let candidates: Vec<&&Regression> = (reports.iter())
-                    .filter(|r| one_part_apart(&entry.key, &r.key))
-                    .collect();
+                // Only exactly one counterpart pairs, so the lookups stop at a second.
+                let candidates: Vec<&Regression> =
+                    reports_near.near(&entry.key, step).take(2).collect();
                 let [report] = candidates[..] else {
                     return None;
                 };
-                let rivals = (entries.iter()).filter(|e| one_part_apart(&e.key, &report.key));
+                let rivals = entries_near.near(&report.key, step).take(2);
                 let fits = !entry.allowed.exceeded_by(report.found);
                 (fits && rivals.count() == 1).then(|| (report.key.clone(), entry.key.clone()))
             })
