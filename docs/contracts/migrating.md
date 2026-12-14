@@ -32,8 +32,8 @@ and a configuration that still writes one fails every command that reads it with
 The help of each error writes the old forms with the names below, `module` for a module, `pkg`
 for a package, `name` for a name in it, `F` for a callable and `param` for its parameter. The
 lists of code are `scopes`, `allowed-writers`, `allowed-readers`, `allowed-callers`,
-`forbidden-writers`, `forbidden-readers`, `forbidden-callers`, `exempt-writers`,
-`allow-calls`, and the `scopes` of an
+`forbidden-writers`, `forbidden-readers`, `forbidden-callers`, `allow-calls`, and the
+`scopes` of an
 [inline-suppression allow table](../configuration.md#denying-inline-suppressions). A key of
 a [defaults table](advanced.md#defaults-for-the-tables-of-a-kind) gives the same error as in a
 contract table. Where the new form does not select the same code in every project, the help says
@@ -43,20 +43,20 @@ how it differs after the form.
 | -------------- | ----- | --------- |
 | `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name` |
 | `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
-| `module:*` | a list of code, such as `allowed-writers`, `exempt-writers` and the scopes of `lint.inline-suppressions` | `module` |
+| `module:*` | a list of code, such as `allowed-writers` and the scopes of `lint.inline-suppressions` | `module` |
 | `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*`. In scopes they check the class bodies too, which `module:*` left out ([one class body out](#class-names-and-exclude)). |
 | `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
 | `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*`. In scopes they check the class bodies too, which `pkg.*:*` left out ([one class body out](#class-names-and-exclude)). |
-| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
+| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
 | `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
 | `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
 | `pkg.*:*`, `pkg{,.*}:*` | a key that names attributes and names of modules, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `pkg.*`, every name of the package and of the modules below it. It names the names the package binds too, which `pkg.*:*` left out. |
-| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `exempt-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
+| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
 | `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
-| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `exempt-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
+| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
@@ -89,7 +89,10 @@ how it differs after the form.
 | `source`, `where` | a [selector table](advanced.md#selector-tables), `{ ... }` | the entries the rows named, or a project test over `heki inspect --project` that checks the rows |
 | `{ field = "NAME" }` | `classes` and `methods` of a selector table | the names written in the table, or a project test over `heki inspect --project` that checks the rows |
 | `{ attr = "MODULE.NAME" }` | `key` and `attributes` of an [attribute table](advanced.md#attribute-tables) | the text of the constant, `key = "..."` or `attributes = "..."`. `unmatched-contract-entries` names an entry that matches nothing. |
-| `importer -> imported` | `ignored-imports` | a pair table, `{ importer = "importer", imported = "imported" }` |
+| `importer -> imported` | `import-boundaries.exclude` | a pair table, `{ importer = "importer", imported = "imported" }` |
+| `exempt-importers` | `import-boundaries` | `exclude`, with the same module patterns |
+| `ignored-imports` | `import-boundaries` | `exclude`, its import pair tables beside the module patterns of the importers the contract leaves out |
+| `exempt-writers` | `invalidation` | `allowed-writers`, with the same entries |
 | `inherited-contract-entries` | `[tool.heki.lint]` | a [project test](#checks-that-move-to-a-project-test) over the configuration that requires a `Class.attr` entry to name the class that declares `attr` |
 
 The help of `lambda-parameters` writes out each table from the configuration as heki reads it,

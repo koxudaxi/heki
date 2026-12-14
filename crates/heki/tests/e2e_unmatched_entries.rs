@@ -840,7 +840,7 @@ forbid-writes = ["pkg.model.Field.kind", "pkg.model.Field.nope"]
 name = "announce"
 targets = ["pkg.model.Field.kind"]
 invalidators = ["pkg.model.Field.replace_type", "pkg.model.Field.announce"]
-exempt-writers = ["pkg.store.save"]
+allowed-writers = ["pkg.store.save"]
 
 [[tool.heki.write-owners]]
 name = "again"
@@ -1218,16 +1218,17 @@ producers = [
 [[tool.heki.import-boundaries]]
 name = "imports"
 importers = ["pkg.store", "pkg.zz", "tests.*", "pkg.gone"]
-exempt-importers = ["pkg.dyn", "pkg.gone_exempt"]
-allowed-imports = ["<stdlib>", "os", "pkg.store.Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module.Name"]
-relative-imports = ["pkg.store", "pkg.gone_relative.*"]
-ignored-imports = [
+exclude = [
+    "pkg.dyn",
+    "pkg.gone_exempt",
     { importer = "pkg.store", imported = "os" },
     { importer = "tests", imported = "pkg.store" },
     { importer = "pkg.store", imported = "pkg.gone_pair" },
     { importer = "pkg.gone_importer", imported = "os" },
     { importer = "pkg.store", imported = "pkg.gone_table" },
 ]
+allowed-imports = ["<stdlib>", "os", "pkg.store.Base", "pkg.zz.mod", "pkg.*", "pkg.gone_module.Name"]
+relative-imports = ["pkg.store", "pkg.gone_relative.*"]
 
 [[tool.heki.import-boundaries]]
 name = "forbidden"
@@ -1238,7 +1239,7 @@ entry-packages = ["pkg", "pkg.zz", "pkg.store", "pkg.gone_entry.*"]
 /// The keys that may name code outside the project by its full name are judged when an entry's
 /// first name is a module of the project: an effect boundary's read and call targets and
 /// allowed callees, the producers of `readonly-returns` (a function or an attribute), and the
-/// module patterns of `import-boundaries` (each side of an `ignored-imports` pair, a namespace
+/// module patterns of `import-boundaries` (each side of an import pair of `exclude`, a namespace
 /// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, `tests.*`, and a
 /// forbidden third-party module the project never imports are not judged. An `entry-packages`
 /// entry is judged whatever its first name, as a package with a module below it: a package or a
@@ -1261,12 +1262,12 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`producers` entry `pkg.store` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
-        "`exempt-importers` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
+        "`exclude` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
+        "`exclude` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_pair\" }` of import-boundaries `imports` names no module in the analyzed files",
+        "`exclude` entry `{ importer = \"pkg.gone_importer\", imported = \"os\" }` of import-boundaries `imports` names no module in the analyzed files",
+        "`exclude` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_table\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`allowed-imports` entry `pkg.gone_module.Name` of import-boundaries `imports` names no module in the analyzed files",
         "`relative-imports` entry `pkg.gone_relative.*` of import-boundaries `imports` names no module in the analyzed files",
-        "`ignored-imports` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_pair\" }` of import-boundaries `imports` names no module in the analyzed files",
-        "`ignored-imports` entry `{ importer = \"pkg.gone_importer\", imported = \"os\" }` of import-boundaries `imports` names no module in the analyzed files",
-        "`ignored-imports` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_table\" }` of import-boundaries `imports` names no module in the analyzed files",
         "`forbidden-imports` entry `pkg.gone_forbidden` of import-boundaries `forbidden` names no module in the analyzed files",
         "`entry-packages` entry `pkg.store` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
         "`entry-packages` entry `pkg.gone_entry.*` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",

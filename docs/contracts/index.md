@@ -242,7 +242,7 @@ message = "After changing a price, call PriceCache.invalidate()."
 ```
 
 Code that changes `Product.price` must call `PriceCache.invalidate()` before it returns. heki
-reports `discount`. `Store.reprice` calls it and is not reported. `exempt-writers` lists the
+reports `discount`. `Store.reprice` calls it and is not reported. `allowed-writers` lists the
 functions that may change the target without the call.
 
 ## How names are read

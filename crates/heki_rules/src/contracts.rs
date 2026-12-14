@@ -38,10 +38,10 @@ pub const MAX_INVALIDATIONS: usize = 64;
 pub(crate) struct InvalidationNames {
     /// `targets`: the configured text and its `(class, attr)` patterns.
     targets: Vec<(String, DottedPattern, DottedPattern)>,
-    /// `invalidators` and `exempt-writers`, whose selector tables the declarations judge
+    /// `invalidators` and `allowed-writers`, whose selector tables the declarations judge
     /// ([`Overrides::ByBases`]).
     invalidators: Vec<FunctionMatcher>,
-    exempt_writers: Vec<FunctionMatcher>,
+    allowed_writers: Vec<FunctionMatcher>,
 }
 
 fn names(entries: &[FunctionMatcher], fqn: &str, qualname: &str) -> bool {
@@ -53,20 +53,20 @@ impl InvalidationNames {
         names(&self.invalidators, fqn, qualname)
     }
 
-    /// Whether `exempt-writers` names the function as written (`fqn`, and `qualname` for a
+    /// Whether `allowed-writers` names the function as written (`fqn`, and `qualname` for a
     /// project function), as a list of code names it: by a function, class, or module holding it
     /// too ([`FunctionMatcher::names_code`]).
     pub(crate) fn names_exempt_writer(&self, fqn: &str, qualname: &str) -> bool {
         let Some(module) =
-            crate::module_of(fqn, qualname).filter(|_| !self.exempt_writers.is_empty())
+            crate::module_of(fqn, qualname).filter(|_| !self.allowed_writers.is_empty())
         else {
-            return names(&self.exempt_writers, fqn, qualname);
+            return names(&self.allowed_writers, fqn, qualname);
         };
         let key = FuncKey {
             module: module.to_owned(),
             qualname: qualname.to_owned(),
         };
-        self.exempt_writers.iter().any(|p| p.names_code(&key))
+        self.allowed_writers.iter().any(|p| p.names_code(&key))
     }
 
     /// Whether `invalidators` names the project function `key`, as written or as an override
@@ -76,21 +76,21 @@ impl InvalidationNames {
             || overrides_in(&self.invalidators, project, key)
     }
 
-    /// Whether `exempt-writers` names the project function `key`, as written or as an override
+    /// Whether `allowed-writers` names the project function `key`, as written or as an override
     /// (by the bases of its class in `project`).
     pub(crate) fn exempts(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
         self.names_exempt_writer(&key.fqn(), &key.qualname)
-            || overrides_in(&self.exempt_writers, project, key)
+            || overrides_in(&self.allowed_writers, project, key)
     }
 
-    /// The places in `exempt-writers` of the entries naming the project function `key`, as
+    /// The places in `allowed-writers` of the entries naming the project function `key`, as
     /// written, as code holding it, or as an override ([`Self::exempts`]).
     pub(crate) fn exempt_entries<'s>(
         &'s self,
         project: &'s ProjectDecls,
         key: &'s FuncKey,
     ) -> impl Iterator<Item = usize> + 's {
-        (self.exempt_writers.iter().enumerate())
+        (self.allowed_writers.iter().enumerate())
             .filter(move |(_, p)| p.names_code(key) || p.overrides_in(project, key))
             .map(|(position, _)| position)
     }
@@ -377,9 +377,9 @@ impl ConfigContracts {
                     overrides,
                     false,
                 )?,
-                exempt_writers: places(
-                    &rule.exempt_writers,
-                    "invalidation.exempt-writers",
+                allowed_writers: places(
+                    &rule.allowed_writers,
+                    "invalidation.allowed-writers",
                     overrides,
                 )?,
             });
@@ -402,7 +402,7 @@ impl ConfigContracts {
             (lists.iter()).any(|entries| entries.iter().any(|e| e.pattern().is_none()))
         };
         let function_tables = (config.invalidation.iter())
-            .any(|r| tables(&[&r.invalidators, &r.exempt_writers]))
+            .any(|r| tables(&[&r.invalidators, &r.allowed_writers]))
             || (config.write_owners.iter())
                 .any(|r| tables(&[&r.allowed_writers, &r.forbidden_writers]));
         let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
@@ -592,7 +592,7 @@ impl Contracts for ConfigContracts {
         }
         OverrideRoles {
             exempt_writer: mask(&self.invalidations, |c| {
-                overrides_in(&c.exempt_writers, project, func)
+                overrides_in(&c.allowed_writers, project, func)
             }),
             writer_contexts: self.writers.iter().enumerate().fold(0, |acc, (k, a)| {
                 let bit = 2 * (k % 32);
@@ -1196,7 +1196,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         let lists = [
             ("targets", texts(&r.targets)),
             ("invalidators", functions(&r.invalidators)),
-            ("exempt-writers", functions(&r.exempt_writers)),
+            ("allowed-writers", functions(&r.allowed_writers)),
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
@@ -1468,7 +1468,7 @@ impl<'c> ContractRoles<'c> {
                 roles.push("invalidator");
             }
             if names.exempts(self.decls, key) {
-                roles.push("exempt-writer");
+                roles.push("allowed-writer");
             }
             add("invalidation", place, &rule.name, roles);
         }

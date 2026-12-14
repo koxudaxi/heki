@@ -19,8 +19,7 @@ gives every key with its default and the cases it covers.
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](ownership.md#call-owners)). |
 | `allow-calls` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
 | `deep` | `readonly-returns` | `false` | `true` also protects the values below the result: its attributes, items, and elements ([`readonly-returns`](ownership.md#readonly-returns)). |
-| `exempt-importers` | `import-boundaries` | `[]` | Modules of `importers` that are not judged ([`import-boundaries`](imports.md#import-boundaries)). |
-| `ignored-imports` | `import-boundaries` | `[]` | Pairs of an importing and an imported module whose imports the contract accepts (`{ importer = "pkg.cli", imported = "pkg.db" }`) ([`import-boundaries`](imports.md#import-boundaries)). |
+| `exclude` | `import-boundaries` | `[]` | Modules of `importers` that are not judged, and pairs of an importing and an imported module whose imports the contract accepts (`{ importer = "pkg.cli", imported = "pkg.db" }`) ([`import-boundaries`](imports.md#import-boundaries)). |
 | `entry-packages` | `import-boundaries` | `[]` | Packages the rest of the project enters only through their `__init__.py` ([Packages entered through their `__init__`](imports.md#packages-entered-through-their-__init__)). |
 | `relative-imports` | `import-boundaries` | `[]` | Modules the importers may import only through a relative import ([Relative imports only](imports.md#relative-imports-only)). |
 | `reach` | `import-boundaries` | `"statement"` | `"import-time"` judges every module that loading an importer loads, and `"all"` every module a chain of imports leads to, also through imports inside functions ([`import-boundaries`](imports.md#import-boundaries)). |
@@ -146,8 +145,8 @@ These three settings change what a contract reports more than their names sugges
   targets whose globs are too many to match together (tens of thousands of complex ones), an
   invalid glob in `allowed-protocols`, an unknown group, a
   group in `relative-imports` or on the importing side of `import-boundaries`, a group or a
-  `module:name` in `entry-packages`, an `ignored-imports` entry that is not an import pair or has an
-  empty side in `import-boundaries`, or
+  `module:name` in `entry-packages`, an import pair with an empty side in the `exclude` of
+  `import-boundaries`, or
   an unknown value of `forbid`,
   `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`, `type-checking`,
   or `reach`.
@@ -214,7 +213,7 @@ excluding a class excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes`,
+`forbidden-*` lists, the `invalidators` and `allowed-writers` of `invalidation`, and the `scopes`,
 `exclude`, and `allow-calls` of `effect-boundaries`, take an inline table beside a function
 pattern:
 

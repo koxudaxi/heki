@@ -78,7 +78,7 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]
   `heki recommend` (`reason` beside `group` in `written_at` and `entry_at`). A reason of several
   lines is shown on one, escaped.
 - A project that wants a reason for each allowance can check its configuration in a test: each
-  entry of an allowing key (`allowed-*`, `exempt-*`, `ignored-imports`, `allow-writes`,
+  entry of an allowing key (`allowed-*`, the `exclude` of `import-boundaries`, `allow-writes`,
   `allow-reads`) is an `@name` of a group with a reason.
 - A reason is metadata: it changes no match, no report, and no baseline key.
 - Errors (exit code 2), each at its file and line: a reason that is empty or only blanks. A
@@ -93,10 +93,9 @@ unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
 (`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allowed-imports`,
-`exempt-importers`, `ignored-imports`, `exempt-writers`,
-`allow-calls`, `allow-writes`, `allow-reads`) that allowed no access the contract would
-report without them, and for an `ignored-imports` pair that also stopped no step of a `reach`
-walk:
+the `exclude` of `import-boundaries`, `allow-calls`, `allow-writes`, `allow-reads`) that allowed
+no access the contract would report without them, and for an import pair of `exclude` that also
+stopped no step of a `reach` walk:
 
 ```toml
 [[tool.heki.write-owners]]
@@ -123,21 +122,22 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   `unresolved = "report"`). An `allowed-imports` entry naming a name that a `from` import takes
   (`yaml.safe_load`, `pkg.util.helper`) stops a walk (`reach`) at that import, and allowed it
   only where the walk would go on past it to an import the contract would report with its
-  allowing keys empty, or where these judgments run out of the budget they share. An
-  `ignored-imports` pair, an import it accepts, or a step of a walk it stops (`reach`), whatever
+  allowing keys empty, or where these judgments run out of the budget they share. An import
+  pair of `exclude`, an import it accepts, or a step of a walk it stops (`reach`), whatever
   lies past it. Each entry is judged by itself: an import that a pair accepts and an
   `allowed-imports` entry allows (a module or a name) uses both, and a walk judges no module it
-  reaches only through a step it stops. An `exempt-importers` entry, a module the
+  reaches only through a step it stops. A module pattern of `exclude`, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
-  exempt. A walk that runs out of its budget counts every `allowed-imports` and
-  `ignored-imports` entry of its contract as used. The `exempt-importers` entries are judged by
-  their own probe of each exempt importer, with a budget of its own, so a walk that ran out does
-  not mark them: an entry is used when its probe finds something to report or runs out of its
-  own budget, and an entry that matched nothing is still reported.
-- An `exempt-writers` entry allowed a write that a function it names leaves unannounced on some
-  path: its own, or that of a function it calls where the call leaves the write unannounced. A
-  call followed by an invalidator on every path, or on an object the exempt writer builds,
-  needed no entry. A private helper counts whether or not its callers announce the change.
+  left out. A walk that runs out of its budget counts every `allowed-imports` entry and import
+  pair of its contract as used. The module patterns of `exclude` are judged by their own probe
+  of each importer they leave out, with a budget of its own, so a walk that ran out does not
+  mark them: an entry is used when its probe finds something to report or runs out of its own
+  budget, and an entry that matched nothing is still reported.
+- An `allowed-writers` entry of `invalidation` allowed a write that a function it names leaves
+  unannounced on some path: its own, or that of a function it calls where the call leaves the
+  write unannounced. A call followed by an invalidator on every path, or on an object the
+  allowed writer builds, needed no entry. A private helper counts whether or not its callers
+  announce the change.
 - An `effect-boundaries` entry allowed an effect the boundary would report with its allowing
   keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read `forbid-writes`
   or `forbid-reads` names (also on an object of unknown class, with `unresolved = "report"`).
@@ -264,7 +264,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`, and
   `allowed-protocols` of `write-owners`, `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
   `effect-boundaries`. The `targets`, `invalidators`, and
-  `exempt-writers` of `invalidation`.
+  `allowed-writers` of `invalidation`.
 - A [`lambda-parameters` table](effects.md#types-of-the-lambdas-parameters) is judged whatever
   rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
   it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
@@ -288,8 +288,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
-  `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
-  of an `ignored-imports` pair) may name code outside the project by its full name
+  `exclude`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides of an
+  import pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
   functions, methods, or attributes (`forbid-reads`, `allow-reads`, `forbid-calls`, `allow-calls`, and

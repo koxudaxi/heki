@@ -196,12 +196,6 @@ pub enum FoldProblem {
     TableInModules { group: String },
     #[error("`{key}` takes no selector tables, and the group `{group}` holds one")]
     TableNotTaken { key: String, group: String },
-    #[error("`{key}` takes import pair tables, and the group `{group}` holds `{entry}`")]
-    PairNotTable {
-        key: String,
-        group: String,
-        entry: String,
-    },
 }
 
 impl FoldProblem {
@@ -261,9 +255,6 @@ impl FoldProblem {
                 "only the keys that list classes take selector tables: use the group in one of them, or list patterns in it".to_owned(),
                 Docs::Groups,
             ),
-            Self::PairNotTable { entry, .. } => {
-                (selector::removed_arrow(entry), Docs::ImportBoundaries)
-            }
             Self::EmptyReason(_) => (
                 "say why the group's entries are listed, or remove `reason`".to_owned(),
                 Docs::AllowanceReasons,
@@ -1131,7 +1122,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
 
 /// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
 /// `entries`, said at the group's entry, as the folded text has no place: a selector table
-/// where the key takes none, or a string where it takes import pair tables only.
+/// where the key takes none, or a table the key's list does not take.
 fn taken(
     files: &[File],
     kind: &str,
@@ -1145,16 +1136,6 @@ fn taken(
         let problem = FoldProblem::TableNotTaken {
             key: key.to_owned(),
             group: entry.group.clone().unwrap_or_default(),
-        };
-        return Err(files[entry.file].error(entry.offset, problem));
-    }
-    if let Some(entry) = entries.iter().find(|e| e.table.is_none())
-        && selector::takes_pairs(kind, key)
-    {
-        let problem = FoldProblem::PairNotTable {
-            key: key.to_owned(),
-            group: entry.group.clone().unwrap_or_default(),
-            entry: entry.text.clone(),
         };
         return Err(files[entry.file].error(entry.offset, problem));
     }

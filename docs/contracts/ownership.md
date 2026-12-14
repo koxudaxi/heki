@@ -775,7 +775,7 @@ allowed-readers = ["pkg.parser.index.*"]
 - Which keys need a function's nested scopes named:
   - `scopes`, `exclude`, and `allow-calls` of an effect boundary, and the lists of code
     (`allowed-writers`, `allowed-readers`, `allowed-callers`, `forbidden-*`, and the
-    `exempt-writers` of `invalidation`), name a function, class, or module and everything nested
+    `allowed-writers` of `invalidation`), name a function, class, or module and everything nested
     in it: `pkg.run.outer` covers `outer.<locals>.inner`, `pkg.run.Store` covers the class body,
     `Store.save`, and the functions nested in it, and `pkg.run.outer.*` adds nothing.
   - The `invalidators` of `invalidation` name the functions they match and no others.
@@ -803,7 +803,7 @@ allowed-readers = ["pkg.parser.index.*"]
   functions that [only run inside allowed functions](#how-contracts-report).
 - A whole module is allowed with its name: in `allowed-writers`, `allowed-readers`, and
   `allowed-callers`, `module` names every function of the module and its body (`<module>`). An
-  `import-boundaries` contract takes modules in `exempt-importers`, and
+  `import-boundaries` contract takes modules out in `exclude`, and
   [`per-file-ignores`](../configuration.md#rule-selection-toolhekilint) turns a rule off for files across every
   contract.
 
@@ -836,7 +836,7 @@ deep = true
 name = "graph-index"
 targets = ["DataType.data_types", "DataModel.fields"]
 invalidators = ["GenerationStore.note_changed_models", "GenerationStore.refresh_now"]
-exempt-writers = ["pkg.parser.generation.*"]
+allowed-writers = ["pkg.parser.generation.*"]
 message = "tell the store which models changed"
 ```
 
@@ -845,11 +845,11 @@ message = "tell the store which models changed"
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes whose writes must be announced. |
 | `invalidators` | `[]` | Functions or methods whose call announces the change, also outside the project by full name (`importlib.invalidate_caches`). |
-| `exempt-writers` | `[]` | Functions whose writes need no announcement of their own: the owner's operations, which announce or batch the change themselves, and construction methods. |
+| `allowed-writers` | `[]` | Functions that may write the targets without the announcement: the owner's operations, which announce or batch the change themselves, and construction methods. |
 | `message` | none | The help of every report of the contract. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
 
 An invalidator call counts when it runs on every path from the write to the function's normal
 return:
@@ -957,7 +957,7 @@ holds for `invalidation` too:
   help of a report names up to three public functions and methods whose own body does what the
   report shows from a place the contract allows (an `allowed-*` pattern names them, or the
   `forbidden-*` patterns leave them out. For `invalidation`, the functions announcing every
-  write of the target on every path and the `exempt-writers`), by fully qualified name:
+  write of the target on every path and the `allowed-writers`), by fully qualified name:
   ``add entries through `Store`; allowed writers of `Registry.entries`: `pkg.store.Store.add` ``.
   Private functions (`_name`) and special methods (`__init__`) are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).

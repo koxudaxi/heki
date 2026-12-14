@@ -3,7 +3,7 @@
 //! table must all hold, the entries of a list add up, and the entries of a table's `exclude`
 //! remove what they select from the table's selection. An attribute table names members:
 //! `{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`. An import pair table
-//! (`{ importer = "pkg.cli", imported = "pkg.db" }`) is an entry of `ignored-imports`. A
+//! (`{ importer = "pkg.cli", imported = "pkg.db" }`) is an entry of an import boundary's `exclude`. A
 //! passed-to table (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`) names
 //! the functions and lambdas the calls of a callable pass to one of its parameters.
 
@@ -61,9 +61,9 @@ const ATTRIBUTE: &str = "attribute";
 /// The word of a function table in [`KEYS`].
 const FUNCTION: &str = "function";
 
-/// The keys of the contracts whose entries are pairs of an importing and an imported module
-/// pattern, which take import pair tables.
-const PAIR_LISTS: [(&str, &str); 1] = [("import-boundaries", "ignored-imports")];
+/// The keys of the contracts whose entries are module patterns and pairs of an importing and an
+/// imported module pattern, which take import pair tables.
+const PAIR_LISTS: [(&str, &str); 1] = [("import-boundaries", EXCLUDE)];
 
 /// The key whose entries are entries of the table's own list, removed from its selection.
 pub(crate) const EXCLUDE: &str = "exclude";
@@ -91,7 +91,7 @@ const FUNCTION_LISTS: [(&str, &str); 12] = [
     ("call-owners", "allowed-callers"),
     ("call-owners", "forbidden-callers"),
     ("invalidation", "invalidators"),
-    ("invalidation", "exempt-writers"),
+    ("invalidation", "allowed-writers"),
     ("effect-boundaries", "scopes"),
     ("effect-boundaries", "exclude"),
     ("effect-boundaries", "allow-calls"),
@@ -110,16 +110,10 @@ pub(crate) fn takes_tables(key: &str) -> bool {
         .any(|&(_, k)| k == key)
 }
 
-/// Whether the key `key` of a `contract` table (or its defaults table) takes import pair tables,
-/// and no strings.
-pub(crate) fn takes_pairs(contract: &str, key: &str) -> bool {
-    PAIR_LISTS.contains(&(contract, key))
-}
-
 /// Whether the key `key` of a `contract` table (or its defaults table) takes tables: selector
 /// tables (and passed-to tables in `scopes`), or import pair tables.
 pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
-    kind_of(contract, key).is_some() || takes_pairs(contract, key)
+    kind_of(contract, key).is_some() || PAIR_LISTS.contains(&(contract, key))
 }
 
 /// Whether the key `key` of a `contract` table takes function tables.
@@ -151,7 +145,7 @@ pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Res
         }
         Some(Kind::Function) => function_table(table).map(drop),
         Some(Kind::Attribute) => attribute_table(table).map(drop),
-        None => takes_pairs(contract, key)
+        None => PAIR_LISTS.contains(&(contract, key))
             .then_some(table)
             .map_or(Ok(()), |t| pair_table(t).map(drop)),
     }
@@ -210,19 +204,64 @@ impl<'de> Deserialize<'de> for ClassEntry {
     }
 }
 
-/// An `ignored-imports` entry: an import pair table.
-pub type IgnoredImport = PairTable;
+/// An entry of the `exclude` of an import boundary: a pattern of importers the contract does not
+/// judge, or an import pair table naming imports it accepts. An `@name` entry stands for the
+/// entries of a group: the configuration as written holds it as a pattern, and the folded one
+/// its group's entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ImportExclusion {
+    Importers(String),
+    Pair(PairTable),
+}
 
-/// The JSON schema of an `ignored-imports` list: import pair tables, and `@name` entries that
-/// stand for the pairs of a group.
-pub(crate) fn ignored_imports_schema(
-    generator: &mut schemars::SchemaGenerator,
-) -> schemars::Schema {
-    let pair = generator.subschema_for::<PairTable>();
-    schemars::json_schema!({
-        "type": "array",
-        "items": { "anyOf": [{ "type": "string", "pattern": "^@" }, pair] }
-    })
+impl ImportExclusion {
+    /// The entry as reports and baselines name it: the pattern, or the table in its inline form.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Importers(text) => text,
+            Self::Pair(pair) => pair.text(),
+        }
+    }
+}
+
+impl From<&str> for ImportExclusion {
+    fn from(pattern: &str) -> Self {
+        Self::Importers(pattern.to_owned())
+    }
+}
+
+impl<'de> Deserialize<'de> for ImportExclusion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = ImportExclusion;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a module pattern, or a table with `importer` and `imported`",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
+                if let Some(sides) = pattern.split_once("->") {
+                    return Err(E::custom(removed_arrow(pattern, sides)));
+                }
+                Ok(ImportExclusion::Importers(pattern.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                pair_table(&table)
+                    .map(ImportExclusion::Pair)
+                    .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
+    }
 }
 
 /// An import pair table: the imports of the modules `importer` matches of what `imported`
@@ -253,48 +292,9 @@ impl PairTable {
     }
 }
 
-impl<'de> Deserialize<'de> for PairTable {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Entry;
-        impl<'de> serde::de::Visitor<'de> for Entry {
-            type Value = PairTable;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a table with `importer` and `imported`")
-            }
-
-            // An `@name` entry stands for the pairs of a group: the configuration as written
-            // holds it, and the folded one its group's pairs.
-            fn visit_str<E: serde::de::Error>(self, pair: &str) -> Result<Self::Value, E> {
-                if pair.starts_with('@') {
-                    return Ok(PairTable {
-                        text: pair.to_owned(),
-                        ..PairTable::default()
-                    });
-                }
-                Err(E::custom(removed_arrow(pair)))
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
-                pair_table(&table).map_err(A::Error::custom)
-            }
-        }
-        deserializer.deserialize_any(Entry)
-    }
-}
-
-/// Why the string `pair` is not an import pair: the arrow shorthand (`"importer -> imported"`)
-/// is removed, with the table that says it.
-pub(crate) fn removed_arrow(pair: &str) -> String {
-    let Some((importer, imported)) = pair.split_once("->") else {
-        return format!(
-            "`{pair}` is no import pair: write a table, `{{ importer = \"...\", imported = \"...\" }}`"
-        );
-    };
+/// Why the string `pair`, the arrow shorthand of an import pair (`"importer -> imported"`) whose
+/// sides are `importer` and `imported`, is not taken: it is removed, with the table that says it.
+fn removed_arrow(pair: &str, (importer, imported): (&str, &str)) -> String {
     let table = format!(
         "{{ importer = {}, imported = {} }}",
         quoted(importer.trim()),

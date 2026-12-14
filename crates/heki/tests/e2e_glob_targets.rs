@@ -32,7 +32,7 @@ allowed-writers = ["DataType.*"]
 name = "revisions"
 targets = ["DataType._*"]
 invalidators = ["DataType.note"]
-exempt-writers = ["DataType.*"]
+allowed-writers = ["DataType.*"]
 "#;
 
 const TYPES: &str = r#"from functools import cached_property

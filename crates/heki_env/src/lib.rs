@@ -37,7 +37,7 @@ pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_ope
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, takes_function_tables,
+    GroupEntry, ImportExclusion, PairTable, PassedTo, ScopeEntry, takes_function_tables,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -549,8 +549,10 @@ pub struct ImportBoundaryRule {
     pub name: String,
     /// The modules judged; every module when unset.
     pub importers: Option<Vec<String>>,
-    /// The modules of `importers` that are not judged.
-    pub exempt_importers: Vec<String>,
+    /// What the contract leaves out: a module pattern names modules of `importers` that are not
+    /// judged, and an import pair table (`{ importer = "...", imported = "..." }`) the imports it
+    /// accepts. An `@name` entry stands for the entries of a group.
+    pub exclude: Vec<ImportExclusion>,
     /// The modules the importers may import: every other import is reported.
     pub allowed_imports: Vec<String>,
     /// When set, only imports of these modules are reported (less the allowed ones).
@@ -562,10 +564,6 @@ pub struct ImportBoundaryRule {
     /// The modules the importers may import only through a relative import (`from . import
     /// b`): one they import by its full name is reported, whatever the other lists say.
     pub relative_imports: Vec<String>,
-    /// Pairs of module patterns whose imports the contract accepts, each
-    /// `{ importer = "...", imported = "..." }`, or `@name`, the pairs of a group.
-    #[schemars(schema_with = "selector::ignored_imports_schema")]
-    pub ignored_imports: Vec<IgnoredImport>,
     /// `"report"`: imports under `if TYPE_CHECKING:` count too; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::TYPE_CHECKING))]
     pub type_checking: Option<String>,
@@ -599,6 +597,26 @@ pub struct ImportBoundaryRule {
     /// allowing keys that allowed no import; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
+}
+
+impl ImportBoundaryRule {
+    /// The module patterns of `exclude`, the importers it leaves out, each with its place in the
+    /// list.
+    pub fn excluded_importers(&self) -> impl Iterator<Item = (usize, &str)> {
+        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
+            ImportExclusion::Importers(pattern) => Some((position, pattern.as_str())),
+            ImportExclusion::Pair(_) => None,
+        })
+    }
+
+    /// The import pair tables of `exclude`, the imports it accepts, each with its place in the
+    /// list.
+    pub fn excluded_imports(&self) -> impl Iterator<Item = (usize, &PairTable)> {
+        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
+            ImportExclusion::Importers(_) => None,
+            ImportExclusion::Pair(pair) => Some((position, pair)),
+        })
+    }
 }
 
 /// `[[tool.heki.lambda-parameters]]`: the classes of the parameters of the lambdas that the
@@ -738,9 +756,9 @@ pub struct InvalidationRule {
     pub targets: Vec<String>,
     /// Functions or methods (dotted patterns) whose call announces the change.
     pub invalidators: Vec<FunctionEntry>,
-    /// Functions (dotted patterns) whose writes need no announcement of their own: the
+    /// Functions (dotted patterns) that may write the targets without the announcement: the
     /// owner's operations, which announce or batch the change themselves.
-    pub exempt_writers: Vec<FunctionEntry>,
+    pub allowed_writers: Vec<FunctionEntry>,
     /// The help of every `MUT208` report of this contract.
     pub message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
@@ -754,7 +772,7 @@ pub struct InvalidationRule {
     #[schemars(extend("default" = BaselineMode::default()))]
     pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of
-    /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
+    /// `allowed-writers` that let no write go unannounced; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
 }
@@ -1874,7 +1892,7 @@ deep = true
 name = "graph-index"
 targets = ["DataType.data_types"]
 invalidators = ["GenerationStore.note_changed_models"]
-exempt-writers = ["pkg.parser.generation.*"]
+allowed-writers = ["pkg.parser.generation.*"]
 message = "announce the change to the store"
 
 [[tool.heki.effect-boundaries]]
@@ -1973,7 +1991,7 @@ references = "calls"
                 name: "graph-index".into(),
                 targets: vec!["DataType.data_types".into()],
                 invalidators: vec!["GenerationStore.note_changed_models".into()],
-                exempt_writers: vec!["pkg.parser.generation.*".into()],
+                allowed_writers: vec!["pkg.parser.generation.*".into()],
                 message: Some("announce the change to the store".into()),
                 fail: None,
                 baseline: None,

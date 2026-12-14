@@ -3853,34 +3853,12 @@
             },
             "type": "array"
           },
-          "exempt-importers": {
+          "exclude": {
             "default": [],
-            "description": "The modules of `importers` that are not judged.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "fail": {
-            "default": true,
-            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
-            "type": "boolean"
-          },
-          "forbidden-imports": {
-            "default": [],
-            "description": "When set, only imports of these modules are reported (less the allowed ones).",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "ignored-imports": {
-            "default": [],
-            "description": "Pairs of module patterns whose imports the contract accepts, each\n`{ importer = \"...\", imported = \"...\" }`, or `@name`, the pairs of a group.",
+            "description": "What the contract leaves out: a module pattern names modules of `importers` that are not\njudged, and an import pair table (`{ importer = \"...\", imported = \"...\" }`) the imports it\naccepts. An `@name` entry stands for the entries of a group.",
             "items": {
               "anyOf": [
                 {
-                  "pattern": "^@",
                   "type": "string"
                 },
                 {
@@ -3902,7 +3880,21 @@
                   ],
                   "type": "object"
                 }
-              ]
+              ],
+              "description": "An entry of the `exclude` of an import boundary: a pattern of importers the contract does not\njudge, or an import pair table naming imports it accepts. An `@name` entry stands for the\nentries of a group: the configuration as written holds it as a pattern, and the folded one\nits group's entries."
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": true,
+            "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbidden-imports": {
+            "default": [],
+            "description": "When set, only imports of these modules are reported (less the allowed ones).",
+            "items": {
+              "type": "string"
             },
             "type": "array"
           },
@@ -4028,34 +4020,12 @@
           },
           "type": "array"
         },
-        "exempt-importers": {
+        "exclude": {
           "default": [],
-          "description": "The modules of `importers` that are not judged.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "fail": {
-          "default": true,
-          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
-          "type": "boolean"
-        },
-        "forbidden-imports": {
-          "default": [],
-          "description": "When set, only imports of these modules are reported (less the allowed ones).",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "ignored-imports": {
-          "default": [],
-          "description": "Pairs of module patterns whose imports the contract accepts, each\n`{ importer = \"...\", imported = \"...\" }`, or `@name`, the pairs of a group.",
+          "description": "What the contract leaves out: a module pattern names modules of `importers` that are not\njudged, and an import pair table (`{ importer = \"...\", imported = \"...\" }`) the imports it\naccepts. An `@name` entry stands for the entries of a group.",
           "items": {
             "anyOf": [
               {
-                "pattern": "^@",
                 "type": "string"
               },
               {
@@ -4077,7 +4047,21 @@
                 ],
                 "type": "object"
               }
-            ]
+            ],
+            "description": "An entry of the `exclude` of an import boundary: a pattern of importers the contract does not\njudge, or an import pair table naming imports it accepts. An `@name` entry stands for the\nentries of a group: the configuration as written holds it as a pattern, and the folded one\nits group's entries."
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": true,
+          "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbidden-imports": {
+          "default": [],
+          "description": "When set, only imports of these modules are reported (less the allowed ones).",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         },
@@ -4209,25 +4193,9 @@
         "additionalProperties": false,
         "description": "`[[tool.heki.invalidation]]` contract for `MUT208`: a write to one of `targets` must be\nfollowed, on every path to a normal return, by a call that reaches one of `invalidators`.",
         "properties": {
-          "baseline": {
-            "default": "allow",
-            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
-            "oneOf": [
-              {
-                "const": "allow",
-                "description": "A baseline records the findings like any other report.",
-                "type": "string"
-              },
-              {
-                "const": "never",
-                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
-                "type": "string"
-              }
-            ]
-          },
-          "exempt-writers": {
+          "allowed-writers": {
             "default": [],
-            "description": "Functions (dotted patterns) whose writes need no announcement of their own: the\nowner's operations, which announce or batch the change themselves.",
+            "description": "Functions (dotted patterns) that may write the targets without the announcement: the\nowner's operations, which announce or batch the change themselves.",
             "items": {
               "anyOf": [
                 {
@@ -4385,6 +4353,22 @@
               "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
             },
             "type": "array"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
           },
           "fail": {
             "default": true,
@@ -4598,25 +4582,9 @@
       "additionalProperties": false,
       "description": "The value of a key that a table of `invalidation` leaves out. `name`, `targets` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
-        "baseline": {
-          "default": "allow",
-          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
-          "oneOf": [
-            {
-              "const": "allow",
-              "description": "A baseline records the findings like any other report.",
-              "type": "string"
-            },
-            {
-              "const": "never",
-              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
-              "type": "string"
-            }
-          ]
-        },
-        "exempt-writers": {
+        "allowed-writers": {
           "default": [],
-          "description": "Functions (dotted patterns) whose writes need no announcement of their own: the\nowner's operations, which announce or batch the change themselves.",
+          "description": "Functions (dotted patterns) that may write the targets without the announcement: the\nowner's operations, which announce or batch the change themselves.",
           "items": {
             "anyOf": [
               {
@@ -4774,6 +4742,22 @@
             "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
           },
           "type": "array"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
         },
         "fail": {
           "default": true,

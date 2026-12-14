@@ -138,10 +138,6 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
         ),
         "guarded-by" => (Entry, attribute() + "guarded-by = @\n"),
         "allowed-writers" | "allowed-protocols" => (Entry, attribute() + place + " = [@]\n"),
-        "exempt-writers" => (
-            Entry,
-            invalidation() + "invalidators = [\"pkg.mod.reset\"]\nexempt-writers = [@]\n",
-        ),
         "invalidators" => (Entry, invalidation() + "invalidators = [@]\n"),
         "producers" => (
             Entry,
@@ -157,8 +153,10 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             format!("{boundary}forbid = [\"blocking\"]\nallow-calls = [@]\n"),
         ),
         "forbid-reads" | "forbid-calls" | "forbid" => (Entry, format!("{boundary}{place} = [@]\n")),
-        "forbidden-imports" | "ignored-imports" => (Entry, format!("{imports}{place} = [@]\n")),
+        "forbidden-imports" => (Entry, format!("{imports}{place} = [@]\n")),
+        "import-boundaries.exclude" => (Entry, format!("{imports}exclude = [@]\n")),
         "import-boundaries" => (Key, format!("{imports}@\n")),
+        "invalidation" => (Key, invalidation() + "invalidators = [\"pkg.mod.reset\"]\n@\n"),
         // A key of a selector table, and the values of its keys.
         "{ ... }" => (Key, writers("{ classes = \"pkg.M\", @ }")),
         "classes" => (Bare, writers("{ classes = @, methods = \"run\" }")),

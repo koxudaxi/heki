@@ -1392,8 +1392,8 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// A group on the importing side of an import contract (`importers`, `exempt-importers`,
-    /// the importer of an `ignored-imports` pair): a group names imported modules only.
+    /// A group on the importing side of an import contract (`importers`, a module pattern of
+    /// `exclude`, the importer of an import pair): a group names imported modules only.
     #[error(
         "group `{pattern}` in {context}: groups are only valid for imported modules (expected a module or a glob)"
     )]
@@ -1412,14 +1412,13 @@ pub enum RuleConfigError {
     },
     /// A `module:name` in an import contract list that takes none, or with an empty part.
     #[error(
-        "invalid name `{pattern}` in {context} (a module and a name of it, `module:name`, only in `allowed-imports`, `forbidden-imports` and the imported side of `ignored-imports`)"
+        "invalid name `{pattern}` in {context} (a module and a name of it, `module:name`, only in `allowed-imports`, `forbidden-imports` and the imported side of an import pair of `exclude`)"
     )]
     ImportName {
         pattern: String,
         context: &'static str,
     },
-    /// An `ignored-imports` entry that is not an import pair, or a table with an empty
-    /// side.
+    /// An import pair table of an import boundary's `exclude` with an empty side.
     #[error(
         "invalid pair `{pattern}` in {context} (expected `{{ importer = \"...\", imported = \"...\" }}`)"
     )]
@@ -1541,7 +1540,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::AllowedGroup { pattern, context } => (
-                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an `ignored-imports` pair")),
+                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an import pair of `exclude`")),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::EntryPackage { pattern, context } => (
@@ -1553,7 +1552,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImporterGroup { pattern, context } => (
-                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an `ignored-imports` pair"),
+                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an import pair of `exclude`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportName { pattern, context } => (

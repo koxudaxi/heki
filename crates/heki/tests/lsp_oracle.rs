@@ -14607,9 +14607,9 @@ const PURSE: &str = "class Purse:\n    def __init__(self):\n        self.__count
 const PURSE_WRITING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        self.__count.append(x)\n\n    def seal(self):\n        return 0\n";
 const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        return x\n\n    def seal(self):\n        print(self.__seal)\n        return 0\n";
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
-// An `invalidation` contract whose `exempt-writers` names a class: the writes of its methods
+// An `invalidation` contract whose `allowed-writers` names a class: the writes of its methods
 // are allowed, and the help of a report in another file names the method writing the target.
-const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nexempt-writers = [\"pkg.keeper.Keeper\"]\n";
+const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nallowed-writers = [\"pkg.keeper.Keeper\"]\n";
 const KEEPER: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        return node\n";
 const KEEPER_WRITING: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        node.kids.clear()\n";
 

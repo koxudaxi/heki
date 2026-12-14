@@ -35,7 +35,7 @@ use heki_effect::{
 };
 use heki_env::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, Docs, EntryPlace, FunctionEntry,
-    FunctionTable, HekiConfig, IgnoredImport, PairTable, PassedTo, Problem, RemovedEntry,
+    FunctionTable, HekiConfig, ImportExclusion, PairTable, PassedTo, Problem, RemovedEntry,
     ScopeEntry, Setting, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -198,15 +198,15 @@ enum Shape {
     Definition(Definition),
     /// A `readonly-returns` producer: a function or method, or an attribute of a class.
     Producer,
-    /// An `import-boundaries` module pattern naming modules only: an importer, an exempt
-    /// importer, or a module of `relative-imports`.
+    /// An `import-boundaries` module pattern naming modules only: an importer, one `exclude`
+    /// leaves out, or a module of `relative-imports`.
     Module,
     /// An `import-boundaries` module pattern that may name a name of a module too
     /// (`app.billing.Invoice`): an allowed or forbidden import, or the imported side of an
-    /// `ignored-imports` pair.
+    /// import pair.
     Imported,
-    /// An `ignored-imports` pair of module patterns, judged as `importer -> imported`
-    /// (`pkg.cli -> pkg.db`).
+    /// An import pair of module patterns in an import boundary's `exclude`, judged as
+    /// `importer -> imported` (`pkg.cli -> pkg.db`).
     ModulePair,
     /// An `entry-packages` entry: a package, which a module below it makes one.
     Package,
@@ -217,18 +217,17 @@ enum Shape {
 /// module of the project, which says it names project code. The keys naming functions, methods,
 /// or attributes judge a short entry too when its first name is a class or module of the
 /// project (`Base.run`).
-const JUDGED_BY_FIRST_NAME: [&str; 11] = [
+const JUDGED_BY_FIRST_NAME: [&str; 10] = [
     "effect-boundaries.forbid-reads",
     "effect-boundaries.allow-reads",
     "effect-boundaries.forbid-calls",
     "effect-boundaries.allow-calls",
     "readonly-returns.producers",
     "import-boundaries.importers",
-    "import-boundaries.exempt-importers",
+    "import-boundaries.exclude",
     "import-boundaries.allowed-imports",
     "import-boundaries.forbidden-imports",
     "import-boundaries.relative-imports",
-    "import-boundaries.ignored-imports",
 ];
 
 /// How an entry naming a definition is matched.
@@ -276,7 +275,8 @@ enum Listed<'c> {
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
     Attributes(&'c [AttributeEntry]),
-    Pairs(&'c [IgnoredImport]),
+    /// The `exclude` of an import boundary: module patterns and import pair tables.
+    ImportExclusions(&'c [ImportExclusion]),
     Scopes(&'c [ScopeEntry]),
 }
 
@@ -367,8 +367,11 @@ impl<'c> Listed<'c> {
                     AttributeEntry::Table(table) => (e.text(), Some(TableOf::Attribute(e, table))),
                 })
                 .collect(),
-            Self::Pairs(entries) => (entries.iter())
-                .map(|e| (e.text(), Some(TableOf::Pair(e))))
+            Self::ImportExclusions(entries) => (entries.iter())
+                .map(|e| match e {
+                    ImportExclusion::Importers(pattern) => (pattern.as_str(), None),
+                    ImportExclusion::Pair(pair) => (e.text(), Some(TableOf::Pair(pair))),
+                })
                 .collect(),
             Self::Scopes(entries) => (entries.iter())
                 .map(|e| match e {
@@ -409,11 +412,16 @@ impl<'c> Key<'c> {
         let mut out = Vec::new();
         for (position, (text, table)) in self.entries.iter().into_iter().enumerate() {
             let mut next = out.len();
+            // The import pairs of an import boundary's `exclude` beside its importers.
+            let shape = match table {
+                Some(TableOf::Pair(_)) => Shape::ModulePair,
+                _ => self.shape,
+            };
             out.push(Written {
                 position,
                 text,
                 table,
-                shape: self.shape,
+                shape,
                 taken_out: false,
             });
             while let Some(&holder) = out.get(next) {
@@ -442,7 +450,7 @@ impl<'c> Key<'c> {
 /// either way, and is not validated.
 fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
     use Definition::{CallTarget, Class, Function, Scope};
-    use Shape::{Attribute, Definition as Def, Imported, Module, ModulePair, Package, Producer};
+    use Shape::{Attribute, Definition as Def, Imported, Module, Package, Producer};
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
         (index, name): (usize, &str),
@@ -629,8 +637,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Function),
             ),
             (
-                "invalidation.exempt-writers",
-                Listed::Functions(&r.exempt_writers),
+                "invalidation.allowed-writers",
+                Listed::Functions(&r.allowed_writers),
                 Def(Function),
             ),
         ];
@@ -645,8 +653,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Module,
             ),
             (
-                "import-boundaries.exempt-importers",
-                Listed::Texts(&r.exempt_importers),
+                "import-boundaries.exclude",
+                Listed::ImportExclusions(&r.exclude),
                 Module,
             ),
             (
@@ -668,11 +676,6 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 "import-boundaries.relative-imports",
                 Listed::Texts(&r.relative_imports),
                 Module,
-            ),
-            (
-                "import-boundaries.ignored-imports",
-                Listed::Pairs(&r.ignored_imports),
-                ModulePair,
             ),
         ];
         push(&mut out, (i, &r.name), &lists);
@@ -1150,8 +1153,8 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
 /// The first entry of the contracts, of the kinds whose rules run, that the project reads two
 /// ways ([`two_readings`]): a configuration error naming both readings. The names inside a
 /// selector table (its `exclude` entries, the classes of `classes`) are judged as entries. A
-/// list naming modules only (importers, packages) reads one way, and an `ignored-imports` pair
-/// is read by its imported side (the error names its `imported` value).
+/// list naming modules only (importers, packages) reads one way, and an import pair is read by
+/// its imported side (the error names its `imported` value).
 pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
     for key in judged_keys(cx.config, Some(cx.selection)) {
         for Written {
@@ -1253,7 +1256,8 @@ pub(crate) fn unmatched_entries(
                         // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
-                            unmatched_names(cx, &mut names, key.shape, (kind, key.context), &pair)?
+                            let shape = Shape::ModulePair;
+                            unmatched_names(cx, &mut names, shape, (kind, key.context), &pair)?
                         }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
@@ -2683,7 +2687,7 @@ fn dotted_form(entry: &str, reading: Reading) -> Option<NewForm> {
     })
 }
 
-/// [`dotted_form`] of an `ignored-imports` pair, side by side, as a pair table: a side without a
+/// [`dotted_form`] of an import pair, side by side, as a pair table: a side without a
 /// removed form is kept as written, and a pair with no side in one
 /// (`pkg.a -> :B`, which names nothing) is left to its rule's error.
 fn pair_form((importer, imported): (&str, &str)) -> Option<NewForm> {

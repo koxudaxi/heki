@@ -6,7 +6,7 @@
 //! else it names.
 
 use crate::selection::RuleSelection;
-use heki_env::{EntryPlace, FunctionEntry, HekiConfig, IgnoredImport, UnusedAllowances};
+use heki_env::{EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnusedAllowances};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,12 +231,12 @@ const KINDS: [Kind; 6] = [
     Kind {
         kind: "import-boundaries",
         rule: "IMP201",
-        keys: &["allowed-imports", "exempt-importers", "ignored-imports"],
+        keys: &["allowed-imports", "exclude"],
     },
     Kind {
         kind: "invalidation",
         rule: "MUT208",
-        keys: &["exempt-writers"],
+        keys: &["allowed-writers"],
     },
     Kind {
         kind: "effect-boundaries",
@@ -294,8 +294,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     for (i, r) in config.import_boundaries.iter().enumerate() {
         let lists = vec![
             texts(&r.allowed_imports),
-            texts(&r.exempt_importers),
-            r.ignored_imports.iter().map(IgnoredImport::text).collect(),
+            r.exclude.iter().map(ImportExclusion::text).collect(),
         ];
         add(import, i, &r.name, r.unused_allowances, lists);
     }
@@ -305,7 +304,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            vec![functions(&r.exempt_writers)],
+            vec![functions(&r.allowed_writers)],
         );
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {
@@ -501,7 +500,7 @@ impl AllowanceUses {
     }
 
     /// The marks of `key` of the contract at `contract` of `kind` (`import-boundaries`,
-    /// `exempt-importers`); none without `uses`.
+    /// `exclude`); none without `uses`.
     pub(crate) fn marks(uses: Option<&Self>, kind: &str, contract: usize, key: &str) -> EntryMarks {
         uses.map(|u| u.key(kind, contract, key)).unwrap_or_default()
     }

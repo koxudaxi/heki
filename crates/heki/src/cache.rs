@@ -1818,14 +1818,6 @@ mod tests {
             ".lint.inline-suppressions<1>.deny<0>",
             "the one word `\"all\"`: the list form beside it sets the key",
         ),
-        (
-            ".import-boundaries[].ignored-imports[]<0>",
-            "a group: the folded configuration, which the key reads, holds the group's pairs",
-        ),
-        (
-            ".import-boundaries-defaults.ignored-imports[]<0>",
-            "a group: the folded configuration, which the key reads, holds the group's pairs",
-        ),
     ];
 
     /// The leaf keys in `found` none of whose candidates `key` reads as two different keys, each

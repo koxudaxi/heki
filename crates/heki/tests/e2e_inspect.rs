@@ -1927,7 +1927,7 @@ producers = ["m.Store.read"]
 name = "names"
 targets = ["Model.name"]
 invalidators = ["m.Store.refresh"]
-exempt-writers = ["m.Model.reset"]
+allowed-writers = ["m.Model.reset"]
 
 [[tool.heki.ecosystem]]
 symbol = "m.Store.refresh"
@@ -2007,7 +2007,7 @@ fn contracts_name_the_roles_a_function_has() {
         roles(&report(&p, "Model.reset")),
         [
             entry("write-owners", "store", &["allowed-writer"]),
-            entry("invalidation", "names", &["exempt-writer"]),
+            entry("invalidation", "names", &["allowed-writer"]),
         ]
     );
     assert_eq!(

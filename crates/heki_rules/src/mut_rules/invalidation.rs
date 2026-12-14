@@ -30,13 +30,13 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let exempt: Vec<Exemption<'_>> = (names.invalidations.iter().enumerate())
         .map(|(c, names)| Exemption {
             names,
-            writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "exempt-writers"),
+            writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "allowed-writers"),
         })
         .collect();
     {
         // What it marks follows from the index alone, whichever files are checked.
         let _shared = crate::allowance_uses::Judging::shared();
-        mark_exempt_writers(cx, &exempt);
+        mark_allowed_writers(cx, &exempt);
     }
     let mut paths: Vec<_> = cx.index.files.keys().collect();
     paths.sort();
@@ -188,7 +188,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     Ok(())
 }
 
-/// What makes a function an exempt writer of one contract: its `exempt-writers` entries (the
+/// What makes a function an exempt writer of one contract: its `allowed-writers` entries (the
 /// summaries give it those bits of [`heki_effect::Contracts::exempt_writer`]), with the marks of
 /// the key (`unused-allowances`).
 struct Exemption<'n> {
@@ -209,9 +209,9 @@ impl Exemption<'_> {
     }
 }
 
-/// Mark the `exempt-writers` entries exempting a function whose writes its exemption leaves
+/// Mark the `allowed-writers` entries exempting a function whose writes its exemption leaves
 /// unannounced (`EffectSummary::exempt_unannounced`): they allowed a write `MUT208` would judge.
-fn mark_exempt_writers(cx: &CheckContext<'_>, exempt: &[Exemption<'_>]) {
+fn mark_allowed_writers(cx: &CheckContext<'_>, exempt: &[Exemption<'_>]) {
     if !exempt.iter().any(|e| e.writers.is_on()) {
         return;
     }

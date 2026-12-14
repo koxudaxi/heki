@@ -2616,7 +2616,7 @@ impl FunctionMatcher {
 
     /// The matcher of an entry of a key naming places or callees (`allowed-*`, `forbidden-*`,
     /// an effect boundary's `scopes` and `allow-calls`, and `invalidation`'s `invalidators` and
-    /// `exempt-writers`): the whole text as a dotted pattern.
+    /// `allowed-writers`): the whole text as a dotted pattern.
     pub(crate) fn place(text: &str, context: &'static str) -> Result<Self, RuleConfigError> {
         Ok(Self {
             whole: DottedPattern::new(text, context)?,
