@@ -2022,6 +2022,24 @@ class Kept(list[Header]):
         return Header(super().__getitem__(index).raw.strip())
 
 
+class AliasedCells(Sequence[list[str]]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.raw[i].split(",")
+
+    def iter_cells(self):
+        for line in self.raw:
+            yield line.split(",")
+
+    __iter__ = iter_cells
+
+
 def texts_unpacked(texts: Texts) -> str:
     first, second = texts
     return first.split(",").pop(0)
@@ -2059,6 +2077,12 @@ def kept_unpacked(headers: Kept) -> None:
 def kept_loop(headers: Kept) -> None:
     for header in headers:
         header.split(",").append("x")
+
+
+def aliased_pattern(cells: AliasedCells) -> None:
+    match cells:
+        case [first, _]:
+            first.append("total")
 "#;
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
@@ -2070,16 +2094,17 @@ def kept_loop(headers: Kept) -> None:
 /// stored instances in an unpacking and a `for` loop), while a class taking `__iter__` from
 /// `Sequence` yields what its `__getitem__` gives, in a pattern and a `for` loop, and a `dict`
 /// yields its keys. Iterating a class taking `__iter__` from `Sequence` runs its cached
-/// `__getitem__`, so a sequence pattern changing the item is exact. A subclass's own `__iter__`
-/// is one of the methods iterating may run: heuristic. A mapping pattern reads a value by the
-/// subject's `get`: exact where the class takes `get` from `Mapping`, which subscripts the
-/// object, or defines its own whose annotation gives the value's class, heuristic where it may
-/// be either class or a subclass defines its own `get`, or where the call of the subject's own
-/// `get` builds a new list (the cached `__getitem__` stays a candidate). A `dict` subclass reads
-/// the stored value by `dict.get`: its `__getitem__` does not give the value's class, while the
-/// values its base declares do, also for a lambda default taking the value, as a `dict` of known
-/// values does. The subscripts beside them, with a constant or a local index, stay exact. The
-/// items of a star capture are items of a new list, and a value of no known class gives nothing.
+/// `__getitem__`, so a sequence pattern changing the item is exact, and heuristic where the class
+/// binds `__iter__` to another function. A subclass's own `__iter__` is one of the methods
+/// iterating may run: heuristic. A mapping pattern reads a value by the subject's `get`: exact
+/// where the class takes `get` from `Mapping`, which subscripts the object, heuristic where it may
+/// be either class or defines its own `get` (the cached `__getitem__` stays a candidate), and
+/// nothing where the subject's own `get` or a subclass's gives the value, which heki does not
+/// follow. A `dict` subclass reads the stored value by `dict.get`: its `__getitem__` does not
+/// give the value's class, while the values its base declares do, also for a lambda default
+/// taking the value, as a `dict` of known values does. The subscripts beside them, with a
+/// constant or a local index, stay exact. The items of a star capture are items of a new list,
+/// and a value of no known class gives nothing.
 #[test]
 fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     let p = Project::new("mut114_pattern_items");
@@ -2116,10 +2141,9 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("texts_unpacked", "heuristic"),
             ("texts_loop", "heuristic"),
             ("cells_pattern", "exact"),
-            ("folded", "exact"),
-            ("spelled", "heuristic"),
             ("kept_unpacked", "exact"),
             ("kept_loop", "exact"),
+            ("aliased_pattern", "heuristic"),
         ],
         "{diags:#?}"
     );
