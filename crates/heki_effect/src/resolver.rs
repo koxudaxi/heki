@@ -18524,35 +18524,43 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// Whether iterating `obj`, an instance of a project class, reads its items by subscripts:
-    /// the class takes `__iter__` from a base of [`SEQUENCE_ITER_BASES`], the first base outside
-    /// the project along its MRO, and no project class it may be binds one
-    /// ([`ProjectDecls::binds_any`]).
+    /// an instance of exactly its class does ([`Self::class_iterates_by_subscript`]), and no
+    /// project class it may be binds `__iter__` ([`ProjectDecls::binds_any`]).
     pub(crate) fn iterates_by_subscript(&self, obj: Option<&Val>) -> bool {
         let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
             return false;
         };
-        let project = self.project;
-        project.is_project_class(class)
-            && (project.library_base(class))
-                .is_some_and(|b| SEQUENCE_ITER_BASES.contains(&b.as_str()))
-            && !project.member_rebound(class, "__iter__", false, self.asker())
-            && !project.binds_any(class, &["__iter__"], self.asker())
+        self.class_iterates_by_subscript(class)
+            && !self.project.binds_any(class, &["__iter__"], self.asker())
             && !matches!(
                 self.resolve_method(obj, "__iter__"),
                 Callee::Project(..) | Callee::TooMany(..)
             )
     }
 
-    /// Whether iterating `obj` may read its items by subscripts: a class it may be does
-    /// ([`Self::iterates_by_subscript`]).
+    /// Whether iterating `obj` may read its items by subscripts: a class it may be reads them so
+    /// when its instance is of exactly that class, whatever a subclass binds.
     pub(crate) fn may_iterate_by_subscript(&self, obj: Option<&Val>) -> bool {
         match obj.map(Val::closed) {
-            Some(Val::Union(members)) => members.with_excluded().any(|(class, excluded)| {
-                let member = Val::Inst(class.clone(), InstReach::Subclasses(excluded.clone()));
-                self.iterates_by_subscript(Some(&member))
-            }),
-            other => self.iterates_by_subscript(other),
+            Some(Val::Union(members)) => members.iter().any(|c| self.class_iterates_by_subscript(c)),
+            Some(Val::Inst(class, _)) => self.class_iterates_by_subscript(class),
+            _ => false,
         }
+    }
+
+    /// Whether iterating an instance of exactly the project class `class` reads its items by
+    /// subscripts: it takes `__iter__` from a base of [`SEQUENCE_ITER_BASES`], the first base
+    /// outside the project along its MRO, which `Sequence.__iter__` does by `self[i]`.
+    fn class_iterates_by_subscript(&self, class: &str) -> bool {
+        let project = self.project;
+        project.is_project_class(class)
+            && (project.library_base(class))
+                .is_some_and(|b| SEQUENCE_ITER_BASES.contains(&b.as_str()))
+            && !project.member_rebound(class, "__iter__", false, self.asker())
+            && !matches!(
+                project.class_targets(class, "__iter__", self.kb),
+                Callee::Project(..) | Callee::TooMany(..)
+            )
     }
 
     /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with

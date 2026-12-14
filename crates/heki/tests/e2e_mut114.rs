@@ -2089,6 +2089,67 @@ def either_cells(cells: Cells | AliasedCells) -> None:
     match cells:
         case [first, _]:
             first.append("total")
+
+
+def cells_unpacked(cells: Cells) -> None:
+    first, second = cells
+    first.append("total")
+
+
+def cells_starred(cells: Cells) -> None:
+    first, *rest = cells
+    first.append("total")
+
+
+def cells_loop(cells: Cells) -> None:
+    for first in cells:
+        first.append("total")
+
+
+def cells_comprehension(cells: Cells) -> list[None]:
+    return [first.append("total") for first in cells]
+
+
+def rows_unpacked(rows: Rows) -> None:
+    first, second = rows
+    first.append("total")
+
+
+def rows_loop(rows: Rows) -> None:
+    for first in rows:
+        first.append("total")
+
+
+class Grid(Sequence[list[str]]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.raw[i].split(",")
+
+
+class FastGrid(Grid):
+    def __iter__(self) -> Iterator[list[str]]:
+        return (line.split(",") for line in self.raw)
+
+
+def grid_unpacked(grid: Grid) -> None:
+    first, second = grid
+    first.append("total")
+
+
+def grid_loop(grid: Grid) -> None:
+    for first in grid:
+        first.append("total")
+
+
+def fast_unpacked(grid: FastGrid) -> None:
+    first, second = grid
+    first.append("total")
 "#;
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
