@@ -1846,3 +1846,79 @@ fn mut114_reads_a_pattern_item_as_the_pattern_takes_it() {
         "{diags:#?}"
     );
 }
+
+const LAMBDA_DEFAULTS: &str = r#"from functools import cache
+
+
+class Draft:
+    def __init__(self) -> None:
+        self.labels: dict[str, list[str]] = {}
+
+    def tags(self, group: str) -> list[str]:
+        return self.labels.setdefault(group, [])
+
+
+class Template:
+    @cache
+    def tags(self, group: str) -> list[str]:
+        return [group]
+
+
+def joined(draft: Draft, default: Template, override: Template | None, enabled: bool) -> None:
+    add = (
+        (lambda dst=draft, src=default: dst.tags("new").extend(src.tags("new")))
+        if enabled
+        else (lambda **kw: None)
+    )
+    if override is None:
+        add()
+    else:
+        add(src=override)
+
+
+def direct(draft: Draft, default: Template, override: Template | None) -> None:
+    add = lambda dst=draft, src=default: dst.tags("new").extend(src.tags("new"))
+    if override is None:
+        add()
+    else:
+        add(src=override)
+
+
+def kept_default(default: Template, draft: Draft, other: Draft, enabled: bool) -> None:
+    add = (
+        (lambda dst=default, src=draft: dst.tags("new").extend(src.tags("new")))
+        if enabled
+        else (lambda **kw: None)
+    )
+    if enabled:
+        add()
+    else:
+        add(src=other)
+"#;
+
+/// A lambda's parameter keeps the class of its own default where no use passes it: a keyword
+/// passing a later parameter (`add(src=override)`) leaves the earlier `dst` with its default, the
+/// `Draft`, whether the lambda is called directly or joined with another by a conditional
+/// expression, so the change goes to the draft's list. Where `dst`'s default is the `Template`,
+/// the change is one of the list its cached `tags` keeps.
+#[test]
+fn mut114_types_a_lambda_parameter_by_its_own_default_beside_a_keyword() {
+    let p = Project::new("mut114_lambda_defaults");
+    p.write("lambdas.py", LAMBDA_DEFAULTS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [("kept_default.<locals>.<lambda>", 40, "exact")],
+        "{diags:#?}"
+    );
+}
