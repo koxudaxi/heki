@@ -129,13 +129,9 @@ impl SharedWalk {
                         distance: at,
                         step,
                     });
-                    // The walk back takes a step for each module listing this one, too: past
-                    // the budget, it ends at the next.
-                    let before = &listing[k as usize];
-                    if !budget.take(before.len()) {
-                        return;
-                    }
-                    for &(p, i) in before {
+                    // The walk back takes a step for each module listing this one, too, and
+                    // stops past its budget.
+                    for &(p, i) in (listing[k as usize].iter()).take_while(|_| budget.take(1)) {
                         let (d, first) = &mut distance[p as usize];
                         if *d == u32::MAX {
                             (*d, *first) = (at + 1, i);
