@@ -1097,6 +1097,42 @@ def run() -> None:
     std_read(Impl())
 "#;
 
+/// A group of a function table that several contracts name selects for each as its list reads
+/// it: the code nested in the class it names where the list is one of code (`allowed-callers`),
+/// and the class alone in the `targets` of `call-owners`, also after a contract read it the
+/// other way.
+#[test]
+fn a_function_table_several_contracts_name_selects_for_each_as_its_list_reads_it() {
+    let p = Project::new("selectors_shared_table");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.groups]\njobs = [{ modules = [\"pkg.jobs\"], names = [\"Runner\"] }]\n\n[[tool.heki.call-owners]]\nname = \"save\"\ntargets = [\"pkg.store.save\"]\nallowed-callers = [\"@jobs\"]\n\n[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"@jobs\"]\nforbidden-callers = [\"pkg.use\"]\n\n[[tool.heki.call-owners]]\nname = \"load\"\ntargets = [\"pkg.store.load\"]\nallowed-callers = [\"@jobs\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "def save() -> None:\n    pass\n\n\ndef load() -> None:\n    pass\n",
+    )
+    .write(
+        "pkg/jobs.py",
+        "from pkg.store import load, save\n\n\nclass Runner:\n    def run(self) -> None:\n        save()\n        load()\n\n\ndef helper() -> None:\n    save()\n",
+    )
+    .write(
+        "pkg/use.py",
+        "from pkg.jobs import Runner\nfrom pkg.store import load, save\n\n\ndef use(r: Runner) -> None:\n    Runner()\n    r.run()\n    save()\n    load()\n",
+    );
+    let at = |path: &str, line: u64| (path.to_owned(), line);
+    assert_eq!(
+        reports_lines(&p, "MUT204"),
+        [
+            at("pkg/jobs.py", 11),
+            at("pkg/use.py", 6),
+            at("pkg/use.py", 8),
+            at("pkg/use.py", 9),
+        ]
+    );
+}
+
 /// `subclasses-of` naming `typing.Protocol` or `typing_extensions.Protocol`, also through a
 /// module re-exporting it, or both, selects the protocols based on either, in a function table
 /// and in the class table of an attribute table: both make a class a protocol.

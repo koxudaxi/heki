@@ -2665,12 +2665,10 @@ impl FunctionMatcher {
                 selector()?;
                 TableMatch::Unknown
             }
-            Overrides::Project(cx) => TableMatch::Listed(selected_functions(
-                cx,
-                (entry.text(), table),
-                context,
-                nested,
-            )?),
+            Overrides::Project(cx) => {
+                let selected = selected_functions(cx, (entry.text(), table), context, nested)?;
+                TableMatch::Listed(selected)
+            }
             Overrides::ByBases => TableMatch::ByDecls(Arc::new(selector()?)),
         };
         Ok(Self {
