@@ -595,7 +595,8 @@ fn toml_project(name: &str, main: &str, files: &[(&str, &str)]) -> Project {
 fn configuration_error(p: &Project) -> (String, String) {
     let (code, stdout, stderr) = p.check(&["--no-cache"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
-    let first = stderr.lines().next().unwrap().to_owned();
+    // Without the keys the table takes, which the message lists after a semicolon.
+    let first = stderr.lines().next().unwrap().split("; it takes").next().unwrap().to_owned();
     let quoted = (stderr.lines())
         .find_map(|l| l.split_once("| ").map(|(_, text)| text.to_owned()))
         .unwrap_or_default();
@@ -625,7 +626,7 @@ fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
     let (first, quoted) = configuration_error(&p);
     assert_eq!(
         first,
-        format!("error: contracts/b.toml:5:1: {TARGETS_ERROR}")
+        format!("error: contracts/b.toml:5:12: {TARGETS_ERROR}")
     );
     assert!(quoted.starts_with("private = "), "{quoted}");
     // The group in the main file, used in an included one: the main file's line.
@@ -635,17 +636,17 @@ fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
         &[("contracts/a.toml", PRIVATE_TARGETS)],
     );
     let (first, _) = configuration_error(&p);
-    assert_eq!(first, format!("error: heki.toml:5:1: {TARGETS_ERROR}"));
+    assert_eq!(first, format!("error: heki.toml:5:12: {TARGETS_ERROR}"));
     // The group of an included file, used in the defaults table of the main file.
     let p = toml_project(
         "locations_group_error_defaults",
-        "include = [\"contracts/a.toml\"]\n\n[call-owners-defaults]\ntargets = [\"@private\"]\n",
+        "include = [\"contracts/a.toml\"]\n\n[call-owners-defaults]\nallowed-callers = [\"@private\"]\n",
         &[("contracts/a.toml", &format!("\n{PRIVATE_GROUP}"))],
     );
     let (first, _) = configuration_error(&p);
     assert_eq!(
         first,
-        "error: contracts/a.toml:3:1: invalid `targets` in [call-owners-defaults]: a function table does not take `attributes`, a key of attribute tables"
+        "error: contracts/a.toml:3:12: invalid `allowed-callers` in [call-owners-defaults]: a function table does not take `attributes`, a key of attribute tables"
     );
 }
 
