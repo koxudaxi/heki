@@ -6715,14 +6715,14 @@ impl<'a> Mut202Fn<'a> {
                 crate::message_then_help(message, Some(help)),
                 &related,
             );
-            if let Some(d) = d {
-                d.contracts.clone_from(contracts);
-                // `MUT202`'s own claims are heuristic: the report takes the tier of the one it
-                // stands in for.
-                if taken && let Some(taken) = cached.pop() {
-                    d.certainty = taken.certainty;
-                    d.takes_report_of = Some(Box::new(taken));
-                }
+            // `declared` is only set where `MUT202` runs on this unit, so `emit` builds the report.
+            let d = d.expect("MUT202 is enabled on this unit");
+            d.contracts.clone_from(contracts);
+            // `MUT202`'s own claims are heuristic: the report takes the tier of the one it
+            // stands in for.
+            if taken && let Some(taken) = cached.pop() {
+                d.certainty = taken.certainty;
+                d.takes_report_of = Some(Box::new(taken));
             }
         }
         out.append(&mut cached);
