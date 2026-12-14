@@ -4032,9 +4032,10 @@ pub(crate) fn facts_run_at<'s>(
 /// One violation site: the function holding the write, read, or call (fqn) and its span there.
 pub(crate) type SiteId = (String, Span);
 
-/// The members some reports reach, each with its own sites and the groups of sites it stands
-/// for ([`MergedReports::reached`]).
-type ReachedOf<'r> = Vec<(&'r str, BTreeSet<&'r SiteId>, BTreeSet<usize>)>;
+/// What some reports stand for ([`MergedReports::reached`]): the members their own sites reach,
+/// each with those sites, and the groups of sites they stand for, whose sites carry what each
+/// reaches.
+type ReachedOf<'r> = (Vec<(&'r str, BTreeSet<&'r SiteId>)>, BTreeSet<SiteGroup>);
 
 /// The reports of a contract rule, merged by `(reporting function, span, K, target)`: the first
 /// report of a key gives the message, the help, and the related chain, and every distinct
@@ -4049,8 +4050,9 @@ type ReachedOf<'r> = Vec<(&'r str, BTreeSet<&'r SiteId>, BTreeSet<usize>)>;
 /// for the rules that name one target per report.
 pub(crate) struct MergedReports<'u, K = String> {
     reports: BTreeMap<(FuncKey, Span, K, String), MergedReport<'u>>,
-    /// The sites of each group of accesses reported at the same places ([`AccessGroups`]).
-    groups: Vec<BTreeSet<SiteId>>,
+    /// The sites of each group of accesses reported at the same places ([`AccessGroups`]), each
+    /// with the members it reaches as the code names them ([`Diagnostic::reached`]).
+    groups: Vec<BTreeMap<SiteId, BTreeSet<String>>>,
 }
 
 impl<K> Default for MergedReports<'_, K> {
@@ -4125,27 +4127,31 @@ struct MergedReport<'u> {
     groups: BTreeSet<SiteGroup>,
     /// The contracts reporting the accesses ([`Named::contract`]).
     contracts: BTreeSet<usize>,
-    /// The sites and groups of sites behind the report, by the member each reaches as the code
-    /// names it ([`Diagnostic::reached`]).
-    reached: BTreeMap<String, (BTreeSet<SiteId>, BTreeSet<SiteGroup>)>,
+    /// The report's own sites (`sites`) by the member each reaches as the code names it
+    /// ([`Diagnostic::reached`]). The sites of its groups carry their own.
+    reached: BTreeMap<String, BTreeSet<SiteId>>,
 }
 
 impl<'u, K: Ord> MergedReports<'u, K> {
     /// A new, empty group of sites.
     pub(crate) fn group(&mut self) -> SiteGroup {
-        self.groups.push(BTreeSet::new());
+        self.groups.push(BTreeMap::new());
         SiteGroup(self.groups.len() - 1)
     }
 
-    /// Add `site` to `group`: every report standing for the group stands for it too.
-    pub(crate) fn add_to_group(&mut self, group: SiteGroup, site: SiteId) {
-        self.groups[group.0].insert(site);
+    /// Add `site`, which reaches `member`, to `group`: every report standing for the group stands
+    /// for it too.
+    pub(crate) fn add_to_group(&mut self, group: SiteGroup, site: SiteId, member: &str) {
+        let members = self.groups[group.0].entry(site).or_default();
+        if !members.contains(member) {
+            members.insert(member.to_owned());
+        }
     }
 
     /// Add a report of `func` at `span` under `key` for `name` (the target and the member it
-    /// matched), standing for `sites` of `member` (what they reach, as the code names it), with
-    /// the contract's `message` as its help (`note`); `message` and `chain` are only built for
-    /// the first report of the key and target.
+    /// matched), standing for `sites`: one site reaching `member` (as the code names it), or a
+    /// group whose sites carry what each reaches. The contract's `message` is its help (`note`);
+    /// `message` and `chain` are only built for the first report of the key and target.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
@@ -4178,14 +4184,13 @@ impl<'u, K: Ord> MergedReports<'u, K> {
             report.also.insert(name.named.to_owned());
         }
         report.contracts.insert(name.contract);
-        let reached = report.reached.entry(member.to_owned()).or_default();
         match sites.into() {
             Sites::One(site) => {
-                reached.0.insert(site.clone());
+                let reached = report.reached.entry(member.to_owned()).or_default();
+                reached.insert(site.clone());
                 report.sites.insert(site);
             }
             Sites::Group(group) => {
-                reached.1.insert(group);
                 report.groups.insert(group);
             }
         }
@@ -4193,34 +4198,35 @@ impl<'u, K: Ord> MergedReports<'u, K> {
 
     /// What the reports `reports` reach together: the members of each site, joined by `|` where
     /// one site may reach several (a write through a receiver of a union type), with the number
-    /// of distinct sites reaching them. Groups are named by `canonical`, and `known` holds what
-    /// reports of the same members, sites, and groups reached (the calls of one function each
-    /// stand for its groups), so a group's sites are walked once.
+    /// of distinct sites reaching them. `known` holds what reports of the same members, sites,
+    /// and groups reached (the calls of one function each stand for its groups), so a group's
+    /// sites are walked once.
     fn reached<'r>(
         &'r self,
         reports: &[&'r MergedReport<'_>],
-        canonical: &[usize],
         known: &mut FxHashMap<ReachedOf<'r>, Vec<Reached>>,
     ) -> Vec<Reached> {
-        let mut of: BTreeMap<&str, (BTreeSet<&SiteId>, BTreeSet<usize>)> = BTreeMap::new();
+        let mut own: BTreeMap<&str, BTreeSet<&SiteId>> = BTreeMap::new();
+        let mut groups = BTreeSet::new();
         for r in reports {
-            for (member, (own, groups)) in &r.reached {
-                let at = of.entry(member.as_str()).or_default();
-                at.0.extend(own);
-                at.1.extend(groups.iter().map(|g| canonical[g.0]));
+            for (member, sites) in &r.reached {
+                own.entry(member.as_str()).or_default().extend(sites);
             }
+            groups.extend(&r.groups);
         }
-        let of: ReachedOf<'r> = (of.into_iter())
-            .map(|(member, (own, groups))| (member, own, groups))
-            .collect();
+        let of: ReachedOf<'r> = (own.into_iter().collect(), groups);
         if let Some(reached) = known.get(&of) {
             return reached.clone();
         }
         let mut members_at: BTreeMap<&SiteId, BTreeSet<&str>> = BTreeMap::new();
-        for (member, own, groups) in &of {
-            let grouped = groups.iter().flat_map(|&g| &self.groups[g]);
-            for site in own.iter().copied().chain(grouped) {
+        for (member, sites) in &of.0 {
+            for &site in sites {
                 members_at.entry(site).or_default().insert(member);
+            }
+        }
+        for group in &of.1 {
+            for (site, members) in &self.groups[group.0] {
+                (members_at.entry(site).or_default()).extend(members.iter().map(String::as_str));
             }
         }
         let mut sites: BTreeMap<String, u32> = BTreeMap::new();
@@ -4249,9 +4255,9 @@ impl<'u, K: Ord> MergedReports<'u, K> {
     {
         // Groups of equal sites are one group: the groups of two targets of one access hold the
         // same sites.
-        let mut first_of: FxHashMap<&BTreeSet<SiteId>, usize> = FxHashMap::default();
+        let mut first_of: FxHashMap<Vec<&SiteId>, usize> = FxHashMap::default();
         let canonical: Vec<usize> = (0..self.groups.len())
-            .map(|g| *first_of.entry(&self.groups[g]).or_insert(g))
+            .map(|g| *first_of.entry(self.groups[g].keys().collect()).or_insert(g))
             .collect();
         // Reports standing for the same sites and groups (the call sites of a function, each
         // running the accesses of the same groups) count their union once.
@@ -4277,7 +4283,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                     (None, _) => r.sites.len(),
                     (Some(&g), None) if r.sites.is_empty() => self.groups[g].len(),
                     _ => {
-                        let grouped = union.1.iter().flat_map(|&g| &self.groups[g]);
+                        let grouped = union.1.iter().flat_map(|&g| self.groups[g].keys());
                         let all: BTreeSet<&SiteId> = r.sites.iter().chain(grouped).collect();
                         all.len()
                     }
@@ -4338,7 +4344,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .copied()
                 .collect();
             let merged: Vec<&MergedReport<'_>> = members.iter().map(|&i| reports[i].1).collect();
-            let reached = self.reached(&merged, &canonical, &mut known);
+            let reached = self.reached(&merged, &mut known);
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
             if let Some(d) = cx.emit_in(
@@ -4677,8 +4683,8 @@ fn named_writes<'c>(
                         chain,
                     );
                 };
-                let group = ((owner, contract, k), member.as_str());
-                groups.report(reports, group, (key.fqn(), a.span), walk, add);
+                let group = (owner, contract, k, named.clone());
+                groups.report(reports, group, ((key.fqn(), a.span), &member), walk, add);
             }
         }
     }
@@ -7500,15 +7506,14 @@ impl DelegatedReport {
 }
 
 /// The reports of the accesses of one function, by groups of accesses that [`delegated_reports`]
-/// reports at the same places (the same object parameters, allowance, and family, and one target)
-/// and that reach the same member ([`Diagnostic::reached`]): the walk runs once per group, and a
-/// report at a call site stands for the sites of every access of its group, so the work grows
-/// with the accesses plus the reports, not with their product, and a report through a helper
-/// reaches what the same accesses reach where they are made. The generator expressions of a
-/// function share one qualname, and so one key whose every call site runs the accesses of all of
-/// them.
+/// reports at the same places (the same object parameters, allowance, and family, and one target
+/// and member named): the walk runs once per group, and a report at a call site stands for the
+/// sites of every access of its group, each with the member it reaches, so the work grows with
+/// the accesses plus the reports, not with their product, and the report reaches what the same
+/// accesses reach where they are made. The generator expressions of a function share one
+/// qualname, and so one key whose every call site runs the accesses of all of them.
 pub(crate) struct AccessGroups<K> {
-    groups: FxHashMap<(K, String), AccessGroup>,
+    groups: FxHashMap<K, AccessGroup>,
 }
 
 struct AccessGroup {
@@ -7525,28 +7530,28 @@ impl<K: Eq + std::hash::Hash> AccessGroups<K> {
         }
     }
 
-    /// Report the access at `site` of the group `key` reaching `reached` (the member as the code
-    /// names it), whose reports `walk` finds for its first access: `add` adds a report found
-    /// there, standing for `sites`.
+    /// Report the access at `site` of the group `key`, which reaches `member` (as the code names
+    /// it), whose reports `walk` finds for its first access: `add` adds a report found there,
+    /// standing for `sites`.
     pub(crate) fn report<'u, R: Ord>(
         &mut self,
         reports: &mut MergedReports<'u, R>,
-        key: (K, &str),
-        site: SiteId,
+        key: K,
+        (site, member): (SiteId, &str),
         walk: impl FnOnce() -> Vec<DelegatedReport>,
         mut add: impl FnMut(&mut MergedReports<'u, R>, &DelegatedReport, Sites),
     ) {
-        match self.groups.entry((key.0, key.1.to_owned())) {
+        match self.groups.entry(key) {
             Entry::Occupied(group) => {
                 let group = group.get();
-                reports.add_to_group(group.sites, site.clone());
+                reports.add_to_group(group.sites, site.clone(), member);
                 for r in &group.at_access {
                     add(reports, r, Sites::One(site.clone()));
                 }
             }
             Entry::Vacant(group) => {
                 let sites = reports.group();
-                reports.add_to_group(sites, site.clone());
+                reports.add_to_group(sites, site.clone(), member);
                 let found = walk();
                 // In the walk's order: the first report of a key gives its message and chain.
                 for r in &found {
@@ -7750,8 +7755,9 @@ pub(crate) fn mut203<'c>(
                     };
                     add_read_report(cx, reports, rule, &made, r, sites);
                 };
-                let group = ((owner, read.obj_params, contract, k), member.as_str());
-                groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
+                let group = (owner, read.obj_params, contract, k, named.clone());
+                let site = ((reader.clone(), read.span), member.as_str());
+                groups.report(&mut reports, group, site, walk, add);
             }
         }
         // A read of a symbol outside the project or of a module's name, judged where it is made
@@ -7793,8 +7799,9 @@ pub(crate) fn mut203<'c>(
                             };
                             add_read_report(cx, reports, rule, &read, r, sites);
                         };
-                    let group = ((owner, 0, contract, k), member.as_str());
-                    groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
+                    let group = (owner, 0, contract, k, named.clone());
+                    let site = ((reader.clone(), a.span), member.as_str());
+                    groups.report(&mut reports, group, site, walk, add);
                 }
             }
         }
