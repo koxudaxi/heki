@@ -1458,6 +1458,10 @@ impl ClassFamilies {
     /// Whether a class derives from both the project class `class` and `other`: `other` is in
     /// the MRO of `class` or of one of its project subclasses.
     fn share_instances(&self, decls: &ProjectDecls, class: &str, other: &str) -> bool {
+        // An object passed as the class or as a base of it may be an instance of the class itself.
+        if decls.derives_from(class, other) {
+            return true;
+        }
         let other = decls.canonical(other);
         if let Some(kept) = self.instances.borrow().get(class) {
             return kept.contains(&other);
