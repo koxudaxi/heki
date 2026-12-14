@@ -22,7 +22,7 @@ use heki_ast::{Place, Span, key_text, text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, TextEdit};
 use heki_effect::consumption::is_unpacking;
 use heki_effect::{Asker, Items, ProjectDecls, TypeCtx, Val, container_mutator};
-use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use};
+use heki_ir::walk::{self, Answer, Budget, Closure, Def, FnShape, Use};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FnIndex, FunctionId, Inst, InstKind,
     IrFunction, ItemOrigins, ItemSource, LoopBound, ModuleConstants, NaturalLoop, PhiNode,
@@ -1442,6 +1442,7 @@ pub(crate) fn opt113(
         // Inferred only for a function with a report, and the premises' walks spend one budget.
         let mut types: Option<FxHashMap<VarId, Val>> = None;
         let mut budget: Option<Budget> = None;
+        let unmade: Closure<VarId, bool> = Closure::new();
         // The explanations of the function's heuristic joins spend a budget of their own, so the
         // decisions of the other joins spend the shared one as they did.
         let mut explaining_budget: Option<Budget> = None;
@@ -1534,6 +1535,7 @@ pub(crate) fn opt113(
                     asker: tcx.asker(),
                     origins: &origins,
                     budget: budget.get_or_insert_with(|| Budget::of_function("OPT113", f)),
+                    unmade: &unmade,
                 };
                 // The step the decision stops at, when the run records open premises.
                 let mut first: Option<JoinStep> = None;
@@ -1922,6 +1924,9 @@ struct JoinPremises<'p, 'a, 'c> {
     asker: Asker,
     origins: &'p ItemOrigins<'a>,
     budget: &'p Budget,
+    /// Whether a value reaches, through phis, one the function does not make itself as a
+    /// builtin container ([`Self::made_here`]), decided once for all the joins of the function.
+    unmade: &'p Closure<VarId, bool>,
 }
 
 impl JoinPremises<'_, '_, '_> {
@@ -2065,23 +2070,19 @@ impl JoinPremises<'_, '_, '_> {
             }
             _ => false,
         };
-        let found = walk::reach(
+        let unmade = self.unmade.ask(
             self.budget,
-            [shape.copy_root(v)],
+            shape.copy_root(v),
+            |v| !matches!(shape.def(v), Def::Phi(..)) && !made(v),
             |v, out| {
                 if let Def::Phi(b, i) = shape.def(v) {
                     let incoming = f.block(b).phis[i as usize].incoming.iter();
                     out.extend(incoming.map(|(_, x)| shape.copy_root(*x)));
                 }
             },
-            |v| match shape.def(v) {
-                Def::Phi(..) => walk::Visit::Expand,
-                _ if made(v) => walk::Visit::Prune,
-                _ => walk::Visit::Stop(()),
-            },
         );
         // A walk past its budget establishes nothing.
-        matches!(found, Answer::Known(None))
+        matches!(unmade.as_ref(), Answer::Known(unmade) if !**unmade)
     }
 
     /// Whether running `inst` may run code of the project that reaches a value `hit` accepts: a
