@@ -871,8 +871,10 @@ allowed-readers = ["pkg.parser.index.*"]
   [function table](advanced.md#function-tables) names a method and its overrides in the project
   subclasses of a class, in any module: `{ subclasses-of = ["pkg.hooks.Base"], methods = "hook" }`
   names `hook` of `Base` and of every project subclass, also one written later, which a project
-  using the configuration as a review wall should know. In `scopes`, `exclude`, and the lists of
-  code the table also selects the code nested in them.
+  using the configuration as a review wall should know. `{ decorated-with =
+  ["pkg.registry.register"], methods = "run" }` names `run` of the classes a registry decorator
+  marks, and of no subclass of theirs. In `scopes`, `exclude`, and the lists of code the table
+  also selects the code nested in them.
 
   ```toml
   [[tool.heki.call-owners]]

@@ -909,7 +909,7 @@ fn removed_contract_keys_say_what_to_write() {
         ),
         (
             "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", methods = \"run\" }]\n",
-            "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
+            "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, by their decorators in `decorated-with`, `{ decorated-with = [\"pkg.registry.register\"], methods = \"run\" }`, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
             "  = help: `allowed-writers` takes an array".to_owned(),
             docs("configuration/#write-owners"),
             "",

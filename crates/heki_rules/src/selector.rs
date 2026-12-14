@@ -9,11 +9,12 @@ use crate::mut_rules::{
     parse_targets, with_subclasses,
 };
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
-use heki_effect::resolver::ClassDecl;
+use heki_effect::resolver::{ClassDecl, PROTOCOL_BASES};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
 use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable};
 use heki_semantic::mangling;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// An entry of a list of classes, compiled: the patterns and tables it is made of in
 /// post-order, each `exclude` entry before the table holding it and the entry itself last, so
@@ -224,11 +225,8 @@ impl TableKeys {
         }
         if !self.subclasses_of.is_empty() {
             let values = shown(&mut self.subclasses_of.iter().map(String::as_str));
-            let bases = self
-                .subclasses_of
-                .iter()
-                .map(|base| cx.decls.canonical(base));
-            let fqns = (bases.flat_map(|base| {
+            let bases = named_bases(cx.decls, &self.subclasses_of);
+            let fqns = (bases.into_iter().flat_map(|base| {
                 let named = cx.decls.is_project_class(&base).then(|| base.clone());
                 named
                     .into_iter()
@@ -338,6 +336,21 @@ impl TableKeys {
     }
 }
 
+/// The classes the names of a `subclasses-of` key stand for, by their canonical names. A
+/// protocol base stands for both (`typing.Protocol`, `typing_extensions.Protocol`): either makes
+/// a class a protocol, and a project imports the one the Python versions it supports need.
+fn named_bases(project: &ProjectDecls, written: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for base in written.iter().map(|base| project.canonical(base)) {
+        if PROTOCOL_BASES.contains(&base.as_str()) {
+            out.extend(PROTOCOL_BASES.iter().map(|b| (*b).to_owned()));
+        } else {
+            out.push(base);
+        }
+    }
+    out
+}
+
 /// The decorators of a `decorated-with` key by the object each is bound to.
 fn decorators(project: &ProjectDecls, written: &[String]) -> FxHashSet<String> {
     written.iter().map(|d| project.canonical(d)).collect()
@@ -435,17 +448,47 @@ struct FunctionKeys {
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
+    decorated_with: Vec<String>,
     methods: Option<NamePart>,
+}
+
+/// One key of a function table that narrows its selection ([`FunctionKeys::given`]).
+#[derive(Debug, Clone, Copy)]
+enum FunctionKey {
+    Modules,
+    Names,
+    SubclassesOf,
+    DecoratedWith,
+    Methods,
 }
 
 fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, RuleConfigError> {
     texts.iter().map(|t| NamePart::new(t, t, context)).collect()
 }
 
-/// Whether the project class `fqn` is or derives from one of `bases`, a base outside the project
-/// included ([`ProjectDecls::derives_from`]).
+/// Whether the project class `fqn` is or derives from one of the classes `bases` names, a base
+/// outside the project included ([`ProjectDecls::derives_from`], [`named_bases`]).
 fn derives_from(project: &ProjectDecls, fqn: &str, bases: &[String]) -> bool {
-    bases.iter().any(|base| project.derives_from(fqn, base))
+    (named_bases(project, bases).iter()).any(|base| project.derives_from(fqn, base))
+}
+
+/// Whether the project function `key` carries one of the decorators `written`, or is a method
+/// of a project class carrying one, told by the object each decorator is bound to. The
+/// declarations keep the decorators of a function but those that return it as defined
+/// (`staticmethod`, `typing.final`), and only when each definition of its name has one.
+fn decorated(project: &ProjectDecls, key: &FuncKey, written: &[String]) -> bool {
+    let listed = decorators(project, written);
+    let mut own = (project.function_decl(key))
+        .and_then(|f| f.decorator_objects.as_deref())
+        .into_iter()
+        .flatten()
+        .flat_map(|definition| definition.iter());
+    let by_class = || {
+        (owner_class(project, key))
+            .and_then(|class| project.class_decl(&class))
+            .is_some_and(|decl| carries(project, decl, &listed))
+    };
+    own.any(|d| listed.contains(&project.canonical(d))) || by_class()
 }
 
 /// The class holding the method `key` by its fqn, when `key` is a method of a project class.
@@ -494,9 +537,6 @@ fn function_excluded(
     Ok(exclude)
 }
 
-/// A test of a project function by one key of a function table.
-type Test<'s> = Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + 's>;
-
 impl FunctionKeys {
     /// The keys of `table`.
     fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
@@ -504,53 +544,97 @@ impl FunctionKeys {
             modules: name_parts(&table.modules, context)?,
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
+            decorated_with: table.decorated_with.clone(),
             methods: (table.methods.as_ref())
                 .map(|m| NamePart::new(m, m, context))
                 .transpose()?,
         })
     }
 
-    /// The keys that narrow the selection, in the order the table is written out, each with
-    /// its name, its values as a message shows them, and its test.
-    fn conditions(&self) -> Vec<(&'static str, String, Test<'_>)> {
-        let shown = |values: &mut dyn Iterator<Item = &str>| values.collect::<Vec<_>>().join(", ");
-        let mut out: Vec<(&'static str, String, Test<'_>)> = Vec::new();
-        if !self.modules.is_empty() {
-            let values = shown(&mut self.modules.iter().map(NamePart::text));
-            let globs = &self.modules;
-            let test =
-                move |_: &ProjectDecls, k: &FuncKey| globs.iter().any(|g| g.is_match(&k.module));
-            out.push(("modules", values, Box::new(test)));
-        }
-        if !self.names.is_empty() {
-            let values = shown(&mut self.names.iter().map(NamePart::text));
-            let globs = &self.names;
-            let test =
-                move |_: &ProjectDecls, k: &FuncKey| globs.iter().any(|g| g.is_match(&k.qualname));
-            out.push(("names", values, Box::new(test)));
-        }
-        if !self.subclasses_of.is_empty() {
-            let values = shown(&mut self.subclasses_of.iter().map(String::as_str));
-            let bases = &self.subclasses_of;
-            let test = move |p: &ProjectDecls, k: &FuncKey| {
-                owner_class(p, k).is_some_and(|c| derives_from(p, &c, bases))
-            };
-            out.push(("subclasses-of", values, Box::new(test)));
-        }
-        if let Some(methods) = &self.methods {
-            let test = move |p: &ProjectDecls, k: &FuncKey| {
-                owner_class(p, k).is_some() && methods.is_match(&mangling::member_name(&k.qualname))
-            };
-            out.push(("methods", methods.text().to_owned(), Box::new(test)));
-        }
-        out
+    /// The keys the table gives, in the order the table is written out.
+    fn given(&self) -> impl Iterator<Item = FunctionKey> {
+        [
+            (!self.modules.is_empty()).then_some(FunctionKey::Modules),
+            (!self.names.is_empty()).then_some(FunctionKey::Names),
+            (!self.subclasses_of.is_empty()).then_some(FunctionKey::SubclassesOf),
+            (!self.decorated_with.is_empty()).then_some(FunctionKey::DecoratedWith),
+            self.methods.as_ref().map(|_| FunctionKey::Methods),
+        ]
+        .into_iter()
+        .flatten()
     }
 
-    fn hold(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.conditions()
-            .iter()
-            .all(|(_, _, test)| test(project, key))
+    /// The name of `key` and its values as a message shows them.
+    fn shown(&self, key: FunctionKey) -> (&'static str, String) {
+        fn joined<'t>(values: impl Iterator<Item = &'t str>) -> String {
+            values.collect::<Vec<_>>().join(", ")
+        }
+        match key {
+            FunctionKey::Modules => ("modules", joined(self.modules.iter().map(NamePart::text))),
+            FunctionKey::Names => ("names", joined(self.names.iter().map(NamePart::text))),
+            FunctionKey::SubclassesOf => (
+                "subclasses-of",
+                joined(self.subclasses_of.iter().map(String::as_str)),
+            ),
+            FunctionKey::DecoratedWith => (
+                "decorated-with",
+                joined(self.decorated_with.iter().map(String::as_str)),
+            ),
+            FunctionKey::Methods => ("methods", joined(self.methods.iter().map(NamePart::text))),
+        }
     }
+
+    /// Whether `key` of the table holds for the project function `func`.
+    fn holds(&self, key: FunctionKey, project: &ProjectDecls, func: &FuncKey) -> bool {
+        match key {
+            FunctionKey::Modules => self.modules.iter().any(|g| g.is_match(&func.module)),
+            FunctionKey::Names => self.names.iter().any(|g| g.is_match(&func.qualname)),
+            FunctionKey::SubclassesOf => (owner_class(project, func))
+                .is_some_and(|c| derives_from(project, &c, &self.subclasses_of)),
+            FunctionKey::DecoratedWith => decorated(project, func, &self.decorated_with),
+            FunctionKey::Methods => {
+                owner_class(project, func).is_some()
+                    && (self.methods.iter())
+                        .any(|m| m.is_match(&mangling::member_name(&func.qualname)))
+            }
+        }
+    }
+
+    fn hold(&self, project: &ProjectDecls, func: &FuncKey) -> bool {
+        self.given().all(|key| self.holds(key, project, func))
+    }
+}
+
+/// The project functions of the function tables one check has matched, by the inline form of
+/// each table, those of the tables covering nested code apart ([`selected_functions`]).
+#[derive(Default)]
+pub(crate) struct TableSelections(Mutex<[FxHashMap<String, Arc<FxHashSet<FuncKey>>>; 2]>);
+
+/// The project functions the function table `table`, written `text`, of the key `context`
+/// selects (`nested`: [`FunctionSelector::covering_nested`]), matched once per check: every
+/// contract naming the same table, through a group or written out, shares them.
+pub(crate) fn selected_functions(
+    cx: &CheckContext<'_>,
+    (text, table): (&str, &FunctionTable),
+    context: &'static str,
+    nested: bool,
+) -> Result<Arc<FxHashSet<FuncKey>>, RuleConfigError> {
+    let kept = || {
+        let tables = cx.table_selections.0.lock();
+        tables.unwrap_or_else(PoisonError::into_inner)
+    };
+    if let Some(selected) = kept()[usize::from(nested)].get(text) {
+        return Ok(Arc::clone(selected));
+    }
+    let selector = FunctionSelector::new(table, context)?;
+    let selector = if nested {
+        selector.covering_nested()
+    } else {
+        selector
+    };
+    let selected = Arc::new(selector.selected(cx.decls, &cx.code_keys()));
+    kept()[usize::from(nested)].insert(text.to_owned(), Arc::clone(&selected));
+    Ok(selected)
 }
 
 impl FunctionSelector {
@@ -639,9 +723,10 @@ impl FunctionSelector {
     pub(crate) fn unmatched(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Option<String> {
         let mut kept: Vec<&FuncKey> = all.to_vec();
         let mut said: Vec<String> = Vec::new();
-        for (key, values, test) in self.keys.conditions() {
+        for given in self.keys.given() {
+            let (key, values) = self.keys.shown(given);
             let narrowed: Vec<&FuncKey> = (kept.iter().copied())
-                .filter(|k| self.within(k, |k| test(project, k)))
+                .filter(|k| self.within(k, |k| self.keys.holds(given, project, k)))
                 .collect();
             let count = narrowed.len();
             let named = format!("`{key} = {values}`");

@@ -1767,6 +1767,7 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
     /// declarations alone, which runs no rule.
     shared: Option<&'a ProjectShared>,
+    pub(crate) table_selections: selector::TableSelections,
 }
 
 /// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
@@ -2180,6 +2181,7 @@ fn check_context<'a>(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
+        table_selections: Default::default(),
     }
 }
 
@@ -2504,6 +2506,7 @@ impl<'a> CheckContext<'a> {
             runtime: config.runtime_profile(),
             allowance_uses: None,
             shared: None,
+            table_selections: Default::default(),
         }
     }
 

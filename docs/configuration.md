@@ -873,8 +873,8 @@ places as a contract's `allowed-*` entries do:
 - A [function table](contracts/advanced.md#function-tables) of `modules`, `names`, and `exclude`
   selects as in contracts, with what is nested in what it selects:
   `{ modules = ["app.legacy"], exclude = ["app.legacy.<module>"] }` is every function and class of
-  `app.legacy` without its body. `subclasses-of` and `methods` are a configuration error here, as
-  a comment is judged without the classes of the project.
+  `app.legacy` without its body. `subclasses-of`, `decorated-with`, and `methods` are a
+  configuration error here, as a comment is judged without the declarations of the project.
 
 The reports, with the table above, for this `app/io.py`:
 

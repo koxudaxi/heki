@@ -188,8 +188,11 @@ allowed-protocols = [
   `*.<locals>.*`).
 - `subclasses-of`: classes by their full name (`typing.Protocol`, `pkg.model.Base`), the project
   classes with one of them in their MRO, the named class included, as `issubclass` tells.
+  `typing.Protocol` and `typing_extensions.Protocol` select the same classes, the protocols
+  based on either.
 - `decorated-with`: decorators by the object they are bound to (`@r` after
-  `from pkg.store import register as r` is `pkg.store.register`).
+  `from pkg.store import register as r` is `pkg.store.register`, and `@registered("x")` is
+  `pkg.store.registered`).
 - `exclude`: patterns or tables whose classes the table leaves out.
 
 The keys of one table must all hold, the entries of a list add up, and `exclude` removes from
@@ -224,6 +227,7 @@ pattern:
 allowed-writers = [
   { subclasses-of = ["pkg.store.Store"], methods = "bump" },
   { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users.poke"] },
+  { decorated-with = ["pkg.registry.register"], methods = "run" },
 ]
 ```
 
@@ -231,7 +235,14 @@ allowed-writers = [
   bodies (`*` spans dots).
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
-  them in their MRO, the named class included.
+  them in their MRO, the named class included. `typing.Protocol` and
+  `typing_extensions.Protocol` select the methods of the same protocols.
+- `decorated-with`: decorators by the object they are bound to, as in a
+  [class table](#selector-tables): the functions and methods carrying one, and the methods of
+  the project classes carrying one. A subclass of such a class is not selected, as the decorator
+  ran on the class it decorates only: `subclasses-of` names the subclasses. On a function,
+  `staticmethod`, `classmethod`, `abc.abstractmethod`, `typing.override`, `typing.final`, and
+  `functools.wraps` select nothing, as they return it unchanged.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
@@ -242,9 +253,8 @@ selects the code nested in what it selects, and its `exclude` entries name code 
 added later ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-out)), and
 `exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
 `targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
-group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
-function table for now. A function table takes no `classes`, as `subclasses-of` names the
-classes whose methods it selects. An unknown key, a key a function table does not take, an empty
+group's entries inside `modules` and `exclude`. A function table takes no `classes`, as
+`subclasses-of` and `decorated-with` name the classes whose methods it selects. An unknown key, a key a function table does not take, an empty
 table, `exclude` alone, and a bad `methods` value are configuration errors at the line of the
 table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that

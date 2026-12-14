@@ -3,7 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
+use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, selected_functions};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
     def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
@@ -2582,15 +2582,14 @@ pub(crate) fn call_owner_targets(
     entries: &[FunctionEntry],
     context: &'static str,
 ) -> Result<Vec<CallTargetText>, RuleConfigError> {
-    let all = cx.code_keys();
     let mut texts = Vec::new();
     for entry in entries {
         let FunctionEntry::Table(table) = entry else {
             texts.push(CallTargetText::pattern(entry.text()));
             continue;
         };
-        let selector = FunctionSelector::new(table, context)?;
-        let mut keys: Vec<FuncKey> = selector.selected(cx.decls, &all).into_iter().collect();
+        let selected = selected_functions(cx, (entry.text(), table), context, false)?;
+        let mut keys: Vec<&FuncKey> = selected.iter().collect();
         keys.sort();
         texts.extend(keys.iter().map(|k| CallTargetText {
             text: format!("{}.{}", k.module, k.qualname),
@@ -2666,10 +2665,12 @@ impl FunctionMatcher {
                 selector()?;
                 TableMatch::Unknown
             }
-            Overrides::Project(cx) => {
-                let selector = selector()?;
-                TableMatch::Listed(Arc::new(selector.selected(cx.decls, &cx.code_keys())))
-            }
+            Overrides::Project(cx) => TableMatch::Listed(selected_functions(
+                cx,
+                (entry.text(), table),
+                context,
+                nested,
+            )?),
             Overrides::ByBases => TableMatch::ByDecls(Arc::new(selector()?)),
         };
         Ok(Self {

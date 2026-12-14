@@ -5013,7 +5013,7 @@ const NO_ATTRIBUTE_BASES: &[&str] = &[
 ];
 
 /// The bases that make a class a protocol (PEP 544, [`ProjectDecls::is_protocol`]).
-const PROTOCOL_BASES: &[&str] = &["typing.Protocol", "typing_extensions.Protocol"];
+pub const PROTOCOL_BASES: &[&str] = &["typing.Protocol", "typing_extensions.Protocol"];
 
 /// Where an import looks for the modules under a package ([`ProjectDecls::search_under`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
