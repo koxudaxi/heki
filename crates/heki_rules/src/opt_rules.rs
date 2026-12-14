@@ -21,7 +21,7 @@ use heki_ast::text::{KeyText, Text};
 use heki_ast::{Place, Span, key_text, text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, TextEdit};
 use heki_effect::consumption::is_unpacking;
-use heki_effect::{Items, ProjectDecls, TypeCtx, Val, container_mutator};
+use heki_effect::{Asker, Items, ProjectDecls, TypeCtx, Val, container_mutator};
 use heki_ir::walk::{self, Answer, Budget, Def, FnShape, Use};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FnIndex, FunctionId, Inst, InstKind,
@@ -1531,6 +1531,7 @@ pub(crate) fn opt113(
                     types,
                     decls: cx.decls,
                     kb: cx.kb,
+                    asker: tcx.asker(),
                     origins: &origins,
                     budget: budget.get_or_insert_with(|| Budget::of_function("OPT113", f)),
                 };
@@ -1916,6 +1917,9 @@ struct JoinPremises<'p, 'a, 'c> {
     types: &'p FxHashMap<VarId, Val>,
     decls: &'p ProjectDecls,
     kb: &'p EffectiveEcosystemKb,
+    /// The code of the function: a value of a production module is no instance of a subclass in
+    /// a test module (R2).
+    asker: Asker,
     origins: &'p ItemOrigins<'a>,
     budget: &'p Budget,
 }
@@ -2011,12 +2015,12 @@ impl JoinPremises<'_, '_, '_> {
         }
     }
 
-    /// Whether no project class derived from one of `classes` overrides `method`, looked up
-    /// `by_name` or called implicitly ([`ProjectDecls::method_not_overridden`]).
+    /// Whether no project class derived from one of `classes` whose instances the function may
+    /// hold overrides `method`, looked up `by_name` or called implicitly
+    /// ([`ProjectDecls::method_not_overridden_for`]).
     fn not_overridden(&self, classes: &[&str], method: &str, by_name: bool) -> bool {
         classes.iter().all(|class| {
-            self.decls
-                .method_not_overridden(class, method, by_name, self.kb)
+            (self.decls).method_not_overridden_for(class, method, by_name, self.kb, self.asker)
         })
     }
 

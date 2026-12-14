@@ -15,8 +15,15 @@ const EFF102: &str = "EFF102";
 
 /// The reports `heki dump-open-premises` prints for `app.py` holding `source`.
 fn reports(name: &str, select: &str, source: &str) -> Vec<Value> {
+    reports_of(name, select, &[("app.py", source)])
+}
+
+/// The reports `heki dump-open-premises` prints for a project of `files` (path, source).
+fn reports_of(name: &str, select: &str, files: &[(&str, &str)]) -> Vec<Value> {
     let p = Project::new(name);
-    p.write("app.py", source);
+    for (path, source) in files {
+        p.write(path, source);
+    }
     let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", select, "."]);
     assert_eq!(code, 0, "{stderr}");
     let out: Value = serde_json::from_str(&stdout).unwrap();
@@ -935,7 +942,9 @@ fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
 /// Each builtin operation on a value of a builtin container asks whether a project subclass of
 /// that container defines the method it calls: an unpacking `__iter__`, a subscript
 /// `__getitem__` or `__missing__`, a membership test `__contains__`, `reversed` `__reversed__`,
-/// and a method call the method itself. Without such a subclass the same join is exact.
+/// a method call the method itself, and the loop over a `str` its `__iter__`. Without such a
+/// subclass the same join is exact, and so it is beside one in a test module, whose instances
+/// a production module never holds (R2).
 #[test]
 fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
     let cases = [
@@ -974,6 +983,13 @@ fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
             "    for key in ids:\n        batches.append(rows)\n        for row in rows:\n            if key == row:\n                out.append(key)\n",
             ("Same collection, same keys", "collection-may-change"),
         ),
+        (
+            "iterate",
+            "class Letters(str):\n    def __iter__(self):\n        return iter(self.split())\n\n\n",
+            "ids: list[str], word: str",
+            "    for key in ids:\n        for part in word:\n            if key == part:\n                out.append(part)\n",
+            ("Idle on a mismatch", "advancing-runs-code"),
+        ),
     ];
     for (name, subclass, params, loops, open) in cases {
         let source = format!("def join({params}):\n    out = []\n{loops}    return out\n");
@@ -990,6 +1006,14 @@ fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
             "OPT113",
             &[open],
         );
+        let found = reports_of(
+            &format!("op_item_{name}_beside_test_subclass"),
+            "OPT113",
+            &[("app.py", &source), ("tests/test_fakes.py", subclass)],
+        );
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0]["certainty"], "exact", "{found:#?}");
+        assert!(open_of(&found[0]).is_empty(), "{found:#?}");
     }
     // A list the function makes itself, a display or a comprehension's, is a `list`, whatever
     // a project subclass of `list` defines.

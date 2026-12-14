@@ -101,7 +101,7 @@ struct Indexes {
     getattr_open: FxHashSet<String>,
     changed_paths: BTreeMap<String, PathChange>,
     copy_registered: FxHashSet<String>,
-    families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
+    families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
     setstate_called: bool,
     pytest_modules: FxHashMap<String, Vec<String>>,
     rebound_owners: FxHashSet<String>,
@@ -4890,8 +4890,8 @@ pub struct ProjectDecls {
     /// (`ModuleDecls::copy_registrations`), with `*` when one names a class heki cannot.
     copy_registered: FxHashSet<String>,
     /// For each family and level of the container families, the project classes a value may be
-    /// (`Self::family_members`).
-    families: FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers>,
+    /// in the code of each asker (`Self::family_members`).
+    families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
     recorder: Recorder,
     /// The MROs computed so far, by how the bases are named (`Self::mro`,
     /// `Self::declared_mro`) and class; cleared with the indexes they read
@@ -4959,7 +4959,7 @@ pub struct ProjectDecls {
     object_attr_reads: SharedMemo<(String, String), bool, DeclKeys>,
     /// The answers of [`Self::attr_read`] so far, by class and name; cleared with the indexes
     /// they read ([`Self::forget_class_reads`]).
-    attr_reads: KeptAnswers<(String, String), AttrRead>,
+    attr_reads: KeptAnswers<(String, String, Asker), AttrRead>,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -5535,8 +5535,9 @@ impl ProjectDecls {
                 out.insert(KeyKind::Protocol, p);
             }
         }
-        for &(kind, level) in before.families.keys().chain(self.families.keys()) {
-            if before.families.get(&(kind, level)) != self.families.get(&(kind, level)) {
+        for &(kind, level, asker) in before.families.keys().chain(self.families.keys()) {
+            let key = (kind, level, asker);
+            if before.families.get(&key) != self.families.get(&key) {
                 out.insert(KeyKind::ClassFact, family_key(kind, level));
             }
         }
@@ -8680,23 +8681,31 @@ impl ProjectDecls {
         Constructor::KeepsNothing { containers }
     }
 
-    /// The project classes whose bodies may supply an attribute of a value of the class `class`
-    /// under assumption R2 (a value typed `class` is an instance of it or of a project
-    /// subclass): the project classes along its MRO, every project subclass, and the project
-    /// classes along the MROs of a subclass's other bases (a mixin it also derives from), each
-    /// once. For a builtin container or a container ABC, those of every class of its family a
-    /// value may be ([`Self::implementers`]): a `dict` may be an instance of a project subclass
-    /// of `OrderedDict`, a `Mapping` one of a project subclass of `UserDict`.
+    /// [`Self::value_classes_for`] the code of a test module, which may hold an instance of any
+    /// project subclass.
     pub fn value_classes(&self, class: &str) -> Vec<String> {
+        self.value_classes_for(class, Asker::Tests)
+    }
+
+    /// The project classes whose bodies may supply an attribute of a value of the class `class`
+    /// in the code `asker` names under assumption R2 (a value typed `class` is an instance of
+    /// it or of a project subclass, one outside the test modules for the code of other
+    /// modules, [`Self::direct_subclasses`]): the project classes along its MRO, every such
+    /// subclass, and the project classes along the MROs of a subclass's other bases (a mixin it
+    /// also derives from), each once. For a builtin container or a container ABC, those of
+    /// every class of its family a value may be ([`Self::implementers`]): a `dict` may be an
+    /// instance of a project subclass of `OrderedDict`, a `Mapping` one of a project subclass
+    /// of `UserDict`.
+    pub fn value_classes_for(&self, class: &str, asker: Asker) -> Vec<String> {
         let class = self.canonical(class);
         match ContainerFamily::level_of(&class) {
-            Some((kind, level)) => self.implementers(kind, level).classes.clone(),
-            None => self.own_value_classes(&class),
+            Some((kind, level)) => self.implementers(kind, level, asker).classes.clone(),
+            None => self.own_value_classes(&class, asker),
         }
     }
 
-    /// [`Self::value_classes`] of the canonical `class` by its own hierarchy.
-    fn own_value_classes(&self, class: &str) -> Vec<String> {
+    /// [`Self::value_classes_for`] of the canonical `class` by its own hierarchy.
+    fn own_value_classes(&self, class: &str, asker: Asker) -> Vec<String> {
         let class = class.to_owned();
         let mut seen = FxHashSet::default();
         let mut out = Vec::new();
@@ -8708,7 +8717,7 @@ impl ProjectDecls {
         for c in self.mro(&class).iter() {
             add(c.clone(), &mut seen);
         }
-        let subclasses = self.subclasses_of(&class, Asker::Tests);
+        let subclasses = self.subclasses_of(&class, asker);
         for sub in &subclasses {
             add(sub.clone(), &mut seen);
         }
@@ -8737,10 +8746,15 @@ impl ProjectDecls {
     /// classes or with a project class among them (`Mapping.register(C)`, `@Mapping.register`),
     /// with the project classes along their MROs; `open` when a `register` names a class heki
     /// cannot, or one of them binds `__subclasshook__`. A base outside the project and the table
-    /// stands for itself.
-    pub fn implementers(&self, kind: ContainerKind, level: FamilyLevel) -> &FamilyMembers {
+    /// stands for itself. For the code `asker` names ([`Self::value_classes_for`]).
+    pub fn implementers(
+        &self,
+        kind: ContainerKind,
+        level: FamilyLevel,
+        asker: Asker,
+    ) -> &FamilyMembers {
         self.read(|k| k.note(KeyKind::ClassFact, family_key(kind, level)));
-        self.families.get(&(kind, level)).unwrap_or(&NO_MEMBERS)
+        (self.families.get(&(kind, level, asker))).unwrap_or(&NO_MEMBERS)
     }
 
     /// Whether the instances of the project class `class` hold items as a builtin `list`,
@@ -8920,12 +8934,13 @@ impl ProjectDecls {
     /// family, of another class outside the project that implements it, or of a project
     /// implementer ([`Self::implementers`]).
     pub(crate) fn established_abc(&self, class: &str) -> bool {
-        ContainerFamily::nominal_abc(class)
-            .is_some_and(|(kind, level)| self.implementers(kind, level).open.is_none())
+        ContainerFamily::nominal_abc(class).is_some_and(|(kind, level)| {
+            self.implementers(kind, level, Asker::Tests).open.is_none()
+        })
     }
 
     /// [`Self::implementers`] of every family and level.
-    fn family_members(&self) -> FxHashMap<(ContainerKind, FamilyLevel), FamilyMembers> {
+    fn family_members(&self) -> FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers> {
         // What each class is registered with: the receivers named by a class of the table or
         // of the project (a `register` of another object is no ABC's).
         let mut registered: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
@@ -8954,21 +8969,25 @@ impl ProjectDecls {
                     self.subclasses.contains_key(*c)
                         || registrations.is_some_and(|r| r.contains_key(*c))
                 });
-                let roots = roots.map(str::to_owned);
-                out.insert((kind, level), self.members_from(roots, registrations));
+                let roots: Vec<String> = roots.map(str::to_owned).collect();
+                for asker in [Asker::Production, Asker::Tests] {
+                    let members = self.members_from(roots.iter().cloned(), registrations, asker);
+                    out.insert((kind, level, asker), members);
+                }
             }
         }
         out
     }
 
-    /// The project classes a value of one of `roots` may be ([`Self::own_value_classes`]),
-    /// and, with `registered`, those of the classes registered with one of them or with one
-    /// of those. One walk visits each class at most twice: as one whose values it lists (a root
+    /// The project classes a value of one of `roots` may be in the code `asker` names
+    /// ([`Self::own_value_classes`]), and, with `registered`, those of the classes registered
+    /// with one of them or with one of those. One walk visits each class at most twice: as one whose values it lists (a root
     /// or a registered class) and as a member.
     fn members_from(
         &self,
         roots: impl Iterator<Item = String>,
         registered: Option<&FxHashMap<String, BTreeSet<String>>>,
+        asker: Asker,
     ) -> FamilyMembers {
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::members_from");
         let mut names: Vec<String> = roots.collect();
@@ -8986,7 +9005,7 @@ impl ProjectDecls {
             let mut next: Vec<(String, bool)> = Vec::new();
             if lists {
                 next.extend(
-                    self.own_value_classes(&class)
+                    self.own_value_classes(&class, asker)
                         .into_iter()
                         .map(|c| (c, false)),
                 );
@@ -9035,13 +9054,21 @@ impl ProjectDecls {
     /// the MRO is ([`Self::forget_class_reads`]): the reads on a class deep in a long chain of
     /// bases walk the chain once.
     pub fn attr_read(&self, class: &str, attr: &str) -> AttrRead {
+        self.attr_read_for(class, attr, Asker::Tests)
+    }
+
+    /// [`Self::attr_read`] over the classes a value may be in the code `asker` names
+    /// ([`Self::value_classes_for`]).
+    fn attr_read_for(&self, class: &str, attr: &str, asker: Asker) -> AttrRead {
         let class = self.canonical(class);
-        let key = (class.clone(), attr.to_owned());
-        self.kept(&self.attr_reads, key, || self.read_attr(&class, attr))
+        let key = (class.clone(), attr.to_owned(), asker);
+        self.kept(&self.attr_reads, key, || {
+            self.read_attr(&class, attr, asker)
+        })
     }
 
     /// [`Self::attr_read`] of the canonical `class`.
-    fn read_attr(&self, class: &str, attr: &str) -> AttrRead {
+    fn read_attr(&self, class: &str, attr: &str, asker: Asker) -> AttrRead {
         let mut read = AttrRead {
             bases_known: true,
             ..AttrRead::default()
@@ -9053,7 +9080,7 @@ impl ProjectDecls {
                 None => read.bases_known &= PLAIN_BASES.contains(&c.as_str()),
             }
         }
-        for c in self.value_classes(class) {
+        for c in self.value_classes_for(class, asker) {
             self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
@@ -9585,14 +9612,8 @@ impl ProjectDecls {
         Some(true)
     }
 
-    /// Whether `method` of `class` (a builtin container, say) runs on every instance of `class`
-    /// the project can make: under R2 a value of type `class` may be an instance of a project
-    /// subclass. No class a value may be ([`Self::value_classes`]) binds `method`, derives from
-    /// a class outside the project that may bind it ([`unread_base`], [`library_base_may_bind`]:
-    /// `enum.Enum` in `class Color(str, Enum)` binds no `__iter__`), has a metaclass other
-    /// than `type` (which may install it), or, when the method is looked up by name
-    /// (`xs.sort()`, not the operator or item store that calls it implicitly, which skips it),
-    /// defines `__getattribute__`.
+    /// [`Self::method_not_overridden_for`] the code of a test module, for which a value may be
+    /// an instance of any project subclass.
     pub fn method_not_overridden(
         &self,
         class: &str,
@@ -9600,7 +9621,27 @@ impl ProjectDecls {
         by_name: bool,
         kb: &EffectiveEcosystemKb,
     ) -> bool {
-        let read = self.attr_read(class, method);
+        self.method_not_overridden_for(class, method, by_name, kb, Asker::Tests)
+    }
+
+    /// Whether `method` of `class` (a builtin container, say) runs on every instance of `class`
+    /// the code `asker` names may hold: under R2 a value of type `class` may be an instance of
+    /// a project subclass, for the code of a module that is no test module one outside the test
+    /// modules. No class a value may be ([`Self::value_classes_for`]) binds `method`, derives
+    /// from a class outside the project that may bind it ([`unread_base`],
+    /// [`library_base_may_bind`]: `enum.Enum` in `class Color(str, Enum)` binds no `__iter__`),
+    /// has a metaclass other than `type` (which may install it), or, when the method is looked
+    /// up by name (`xs.sort()`, not the operator or item store that calls it implicitly, which
+    /// skips it), defines `__getattribute__`.
+    pub fn method_not_overridden_for(
+        &self,
+        class: &str,
+        method: &str,
+        by_name: bool,
+        kb: &EffectiveEcosystemKb,
+        asker: Asker,
+    ) -> bool {
+        let read = self.attr_read_for(class, method, asker);
         read.binders.is_empty()
             && !(read.unread_bases.iter()).any(|b| library_base_may_bind(kb, b, method))
             && !read.custom_metaclass
