@@ -1057,6 +1057,26 @@ def pattern_iterated_item_tn(lines: _LineRows) -> str:
     return ""
 
 
+class _FoldedHeaders(dict[str, _Header]):
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+class _FoldedLines(dict[str, str]):
+    def get(self, key, default=None):
+        return super().get(key.lower(), default)
+
+
+def own_get_stored_value_tp(headers: _FoldedHeaders) -> None:
+    # EXPECT: MUT114 (`get` hands back the stored header, whose `split` is cached)
+    headers.get("accept").split(",").append("x")
+
+
+def own_get_stored_text_tn(lines: _FoldedLines) -> str:
+    # MUST NOT report MUT114: `get` hands back the stored `str`, whose `split` builds a new list
+    return lines.get("accept").split(",").pop(0)
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================

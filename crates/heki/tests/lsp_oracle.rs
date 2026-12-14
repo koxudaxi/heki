@@ -5570,6 +5570,37 @@ fn steps_pattern_stored_values() -> Vec<Step> {
     ]
 }
 
+/// `MUT114` through a `dict` subclass in another module whose own `get`, without a return
+/// annotation, hands back what `super().get` reads with the default it is passed: a direct call
+/// and a mapping pattern take the stored header, nothing once that `get` wraps the value in a
+/// list, and the header again when it hands it back as it is.
+fn steps_own_get_forwarding() -> Vec<Step> {
+    const HEADERS: &str = "from functools import cache\n\n\nclass Header:\n    @cache\n    def split(self, sep: str) -> list[str]:\n        return [sep]\n\n\nclass Headers(dict[str, Header]):\n    def get(self, key, default=None):\n        return super().get(key.lower(), default)\n";
+    const WRAPPED: &str = "from functools import cache\n\n\nclass Header:\n    @cache\n    def split(self, sep: str) -> list[str]:\n        return [sep]\n\n\nclass Headers(dict[str, Header]):\n    def get(self, key, default=None):\n        return [super().get(key.lower(), default)]\n";
+    const USE: &str = "from pkg.forwarding_headers import Headers\n\n\ndef edit(headers: Headers):\n    headers.get(\"accept\").split(\",\").append(\"x\")\n\n\ndef edit_pattern(headers: Headers):\n    match headers:\n        case {\"accept\": value}:\n            value.split(\",\").append(\"x\")\n";
+    const REPORTED: Reported = &[(5, "MUT114"), (11, "MUT114")];
+    vec![
+        Step::new(
+            "an own `get` in another module hands back the stored header with its default",
+            vec![
+                Action::Create("pkg/forwarding_headers.py", HEADERS.to_owned()),
+                Action::Create("pkg/forwarding_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/forwarding_use.py", REPORTED),
+        Step::new(
+            "`get` wraps the value in a list",
+            vec![save("pkg/forwarding_headers.py", WRAPPED)],
+        )
+        .absent(&[("pkg/forwarding_use.py", "MUT114")]),
+        Step::new(
+            "`get` hands the value back as it is again",
+            vec![save("pkg/forwarding_headers.py", HEADERS)],
+        )
+        .reported("pkg/forwarding_use.py", REPORTED),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -16698,6 +16729,7 @@ sessions!(editing, Session::start, {
     subscript_memos: steps_subscript_memos,
     subscript_cached_getitem: steps_subscript_cached_getitem,
     pattern_stored_values: steps_pattern_stored_values,
+    own_get_forwarding: steps_own_get_forwarding,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,

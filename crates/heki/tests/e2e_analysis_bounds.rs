@@ -28,7 +28,8 @@
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
 //! to them, the facts of thousands of class statements a module body runs, each class a scope, the
-//! subclasses of a base that a loop in each of them iterates, the
+//! subclasses of a base that a loop in each of them iterates, the own `get` of hundreds of `dict`
+//! subclasses handing back what `super().get` reads with the default they are passed, the
 //! attributes bound on both sides of hundreds of branches in a class body, the receivers
 //! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
@@ -625,6 +626,50 @@ fn loops_over_a_base_of_many_subclasses_scan_them_once() {
     let shape = |classes: usize| {
         let p = Project::new(&format!("bounds_iterated_base_{classes}"));
         p.write("m.py", &subclasses_iterating_their_base(classes));
+        p
+    };
+    let found = check_linear(400, shape);
+    let changes = found.iter().filter(|d| d["rule_code"] == "MUT114").count();
+    assert_eq!(changes, 400);
+}
+
+/// `classes` `dict` subclasses, each with its own `get` handing back what `super().get` reads
+/// with the default it is passed, and a function per class changing what the cached method of a
+/// value it reads by that `get` returns.
+fn own_gets_handing_on_their_default(classes: usize) -> String {
+    let mut out: Vec<String> = [
+        "from functools import cache",
+        "",
+        "class Header:",
+        "    @cache",
+        "    def fields(self, sep: str) -> list[str]:",
+        "        return [sep]",
+        "",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for c in 0..classes {
+        out.extend([
+            format!("class Headers{c}(dict[str, Header]):"),
+            "    def get(self, key, default=None):".to_owned(),
+            "        return super().get(key.lower(), default)".to_owned(),
+            String::new(),
+            format!("def edit{c}(headers: Headers{c}) -> None:"),
+            "    headers.get(\"content\").fields(\",\").append(\"x\")".to_owned(),
+            String::new(),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// What each own `get` returns is inferred once with its default holding `None` and once with
+/// it holding an instance of its own, and what the method its `super()` call finds reads is
+/// decided per class: hundreds of such classes take steps linear in them.
+#[test]
+fn own_gets_handing_on_their_default_take_steps_linear_in_the_classes() {
+    let shape = |classes: usize| {
+        let p = Project::new(&format!("bounds_own_gets_{classes}"));
+        p.write("m.py", &own_gets_handing_on_their_default(classes));
         p
     };
     let found = check_linear(400, shape);

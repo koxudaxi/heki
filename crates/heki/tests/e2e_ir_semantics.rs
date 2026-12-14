@@ -349,6 +349,18 @@ fn a_mapping_pattern_reads_its_value_by_the_subjects_own_get() {
     );
 }
 
+/// A class's own `get` without a return annotation handing back `super().get(key, default)` gives
+/// the stored client to a direct call and to a mapping pattern alike: the blocking call through
+/// either runs on the event loop.
+#[test]
+fn an_own_get_handing_on_its_default_gives_the_stored_value() {
+    let src = "import time\n\n\nclass Client:\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Clients(dict[str, Client]):\n    def get(self, key, default=None):\n        return super().get(key.lower(), default)\n\n\nasync def direct(clients: Clients):\n    clients.get(\"Primary\").fetch()\n\n\nasync def refresh(clients: Clients):\n    match clients:\n        case {\"Primary\": client}:\n            client.fetch()\n";
+    assert_eq!(
+        reports("ir_own_get_handing_on", src, "EFF101"),
+        pairs(&[("direct", "EFF101"), ("refresh", "EFF101")])
+    );
+}
+
 #[test]
 fn patterns_bind_the_matched_items() {
     let src = "def items(subject):\n    match subject:\n        case [first, *middle, last]:\n            return first, middle, last\n        case {\"k\": value, **rest}:\n            return value, rest\n        case [only] | (only, 0):\n            return only\n";
