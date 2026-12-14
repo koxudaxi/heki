@@ -2975,3 +2975,30 @@ fn mut112_counts_a_store_only_for_the_returns_it_can_precede() {
         "{diags:#?}"
     );
 }
+
+/// Past the size of the function's origin walks, a store counts for every return of the value,
+/// as it did before stores were ordered against returns: 300 returns before the store keep the
+/// report that three returns before it lose.
+#[test]
+fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
+    let early = |returns: usize| {
+        let guards: String = (0..returns)
+            .map(|i| format!("    if flags[{i}]:\n        return converted\n"))
+            .collect();
+        format!(
+            "STORE = {{}}\n\n\ndef early(name, flags):\n    converted = {{\"title\": name}}\n{guards}    \
+             STORE[name] = converted\n    return {{\"$ref\": name}}\n\n\ndef use_early(name, flags):\n    \
+             schema = early(name, flags)\n    schema[\"x\"] = 1\n"
+        )
+    };
+    let p = Project::new("mut112_return_before_store_budget");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/small.py", &early(3))
+        .write("pkg/large.py", &early(300));
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d("pkg/large.py", 612, "use_early", "schema")],
+        "{diags:#?}"
+    );
+}
