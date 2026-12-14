@@ -4232,16 +4232,17 @@ impl<'u, K: Ord> MergedReports<'u, K> {
         members_at
     }
 
-    /// What the reports `reports` of one place reach together: the members of each site
-    /// (`members_at` of the place), joined by `|` where one site may reach several (a write
+    /// What the reports `reports` of one place reach together: the members of each site (as
+    /// [`Self::members_at`] finds them for the reports `at` of the place, kept in `members_at`
+    /// while the place is reported), joined by `|` where one site may reach several (a write
     /// through a receiver of a union type), with the number of distinct sites reaching them, so
     /// reports of one place that stand for some of the same sites name them alike. `known` holds
-    /// what reports of the same members, sites, and groups reached at a place of the same
-    /// members (the calls of one function each stand for its groups), so a group's sites are
-    /// walked once.
+    /// what reports of the same members, sites, and groups reached at a place standing for the
+    /// same (`place`, the calls of one function each stand for its groups), so a group's sites
+    /// are walked once.
     fn reached<'r>(
         &'r self,
-        (place, members_at): (usize, &MembersAt<'r>),
+        (place, at, members_at): (usize, &[&'r MergedReport<'_>], &mut Option<MembersAt<'r>>),
         reports: &[&'r MergedReport<'_>],
         known: &mut FxHashMap<(usize, ReachedOf<'r>), Vec<Reached>>,
     ) -> Vec<Reached> {
@@ -4249,6 +4250,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
         if let Some(reached) = known.get(&of) {
             return reached.clone();
         }
+        let members_at = members_at.get_or_insert_with(|| self.members_at(at));
         let (own, groups) = &of.1;
         let counted: BTreeSet<&SiteId> = (own.iter())
             .flat_map(|(_, sites)| sites.iter().copied())
@@ -4339,11 +4341,11 @@ impl<'u, K: Ord> MergedReports<'u, K> {
             })
             .collect();
         let mut known = FxHashMap::default();
-        // The members of the sites of each place, found once for places whose reports stand for
-        // the same members, sites, and groups. The reports of a place come one after another.
+        // Places whose reports stand for the same members, sites, and groups are one place of
+        // `known`. The reports of a place come one after another: the members of its sites are
+        // found once, when a report of it first needs them.
         let mut places: FxHashMap<ReachedOf<'_>, usize> = FxHashMap::default();
-        let mut members_of: Vec<MembersAt<'_>> = Vec::new();
-        let (mut place_at, mut place) = (None, 0);
+        let (mut place_at, mut place, mut at, mut members_at) = (None, 0, Vec::new(), None);
         let mut examples = AllowedExamples::wanting(merged.iter().map(|&(_, _, lead)| {
             let ((_, _, key, target), r) = reports[lead];
             (key, target.as_str(), r.named.as_str())
@@ -4379,19 +4381,17 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .collect();
             if place_at != Some((func, *span, key)) {
                 place_at = Some((func, *span, key));
-                let at: Vec<&MergedReport<'_>> = (self.reports)
+                at = (self.reports)
                     .range((func.clone(), *span, key.clone(), String::new())..)
                     .take_while(|((f, s, k, _), _)| f == func && s == span && k == key)
                     .map(|(_, r)| r)
                     .collect();
-                let next = members_of.len();
+                let next = places.len();
                 place = *places.entry(reached_of(&at)).or_insert(next);
-                if place == next {
-                    members_of.push(self.members_at(&at));
-                }
+                members_at = None;
             }
             let merged: Vec<&MergedReport<'_>> = members.iter().map(|&i| reports[i].1).collect();
-            let reached = self.reached((place, &members_of[place]), &merged, &mut known);
+            let reached = self.reached((place, &at, &mut members_at), &merged, &mut known);
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
             if let Some(d) = cx.emit_in(
