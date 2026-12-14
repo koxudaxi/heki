@@ -252,9 +252,14 @@ It does not report:
   which it returns removes it at the call, as an inline removal does: also under the name its
   parameter takes (`obj.__dict__.pop(name, None)`) where the call passes it as a string or
   leaves its literal default, and with the side of `if obj is None:` the instance never takes
-  left out. One that removes another entry keeps the value. One that removes it on some paths
+  left out. One that removes another entry keeps the value, and one that reads the attribute
+  again under its parameter's name (`getattr(obj, name)`) computes it, as a read in the method
+  does. A default only one of several definitions of the function gives (under `if` and
+  `else`) counts as a name heki cannot read. A function that hands the instance on to such a
+  function as its first parameter (`def apply(obj): invalidate(obj)`) removes what that function
+  removes. One that removes it on some paths
   only (`if force:` may turn on what the call passes) or raises before its removal, a name heki
-  cannot read, and a function that hands the instance on or takes it in another parameter leave
+  cannot read, and a function that takes the instance in another parameter leave
   heki unable to tell whether a value is there after the call, or where it raises: a write
   before it, after it, or in a handler it raises into is heuristic. A `self` call of a method
   making such a call leaves the same: a write before it stays reported, heuristic, and a private
