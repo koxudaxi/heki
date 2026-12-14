@@ -77,8 +77,9 @@ enum Scope {
 static NO_DECLARATIONS: LazyLock<ProjectDecls> = LazyLock::new(ProjectDecls::default);
 
 impl Scope {
-    /// The entry compiled. The comments of a file are judged without the classes of the
-    /// project, so a table that selects by them (`subclasses-of`, `methods`) is an error.
+    /// The entry compiled. The comments of a file are judged without the declarations of the
+    /// project, so a table that selects by them (`subclasses-of`, `decorated-with`, `methods`)
+    /// is an error.
     fn new(entry: &FunctionEntry) -> Result<Self, SelectionError> {
         let error = |message: String| SelectionError::InlineScope {
             pattern: entry.text().to_owned(),
