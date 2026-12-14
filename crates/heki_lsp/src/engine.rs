@@ -8,8 +8,8 @@ use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::DerivedPasses;
 use heki_effect::{
-    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
-    summarize_project_with_reads,
+    CallSite, DeclKeys, DeclPasses, EntryKey, FileSummary, FuncKey, ProjectIndex, SiteRole,
+    UnreadModule, summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
@@ -2118,9 +2118,11 @@ impl Workspace {
         } else if self.reach.ecosystem_calls && self.selection.is_enabled("EFF201") {
             // A boundary that skips unknown calls still judges what a helper does to an
             // object of the class a call hands it: the methods it calls on its parameter, the
-            // attributes it reads or writes there, and the helpers it hands the object on to.
-            // Compare only calls to those helpers, so a change to an unrelated call in the same
-            // function leaves its callers alone.
+            // attributes it reads or writes there, the helpers it hands the object on to, and
+            // the items it stores there under a key a parameter holds, which count only beside
+            // an object that may be of the class the store is typed with (a member of a union
+            // annotation). Compare only calls to those helpers, so a change to an unrelated call
+            // in the same function leaves its callers alone.
             let decls = self.decls.completed();
             let index = &self.index;
             let uses_class = |callee: &FuncKey| {
@@ -2130,6 +2132,9 @@ impl Workspace {
                     || index.summary(callee).is_some_and(|s| {
                         (s.unresolved_access_sites.iter()).any(|a| a.obj_params != 0)
                             || (s.unresolved_write_sites.iter()).any(|w| w.obj_params != 0)
+                            || (s.typed_field_write_sites.iter()).any(|w| {
+                                w.obj_params != 0 && matches!(w.key_from, EntryKey::Param(_))
+                            })
                     })
             };
             let hands_receiver = |site: &&CallSite| {

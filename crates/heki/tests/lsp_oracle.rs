@@ -8318,6 +8318,61 @@ forbid-reads = ["pkg.model.Knob.level"]
     s.lsp.stop(true);
 }
 
+/// A helper typing its object with a union of two classes stores under the key it is passed,
+/// and the store of each class counts only beside an object that may be of it. Swapping the keys
+/// between the two calls of a relay changes no summary, yet moves the forbidden key onto the
+/// object the boundary names: the scope above is checked again each way.
+#[test]
+fn swapping_the_keys_passed_beside_two_classes_rechecks_boundary_callers() {
+    let config = r#"[project]
+name = "t"
+[tool.heki.lint]
+select = ["EFF201"]
+[[tool.heki.effect-boundaries]]
+name = "render"
+scopes = ["pkg.app.render"]
+forbid-writes = ['pkg.model.Extras.values["init"]']
+"#;
+    let model = "class Extras:\n    def __init__(self):\n        self.values = {}\n\nclass Cache:\n    def __init__(self):\n        self.values = {}\n\nEXTRAS = Extras()\nCACHE = Cache()\n\ndef store(obj: Extras | Cache, key: str):\n    obj.values[key] = 1\n";
+    let relay = |extras: &str, cache: &str| {
+        format!(
+            "from pkg.model import CACHE, EXTRAS, store\n\ndef relay():\n    store(EXTRAS, \"{extras}\")\n    store(CACHE, \"{cache}\")\n"
+        )
+    };
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/model.py", model.to_owned()),
+        ("pkg/relay.py", relay("name", "init")),
+        (
+            "pkg/app.py",
+            "from pkg.relay import relay\n\ndef render():\n    relay()\n".to_owned(),
+        ),
+    ];
+    let mut s = Session::start_with("lsp_union_keys_swapped", config, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/app.py", "EFF201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(reported),
+        Step::new(
+            "swap the keys: the forbidden one goes beside the named class",
+            vec![Action::Save("pkg/relay.py", relay("init", "name"))],
+        )
+        .present(reported)
+        .checks_again(&["pkg/app.py"]),
+        Step::new(
+            "swap them back",
+            vec![Action::Save("pkg/relay.py", relay("name", "init"))],
+        )
+        .absent(reported)
+        .checks_again(&["pkg/app.py"]),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 /// Step 5c: environment reads and writes, and clock reads, below an effect boundary. No summary
 /// records them, so the report of the scope function above, and of the module body the boundary
 /// names, follows the helper's own accesses: a read of `sys.platform`, a call of `os.getenv`
