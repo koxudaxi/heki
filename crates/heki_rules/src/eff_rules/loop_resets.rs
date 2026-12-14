@@ -8,10 +8,12 @@
 use crate::mut_rules::{CallInst, bind_arguments};
 use crate::{CheckContext, FnSites};
 use heki_effect::guards::loop_bit;
-use heki_effect::{BoundCallee, CallSite, DroppedSlot, KeptSlot, ProjectDecls, Runner, SiteRole};
+use heki_effect::{
+    BoundCallee, CallSite, DroppedSlot, InputGuard, KeptSlot, ProjectDecls, Runner, SiteRole,
+};
 use heki_ir::walk::{Budget, Def, FnShape};
 use heki_ir::{BlockId, InstKind, NaturalLoop, VarId};
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 /// What a reset leaves unset: an attribute of a parameter of the function or of an object it
 /// constructs, or a module global by its fully qualified name.
@@ -30,8 +32,10 @@ pub(super) struct LoopResets<'s, 'i> {
     around: Vec<Vec<&'i NaturalLoop>>,
     /// The slots each loop (by header) resets through a call in its body, the reset lasting
     /// until that call returns ([`heki_effect::CallDrop::lasts`]), and whether it deletes the
-    /// attribute ([`heki_effect::CallDrop::deletes`]).
-    resets: FxHashSet<(BlockId, Slot<'i>, bool)>,
+    /// attribute ([`heki_effect::CallDrop::deletes`]), with the guards of the calls making it
+    /// ([`CallSite::guards`]), each set once. One call whose guards test no parameter stands
+    /// for all.
+    resets: FxHashMap<(BlockId, Slot<'i>, bool), Vec<&'i [InputGuard]>>,
 }
 
 impl<'s, 'i> LoopResets<'s, 'i> {
@@ -47,10 +51,10 @@ impl<'s, 'i> LoopResets<'s, 'i> {
             decls: cx.decls,
             budget: Budget::of_function("eff_rules::loop_resets", f),
             around: Vec::new(),
-            resets: FxHashSet::default(),
+            resets: FxHashMap::default(),
         };
         for bb in f.blocks.iter().filter(|bb| shape.loop_depth(bb.id) > 0) {
-            for inst in &bb.insts {
+            for (i, inst) in bb.insts.iter().enumerate() {
                 for site in sites.at(inst.span).iter().filter(|s| direct(s)) {
                     for bc in site.project_callees() {
                         let Some(facts) = (cx.index.summary(&bc.callee))
@@ -70,7 +74,7 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                             } else {
                                 continue;
                             };
-                            out.record(bb.id, slot, drop.deletes);
+                            out.record((bb.id, i), slot, drop.deletes, &site.guards);
                         }
                     }
                 }
@@ -79,12 +83,18 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         out
     }
 
-    /// Notes that the loops around `block` that go round again after it ([`FnShape::repeats`])
-    /// reset `slot`, deleting it when `deletes`: a reset followed by `break`, `return`, or
-    /// `raise` leaves nothing unset for the next iteration, and one in a loop heki could not
-    /// walk may. A loop past the budget is not indexed: its resets mark nothing, and its lookups
-    /// count as before.
-    fn record(&mut self, block: BlockId, slot: Slot<'i>, deletes: bool) {
+    /// Notes that the loops around instruction `i` of `block` that go round again after it
+    /// ([`FnShape::repeats_after`]) reset `slot`, deleting it when `deletes`, by a call under
+    /// `guards`: a reset followed by `break`, `return`, or `raise` leaves nothing unset for the
+    /// next iteration, and one in a loop heki could not walk may. A loop past the budget is not
+    /// indexed: its resets mark nothing, and its lookups count as before.
+    fn record(
+        &mut self,
+        (block, i): (BlockId, usize),
+        slot: Slot<'i>,
+        deletes: bool,
+        guards: &'i [InputGuard],
+    ) {
         if self.around.is_empty() {
             let f = self.shape.f;
             self.around.resize_with(f.blocks.len(), Vec::new);
@@ -96,14 +106,19 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                 }
             }
         }
-        let repeats = |lp: &&&NaturalLoop| self.shape.repeats(lp, block).open_means(true);
+        let repeats = |lp: &&&NaturalLoop| self.shape.repeats_after(lp, block, i).open_means(true);
+        let unguarded = |g: &[InputGuard]| g.iter().all(|g| g.subject.attr.is_some());
         for lp in self.around[block.0 as usize].iter().filter(repeats) {
             // Each run of a constructor inside the loop makes an object of its own: whether a
             // lookup on it repeats is decided by its freshness.
             let made_inside = matches!(slot, Slot::Attr(root, _)
                 if matches!(self.shape.def(root), Def::Inst(b, _) if self.shape.in_body(lp, b)));
-            if !made_inside {
-                self.resets.insert((lp.header, slot, deletes));
+            if made_inside {
+                continue;
+            }
+            let calls = self.resets.entry((lp.header, slot, deletes)).or_default();
+            if !calls.iter().any(|g| unguarded(g) || *g == guards) {
+                calls.push(guards);
             }
         }
     }
@@ -152,10 +167,14 @@ impl<'s, 'i> LoopResets<'s, 'i> {
             ] => (Slot::Global(name), false),
             _ => return 0,
         };
-        // A `None` stored in an attribute kept by its presence leaves it there.
+        // A `None` stored in an attribute kept by its presence leaves it there. A reset on the
+        // other arm of a test of a parameter than the lookup never runs in the same iteration.
+        let reaches = |key| {
+            (self.resets.get(&key).into_iter().flatten())
+                .any(|g| !InputGuard::exclusive(g, &site.guards))
+        };
         let resets = |lp: &NaturalLoop| {
-            self.resets.contains(&(lp.header, slot, true))
-                || !presence && self.resets.contains(&(lp.header, slot, false))
+            reaches((lp.header, slot, true)) || !presence && reaches((lp.header, slot, false))
         };
         // The caller's own call, where every way on leaves the loop, runs once in it whatever
         // the loop resets (`CallSite::once_loops`). A loop heki could not walk may go round
@@ -167,9 +186,9 @@ impl<'s, 'i> LoopResets<'s, 'i> {
             .fold(0, |mask, lp| mask | loop_bit(lp))
     }
 
-    /// The object the call passes for the callee's parameter `param`, through copies: a
-    /// parameter of the function, or an object it constructs. Any other value may be another
-    /// object at each call. Past the budget there is no object: the call marks no loop.
+    /// The object the call passes for the callee's parameter `param`: a parameter of the
+    /// function, or an object it constructs. Any other value may be another object at each call.
+    /// Past the budget there is no object: the call marks no loop.
     fn root(
         &self,
         kind: &InstKind,
@@ -178,21 +197,36 @@ impl<'s, 'i> LoopResets<'s, 'i> {
         param: usize,
     ) -> Option<VarId> {
         let decl = self.decls.function_decl(&bc.callee)?;
+        // A decorator may hand the definition other arguments than the call's
+        // (`fn(current_pool(), *args, **kwargs)`): only the receiver binds its parameter.
+        let as_written = self.decls.binds_call_arguments(decl);
+        if !as_written && !(param == 0 && site.binds_recv) {
+            return None;
+        }
+        // The call graph binds the parameters as the call runs them, also through a bound method
+        // or a `functools.partial` object (`drop = pool.reset; drop()`, `partial(close, pool)()`).
+        let origin = bc.params.get(param)?;
+        if let Some((p, None)) = &origin.param {
+            return self.shape.f.params.get(usize::from(*p)).map(|p| p.var);
+        }
+        if !origin.fresh {
+            return None;
+        }
+        // An object the function constructs is found through the call's own operands.
         let value = if let InstKind::AttrLoad { obj, .. } = kind {
-            // A property read runs the getter on its object.
-            (param == 0).then_some(*obj)?
+            // A property read runs the getter on its object: `bc.params` holds only the
+            // receiver, so `param` is 0 here.
+            *obj
         } else {
             let call = CallInst::of(kind)?;
-            // Past an argument unpacked with `*`, heki cannot tell which parameter one binds. A
-            // decorator may hand the definition other arguments than the call's
-            // (`fn(current_pool(), *args, **kwargs)`): only the receiver binds its parameter.
+            // Past an argument unpacked with `*`, heki cannot tell which parameter one binds.
             let starred = (kind.dst()).is_some_and(|d| self.shape.first_starred(d).is_some());
-            let as_written = self.decls.binds_call_arguments(decl);
-            let args = if starred || !as_written {
-                &[][..]
+            let shown = if starred || !as_written {
+                0
             } else {
-                call.args
+                call.args.len()
             };
+            let args = &call.args[..shown];
             let kwargs = if as_written { call.kwargs } else { &[][..] };
             self.budget
                 .take(1 + args.len() + kwargs.len())
@@ -202,15 +236,13 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                 .find(|(i, _)| *i == param)?
                 .1
         };
+        // A constructor runs as a call of the class (`Pool()`) or of a module's attribute
+        // (`pools.Pool()`, a method call in the IR).
         let root = self.shape.copy_root(value);
-        if self.shape.def(root) == Def::Param {
-            return Some(root);
-        }
         let made = self.shape.inst(root)?;
         let constructs = |s: &&CallSite| s.constructs.is_some();
-        (matches!(made.kind, InstKind::Call { .. })
-            && self.sites.at(made.span).iter().any(constructs))
-        .then_some(root)
+        (CallInst::of(&made.kind).is_some() && self.sites.at(made.span).iter().any(constructs))
+            .then_some(root)
     }
 }
 

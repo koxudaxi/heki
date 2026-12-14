@@ -2005,7 +2005,7 @@ pub(crate) struct LocalGuards {
     /// Where the function may set again what a drop dropped ([`Setters`]).
     setters: OnceCell<Setters>,
     /// The blocks from whose start some normal way reaches a return, one that passes a call, and
-    /// one that passes a call or a store ([`Self::ahead_of`]).
+    /// one that passes a call or a store ([`Self::ahead_of`], [`Self::setters_ahead_of`]).
     returns_ahead: OnceCell<Option<FxHashSet<BlockId>>>,
     calls_ahead: OnceCell<Option<FxHashSet<BlockId>>>,
     setters_ahead: OnceCell<Option<FxHashSet<BlockId>>>,
@@ -2267,7 +2267,7 @@ impl LocalGuards {
                         .chain([key])
                         .all(|v| !self.fresh_in_loop(cx, v, lp).open_means(true)),
                 };
-                if once && !self.region_dropped(cx, &r.initialized, lp) {
+                if once && !self.region_dropped(cx, &r.initialized, lp, bb) {
                     out |= loop_bit(lp);
                 }
             }
@@ -2275,20 +2275,39 @@ impl LocalGuards {
         out
     }
 
-    /// Whether the body of `lp` drops what the lazy initialization `kept` keeps on a way that
-    /// goes round the loop again ([`FnShape::repeats`]): a drop every way on from which leaves
-    /// the loop leaves nothing unset for a next iteration, and one on a way heki could not walk
-    /// may not. A local variable the loop carries is dropped by no other statement than its own
-    /// stores.
+    /// Whether the body of `lp` drops what the lazy initialization `kept` around the site in
+    /// block `at` keeps, on a way that goes round the loop again after the drop
+    /// ([`FnShape::repeats_after`]), and not [`Self::apart`] from the site: a drop every way on
+    /// from which leaves the loop leaves nothing unset for a next iteration, and one on a way
+    /// heki could not walk may not. A local variable the loop carries is dropped by no other
+    /// statement than its own stores.
     fn region_dropped(
         &self,
         cx: &GuardInputs<'_, '_>,
         kept: &Initialized,
         lp: &NaturalLoop,
+        at: BlockId,
     ) -> bool {
+        let site_facts = OnceCell::new();
         (self.function_drops(cx).iter())
-            .filter(|(b, _, _)| cx.shape.repeats(lp, *b).open_means(true))
-            .any(|(_, _, d)| self.drops_kept(cx, kept, d))
+            .filter(|(b, i, _)| cx.shape.repeats_after(lp, *b, *i).open_means(true))
+            .filter(|(_, _, d)| self.drops_kept(cx, kept, d))
+            .any(|(b, _, _)| !self.apart(cx, &site_facts, at, *b))
+    }
+
+    /// Whether a drop in block `b` and the site in block `at` sit on the two arms of a test of
+    /// a parameter ([`InputGuard::exclusive`]): they never run in one call, so the drop leaves
+    /// nothing unset for the site. `site_facts` keeps the site's tests once read.
+    fn apart(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        site_facts: &OnceCell<Vec<InputGuard>>,
+        at: BlockId,
+        b: BlockId,
+    ) -> bool {
+        let site = site_facts.get_or_init(|| self.facts_at(cx, at));
+        site.iter().any(|g| g.subject.attr.is_none())
+            && InputGuard::exclusive(site, &self.facts_at(cx, b))
     }
 
     /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
@@ -2337,22 +2356,38 @@ impl LocalGuards {
             .collect()
     }
 
-    /// `CallSite::kept_drops` for a site inside `loops`: the drops of the function, one entry per
-    /// slot and kind, with the loops among `loops` whose body makes it on a way that goes round
-    /// the loop again ([`FnShape::repeats`]), or may where heki could not walk the loop.
+    /// `CallSite::kept_drops` for a site in block `at` inside `loops`: the drops of the
+    /// function, one entry per slot and kind, with the loops among `loops` whose body makes it
+    /// on a way that goes round the loop again after it ([`FnShape::repeats_after`]), or may
+    /// where heki could not walk the loop. A drop [`Self::apart`] from the site marks no loop.
     pub(crate) fn kept_drops(
         &self,
         cx: &GuardInputs<'_, '_>,
+        at: BlockId,
+        loops: &[&NaturalLoop],
+    ) -> Vec<KeptDrop> {
+        let site_facts = OnceCell::new();
+        self.kept_drops_unless(cx, |b| self.apart(cx, &site_facts, at, b), loops)
+    }
+
+    /// [`Self::kept_drops`], a drop in a block `apart` names marking no loop. Which entries
+    /// there are does not depend on `apart`, so that [`ArgBinding::holds_dropped`] can name them
+    /// by position.
+    fn kept_drops_unless(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        apart: impl Fn(BlockId) -> bool,
         loops: &[&NaturalLoop],
     ) -> Vec<KeptDrop> {
         let mut out: Vec<KeptDrop> = Vec::new();
-        for (b, _, d) in self.function_drops(cx) {
-            let around = (loops.iter())
-                .filter(|lp| cx.shape.repeats(lp, *b).open_means(true))
+        for (b, i, d) in self.function_drops(cx) {
+            let round = (loops.iter())
+                .filter(|lp| cx.shape.repeats_after(lp, *b, *i).open_means(true))
                 .fold(0, |m, lp| m | loop_bit(lp));
-            if around == 0 && d.rebinds {
+            if round == 0 && d.rebinds {
                 continue;
             }
+            let around = if round != 0 && apart(*b) { 0 } else { round };
             match out
                 .iter_mut()
                 .find(|k| k.slot == d.slot && k.resets == d.resets && k.deletes == d.deletes)
@@ -2372,7 +2407,7 @@ impl LocalGuards {
     /// `ArgBinding::holds_dropped` of the argument `var` of a call inside `loops`: the entries
     /// of [`Self::kept_drops`] whose object `var` may be.
     fn holds_dropped(&self, cx: &GuardInputs<'_, '_>, var: VarId, loops: &[&NaturalLoop]) -> u64 {
-        let drops = self.kept_drops(cx, loops);
+        let drops = self.kept_drops_unless(cx, |_| false, loops);
         let mut out = 0;
         for (_, _, d) in self.function_drops(cx) {
             let held = (d.holder).is_some_and(|h| self.may_be_same(cx, h, var));
@@ -2419,22 +2454,36 @@ impl LocalGuards {
                 out.outermost.extend(lp.body.iter().map(|b| (*b, li)));
             }
             for (b, i, d) in self.function_drops(cx).iter().filter(|(_, _, d)| d.rebinds) {
-                let stores = out.stores.entry(d.slot.clone()).or_default();
+                let stores = (out.stores.entry(d.slot.clone())).or_insert_with(|| SlotStores {
+                    floor: u32::MAX,
+                    ..SlotStores::default()
+                });
                 later(&mut stores.last, *b, *i);
                 stores.latest = stores.latest.max(cx.shape.rpo_index(*b));
                 stores.loops.extend(out.outermost.get(b));
                 later(&mut out.any, *b, *i);
+            }
+            // A way from a reset reaches a block earlier in reverse postorder only through a back
+            // edge, inside the outermost loop around the reset.
+            for (b, _, d) in self.function_drops(cx).iter().filter(|(_, _, d)| d.resets) {
+                if let Some(stores) = out.stores.get_mut(&d.slot) {
+                    let from = (out.outermost.get(b)).map_or(*b, |li| cx.f.loops[*li].header);
+                    let at = cx.shape.rpo_index(from).unwrap_or(0);
+                    stores.floor = stores.floor.min(at);
+                }
             }
             out
         })
     }
 
     /// The blocks from whose start some normal way reaches a block of `starts` (a way that
-    /// raises returns nothing), `None` past the walks' budget.
+    /// raises returns nothing), `None` past the walks' budget. Blocks earlier in reverse
+    /// postorder than `floor` are left out: the caller asks only about later ones.
     fn ahead_of(
         &self,
         cx: &GuardInputs<'_, '_>,
         starts: impl IntoIterator<Item = BlockId>,
+        floor: u32,
     ) -> Option<FxHashSet<BlockId>> {
         let f = cx.f;
         let budget = (self.lasting).get_or_init(|| Budget::of_function("guards::lasting", f));
@@ -2443,7 +2492,10 @@ impl LocalGuards {
             budget,
             starts,
             |b, out| {
-                let into = |p: &&BlockId| normal_succs(f, **p).any(|s| s == b);
+                let into = |p: &&BlockId| {
+                    normal_succs(f, **p).any(|s| s == b)
+                        && cx.shape.rpo_index(**p).is_none_or(|at| at >= floor)
+                };
                 out.extend(cx.shape.preds(b).iter().filter(into).copied());
             },
             |b| {
@@ -2454,6 +2506,21 @@ impl LocalGuards {
         (!walked.is_open()).then_some(ahead)
     }
 
+    /// [`Self::ahead_of`] the blocks of `setters` that reach a return ([`Self::returns_from`]),
+    /// down to `floor`: a call or a store on a way that only raises (`raise ValueError(...)`)
+    /// sets nothing again before the function returns.
+    fn setters_ahead_of(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        setters: &FxHashMap<BlockId, usize>,
+        floor: u32,
+    ) -> Option<FxHashSet<BlockId>> {
+        let returning: Vec<BlockId> = (setters.keys().copied())
+            .filter(|b| self.returns_from(cx, *b))
+            .collect();
+        self.ahead_of(cx, returning, floor)
+    }
+
     /// Whether some normal way on from the start of block `b` reaches a return. A reset on a way
     /// that only raises leaves the caller's loop (or its next lookup to a handler). An open walk
     /// answers `false`: the reset does not last, and the lookups after it count as before.
@@ -2462,7 +2529,7 @@ impl LocalGuards {
             let ends = (cx.f.blocks.iter())
                 .filter(|bb| matches!(bb.terminator, Terminator::Return(_)))
                 .map(|bb| bb.id);
-            self.ahead_of(cx, ends)
+            self.ahead_of(cx, ends, 0)
         });
         returns.as_ref().is_some_and(|r| r.contains(&b))
     }
@@ -2471,8 +2538,7 @@ impl LocalGuards {
     /// the call's drops do not last.
     pub(crate) fn drops_last(&self, cx: &GuardInputs<'_, '_>, pos: (BlockId, usize)) -> bool {
         let setters = self.setters(cx);
-        let ahead =
-            (self.setters_ahead).get_or_init(|| self.ahead_of(cx, setters.any.keys().copied()));
+        let ahead = (self.setters_ahead).get_or_init(|| self.setters_ahead_of(cx, &setters.any, 0));
         self.returns_from(cx, pos.0)
             && (ahead.as_ref()).is_some_and(|ahead| nothing_after(cx.f, pos, &setters.any, ahead))
     }
@@ -2482,10 +2548,12 @@ impl LocalGuards {
     /// not last.
     fn lasts(&self, cx: &GuardInputs<'_, '_>, slot: &DroppedSlot, pos: (BlockId, usize)) -> bool {
         let setters = self.setters(cx);
-        let calls =
-            (self.calls_ahead).get_or_init(|| self.ahead_of(cx, setters.calls.keys().copied()));
-        let stored = (setters.stores.get(slot))
-            .is_some_and(|stores| stores.may_follow(cx, &setters.outermost, pos));
+        let calls = (self.calls_ahead).get_or_init(|| self.setters_ahead_of(cx, &setters.calls, 0));
+        let stored = (setters.stores.get(slot)).is_some_and(|stores| {
+            stores.may_follow(cx, &setters.outermost, pos, || {
+                (stores.ahead).get_or_init(|| self.setters_ahead_of(cx, &stores.last, stores.floor))
+            })
+        });
         !stored
             && self.returns_from(cx, pos.0)
             && (calls.as_ref()).is_some_and(|ahead| nothing_after(cx.f, pos, &setters.calls, ahead))
@@ -2945,21 +3013,36 @@ struct SlotStores {
     latest: Option<u32>,
     /// The outermost loops around them.
     loops: FxHashSet<usize>,
+    /// The earliest block in reverse postorder that a way from a reset of the slot can pass:
+    /// the reset's, or the header of the outermost loop around it.
+    floor: u32,
+    /// [`LocalGuards::setters_ahead_of`] their blocks down to `floor`, computed on first use.
+    ahead: OnceCell<Option<FxHashSet<BlockId>>>,
 }
 
 impl SlotStores {
-    /// Whether one of them may follow instruction `i` of block `b`: later in `b`, in a block
-    /// later in reverse postorder (a way from `b` reaches no earlier block but through a loop),
-    /// or in the loop around `b`.
-    fn may_follow(
+    /// Whether one of them may follow instruction `i` of block `b` on a way to a return: later
+    /// in `b`, or in a block some normal way from `b` reaches (`ahead`, `None` where the walk is
+    /// open: one may). Only a block later in reverse postorder or in the loop around `b` can be
+    /// one (a way from `b` reaches no earlier block but through a loop), so the walk runs only
+    /// where there is such a store: a store on the other arm of an `if` is earlier or later in
+    /// that order, and only the walk tells.
+    fn may_follow<'s>(
         &self,
         cx: &GuardInputs<'_, '_>,
         outermost: &FxHashMap<BlockId, usize>,
         (b, i): (BlockId, usize),
+        ahead: impl FnOnce() -> &'s Option<FxHashSet<BlockId>>,
     ) -> bool {
-        self.last.get(&b).is_some_and(|l| *l > i)
-            || (cx.shape.rpo_index(b)).is_none_or(|at| self.latest > Some(at))
-            || outermost.get(&b).is_some_and(|li| self.loops.contains(li))
+        if self.last.get(&b).is_some_and(|l| *l > i) {
+            return true;
+        }
+        let later = (cx.shape.rpo_index(b)).is_none_or(|at| self.latest > Some(at))
+            || outermost.get(&b).is_some_and(|li| self.loops.contains(li));
+        later
+            && ahead()
+                .as_ref()
+                .is_none_or(|ahead| normal_succs(cx.f, b).any(|s| ahead.contains(&s)))
     }
 }
 

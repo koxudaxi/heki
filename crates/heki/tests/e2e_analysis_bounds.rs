@@ -3320,6 +3320,25 @@ fn resets_between_calls_share_the_search_for_a_later_store() {
     assert!(check_linear(400, shape).is_empty());
 }
 
+/// `n` attributes in one function, each set on one arm of an `if` and reset on the other: the
+/// search for a store that may follow a reset of an attribute walks from that attribute's
+/// stores only down to its resets, so the searches of all the attributes stay linear.
+#[test]
+fn resets_on_other_arms_search_down_to_their_own_resets() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_resets_other_arms_{n}"));
+        let mut text = String::from("def reset(obj, k):\n");
+        for j in 0..n {
+            text.push_str(&format!(
+                "    if k == {j}:\n        obj.a{j} = k\n    else:\n        obj.a{j} = None\n"
+            ));
+        }
+        p.write("m.py", &text);
+        p
+    };
+    assert!(check_linear(400, shape).is_empty());
+}
+
 /// `n` pairs of objects in one loop, each pair's first reset by a helper: only the lookup on
 /// the reset object makes a connection on each iteration, and the loop's resets are indexed
 /// once.

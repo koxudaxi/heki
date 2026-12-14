@@ -6394,7 +6394,7 @@ impl<'a> Extractor<'a> {
                 at.is_some_and(|(b, _)| self.dead_blocks.contains(&b));
             if let Some((b, _)) = at {
                 let cx = self.guard_inputs();
-                let drops = (self.guards).kept_drops(&cx, self.loops_around(b));
+                let drops = (self.guards).kept_drops(&cx, b, self.loops_around(b));
                 guards::rebase_drops(&mut site, drops);
                 site.caught_in_loops = (self.guards).caught_in_loops(&cx, b, self.loops_around(b));
             }
@@ -12601,7 +12601,7 @@ impl<'a> Extractor<'a> {
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             drops_last,
             kept: self.guards.kept_at(&cx, bb),
-            kept_drops: self.guards.kept_drops(&cx, self.loops_around(bb)),
+            kept_drops: self.guards.kept_drops(&cx, bb, self.loops_around(bb)),
             caught_in_loops: self.guards.caught_in_loops(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,

@@ -14,6 +14,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from typing import overload
 
@@ -1039,6 +1040,11 @@ class _ResetConnection:
     def drop(self) -> None:
         self._conn = None
 
+    def close(self, failed: bool) -> None:
+        self._conn = None
+        if failed:
+            raise ValueError("closed after a failure")
+
     def check(self, name: str) -> None:
         try:
             _validate(name)
@@ -1111,6 +1117,40 @@ def stopped_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
         except sqlite3.Error:
             conn.drop()
             break
+
+
+def closed_per_item_tp(conn: _ResetConnection, names: list[str]) -> None:
+    for name in names:
+        conn.close(not name)
+        # EXPECT: EFF102 (the helper raises only on a failure and otherwise returns with the connection reset)
+        conn.conn().execute(name)
+
+
+def cleared_or_run_tn(conn: _ResetConnection, names: list[str], clear_only: bool) -> None:
+    for name in names:
+        if clear_only:
+            conn.drop()
+        else:
+            # MUST NOT report EFF102: the reset and the lookup are on the two arms of a test of a parameter
+            conn.conn().execute(name)
+
+
+def dropped_by_alias_tp(conn: _ResetConnection, names: list[str]) -> None:
+    drop = conn.drop
+    for name in names:
+        drop()
+        # EXPECT: EFF102 (the bound method resets the connection of the same object)
+        conn.conn().execute(name)
+
+
+def stopped_under_lock_tn(conn: _ResetConnection, names: list[str], lock: threading.Lock) -> None:
+    for name in names:
+        with lock:
+            if not name:
+                conn.drop()
+                break
+        # MUST NOT report EFF102: the reset is followed only by the break, which leaves the loop
+        conn.conn().execute(name)
 
 
 class _TableNames:
