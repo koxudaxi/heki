@@ -1582,41 +1582,42 @@ impl ProtectedReturn {
 }
 
 /// What a call of the project function `fqn` returns of read-only producers' values, the chains
-/// starting below the call, and the tuple positions it returns them at. A `functools` cache's
-/// result is the kept object as a whole; a function a `readonly-returns` contract names
-/// (`declared` gives the contracts) returns the contract's value, so the contract reports a
-/// change of it under its own rule; a memo the function fills itself is its cached result, next
-/// to what the function returns on its other paths; any other function returns what its summary
-/// says.
+/// starting below the call, and the tuple positions it returns them at. Each rule keeps its own
+/// origin. A `functools` cache's result is the kept object as a whole, and a memo the function
+/// fills itself is its cached result, next to what the function returns on its other paths
+/// (`MUT114`). A function a `readonly-returns` contract names (`declared` gives the contracts)
+/// returns the contract's value too, whatever keeps its results, so the contract reports a
+/// change of it under its own rule (`MUT202`). Any other function returns what its summary says.
 pub fn call_result<'s>(
     callee: Option<&'s crate::EffectSummary>,
     fqn: &str,
     declared: impl FnOnce() -> Option<ContractSharing>,
 ) -> (Option<ProtectedReturn>, Option<&'s ReturnedItems>) {
-    let cache = callee.and_then(|s| s.result_cache.as_ref());
-    let kept =
-        |cache: &ResultCache| ProtectedReturn::cached(fqn.to_owned(), cache.shared(), vec![]);
-    if let Some(cache @ ResultCache::Decorator) = cache {
-        return (Some(kept(cache)), None);
-    }
-    if let Some(contracts) = declared() {
-        return (
-            Some(ProtectedReturn::declared(fqn.to_owned(), contracts, vec![])),
-            None,
-        );
-    }
     let returned = callee.and_then(|s| s.returns_protected.as_deref());
-    if let Some(memo) = cache {
-        let mut kept = kept(memo);
-        if let Some(r) = returned {
+    let cache = callee.and_then(|s| s.result_cache.as_ref());
+    let mut produced = cache.map(|cache| {
+        let mut kept = ProtectedReturn::cached(fqn.to_owned(), cache.shared(), vec![]);
+        // A decorator's cache hands out the kept object whatever the body returns; the body
+        // of a function filling a memo runs on every call that misses it.
+        if let (ResultCache::Memo(_), Some(r)) = (cache, returned) {
             kept.join(r.clone());
         }
-        return (Some(kept), None);
+        kept
+    });
+    if let Some(contracts) = declared() {
+        let value = ProtectedReturn::declared(fqn.to_owned(), contracts, vec![]);
+        match &mut produced {
+            Some(kept) => kept.join(value),
+            None => produced = Some(value),
+        }
     }
-    (
-        returned.cloned(),
-        callee.and_then(|s| s.returned_items.as_deref()),
-    )
+    match produced {
+        Some(r) => (Some(r), None),
+        None => (
+            returned.cloned(),
+            callee.and_then(|s| s.returned_items.as_deref()),
+        ),
+    }
 }
 
 /// The deepest nesting of tuple displays whose positions the return flow follows (`return a, (b, c)`
