@@ -1843,9 +1843,9 @@ fn known_classes<'t>(
     v: VarId,
     classes: &[&str],
 ) -> Option<Vec<&'t str>> {
-    let own: Vec<&str> = match types.get(&v)? {
-        Val::Inst(class, _) => vec![class.as_str()],
-        Val::Union(members) => members.iter().map(String::as_str).collect(),
+    let own: Vec<&str> = match types.get(&v) {
+        Some(Val::Inst(class, _)) => vec![class.as_str()],
+        Some(Val::Union(members)) => members.iter().map(String::as_str).collect(),
         _ => return None,
     };
     own.iter().all(|c| classes.contains(c)).then_some(own)
