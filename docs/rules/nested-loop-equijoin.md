@@ -64,14 +64,17 @@ Its premises:
 - **Equality of keys**: the comparison is `==` between keys of the two items (the items, their
   components, attributes, or constant subscripts), or `in` testing a key of the outer item against
   a key of the inner item. Established. A membership test runs the inner key's `__contains__`: a
-  builtin container's by its type runs no code of the project, any other makes the report
+  builtin container's by its type runs no code of the project (assumption R2, unless a project
+  subclass of the container defines its own `__contains__`), any other makes the report
   heuristic. Each key that the inner loop loads
   runs no code of the project: an attribute is a plain one of an item whose class heki knows (a
   dataclass, `attrs`, or `NamedTuple` field, a slot, or what the class body or a method stores, with
   no property, method, other descriptor, `__getattr__`, or `__getattribute__` of that name along the
   class's MRO or in a project subclass, every base a project class, and no metaclass heki does not
   know), and a subscript reads a builtin container or a component of a tuple the inner loop's
-  builtin step makes. An attribute of an item of unknown class may be a property, so the report is
+  builtin step makes. A project subclass of the container may run its own `__getitem__` or
+  `__missing__` for a subscript, and its own `__iter__` for an unpacking (`for key, name in
+  rows`), which the report then leaves open. An attribute of an item of unknown class may be a property, so the report is
   then heuristic.
 - **Steps through inputs**: each loop steps through items of the function's inputs: every source
   of its items is a parameter, or an attribute or an item of one (`orders`, `req.rows`,
@@ -82,8 +85,8 @@ Its premises:
   the comparison: no statement before the test or after the `if`, no `else` or `elif`, no earlier
   `and` operand (`b.active and a.k == b.k`), and no code of the project to advance the inner loop.
   The inner iterable is a builtin container by its type (`customers: list[Customer]`. An annotation
-  counts, assumption R2, unless a project subclass of the container defines its own `__iter__`), a
-  display, `sorted(...)` or another builtin that builds a container, a view of a `dict`, or the
+  counts, assumption R2, unless a project subclass of the container defines its own `__iter__`,
+  or for `reversed(...)` its own `__reversed__`, `__len__` or `__getitem__`), a display, `sorted(...)` or another builtin that builds a container, a view of a `dict`, or the
   pieces of a `str` (with the same condition on `items` and `split`). A value of unknown type may be
   a generator, and a generator, `map`, `filter`, or another call runs code for each item.
 - **Same collection, same keys**: the inner loop steps through the same collection on every
@@ -91,7 +94,8 @@ Its premises:
   only from values bound before it, and the outer loop does not change those values through their
   names, every name a copy binds to them (`rows = ys` makes `ys` one): no changing method, store,
   `del`, call that receives one (a builtin counts too when it is handed a function, as `sorted(ys,
-  key=f)` is. A method of a builtin container only stores or reads its arguments), closure that
+  key=f)` is. A method of a builtin container only stores or reads its arguments, unless a project
+  subclass of the container defines its own), closure that
   captures one, `yield`, or `await`. Nor does it change the compared key of an inner item: no store
   into or deletion of what the key loads (`b.k = ...` for the key `b.k`), and no such call or
   closure that reaches the item or the key's object.
