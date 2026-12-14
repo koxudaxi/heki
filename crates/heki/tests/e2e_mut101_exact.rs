@@ -2822,7 +2822,10 @@ fn a_function_handed_the_instance_that_raises_after_its_removal_leaves_no_value(
 /// A function that removes the entry under its parameter's name and, later, under its own name
 /// (`refresh(self, "summary")`): each spelling is followed on its own, and the value the
 /// `getattr` computes in between is gone again after the call. The write after it is reported
-/// for `summary` as heuristic, and for `data`, which the call does not remove, as exact.
+/// for `summary` as heuristic, and for `data`, which the call does not remove, as exact. The same
+/// with the name the method passes on from its own parameter (`recount(self, key)`): the value
+/// read under the literal name may be the one the removal under the parameter's name drops, so
+/// the write after it is heuristic for both entries.
 const TWO_SPELLINGS: &str = r#"from functools import cached_property
 
 
@@ -2856,6 +2859,17 @@ class Report:
     def read_summary(self):
         refresh(self, "summary")
         return self.summary
+
+    def reload(self, raw, key="summary"):
+        recount(self, key)
+        self.raw = raw
+
+
+def recount(obj, name):
+    obj.__dict__.pop("summary", None)
+    value = obj.summary
+    obj.__dict__.pop(name, None)
+    return value
 "#;
 
 #[test]
@@ -2868,6 +2882,8 @@ fn an_entry_removed_under_two_spellings_is_open_after_the_call() {
             report("MUT101", 25, false),
             report("MUT101", 29, true),
             report("MUT111", 33, false),
+            report("MUT101", 37, false),
+            report("MUT101", 37, false),
         ]
     );
 }
