@@ -1851,6 +1851,12 @@ def untyped(conf) -> None:
     match conf:
         case {"names": names}:
             names.append("x")
+
+
+def either(conf: Lazy | Overlay) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
 "#;
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
@@ -1858,9 +1864,9 @@ def untyped(conf) -> None:
 /// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
 /// a nested pattern. With `*_` CPython reads the item by a subscript: exact. A mapping pattern
 /// reads a value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
-/// subscripts the object, heuristic where it defines its own. The subscripts beside them, with a
-/// constant or a local index, stay exact. The items of a star capture are items of a new list,
-/// and a value of no known class gives nothing.
+/// subscripts the object, heuristic where it defines its own or may be either class. The
+/// subscripts beside them, with a constant or a local index, stay exact. The items of a star
+/// capture are items of a new list, and a value of no known class gives nothing.
 #[test]
 fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     let p = Project::new("mut114_pattern_items");
@@ -1887,6 +1893,7 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("mapping", "exact"),
             ("mapping_subscript", "exact"),
             ("own_get", "heuristic"),
+            ("either", "heuristic"),
         ],
         "{diags:#?}"
     );
