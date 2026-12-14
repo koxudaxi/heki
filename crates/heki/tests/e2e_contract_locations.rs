@@ -582,8 +582,10 @@ forbid-writes = [\"pkg.m.Model.items\", \"pkg.m.Model.f*\"]
 /// A project of a `heki.toml` of `main` and the files `files`, with a module `pkg.A`.
 fn toml_project(name: &str, main: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
-    p.write("heki.toml", main)
-        .write("pkg/__init__.py", "class A:\n    def _m(self):\n        return 1\n");
+    p.write("heki.toml", main).write(
+        "pkg/__init__.py",
+        "class A:\n    def _m(self):\n        return 1\n",
+    );
     for (path, text) in files {
         p.write(path, text);
     }
@@ -596,7 +598,14 @@ fn configuration_error(p: &Project) -> (String, String) {
     let (code, stdout, stderr) = p.check(&["--no-cache"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
     // Without the keys the table takes, which the message lists after a semicolon.
-    let first = stderr.lines().next().unwrap().split("; it takes").next().unwrap().to_owned();
+    let first = stderr
+        .lines()
+        .next()
+        .unwrap()
+        .split("; it takes")
+        .next()
+        .unwrap()
+        .to_owned();
     let quoted = (stderr.lines())
         .find_map(|l| l.split_once("| ").map(|(_, text)| text.to_owned()))
         .unwrap_or_default();
@@ -653,10 +662,22 @@ fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
 #[test]
 fn an_error_in_an_included_file_names_that_file_and_line() {
     let cases = [
-        ("bogus = 1\ntargets = [\"pkg.A._m\"]", "contracts/b.toml:5:1: unknown key `bogus` in [[call-owners]]"),
-        ("targets = [\"@nogroup\"]", "contracts/b.toml:5:12: `@nogroup` names no group"),
-        ("targets = [\"pkg.A:_m\"]", "contracts/b.toml:5:1: 1 configuration entry is written in a form heki no longer reads"),
-        ("targets = 5", "contracts/b.toml:5:11: invalid `targets` in [[call-owners]]"),
+        (
+            "bogus = 1\ntargets = [\"pkg.A._m\"]",
+            "contracts/b.toml:5:1: unknown key `bogus` in [[call-owners]]",
+        ),
+        (
+            "targets = [\"@nogroup\"]",
+            "contracts/b.toml:5:12: `@nogroup` names no group",
+        ),
+        (
+            "targets = [\"pkg.A:_m\"]",
+            "contracts/b.toml:5:1: 1 configuration entry is written in a form heki no longer reads",
+        ),
+        (
+            "targets = 5",
+            "contracts/b.toml:5:11: invalid `targets` in [[call-owners]]",
+        ),
     ];
     for (i, (line, said)) in cases.iter().enumerate() {
         let b = format!(

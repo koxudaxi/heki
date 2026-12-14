@@ -297,7 +297,12 @@ pub(crate) struct File {
 
 impl File {
     /// A value of the key `key` of the table `table` that the key does not take, at `offset`.
-    fn value_error(&self, offset: Option<usize>, key: (&str, &str), message: String) -> ConfigError {
+    fn value_error(
+        &self,
+        offset: Option<usize>,
+        key: (&str, &str),
+        message: String,
+    ) -> ConfigError {
         ConfigError::Value {
             path: self.path.clone(),
             layout: self.layout,
@@ -1154,7 +1159,9 @@ fn taken(
         return Err(files[entry.file].error(entry.offset, problem));
     }
     for entry in entries {
-        if let Some(Err(message)) = (entry.table.as_ref()).map(|t| selector::check_table(kind, key, t)) {
+        if let Some(Err(message)) =
+            (entry.table.as_ref()).map(|t| selector::check_table(kind, key, t))
+        {
             return Err(files[entry.file].value_error(entry.offset, (table, key), message));
         }
     }
