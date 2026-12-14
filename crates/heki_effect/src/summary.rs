@@ -471,10 +471,16 @@ fn extract_module(
             }
         }
         let kept = opt_in.kept_values.then_some(kept_points.as_slice());
-        if let Some(flow) = cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept) {
+        // A definition under `if TYPE_CHECKING:` is never bound when the code runs: no call runs
+        // it, so it adds no flow to the definitions a call may run.
+        let runs = !input.semantic.in_type_checking(f.span.start);
+        let cached = (runs
+            .then(|| cache_flow::cache_flow(&shape, &key, &sites, &cx, &types, kept)))
+        .flatten();
+        if let Some(flow) = cached {
             summary.lazily_read_self_attrs = flow.lazily_initialized().map(str::to_owned).collect();
             file.cache_flows.entry(key.clone()).or_default().push(flow);
-        } else if let Some(keeping) = cache_flow::CacheFlow::keeping(f) {
+        } else if runs && let Some(keeping) = cache_flow::CacheFlow::keeping(f) {
             flowless_methods.push((key.clone(), keeping));
         }
         // Same qualname defined twice (conditional definitions): its origin nodes follow the

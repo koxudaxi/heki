@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import overload
+from typing import TYPE_CHECKING, overload
 
 
 # ==============================================================================
@@ -342,6 +342,155 @@ class Refreshed:
         self.__dict__.pop("config", None)
         # MUST NOT report MUT111: `getattr` runs the getter after the pop, as `self.config` does
         return getattr(self, "config")
+
+
+
+def show_config(holder: Handed) -> None:
+    print(holder.path)
+
+
+class Handed:
+    def __init__(self, path: str, source: str) -> None:
+        self.path = path
+        self.source = source
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        # EXPECT: MUT101 (the cached config keeps the old path)
+        self.path = path
+
+    def shown(self, path: str | None) -> None:
+        if path is None:
+            show_config(self)
+        else:
+            self.path = path
+            self.__dict__.pop("config", None)
+
+    def stale(self, path: str | None) -> str:
+        self.shown(path)
+        # EXPECT: MUT111 (`show_config` keeps the value `set_path` left stale)
+        return self.config
+
+    def _load(self) -> None:
+        self.__dict__.pop("config", None)
+        with open(self.source) as f:
+            self.path = f.read()
+
+    def load(self) -> None:
+        try:
+            self._load()
+        except OSError:
+            # MUST NOT report MUT101: `_load` removes the entry before anything in it can raise
+            self.path = "default"
+
+    def loaded(self) -> str:
+        self.load()
+        # MUST NOT report MUT111: `load` removes the entry on every path
+        return self.config
+
+    def _load_late(self) -> None:
+        with open(self.source) as f:
+            self.path = f.read()
+        self.__dict__.pop("config", None)
+
+    def load_late(self) -> None:
+        try:
+            self._load_late()
+        except OSError:
+            # EXPECT: MUT101 (opening the file may fail before `_load_late` removes the entry)
+            self.path = "default"
+
+    def loaded_late(self) -> str:
+        self.load_late()
+        # EXPECT: MUT111 (`load_late` returns with the value from before where opening failed)
+        return self.config
+
+    if TYPE_CHECKING:
+        def reset(self, *, path: str) -> None: ...
+    else:
+        def reset(self, **options: str) -> None:
+            self.__dict__.update(options)
+            self.__dict__.pop("config", None)
+
+    def replaced(self, path: str) -> str:
+        self.reset(path=path)
+        # MUST NOT report MUT111: the stub under `TYPE_CHECKING` never runs
+        return self.config
+
+
+def drop_settings(holder: Dropped, *, force: bool = False) -> None:
+    if force:
+        holder.__dict__.pop("settings", None)
+
+
+class Dropped:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def settings(self) -> str:
+        return "loaded:" + self.path
+
+    def _set_path(self, path: str) -> None:
+        # EXPECT: MUT101 (`update` keeps the cached settings where `drop_settings` keeps them)
+        self.path = path
+
+    def update(self, path: str | None, force: bool = False) -> None:
+        self._set_path(path or "")
+        if path is None:
+            self.__dict__.pop("settings", None)
+        else:
+            drop_settings(self, force=force)
+
+    def _rename(self, path: str) -> None:
+        # MUST NOT report MUT101: `rename` removes the entry after `drop_settings` on every path
+        self.path = path
+
+    def rename(self, path: str) -> None:
+        self._rename(path)
+        drop_settings(self)
+        self.__dict__.pop("settings", None)
+
+
+class Platformed:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def settings(self) -> str:
+        return "loaded:" + self.path
+
+    if sys.platform == "win32":
+        def refresh(self) -> None:
+            raise NotImplementedError("no reload on Windows")
+    else:
+        def refresh(self) -> None:
+            self.__dict__.pop("settings", None)
+
+    def reload(self) -> None:
+        try:
+            self.refresh()
+        except NotImplementedError:
+            # EXPECT: MUT101 (the definition that only raises leaves the cached settings in place)
+            self.path = "fallback"
+
+    @property
+    def default_path(self) -> str:
+        with open("settings.path") as f:
+            return f.read().strip()
+
+    def load(self) -> None:
+        self.__dict__.pop("settings", None)
+        try:
+            path = self.default_path
+        except OSError:
+            # MUST NOT report MUT101: the settings are gone before the getter can raise
+            self.path = "fallback"
+            return
+        self.path = path
 
 
 class Invalidated:

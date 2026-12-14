@@ -2357,6 +2357,163 @@ fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fre
     );
 }
 
+/// A function the method hands its instance to that may remove the entry of its parameter
+/// (`invalidate(self)`) may leave the value from before: no fact tells whether it removes the
+/// entry on every path, or before it raises. The read after `refresh` is heuristic, never exact,
+/// and so are a write before such a call (`move`) and one in a handler the function raises into
+/// (`reload`). A function that keeps the entry (`show(self)`) leaves the value from before: the
+/// read after `shown` stays reported, exact. A method that removes the entry itself on one branch
+/// and hands the instance to such a function on the other (`Matched.refresh`, under `match`) may
+/// leave the value from before too, and no caller takes its call for an invalidation: the write
+/// before the call in `update` and the read after it stay reported, heuristic, the private
+/// writer `_set` its callers do not cover stays reported, exact, and so does the write in the
+/// handler of the private `_reload`, heuristic, where `load_first` may raise before its removal.
+const HANDED_REMOVALS: &str = r#"from functools import cached_property
+
+
+def invalidate(obj):
+    obj.__dict__.pop("data", None)
+
+
+def show(obj):
+    print(obj.path)
+
+
+def reread(obj):
+    obj.__dict__.pop("data", None)
+    with open(obj.path) as f:
+        obj.raw = f.read()
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def refresh(self, path):
+        if path is None:
+            invalidate(self)
+        else:
+            self.path = path
+            self.__dict__.pop("data", None)
+
+    def fresh(self, path=None):
+        self.refresh(path)
+        return self.data
+
+    def shown(self, path):
+        if path is None:
+            show(self)
+        else:
+            self.path = path
+            self.__dict__.pop("data", None)
+
+    def stale(self, path=None):
+        self.shown(path)
+        return self.data
+
+    def move(self, path, force):
+        if force:
+            self.__dict__.pop("data", None)
+        self.path = path
+        invalidate(self)
+
+    def move_shown(self, path, force):
+        if force:
+            self.__dict__.pop("data", None)
+        self.path = path
+        show(self)
+
+    def reload(self, path=None):
+        if path is not None:
+            self.path = path
+            self.__dict__.pop("data", None)
+            return
+        try:
+            reread(self)
+        except OSError:
+            self.path = "default"
+
+
+def drop(obj, *, force=False):
+    if force:
+        obj.__dict__.pop("data", None)
+
+
+def load_first(obj):
+    with open(obj.path) as f:
+        obj.raw = f.read()
+    obj.__dict__.pop("data", None)
+
+
+class Matched:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return self.path.upper()
+
+    def refresh(self, force=False):
+        match self.path:
+            case None:
+                self.__dict__.pop("data", None)
+            case _:
+                drop(self, force=force)
+
+    def update(self, path, force=False):
+        self.path = path
+        self.refresh(force)
+        return self.data
+
+    def _set(self, path):
+        self.path = path
+
+    def rename(self, path, force=False):
+        self._set(path)
+        self.refresh(force)
+
+    def _reload(self, path=None):
+        if path is not None:
+            self.path = path
+            self.__dict__.pop("data", None)
+            return
+        try:
+            load_first(self)
+        except OSError:
+            self.path = "default"
+
+    def reload(self):
+        self._reload()
+"#;
+
+#[test]
+fn a_function_handed_the_instance_that_may_remove_the_entry_may_leave_the_value_from_before() {
+    let p = project("mut111_handed_removals", HANDED_REMOVALS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 28, true),
+            report("MUT111", 39, false),
+            report("MUT111", 50, true),
+            report("MUT101", 55, false),
+            report("MUT101", 61, false),
+            report("MUT101", 72, false),
+            report("MUT101", 102, false),
+            report("MUT111", 104, false),
+            report("MUT101", 107, true),
+            report("MUT101", 121, false),
+        ]
+    );
+}
+
 /// A deletion of the entry under a test that finds it there, `"data" in self.__dict__` or `in
 /// vars(self)` (or an early return where `not in` finds it missing), invalidates the property on
 /// every path: where the test fails no value is cached. `delattr` and `object.__delattr__` with
@@ -3132,7 +3289,10 @@ fn reads_after_calls_that_remove_the_entry_on_some_paths_stay_reported() {
 /// before to the handler, and returns with it when the handler ends: the read after `reset` is
 /// reported. A call that reads the property and then raises (`validate_and_clear`) may leave the
 /// value it computed in the handler, where a write leaves it stale and a read gets it: both are
-/// reported, heuristic.
+/// reported, heuristic. One whose method raises only after its removal (`Reloaded._reload`,
+/// where reading the file fails) brings nothing to the handler: neither its write nor the read
+/// after `_refresh` is reported. A call that unpacks its arguments may raise binding them before
+/// its method runs (`Options.load`): the read in the handler is reported.
 const RAISED_BEFORE_THE_REMOVAL: &str = r#"from functools import cached_property
 
 
@@ -3185,6 +3345,57 @@ class Checked:
         except ValueError:
             self.path = "fallback"
             return self.data
+
+
+class Reloaded:
+    def __init__(self, path):
+        self.path = path
+        self.raw = "{}"
+
+    @cached_property
+    def data(self):
+        return self.raw.strip()
+
+    def set_raw(self, raw):
+        self.raw = raw
+
+    def _reload(self):
+        self.__dict__.pop("data", None)
+        self.raw = self.path.read_text()
+
+    def _refresh(self):
+        try:
+            self._reload()
+        except FileNotFoundError:
+            self.raw = "{}"
+
+    def value(self):
+        self._refresh()
+        return self.data
+
+
+class Options:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def apply(self, *, path):
+        self.__dict__.pop("data", None)
+        self.path = path
+
+    def load(self, options):
+        try:
+            self.apply(**options)
+        except TypeError:
+            return self.data
+        return self.data
 "#;
 
 #[test]
@@ -3201,15 +3412,134 @@ fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
             report("MUT111", 42, false),
             report("MUT101", 51, false),
             report("MUT111", 52, false),
+            report("MUT101", 65, true),
+            report("MUT101", 92, true),
+            report("MUT111", 102, true),
+        ]
+    );
+}
+
+/// An exception that leaves the entry as it was brings the value from before to the handler: a
+/// getter of another property that raises before anything is removed (`load`, where a write in
+/// the handler is exact, and `reset`, where the handler stores a value under the name first and
+/// the write after it is heuristic), a definition of the method that only raises beside one that
+/// removes the entry (`reload`, exact), and a decorator that may raise before the method runs
+/// (`change`, heuristic: heki cannot tell where a call it cannot see raises). A getter that
+/// raises after a removal before it (`load_fresh`) brings nothing to the handler, nor does the
+/// getter of the property itself, which raises before it stores the value (`read_fresh`).
+const RAISED_WITH_THE_ENTRY_KEPT: &str = r#"import sys
+from functools import cached_property, wraps
+
+
+def validate(method):
+    @wraps(method)
+    def wrapped(self, path):
+        if not path:
+            raise ValueError(path)
+        return method(self, path)
+
+    return wrapped
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return self.path.upper()
+
+    @property
+    def default_path(self):
+        with open("config.path") as f:
+            return f.read().strip()
+
+    def load(self):
+        try:
+            path = self.default_path
+        except OSError:
+            self.path = "fallback"
+            return
+        self.__dict__.pop("data", None)
+        self.path = path
+
+    def reset(self, force=False):
+        if force:
+            self.__dict__.pop("data", None)
+        try:
+            path = self.default_path
+        except OSError:
+            self.__dict__["data"] = "{}"
+            path = "fallback.json"
+        self.path = path
+
+    if sys.platform == "win32":
+        def refresh(self):
+            raise NotImplementedError("no reload on Windows")
+    else:
+        def refresh(self):
+            self.__dict__.pop("data", None)
+
+    def reload(self):
+        try:
+            self.refresh()
+        except NotImplementedError:
+            self.path = "fallback"
+
+    def load_fresh(self):
+        self.__dict__.pop("data", None)
+        try:
+            path = self.default_path
+        except OSError:
+            self.path = "fallback"
+            return
+        self.path = path
+
+    def read_fresh(self):
+        self.__dict__.pop("data", None)
+        try:
+            return self.data
+        except OSError:
+            self.path = "fallback"
+            return "{}"
+
+    @validate
+    def apply(self, path):
+        self.__dict__.pop("data", None)
+        self.path = path
+
+    def change(self, path):
+        try:
+            self.apply(path)
+        except ValueError:
+            self.path = "default"
+"#;
+
+#[test]
+fn a_raise_that_leaves_the_entry_as_it_was_brings_it_to_the_handler() {
+    let p = project(
+        "mut101_raised_with_the_entry_kept",
+        RAISED_WITH_THE_ENTRY_KEPT,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 32, true),
+            report("MUT101", 45, false),
+            report("MUT101", 58, true),
+            report("MUT101", 86, false),
         ]
     );
 }
 
 /// A method the class body defines under an `if`, once removing the entry and once doing
 /// nothing: a call may run either, so the read after it may find the value from before. One
-/// whose other definition only raises (`Strict`) removes the entry whenever a call returns.
+/// whose other definition only raises (`Strict`) removes the entry whenever a call returns, and
+/// so does one whose other definition is a stub under `if TYPE_CHECKING:` (`Typed`), which no
+/// call runs.
 const REMOVED_BY_ONE_DEFINITION: &str = r#"import os
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 
 class Config:
@@ -3258,6 +3588,30 @@ class Strict:
     else:
         def reset(self):
             raise NotImplementedError("reload is off")
+
+
+class Typed:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def view(self, path):
+        self.reset(path=path)
+        return self.data
+
+    if TYPE_CHECKING:
+        def reset(self, *, path: str) -> None: ...
+    else:
+        def reset(self, **options):
+            self.__dict__.update(options)
+            self.__dict__.pop("data", None)
 "#;
 
 #[test]
@@ -3269,9 +3623,10 @@ fn a_call_of_a_method_defined_twice_removes_the_entry_only_where_both_do() {
     assert_eq!(
         tiers(&p),
         vec![
-            report("MUT101", 15, true),
-            report("MUT111", 19, true),
-            report("MUT101", 39, true),
+            report("MUT101", 16, true),
+            report("MUT111", 20, true),
+            report("MUT101", 40, true),
+            report("MUT101", 64, true),
         ]
     );
 }
