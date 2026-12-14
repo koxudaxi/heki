@@ -8681,7 +8681,11 @@ impl ProjectDecls {
         method: &str,
         asker: Asker,
     ) -> Option<crate::types::Obj> {
-        self.container_view(class, &["__getitem__", "__missing__", "__iter__", method], asker)
+        self.container_view(
+            class,
+            &["__getitem__", "__missing__", "__iter__", method],
+            asker,
+        )
     }
 
     /// The first class outside the project along the MRO of `class` a type checker reads
@@ -18251,14 +18255,21 @@ impl<'a> TypeCtx<'a> {
             return PatternGet::Open;
         }
         let base = self.project.library_base(class);
-        if base.as_deref().is_some_and(|b| MAPPING_GET_BASES.contains(&b)) || !project("__getitem__")
+        if base
+            .as_deref()
+            .is_some_and(|b| MAPPING_GET_BASES.contains(&b))
+            || !project("__getitem__")
         {
             return PatternGet::Subscript;
         }
         let dict_get = |f: &ContainerFamily| {
-            f.kind == ContainerKind::Dict && matches!(f.role, FamilyRole::Builtin | FamilyRole::Derived)
+            f.kind == ContainerKind::Dict
+                && matches!(f.role, FamilyRole::Builtin | FamilyRole::Derived)
         };
-        if base.as_deref().and_then(ContainerFamily::of).is_some_and(dict_get)
+        if base
+            .as_deref()
+            .and_then(ContainerFamily::of)
+            .is_some_and(dict_get)
             && let Some(view) = self.project.stored_view(class, "get", self.asker())
         {
             return PatternGet::Stored(view);

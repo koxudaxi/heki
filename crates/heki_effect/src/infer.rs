@@ -3549,7 +3549,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             return match self.cx.items(Some(&Ty::Inst(o.clone()))) {
                 // Where heki does not follow the iteration, what the subscript gives is one
                 // candidate of the item.
-                Elem::Unknown => Ok(self.instance_item(span, obj, index, o, false)?.map(|t| t.opened())),
+                Elem::Unknown => Ok(self
+                    .instance_item(span, obj, index, o, false)?
+                    .map(|t| t.opened())),
                 items => item_ty(items),
             };
         }
