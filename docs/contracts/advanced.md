@@ -379,5 +379,6 @@ references = "ignore"
   prefix (`[call-owners-defaults]`).
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
-- An error about a value of a defaults table is reported at the defaults table, also when every
-  table of its kind sets the key itself.
+- An error about a value of a defaults table is reported at the defaults table. A word a key does
+  not take and an entry in a removed form are errors there also when every table of its kind sets
+  the key itself.
