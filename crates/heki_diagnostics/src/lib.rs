@@ -1293,9 +1293,12 @@ impl BaselineKey {
 /// ([`BaselineKey::one_part_apart`]), so its lookup meets only the keys of that file and code
 /// with its function or its target, never every key.
 struct OnePartApart<'k, T> {
-    by_function: BTreeMap<(&'k str, &'k str, &'k str), Vec<(&'k BaselineKey, T)>>,
-    by_target: BTreeMap<(&'k str, &'k str, &'k str), Vec<(&'k BaselineKey, T)>>,
+    by_function: KeysBy<'k, T>,
+    by_target: KeysBy<'k, T>,
 }
+
+/// Keys with an item each, by their file, their code, and one more of their parts.
+type KeysBy<'k, T> = BTreeMap<(&'k str, &'k str, &'k str), Vec<(&'k BaselineKey, T)>>;
 
 impl<'k, T: Copy> OnePartApart<'k, T> {
     fn of(items: impl IntoIterator<Item = (&'k BaselineKey, T)>) -> Self {
