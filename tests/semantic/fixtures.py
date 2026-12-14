@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
@@ -1011,16 +1012,21 @@ class _Header:
         return self.text.split(sep)
 
 
-class _Headers(dict[str, _Header]):
-    def __getitem__(self, key: str) -> _Header:
-        return super().__getitem__(key.lower())
+class _HeaderRows(Sequence[_Header]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __getitem__(self, index: int) -> _Header:
+        return _Header(self.lines[index])
 
 
-def pattern_stored_value_tp(headers: _Headers) -> None:
-    # EXPECT: MUT114 (`dict.get` reads the stored header, whose `split` is cached)
-    match headers:
-        case {"accept": value}:
-            value.split(",").append("x")
+def iterated_sequence_item_tp(rows: _HeaderRows) -> None:
+    # EXPECT: MUT114 (`Sequence.__iter__` yields what `__getitem__` gives, whose `split` is cached)
+    for row in rows:
+        row.split(",").append("x")
 
 
 class _Line(str):
