@@ -1352,10 +1352,11 @@ fn removes_at_call(t: &EffectSummary, bc: &BoundCallee, name: Option<&str>) -> b
 /// What the callee `t`, called binding `bc`, may hold in the entry `name` of the instance it is
 /// handed by `facts` ([`EffectSummary::returns_holding_cached`] or
 /// [`EffectSummary::raises_holding_cached`]): under each name it removes by a parameter the
-/// call passes `name` for, joined, beside what it holds under `name` itself where it removes
-/// that by name too, and beside a value it may store under `name` where it does not. Where it
-/// removes no entry the call names `name`, but one under a name heki cannot read, the value from
-/// before may remain ([`ReturnsHolding::may_remain`]): that name may be `name`.
+/// call passes `name` for, joined, and beside a value it may store under `name` where it does
+/// not remove `name` by name too. Where it does, a value may remain there unless both say the
+/// entry is absent, with no exact claim on it ([`ReturnsHolding::may_remain`]): neither walk sees
+/// the other's removals. Where it removes no entry the call names `name`, but one under a name
+/// heki cannot read, the value from before may remain: that name may be `name`.
 fn holding_at_call(
     t: &EffectSummary,
     bc: &BoundCallee,
@@ -1379,9 +1380,23 @@ fn holding_at_call(
             ..own
         },
         None => own,
-        Some(held) if t.invalidates_cached.contains(name) || t.invalidates_cached.contains("*") => {
-            held.join(own)
+        // Removed under its own name and under the parameter's: each walk follows only its own
+        // spelling of the entry, so a value one leaves may be one the other removes after it
+        // (`pop(name)`, `getattr(obj, name)`, then `pop("summary")` passed "summary"). Only an
+        // entry both leave absent is known.
+        Some(held) if t.invalidates_cached.contains(name) => {
+            let both = held.join(own);
+            if both.kept || both.computed || both.changed || both.open || both.may_remain {
+                ReturnsHolding {
+                    may_remain: true,
+                    stored: both.stored,
+                    ..ReturnsHolding::default()
+                }
+            } else {
+                both
+            }
         }
+        Some(held) if t.invalidates_cached.contains("*") => held.join(own),
         Some(held) => ReturnsHolding {
             stored: held.stored || own.stored,
             ..held
@@ -1521,10 +1536,9 @@ fn instance_facts_at<'i>(
 /// first parameter of functions whose facts on their own instance hold
 /// ([`instance_facts_at`]), and some of them remove the entry by those facts (any entry, for
 /// every entry at once) while none may remove it otherwise, it leaves what they may return
-/// holding and hold where they
-/// raise, as the targets of a `self` call do ([`leaves_of_targets`]), with the value from before
-/// as it may remain ([`ReturnsHolding::may_remain`]) where one of them keeps it. Otherwise, where
-/// it is handed the
+/// holding and hold where they raise, as the targets of a `self` call do
+/// ([`leaves_of_targets`]), with the value from before as it may remain
+/// ([`ReturnsHolding::may_remain`]) where one of them keeps it. Otherwise, where it is handed the
 /// instance and every target it can run changes the parameter it binds it to under the name
 /// (under some name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may
 /// remove the value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a
