@@ -2970,7 +2970,7 @@ fn mut112_counts_a_store_only_for_the_returns_it_can_precede() {
         found(&diags),
         vec![
             d(s, 27, "use_late", "schema"),
-            d(s, 43, "use_looped", "schema"),
+            d(s, 41, "use_looped", "schema"),
         ],
         "{diags:#?}"
     );
