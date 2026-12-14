@@ -18220,22 +18220,19 @@ impl<'a> TypeCtx<'a> {
             } => {
                 let at = shape.inst(*dst).map(|i| i.span);
                 let complete = || self.subscript_targets_complete(val(*obj));
-                // An unpacking and a sequence pattern without `*_` take the items iterating
-                // `obj` yields, which runs `__getitem__` only where iterating reads subscripts.
-                let iterated = || self.iterates_by_subscript(val(*obj)) && complete();
                 match at.and_then(|span| pattern_taking(shape, *obj, span)) {
-                    Some(PatternShape::Sequence) => iterated(),
+                    // A sequence pattern without `*_` takes the items iterating `obj` yields,
+                    // which runs `__getitem__` only where iterating reads subscripts.
+                    Some(PatternShape::Sequence) => {
+                        self.iterates_by_subscript(val(*obj)) && complete()
+                    }
                     Some(PatternShape::Mapping) => {
                         self.pattern_get(val(*obj)) == PatternGet::Subscript && complete()
                     }
                     Some(PatternShape::IndexedSequence) | None => {
-                        if at.is_some_and(|span| {
+                        !at.is_some_and(|span| {
                             crate::consumption::is_unpacking(shape, *index, span)
-                        }) {
-                            iterated()
-                        } else {
-                            complete()
-                        }
+                        }) && complete()
                     }
                 }
             }
