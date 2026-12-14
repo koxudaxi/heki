@@ -673,6 +673,45 @@ fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
         "error: contracts/a.toml:4:10: invalid `exclude` in [[import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed: write the pair as a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`"
     );
     assert!(quoted.starts_with("pairs = "), "{quoted}");
+    // A table of module names in a group of an included file: `targets` takes it, and a table
+    // the list does not read is said at the group's entry, also in the read and write lists of
+    // an effect boundary and their defaults table.
+    let names = |name: &str, contracts: &str| {
+        toml_project(
+            name,
+            "include = [\"contracts/a.toml\"]\n",
+            &[(
+                "contracts/a.toml",
+                &format!(
+                    "# one\n\n[groups]\nstate = [{{ modules = [\"pkg\"], names = [\"A\"] }}]\nwrong = [{{ modules = [\"pkg\"], names = [\"A.x\"] }}]\nmember = [{{ classes = \"pkg.A\", attributes = \"x\" }}]\n\n{contracts}"
+                ),
+            )],
+        )
+    };
+    let p = names(
+        "locations_group_names_taken",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"@state\"]\nallowed-writers = [\"pkg.run\"]\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_ne!(code, 2, "{stdout}{stderr}");
+    let p = names(
+        "locations_group_names_error",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"@wrong\"]\nallowed-writers = [\"pkg.run\"]\n",
+    );
+    let (first, _) = configuration_error(&p);
+    assert_eq!(
+        first,
+        "error: contracts/a.toml:5:10: invalid `targets` in [[write-owners]]: `names` of a table of module names holds a name in the namespace of the modules, without a dot, as `A.x` is no such name"
+    );
+    let p = names(
+        "locations_group_names_boundary",
+        "[effect-boundaries-defaults]\nforbid-writes = [\"@member\"]\n\n[[effect-boundaries]]\nscopes = [\"pkg.run\"]\n",
+    );
+    let (first, _) = configuration_error(&p);
+    assert_eq!(
+        first,
+        "error: contracts/a.toml:6:11: invalid `forbid-writes` in [effect-boundaries-defaults]: a table of module names takes `modules` and `names`, not `attributes`: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`"
+    );
 }
 
 #[test]

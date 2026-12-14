@@ -164,7 +164,9 @@ pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Res
             passed_to_table(table).map(drop)
         }
         Some(Kind::Function) => function_table(table).map(drop),
+        Some(Kind::Attribute) if is_names_table(table) => names_table(table).map(drop),
         Some(Kind::Attribute) => attribute_table(table).map(drop),
+        None if NAME_LISTS.contains(&(contract, key)) => names_table(table).map(drop),
         None => PAIR_LISTS
             .contains(&(contract, key))
             .then_some(table)
