@@ -12786,6 +12786,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let mut default_globals: BTreeMap<&str, Option<DefaultParams>> = BTreeMap::new();
     // The classes the annotations of each method name, `None` once two definitions differ.
     let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
+    // The literal defaults every definition of each name past the `typing.overload` signatures
+    // gives alike, as its decl: the summary joins what every definition does, so a default only
+    // one definition gives, bound for a call that may run another, would name what neither does
+    // for it (`def drop(obj, name="data")` beside `def drop(obj, name="path")`).
+    let mut common_defaults: FxHashMap<&str, Vec<(u8, ArgFact)>> = FxHashMap::default();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -12874,6 +12879,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             passes_params: 0,
             calls_members: None,
         };
+        if !is_overload(f) {
+            (common_defaults.entry(&f.qualname))
+                .and_modify(|common| common.retain(|d| decl.defaults.contains(d)))
+                .or_insert_with(|| decl.defaults.clone());
+        }
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
         let typed = identity_annotation(f).is_some_and(|annotation| {
@@ -12902,6 +12912,13 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                     }
                 })
                 .or_insert(found);
+        }
+    }
+    for (qualname, common) in common_defaults {
+        if let Some(decl) = decls.functions.get_mut(qualname)
+            && decl.defaults.len() != common.len()
+        {
+            decl.defaults = common;
         }
     }
     decls.add_callable_annotations(callable_params.into_values().flatten());
