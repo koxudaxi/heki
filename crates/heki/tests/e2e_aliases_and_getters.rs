@@ -651,16 +651,16 @@ class Order(BaseOrder):
     def options(self) -> list[int]:
         return self.data["options"]
 
+    def default_options(self) -> list[int]:
+        table: dict[str, list[int]] = {"options": []}
+        return table["options"]
+
 
 def same(order: Order) -> Order:
     return order
-
-
-def first_option(table: dict[str, list[int]]) -> list[int]:
-    return table["options"]
 "#;
 
-const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order, first_option, same
+const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order, same
 
 
 def via_property(o: Order) -> None:
@@ -708,8 +708,8 @@ def via_same(o: Order) -> None:
     same(o).opts.append(1)
 
 
-def via_table(o: Order) -> None:
-    first_option(o.data).append(1)
+def via_default(o: Order) -> None:
+    o.default_options().append(1)
 "#;
 
 /// A getter returning the entry under a constant key of the container an attribute holds
@@ -717,8 +717,8 @@ def via_table(o: Order) -> None:
 /// inside an item of the attribute, as the direct change is, with its certainty and under the
 /// entry's target, also on an object a function hands back (`same(o).opts`). Not a getter
 /// returning a copy, a `cached_property` (its value can be replaced on the instance), one
-/// storing an entry before it returns what it read, nor a function returning an entry of a
-/// container it is handed (`first_option(o.data)`, which no attribute of a parameter holds).
+/// storing an entry before it returns what it read, nor one returning an entry of a dictionary
+/// it builds.
 #[test]
 fn a_getter_hands_out_an_entry_of_its_attribute() {
     let p = Project::new("getters_entry");
