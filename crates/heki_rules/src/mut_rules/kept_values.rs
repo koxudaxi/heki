@@ -262,7 +262,7 @@ fn plain_write(
     }
     in_place_change(w).is_some_and(|change| {
         decls.plain_attr(class, attr)
-            && decls.method_not_overridden(change.kind.class(), &change.method, change.by_name)
+            && decls.method_not_overridden(change.kind.class(), &change.method, change.by_name, kb)
     })
 }
 

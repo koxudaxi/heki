@@ -36,6 +36,7 @@ use heki_effect::{EffectSummary, FuncKey, TypeCtx, anchors_call_site};
 
 use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{BlockId, FunctionKind, Inst, InstKind, IrFunction, VarId};
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
@@ -110,10 +111,10 @@ const LOCK_METHODS: &[(&str, bool)] = &[
 
 /// Non-reentrant: no class a lock of the catalog class `class` may be (R2) changes how it is
 /// taken or given back, so it is the catalog's non-reentrant lock.
-fn non_reentrant(decls: &ProjectDecls, class: &str) -> bool {
+fn non_reentrant(decls: &ProjectDecls, kb: &EffectiveEcosystemKb, class: &str) -> bool {
     LOCK_METHODS
         .iter()
-        .all(|(method, by_name)| decls.method_not_overridden(class, method, *by_name))
+        .all(|(method, by_name)| decls.method_not_overridden(class, method, *by_name, kb))
 }
 
 pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
@@ -207,8 +208,8 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
                             });
                             let exact = retake.on_every_return
                                 && calm_holds
-                                && non_reentrant(cx.decls, &held.1.class)
-                                && non_reentrant(cx.decls, &retake.class);
+                                && non_reentrant(cx.decls, cx.kb, &held.1.class)
+                                && non_reentrant(cx.decls, cx.kb, &retake.class);
                             let d = report(cx, unit, f, &key, inst.span, held, retake.chain, out);
                             d.certainty =
                                 crate::premises::tier("EFF109", exact).at_most(d.certainty);

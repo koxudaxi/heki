@@ -27,6 +27,7 @@ use heki_ir::{
     IrFunction, ItemOrigins, ItemSource, LoopBound, ModuleConstants, NaturalLoop, PhiNode,
     SMALL_MAX, SmallDisplay, Terminator, UnaryOpKind, VarId,
 };
+use heki_kb::EffectiveEcosystemKb;
 use heki_soundness::{
     AnalysisOptions, OptCandidate, ProfitabilityTier, SafetyTier, analyze_module,
 };
@@ -1528,6 +1529,7 @@ pub(crate) fn opt113(
                     sizes: &sizes,
                     types,
                     decls: cx.decls,
+                    kb: cx.kb,
                     origins: &origins,
                     budget: budget.get_or_insert_with(|| Budget::of_function("OPT113", f)),
                 };
@@ -1831,11 +1833,22 @@ const READING_METHODS: &[&str] = &[
 /// Whether `v` is known to be an instance of one of `classes`: its inferred type, or every class
 /// of an inferred union.
 fn known_instance(types: &FxHashMap<VarId, Val>, v: VarId, classes: &[&str]) -> bool {
-    match types.get(&v) {
-        Some(Val::Inst(class, _)) => classes.contains(&class.as_str()),
-        Some(Val::Union(members)) => members.iter().all(|c| classes.contains(&c.as_str())),
-        _ => false,
-    }
+    known_classes(types, v, classes).is_some()
+}
+
+/// The classes `v` is known to be an instance of, each one of `classes`: its inferred type, or
+/// every class of an inferred union.
+fn known_classes<'t>(
+    types: &'t FxHashMap<VarId, Val>,
+    v: VarId,
+    classes: &[&str],
+) -> Option<Vec<&'t str>> {
+    let own: Vec<&str> = match types.get(&v)? {
+        Val::Inst(class, _) => vec![class.as_str()],
+        Val::Union(members) => members.iter().map(String::as_str).collect(),
+        _ => return None,
+    };
+    own.iter().all(|c| classes.contains(c)).then_some(own)
 }
 
 /// Methods whose result steps through their receiver's items or text without running code of
@@ -1898,6 +1911,7 @@ struct JoinPremises<'p, 'a, 'c> {
     /// The function's inferred types, annotations included (assumption R2).
     types: &'p FxHashMap<VarId, Val>,
     decls: &'p ProjectDecls,
+    kb: &'p EffectiveEcosystemKb,
     origins: &'p ItemOrigins<'a>,
     budget: &'p Budget,
 }
@@ -1996,15 +2010,17 @@ impl JoinPremises<'_, '_, '_> {
     /// Whether no project class derived from one of `classes` overrides `method`, looked up
     /// `by_name` or called implicitly ([`ProjectDecls::method_not_overridden`]).
     fn not_overridden(&self, classes: &[&str], method: &str, by_name: bool) -> bool {
-        classes
-            .iter()
-            .all(|class| self.decls.method_not_overridden(class, method, by_name))
+        classes.iter().all(|class| {
+            self.decls
+                .method_not_overridden(class, method, by_name, self.kb)
+        })
     }
 
     /// Whether iterating `v` runs no code of the project: its type is a builtin container, and
-    /// no project subclass of one defines its own `__iter__`.
+    /// no project subclass of that container defines its own `__iter__`.
     fn iterates_as_builtin(&self, v: VarId) -> bool {
-        self.builtin_type(v, CONTAINERS) && self.not_overridden(CONTAINERS, "__iter__", false)
+        known_classes(self.types, v, CONTAINERS)
+            .is_some_and(|own| self.not_overridden(&own, "__iter__", false))
     }
 
     /// Whether running `inst` may run code of the project that reaches a value `hit` accepts: a
@@ -2322,8 +2338,8 @@ impl JoinPremises<'_, '_, '_> {
                         InstKind::MethodCall { recv, method, .. } => (
                             VIEWS.iter().any(|(m, classes)| {
                                 m == method
-                                    && self.builtin_type(*recv, classes)
-                                    && self.not_overridden(classes, m, true)
+                                    && known_classes(self.types, *recv, classes)
+                                        .is_some_and(|own| self.not_overridden(&own, m, true))
                             }),
                             false,
                         ),

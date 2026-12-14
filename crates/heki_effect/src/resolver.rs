@@ -15,6 +15,7 @@
 
 use crate::capacity::CapacityOf;
 use crate::decorators;
+use crate::library_types::reader::SKIPPED_METHODS;
 use crate::library_types::view::LibraryTypes;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
@@ -673,10 +674,12 @@ pub struct AttrRead {
     /// The classes whose body binds the name to something that may run code when read on an
     /// instance (`ClassDecl::code_attrs`): a method, a property, a call.
     pub code_binders: Vec<String>,
-    /// A class derives from a class outside the project other than the one read on, which may
-    /// bind the name ([`unread_base`]): a mixin from a library before `dict` may replace
-    /// `dict.get`, while `asyncio.Lock` is the implementation a project subclass of it inherits.
-    pub unread_bases: bool,
+    /// The classes outside the project, other than the one read on, that a class derives from
+    /// and that may bind the name ([`unread_base`]): a mixin from a library before `dict` may
+    /// replace `dict.get`, while `asyncio.Lock` is the implementation a project subclass of it
+    /// inherits. Whether a standard-library one binds it is for its stubs to say
+    /// ([`library_base_may_bind`]).
+    pub unread_bases: Vec<String>,
 }
 
 /// What one class gives a key of a pydantic model's configuration.
@@ -9054,8 +9057,15 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, &c));
             let Some(d) = self.class(&c) else { continue };
             read.custom_metaclass |= d.custom_metaclass;
-            read.unread_bases |= (d.bases.iter().map(|b| self.canonical(b)))
-                .any(|b| b != class && !self.is_project_class(&b) && unread_base(&b));
+            for b in d.bases.iter().map(|b| self.canonical(b)) {
+                if b != class
+                    && !self.is_project_class(&b)
+                    && unread_base(&b)
+                    && !read.unread_bases.contains(&b)
+                {
+                    read.unread_bases.push(b);
+                }
+            }
             read.getattribute |= d.members.contains("__getattribute__");
             read.getattr |= d.members.contains("__getattr__");
             if d.members.contains(attr) {
@@ -9578,14 +9588,21 @@ impl ProjectDecls {
     /// Whether `method` of `class` (a builtin container, say) runs on every instance of `class`
     /// the project can make: under R2 a value of type `class` may be an instance of a project
     /// subclass. No class a value may be ([`Self::value_classes`]) binds `method`, derives from
-    /// a class outside the project that may bind it ([`unread_base`]), has a metaclass other
+    /// a class outside the project that may bind it ([`unread_base`], [`library_base_may_bind`]:
+    /// `enum.Enum` in `class Color(str, Enum)` binds no `__iter__`), has a metaclass other
     /// than `type` (which may install it), or, when the method is looked up by name
     /// (`xs.sort()`, not the operator or item store that calls it implicitly, which skips it),
     /// defines `__getattribute__`.
-    pub fn method_not_overridden(&self, class: &str, method: &str, by_name: bool) -> bool {
+    pub fn method_not_overridden(
+        &self,
+        class: &str,
+        method: &str,
+        by_name: bool,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
         let read = self.attr_read(class, method);
         read.binders.is_empty()
-            && !read.unread_bases
+            && !(read.unread_bases.iter()).any(|b| library_base_may_bind(kb, b, method))
             && !read.custom_metaclass
             && !(by_name && read.getattribute)
     }
@@ -13598,6 +13615,22 @@ fn unread_base(base: &str) -> bool {
         || base.starts_with("builtins.")
         || runtime_builtin(base).is_some()
         || ContainerFamily::of(base).is_some())
+}
+
+/// Whether `base`, a class outside the project that a project class derives from
+/// ([`unread_base`]), may bind `name` on its instances. A standard-library class does only where
+/// its stubs declare the name, on it or along its MRO, or where they cannot tell: a member of
+/// `object`, whose override the stubs leave out when it keeps `object`'s signature
+/// (`Enum.__repr__`) and which a metaclass of the standard library may set (`EnumType` sets
+/// `__str__` and `__format__`), and the constructors and hooks the rows never hold
+/// ([`SKIPPED_METHODS`]). Any other class, a bundled library's too, may bind any name.
+fn library_base_may_bind(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
+    let stubs = kb.stubs();
+    let read = stubs.source(base).is_none() && stubs.holds_class(base);
+    !read
+        || SKIPPED_METHODS.contains(&name)
+        || stubs.declares(base, name)
+        || stubs.declares("builtins.object", name)
 }
 
 /// The classes a member of a type names: the class of the instance, and those of a generic

@@ -12,6 +12,7 @@ use heki_ast::Span;
 use heki_env::PassedTo;
 use heki_ir::walk::{self, Budget, FnShape, Visit};
 use heki_ir::{FunctionId, InstKind, IrFunction, VarId};
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A lambda of a module and the parameters it is passed to ([`passed_arguments`]).
@@ -284,7 +285,7 @@ pub fn passed_arguments(
             }
             let subscripted = method
                 .is_none()
-                .then(|| subscripted_class(&shape, module_body, callee, (project, module)));
+                .then(|| subscripted_class(&shape, module_body, callee, (project, module, cx.kb)));
             let named = || {
                 let name = dotted_name(&shape, module_body, callee)?;
                 let name = match method {
@@ -458,7 +459,7 @@ fn subscripted_class(
     shape: &FnShape<'_>,
     module_body: bool,
     v: VarId,
-    (project, module): (&ProjectDecls, &ModuleDecls),
+    (project, module, kb): (&ProjectDecls, &ModuleDecls, &EffectiveEcosystemKb),
 ) -> Option<String> {
     let Some(InstKind::SubscriptLoad {
         obj,
@@ -471,7 +472,7 @@ fn subscripted_class(
     let name = module.resolve_dotted(&dotted_name(shape, module_body, *obj)?, true)?;
     let class = project.canonical(&name);
     let alias = project.class_decl(&class).is_some()
-        && project.method_not_overridden(&class, "__class_getitem__", false);
+        && project.method_not_overridden(&class, "__class_getitem__", false, kb);
     alias.then_some(class)
 }
 

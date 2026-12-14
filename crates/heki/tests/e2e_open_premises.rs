@@ -855,6 +855,61 @@ fn an_iterable_that_may_be_a_generator_runs_code_to_advance() {
     );
 }
 
+/// A loop over a builtin container runs no code to advance unless a project subclass of that
+/// container may replace its `__iter__`. A subclass of another builtin does not count: with
+/// `class Color(str, Enum)` or a `str` subclass that defines `__iter__`, a join over a list is
+/// exact. A `str` value may be either: the subclass's `__iter__` may run, while `enum.Enum`
+/// defines no `__iter__` of its instances, so the loop over the `str` stays exact beside
+/// `Color` alone. A value typed with `Color` is no builtin container by its type, and a
+/// `StrEnum` is not taken for a `str` subclass.
+#[test]
+fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
+    let color = "from enum import Enum\n\n\nclass Color(str, Enum):\n    RED = \"red\"\n\n\n";
+    let letters =
+        "class Letters(str):\n    def __iter__(self):\n        return iter(self.split())\n\n\n";
+    let strenum = "from enum import StrEnum\n\n\nclass Shade(StrEnum):\n    DARK = \"dark\"\n\n\n";
+    for (name, prefix) in [("enum", color), ("letters", letters), ("strenum", strenum)] {
+        exact(
+            &format!("op_join_list_beside_{name}"),
+            "OPT113",
+            &format!("{prefix}{}", join(TYPED, "rights", MATCH)),
+            "OPT113",
+        );
+    }
+    let chars = |prefix: &str, word: &str| {
+        format!(
+            "{prefix}def common(lefts: list[str], word: {word}):\n    out = []\n    for a in lefts:\n        for b in word:\n            if a == b:\n                out.append(a)\n    return out\n"
+        )
+    };
+    exact(
+        "op_join_str_beside_enum",
+        "OPT113",
+        &chars(color, "str"),
+        "OPT113",
+    );
+    exact(
+        "op_join_str_beside_strenum",
+        "OPT113",
+        &chars(strenum, "str"),
+        "OPT113",
+    );
+    let advancing = [("Idle on a mismatch", "advancing-runs-code")];
+    heuristic(
+        "op_join_str_beside_letters",
+        "OPT113",
+        &chars(letters, "str"),
+        "OPT113",
+        &advancing,
+    );
+    heuristic(
+        "op_join_enum_value",
+        "OPT113",
+        &chars(color, "Color"),
+        "OPT113",
+        &advancing,
+    );
+}
+
 #[test]
 fn an_outer_loop_that_grows_the_inner_collection_or_rekeys_it() {
     let grow = format!(

@@ -423,7 +423,13 @@ fn stale_writes<'m, 'a>(
                         let mut own: Vec<&SelfAttrWrite> = flow
                             .writes_of(attr)
                             .filter(|w| {
-                                !w.keeps_read_value(decls, &receiver, attr, reads_by_item(ps, attr))
+                                !w.keeps_read_value(
+                                    decls,
+                                    kb,
+                                    &receiver,
+                                    attr,
+                                    reads_by_item(ps, attr),
+                                )
                             })
                             .collect();
                         // Computing the cached value initialized the attribute (the property reads
@@ -5996,10 +6002,12 @@ impl<'a> Mut202Fn<'a> {
         // of the builtin, whose own `method` runs instead; one built in the function (a display,
         // `list(...)`) is the builtin itself.
         let builtin = cached.built
-            || self
-                .cx
-                .decls
-                .method_not_overridden(cached.kind.class(), method, by_name);
+            || self.cx.decls.method_not_overridden(
+                cached.kind.class(),
+                method,
+                by_name,
+                self.cx.kb,
+            );
         if !builtin {
             told.step((&premises::REPLACED_BY_A_SUBCLASS, cached_fn.and_then(named)));
         }
@@ -6846,7 +6854,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                         .is_some_and(|h| h.contains(*attr));
                     let first = self_attr_writes(&shape).into_iter().find(|(a, w)| {
                         *a == *attr
-                            && !w.keeps_read_value(cx.decls, &receiver, attr, by_item)
+                            && !w.keeps_read_value(cx.decls, cx.kb, &receiver, attr, by_item)
                             && !w.lazy_init
                             && (w.rebinds || !hashed_whole)
                     });

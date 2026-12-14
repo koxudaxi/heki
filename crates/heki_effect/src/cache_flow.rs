@@ -20,6 +20,7 @@ use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction, Must, Progress,
     Terminator, VarId,
 };
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -200,6 +201,7 @@ impl SelfAttrWrite {
     pub fn keeps_read_value(
         &self,
         decls: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
         receiver: &str,
         attr: &str,
         by_item: bool,
@@ -207,14 +209,19 @@ impl SelfAttrWrite {
         self.memo_shaped
             && !self.missing_by_get
             && by_item
-            && lookup_requires_key(decls, receiver, attr)
+            && lookup_requires_key(decls, kb, receiver, attr)
             || !self.rebinds && is_memo_name(attr)
     }
 }
 
 /// A mixin may read a mapping that only its subclass declares. A Counter or a
 /// custom `__missing__` can supply a value for a key that remains absent.
-fn lookup_requires_key(decls: &ProjectDecls, receiver: &str, attr: &str) -> bool {
+fn lookup_requires_key(
+    decls: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+    receiver: &str,
+    attr: &str,
+) -> bool {
     let ty = decls
         .member_type(receiver, attr, false)
         .and_then(|t| decls.declared_ty(&t));
@@ -228,7 +235,7 @@ fn lookup_requires_key(decls: &ProjectDecls, receiver: &str, attr: &str) -> bool
                 )
                 && ["__getitem__", "__missing__"]
                     .iter()
-                    .all(|name| decls.method_not_overridden(&obj.class, name, false))
+                    .all(|name| decls.method_not_overridden(&obj.class, name, false, kb))
         })
 }
 
