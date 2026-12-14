@@ -4165,11 +4165,10 @@ class Emptied:
 /// The same lazy initializations where an instance may hold `None` or lack the attribute: a
 /// method of a class deriving from `ABC` stores `None`, the constructor binds a parameter whose
 /// annotation allows `None` through a type alias or that has a `None` default, one a test of
-/// another value picks, or what `json.loads` gives (`null` is `None`), a method binds a
+/// another value picks, or what a function returning `None` at times gives, a method binds a
 /// parameter that may be `None`, and a method makes a copy through the class's `__new__`
 /// without the attribute.
-const MAY_HOLD_NONE: &str = r#"import json
-import threading
+const MAY_HOLD_NONE: &str = r#"import threading
 from abc import ABC
 
 MaybePending = dict[str, str] | None
@@ -4239,12 +4238,17 @@ class Flagged:
             self._pending["k"] = "done"
 
 
+def load(path: str) -> dict[str, str] | None:
+    with open(path) as f:
+        return dict(line.split("=", 1) for line in f) or None
+
+
 class Loaded:
-    def __init__(self, text: str) -> None:
+    def __init__(self, path: str) -> None:
         self._lock = threading.Lock()
         try:
-            pending = json.loads(text)
-        except ValueError:
+            pending = load(path)
+        except OSError:
             pending = {}
         self._pending = pending
         threading.Thread(target=self.finish).start()
