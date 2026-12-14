@@ -36,8 +36,8 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
-    func_qualname, is_generator_function, is_overload, self_aliases,
+    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, SubscriptRead, TypeCtx,
+    Val, func_qualname, is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::task_scopes;
@@ -8423,9 +8423,11 @@ impl<'a> Extractor<'a> {
         methods: impl IntoIterator<Item = ImplicitMethod>,
         span: Span,
     ) -> Vec<ImplicitCall> {
-        // `a, b = x` is lowered to subscripts of `x`, but Python iterates `x` instead.
-        if let Some(InstKind::SubscriptLoad { index, .. }) = kind
-            && crate::consumption::is_unpacking(self.shape, *index, span)
+        // `a, b = x` and `case [a, b]:` are lowered to subscripts of `x`, but Python iterates
+        // `x`, which runs `__getitem__` only where iterating reads subscripts.
+        if let Some(InstKind::SubscriptLoad { obj, index, .. }) = kind
+            && resolver::subscript_read(self.shape, *obj, *index, span) == SubscriptRead::Iterated
+            && !self.cx.iterates_by_subscript(self.val(*obj))
         {
             return Vec::new();
         }

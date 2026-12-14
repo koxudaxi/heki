@@ -34,7 +34,7 @@ use crate::partial::Partial;
 use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
-    PatternGet, ProjectDecls, ReachedMethod, TypeCtx, TypePredicate, Val,
+    PatternGet, ProjectDecls, ReachedMethod, SubscriptRead, TypeCtx, TypePredicate, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
@@ -44,7 +44,7 @@ use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
-    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PhiNode, Terminator,
+    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PhiNode, Terminator,
     UnaryOpKind, VarId,
 };
 use heki_kb::{ArgFact, ResultOf};
@@ -3565,15 +3565,10 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
-        let taking = (!is_slice)
-            .then(|| resolver::pattern_taking(self.shape, obj, span))
-            .flatten();
+        let read = (!is_slice).then(|| resolver::subscript_read(self.shape, obj, index, span));
         // An unpacking (`a, b = obj`) and a sequence pattern without `*_` (`case [a, b]:`) take
         // the items iterating `obj` yields, in order.
-        if !is_slice
-            && (taking == Some(PatternShape::Sequence)
-                || crate::consumption::is_unpacking(self.shape, index, span))
-        {
+        if read == Some(SubscriptRead::Iterated) {
             if let Args::Tuple(es) = &o.args {
                 return item_ty(self.position(span, obj, index, es));
             }
@@ -3591,7 +3586,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(Some(item));
         }
         // A mapping pattern (`case {"k": v}:`) reads a value by `obj.get(key, default)`.
-        if taking == Some(PatternShape::Mapping) {
+        if read == Some(SubscriptRead::MappingGet) {
             return match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
                 PatternGet::Subscript => self.instance_item(span, obj, index, o, false),
                 PatternGet::Stored(view) => self.instance_item(span, obj, index, &view, false),

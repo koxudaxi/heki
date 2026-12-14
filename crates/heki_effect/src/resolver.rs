@@ -17264,11 +17264,42 @@ fn constructor(project: &ProjectDecls, class: &str, init: Callee) -> Callee {
 /// subscript of `obj` at `span` (`case [a, b]:`, `case {"k": v}:`): the subscript lies inside
 /// the pattern, whose test is lowered at the pattern's own location. A subscript written in the
 /// source is never inside a pattern.
-pub(crate) fn pattern_taking(shape: &FnShape<'_>, obj: VarId, span: Span) -> Option<PatternShape> {
+fn pattern_taking(shape: &FnShape<'_>, obj: VarId, span: Span) -> Option<PatternShape> {
     let inside = |test: &Inst| test.span.start <= span.start && span.end <= test.span.end;
     (shape.f.shape_patterns.iter())
         .find(|p| p.subject == obj && shape.inst(p.test).is_some_and(inside))
         .map(|p| p.shape)
+}
+
+/// How the subscript of `obj` by `index` at `span` reads its item ([`subscript_read`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubscriptRead {
+    /// By `obj.__getitem__(index)`: a subscript written in the source, and an item a sequence
+    /// pattern with `*_` tests (`case [first, *_]:`).
+    Indexed,
+    /// As the next item iterating `obj` yields: a target of an unpacking (`a, b = obj`,
+    /// `first, *rest = obj`) and an item a sequence pattern without `*_` takes
+    /// (`case [a, b]:`), which CPython unpacks.
+    Iterated,
+    /// By `obj.get(key, default)`: a value a mapping pattern takes (`case {"k": v}:`).
+    MappingGet,
+}
+
+/// How the subscript of `obj` by `index` the instruction at `span` makes reads its item: the
+/// builder lowers unpackings and the items of patterns to subscripts.
+pub(crate) fn subscript_read(
+    shape: &FnShape<'_>,
+    obj: VarId,
+    index: VarId,
+    span: Span,
+) -> SubscriptRead {
+    match pattern_taking(shape, obj, span) {
+        Some(PatternShape::Sequence) => SubscriptRead::Iterated,
+        Some(PatternShape::Mapping) => SubscriptRead::MappingGet,
+        Some(PatternShape::IndexedSequence) => SubscriptRead::Indexed,
+        None if crate::consumption::is_unpacking(shape, index, span) => SubscriptRead::Iterated,
+        None => SubscriptRead::Indexed,
+    }
 }
 
 /// The library bases whose `get` reads the object's own subscript (`Mapping.get` runs
@@ -18406,30 +18437,22 @@ impl<'a> TypeCtx<'a> {
             InstKind::MakeGenExpr {
                 func_id: Some(_), ..
             } => true,
-            // An unpacking (`a, b = obj`, lowered to subscripts) runs `__iter__` when the class of
-            // `obj` has one, which the targets of a subscript leave out. So does a sequence
-            // pattern without `*_` (`case [a, b]:`), while one with `*_` reads its items by
-            // subscripts. A mapping pattern (`case {"k": v}:`) reads a value by
-            // `obj.get(key, default)` ([`Self::pattern_get`]).
+            // An item iterating `obj` yields runs `__getitem__` only where iterating reads
+            // subscripts, and a mapping pattern's value only where `get` does
+            // ([`Self::pattern_get`]).
             InstKind::SubscriptLoad {
                 dst, obj, index, ..
             } => {
-                let at = shape.inst(*dst).map(|i| i.span);
                 let complete = || self.subscript_targets_complete(val(*obj));
-                match at.and_then(|span| pattern_taking(shape, *obj, span)) {
-                    // A sequence pattern without `*_` takes the items iterating `obj` yields,
-                    // which runs `__getitem__` only where iterating reads subscripts.
-                    Some(PatternShape::Sequence) => {
+                let read = (shape.inst(*dst)).map(|i| subscript_read(shape, *obj, *index, i.span));
+                match read {
+                    Some(SubscriptRead::Iterated) => {
                         self.iterates_by_subscript(val(*obj)) && complete()
                     }
-                    Some(PatternShape::Mapping) => {
+                    Some(SubscriptRead::MappingGet) => {
                         self.pattern_get(val(*obj)) == PatternGet::Subscript && complete()
                     }
-                    Some(PatternShape::IndexedSequence) | None => {
-                        !at.is_some_and(|span| {
-                            crate::consumption::is_unpacking(shape, *index, span)
-                        }) && complete()
-                    }
+                    Some(SubscriptRead::Indexed) | None => complete(),
                 }
             }
             _ => false,
