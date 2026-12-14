@@ -6658,6 +6658,11 @@ impl<'a> Mut202Fn<'a> {
     /// Report the change `inst` makes to a shared value: under `MUT202` for a declared
     /// producer, of the contracts under whose sharing it is a change, and under `MUT114` for a
     /// cached function, exact when its narrowed claim holds ([`Self::cached_change_steps`]).
+    /// A contract naming the cached function whose result changes takes the change where `MUT202`
+    /// runs on the file: its report stands in place of `MUT114`'s, with that report's tier, and
+    /// fails the run and is as severe as that report would be ([`Diagnostic::takes_report_of`]).
+    /// Elsewhere `MUT114` reports the change as with no contract. A value that is a producer's and
+    /// another function's cached result is reported under each rule.
     fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: &SharedChange) {
         let SharedChange {
             origin,
@@ -6673,7 +6678,11 @@ impl<'a> Mut202Fn<'a> {
             related.extend(chain.iter().cloned());
             (through.unwrap_or_default(), related)
         };
-        if let Some(r) = &origin.declared {
+        let changed = *changed;
+        let declared = (origin.declared.as_ref()).filter(|_| self.cx.enabled("MUT202", self.unit));
+        let taken =
+            (declared.zip(origin.cached.as_ref())).is_some_and(|(d, c)| d.producer == c.producer);
+        if let Some(r) = declared {
             let (through, related) = through(r);
             // The message of the first contract of the report that has one.
             let message = (contracts.iter()).find_map(|&c| {
@@ -6702,12 +6711,20 @@ impl<'a> Mut202Fn<'a> {
             );
             if let Some(d) = d {
                 d.contracts.clone_from(contracts);
+                if let Some(r) = origin.cached.as_ref().filter(|_| taken)
+                    && self.cx.enabled("MUT114", self.unit)
+                {
+                    let exact = self.cached_change_steps(inst, changed, r, chain, &mut |_| {
+                        ControlFlow::Break(())
+                    });
+                    d.certainty = premises::tier("MUT114", exact.is_some());
+                    d.takes_report_of = Some("MUT114".to_owned());
+                }
             }
         }
-        let Some(r) = &origin.cached else {
+        let Some(r) = origin.cached.as_ref().filter(|_| !taken) else {
             return;
         };
-        let changed = *changed;
         let (through, related) = through(r);
         let exact =
             self.cached_change_steps(inst, changed, r, chain, &mut |_| ControlFlow::Break(()));

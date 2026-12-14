@@ -757,6 +757,7 @@ mod tests {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
+            takes_report_of: None,
         };
         let selection = RuleSelection {
             enabled: BTreeSet::from(["OPT110", "OPT111"]),

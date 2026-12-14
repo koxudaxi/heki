@@ -8,7 +8,7 @@ use crate::contracts::contract_table_of_rule;
 use crate::find_rule;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{BaselineKey, ContractLocation, Diagnostic, EntryContract, Reached};
-use heki_env::{BaselineMode, DefinedAt, HekiConfig};
+use heki_env::{BaselineMode, DefinedAt, HekiConfig, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a contract says about its reports besides what they are: `fail = true`, and
@@ -231,13 +231,22 @@ pub(crate) fn add_contract_facts(
         })
         .collect();
     for d in diags {
-        d.fails_run_by_config = selection.fails_run(&d.rule_code);
+        // A contract report taking a default rule's report in its place fails the run, and is
+        // as severe, as that report would be ([`Diagnostic::takes_report_of`]).
+        let taken = (d.takes_report_of.as_deref()).and_then(find_rule);
+        let taken_fails = taken.is_some_and(|t| selection.fails_run(t.code));
+        d.fails_run_by_config = selection.fails_run(&d.rule_code) || taken_fails;
         if let Some(kind) = contract_table_of_rule(&d.rule_code) {
             add_contract_stances(config, kind, &stances, d);
         }
         // A report no rule makes (a suppression comment) keeps the severity it was made with.
         if let Some(rule) = find_rule(&d.rule_code) {
             d.severity = rule.report_severity(config, d.certainty, d.fails_run_by_config);
+        }
+        if let Some(t) = taken
+            && t.report_severity(config, d.certainty, taken_fails) == Severity::Error
+        {
+            d.severity = Severity::Error;
         }
     }
 }

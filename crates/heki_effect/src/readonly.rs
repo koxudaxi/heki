@@ -1442,15 +1442,6 @@ impl ReturnOrigin {
         self.when = when;
     }
 
-    /// The origin of what the value shares beyond `covered` (none when that is all it shares).
-    fn beyond(self, covered: Shared) -> Option<Self> {
-        let shared = Shared {
-            object: self.shared.object && !covered.object,
-            elements: self.shared.elements && !covered.elements,
-        };
-        shared.any().then_some(Self { shared, ..self })
-    }
-
     fn join_some(&mut self, other: Option<Self>) {
         if let Some(other) = other {
             self.join(other);
@@ -1595,9 +1586,9 @@ impl ProtectedReturn {
 /// result is the kept object as a whole, and a memo the function fills itself is its cached
 /// result, next to what the function returns on its other paths (`MUT114`). A function a
 /// `readonly-returns` contract names (`declared` gives the contracts) returns the contract's
-/// value, so the contract reports a change of it under its own rule (`MUT202`), whatever keeps
-/// its results: a cache it has keeps only what it shares beyond the contract (the values below
-/// the result, for a contract without `deep`). Any other function returns what its summary says.
+/// value too (`MUT202`), whatever keeps its results. Each rule keeps its origin: where both
+/// report a change, the report decides which one makes it, by the rules that run on the file
+/// (`heki_rules::mut_rules`). Any other function returns what its summary says.
 pub fn call_result<'s>(
     callee: Option<&'s crate::EffectSummary>,
     fqn: &str,
@@ -1614,9 +1605,8 @@ pub fn call_result<'s>(
         kept
     });
     if let Some(contracts) = declared() {
-        let covered = contracts.shared();
         let mut value = ProtectedReturn::declared(fqn.to_owned(), contracts, vec![]);
-        value.cached = cached.and_then(|c| c.cached?.beyond(covered));
+        value.cached = cached.and_then(|c| c.cached);
         return (Some(value), None);
     }
     match cached {

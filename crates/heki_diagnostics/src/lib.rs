@@ -499,9 +499,10 @@ pub struct Diagnostic {
     /// Written by no output format.
     #[serde(skip)]
     pub folded: Vec<(String, u32)>,
-    /// A contract of the report has `fail = true`, or `lint.fail` names its rule: the report
-    /// fails the run whatever its tier and severity ([`Self::fails_run`]). Set once the contracts
-    /// of a report are known (`heki_rules::check_project`); written by no output format.
+    /// A contract of the report has `fail = true`, or `lint.fail` names its rule or the rule whose
+    /// report it takes ([`Self::takes_report_of`]): the report fails the run whatever its tier
+    /// and severity ([`Self::fails_run`]). Set once the contracts of a report are known
+    /// (`heki_rules::check_project`); written by no output format.
     #[serde(skip)]
     pub fails_run_by_config: bool,
     /// A contract of the report has `baseline = "never"`: a Ratchet baseline neither records the
@@ -509,6 +510,12 @@ pub struct Diagnostic {
     /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
     #[serde(skip)]
     pub baseline_never: bool,
+    /// The default rule whose report on the same change this contract report takes in its place
+    /// (`MUT114` for a `MUT202` report on a change of what a cached function returned): the
+    /// report fails the run, and is as severe, as that rule's report would be, and its exact
+    /// tier rests on that rule's premises. Set by the rule; written by no output format.
+    #[serde(skip)]
+    pub takes_report_of: Option<String>,
 }
 
 /// Why a heuristic report of an exact rule is not exact.
@@ -3291,6 +3298,7 @@ mod tests {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
+            takes_report_of: None,
         }
     }
 
