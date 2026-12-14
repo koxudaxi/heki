@@ -3,11 +3,12 @@
 //! an `except` clause's body and for a function such a body calls
 //! ([`crate::EffectSummary::error_report`]).
 //!
-//! - **Reports**: on every path to each `return`, a call writes to `sys.stderr` (`print` with
-//!   `file=sys.stderr`, `sys.stderr.write`), prints the traceback, or logs through `logging` with
-//!   the exception (`exception()`, `exc_info=`, or the exception a clause binds, or text
-//!   formatted from it, as an argument), or calls a project function that reports. A report
-//!   only some paths make (under a flag, in a clause of its own) does not count.
+//! - **Reports**: a call writes to `sys.stderr` (`print` with `file=sys.stderr`,
+//!   `sys.stderr.write`), prints the traceback, or logs through `logging` with the exception
+//!   (`exception()`, `exc_info=`, or the exception a clause binds, or text formatted from it, as an
+//!   argument), or calls a project function that reports. In a clause body such a call on any
+//!   path counts ([`ReportsAt::Anywhere`]). A function a clause calls reports only with such a
+//!   call before each of its returns ([`ReportsAt::EachReturn`]).
 //! - **Exit status**: an integer constant (a literal, or a module-level name bound once to an
 //!   integer), a member of an enumeration that mixes `int` in read on its class (`Exit.ERROR` of
 //!   `class Exit(IntEnum)`), or the result of a project function that reports and returns an
@@ -42,10 +43,22 @@ pub enum ErrorReport {
     /// It does not report it.
     #[default]
     Silent,
-    /// It reports it before every `return`, at least one.
+    /// It reports it, and returns at least once.
     Reports,
-    /// It reports it before every `return`, at least one, and returns an exit status there.
+    /// It reports it, and returns an exit status on every `return`, at least one.
     ReportsWithStatus,
+}
+
+/// Where a call that reports counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReportsAt {
+    /// Anywhere: a clause body, where a report concerns the exception the clause handles, and the
+    /// status it returns on every path is the failure the command line sees.
+    Anywhere,
+    /// Before each `return`: a function a clause calls, which may report under conditions of its
+    /// own (a flag, a clause about another exception), and must report at every call to report
+    /// the caller's exception.
+    EachReturn,
 }
 
 impl ErrorReport {
@@ -54,8 +67,8 @@ impl ErrorReport {
     }
 }
 
-/// What the code of `blocks` does with the exception being handled, the one a clause binds to
-/// `caught` among them. `called` tells what a project function a call runs does
+/// What the clause body `blocks` does with the exception it handles, which it binds to `caught`.
+/// `called` tells what a project function a call runs does
 /// ([`crate::EffectSummary::error_report`]).
 pub fn error_report(
     shape: &FnShape<'_>,
@@ -63,6 +76,42 @@ pub fn error_report(
     types: &FxHashMap<VarId, Val>,
     blocks: &[BlockId],
     caught: Option<VarId>,
+    called: impl Fn(&Inst) -> ErrorReport,
+) -> ErrorReport {
+    report_of(
+        shape,
+        tcx,
+        types,
+        blocks,
+        caught,
+        ReportsAt::Anywhere,
+        called,
+    )
+}
+
+/// What the function of `shape` does with the exception being handled, by its own code
+/// ([`crate::EffectSummary::error_report`]).
+pub(crate) fn of_function(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    types: &FxHashMap<VarId, Val>,
+) -> ErrorReport {
+    let blocks: Vec<BlockId> = shape.f.blocks.iter().map(|b| b.id).collect();
+    let at = ReportsAt::EachReturn;
+    report_of(shape, tcx, types, &blocks, None, at, |_| {
+        ErrorReport::Silent
+    })
+}
+
+/// What the code of `blocks` does with the exception being handled, a call that reports counting
+/// where `at` says.
+fn report_of(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    types: &FxHashMap<VarId, Val>,
+    blocks: &[BlockId],
+    caught: Option<VarId>,
+    at: ReportsAt,
     called: impl Fn(&Inst) -> ErrorReport,
 ) -> ErrorReport {
     let f = shape.f;
@@ -77,14 +126,16 @@ pub fn error_report(
     if reporting.is_empty() {
         return ErrorReport::Silent;
     }
-    let dominators = shape.dominators();
     let returns: Vec<(BlockId, Option<VarId>)> = (blocks.iter())
         .filter_map(|b| match f.block(*b).terminator {
             Terminator::Return(value) => Some((*b, value)),
             _ => None,
         })
         .collect();
-    let reported = |b: BlockId| reporting.iter().any(|r| dominators.dominates(*r, b));
+    let reported = |b: BlockId| match at {
+        ReportsAt::Anywhere => true,
+        ReportsAt::EachReturn => (reporting.iter()).any(|r| shape.dominators().dominates(*r, b)),
+    };
     if returns.is_empty() || !returns.iter().all(|(b, _)| reported(*b)) {
         return ErrorReport::Silent;
     }
@@ -99,17 +150,6 @@ pub fn error_report(
     } else {
         ErrorReport::Reports
     }
-}
-
-/// What the function of `shape` does with the exception being handled, by its own code
-/// ([`crate::EffectSummary::error_report`]).
-pub(crate) fn of_function(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    types: &FxHashMap<VarId, Val>,
-) -> ErrorReport {
-    let blocks: Vec<BlockId> = shape.f.blocks.iter().map(|b| b.id).collect();
-    error_report(shape, tcx, types, &blocks, None, |_| ErrorReport::Silent)
 }
 
 /// Whether `v` holds an exit status of its own: an integer constant, or a member of an
