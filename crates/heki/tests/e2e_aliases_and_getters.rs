@@ -650,9 +650,17 @@ class Order(BaseOrder):
 
     def options(self) -> list[int]:
         return self.data["options"]
+
+
+def same(order: Order) -> Order:
+    return order
+
+
+def first_option(table: dict[str, list[int]]) -> list[int]:
+    return table["options"]
 "#;
 
-const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order
+const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order, first_option, same
 
 
 def via_property(o: Order) -> None:
@@ -694,13 +702,23 @@ def via_cached(o: Order) -> None:
 
 def via_swapped(o: Order) -> None:
     o.swapped.append(1)
+
+
+def via_same(o: Order) -> None:
+    same(o).opts.append(1)
+
+
+def via_table(o: Order) -> None:
+    first_option(o.data).append(1)
 "#;
 
 /// A getter returning the entry under a constant key of the container an attribute holds
 /// (`return self.data["options"]`) hands out that entry: a change of what it returns is a write
 /// inside an item of the attribute, as the direct change is, with its certainty and under the
-/// entry's target. Not a getter returning a copy, a `cached_property` (its value can be
-/// replaced on the instance), nor one storing an entry before it returns what it read.
+/// entry's target, also on an object a function hands back (`same(o).opts`). Not a getter
+/// returning a copy, a `cached_property` (its value can be replaced on the instance), one
+/// storing an entry before it returns what it read, nor a function returning an entry of a
+/// container it is handed (`first_option(o.data)`, which no attribute of a parameter holds).
 #[test]
 fn a_getter_hands_out_an_entry_of_its_attribute() {
     let p = Project::new("getters_entry");
@@ -725,7 +743,8 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
             item(17),
             item(22),
             item(26),
-            item(30)
+            item(30),
+            item(46)
         ]
     );
     for d in &diags {
@@ -741,7 +760,7 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
     let lines: Vec<u64> = (diagnostics(&p, &[]).iter())
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
-    assert_eq!(lines, vec![5, 9, 13, 17, 22, 26, 30]);
+    assert_eq!(lines, vec![5, 9, 13, 17, 22, 26, 30, 46]);
     p.write(
         "pyproject.toml",
         &config(r#"'pkg.model.Order.data["other"]'"#),
