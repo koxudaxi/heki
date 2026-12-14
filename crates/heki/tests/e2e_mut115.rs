@@ -2706,7 +2706,8 @@ def by_positions(rows, positions):
 /// them (in another module, through a keyword, as a method, through a helper of its own, or
 /// handing its parameter or a copy of it on) changes them as a loop over the copy would, on
 /// purpose. One that indexes an element, iterates an item, iterates a view, or does both is
-/// reported, and so is a part of the copy handed over.
+/// reported, and so is a part of the copy handed over, and one that also changes an element it
+/// removes or that a call returns.
 const ITERATING_HELPERS: &str = r#"class Leaf:
     def __init__(self) -> None:
         self.orphaned = False
@@ -2776,6 +2777,29 @@ class Splitter:
     def mark(self, leaves: list[Leaf]) -> None:
         for leaf in leaves:
             leaf.orphaned = True
+
+
+def header_of(leaves: list[Leaf]) -> Leaf:
+    return leaves[0]
+
+
+def popped(leaves: list[Leaf]) -> None:
+    header = leaves.pop(0)
+    header.tags.append("header")
+    for leaf in leaves:
+        leaf.orphaned = True
+
+
+def headed(leaves: list[Leaf]) -> None:
+    header_of(leaves).tags.append("header")
+    for leaf in leaves[1:]:
+        leaf.orphaned = True
+
+
+def headed_by_helper(leaves: list[Leaf]) -> None:
+    touch(header_of(leaves))
+    for leaf in leaves[1:]:
+        leaf.orphaned = True
 "#;
 
 const ITERATING_CALLERS: &str = r#"from pkg.leaves import (
@@ -2867,6 +2891,21 @@ def part_of(groups: dict[str, list[Leaf]]) -> dict[str, list[Leaf]]:
     copied = dict(groups)
     mark(copied["k"])
     return copied
+
+
+from pkg.leaves import headed, headed_by_helper, popped
+
+
+def popped_of(leaves: list[Leaf]) -> None:
+    popped(list(leaves))
+
+
+def headed_of(leaves: list[Leaf]) -> None:
+    headed(list(leaves))
+
+
+def headed_by_helper_of(leaves: list[Leaf]) -> None:
+    headed_by_helper(list(leaves))
 "#;
 
 #[test]
@@ -2891,7 +2930,10 @@ fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
             (75, false),
             (79, false),
             (83, false),
-            (88, false)
+            (88, false),
+            (96, false),
+            (100, false),
+            (104, false)
         ],
         "{diags:#?}"
     );

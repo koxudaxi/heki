@@ -3070,30 +3070,41 @@ impl<'a> Extractor<'a> {
     }
 
     /// The parameters (bit `i`) an item or element of which the object `var` holds may be, or
-    /// be below, reached other than by iterating the parameter itself (`p[0]`, `p.get(k)`, an
-    /// element of `p.values()`): the [`Self::element_paths`] at [`crate::ELEMENTS_PATH`] that
-    /// [`crate::EffectSummary::indexed_element_params`] records, asked only when `elements`,
-    /// the element paths of `var`, hold one. Past the function's budget, every parameter they
-    /// name.
-    fn indexed_params(&self, var: VarId, step: ItemStep, elements: &[(u8, String)]) -> u64 {
-        let bit = |i: u8| 1u64.checked_shl(u32::from(i)).unwrap_or(0);
-        let named = (elements.iter())
-            .filter(|(_, path)| path == crate::ELEMENTS_PATH)
-            .fold(0, |mask, (i, _)| mask | bit(*i));
-        if named == 0 {
-            return 0;
-        }
+    /// be below, reached other than by iterating the parameter itself
+    /// ([`crate::EffectSummary::indexed_element_params`]): through the steps of
+    /// [`Self::element_paths`] to an item (`p[0]`, `p.get(k)`, an element of `p.values()`),
+    /// whether or not the function rebinds the parameter's items, or through the result of a
+    /// call taken as an object its operands hold (`p.pop(0)`, `first(p)`), which that walk does
+    /// not follow. A call that is the parameter or a shallow copy of it (`list(p)`) holds its
+    /// items as they are. Past the function's budget, every parameter.
+    fn indexed_params(&self, var: VarId, step: ItemStep) -> u64 {
+        let alias = |v: &VarId| (self.param_alias.get(v)).or_else(|| self.param_copy_alias.get(v));
         let own = |(v, step): (VarId, ItemStep)| {
-            Or(match (self.items_of_container(v, step), step) {
-                (Some((i, None)), ItemStep::Items(_)) => bit(*i),
+            Or(match (alias(&v), step) {
+                (Some((i, None)), ItemStep::Items(_)) => {
+                    1u64.checked_shl(u32::from(*i)).unwrap_or(0)
+                }
                 _ => 0,
             })
         };
-        let next = |at, out: &mut Vec<_>| self.element_steps(at, out, |_| true);
+        let next = |(v, step): (VarId, ItemStep), out: &mut Vec<_>| {
+            self.element_steps((v, step), out, |_| true);
+            if step == ItemStep::Below
+                && alias(&v).is_none()
+                && let Some(kind) = self.shape.inst(v).map(|i| &i.kind)
+                && matches!(kind, InstKind::Call { .. } | InstKind::MethodCall { .. })
+            {
+                out.extend(
+                    kind.operands()
+                        .into_iter()
+                        .map(|w| (w, ItemStep::Items(None))),
+                );
+            }
+        };
         (self.indexed.of(self.narrowing_scope()))
             .ask(&self.walk_budget, (var, step), own, next)
-            .map(|mask| mask.0 & named)
-            .open_means(named)
+            .map(|mask| mask.0)
+            .open_means(u64::MAX)
     }
 
     /// The narrowing scope of the block being read ([`crate::infer::NarrowedVals::scope`]).
@@ -4217,11 +4228,11 @@ impl<'a> Extractor<'a> {
             });
         let param_elements = self.element_paths(var, ItemStep::Below, retained);
         let param_entries = self.entry_params(var, ItemStep::Below, &param_elements);
-        let indexed_params = self.indexed_params(var, ItemStep::Below, &param_elements);
         let mut origin = ArgOrigin {
             param: self.param_alias.get(&var).cloned(),
             typed_instance,
             may_params: self.may_params.get(&var).copied().unwrap_or(0),
+            indexed_params: self.indexed_params(var, ItemStep::Below),
             retyped: self.retyped.contains(&var),
             fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
             class,
@@ -4236,7 +4247,6 @@ impl<'a> Extractor<'a> {
             param_slot: self.param_slot_alias.get(&var).cloned(),
             param_elements,
             param_entries,
-            indexed_params,
             param_copy: self.param_copy_alias.get(&var).cloned(),
             self_attr: self.self_attr_alias.get(&var).cloned(),
             typed_field,
@@ -9226,7 +9236,7 @@ impl<'a> Extractor<'a> {
         if of_entry {
             self.summary.entry_change_params |= self.entry_params(var, ItemStep::Below, &paths);
         }
-        self.summary.indexed_element_params |= self.indexed_params(var, ItemStep::Below, &paths);
+        self.summary.indexed_element_params |= self.indexed_params(var, ItemStep::Below);
         for (i, path) in paths {
             self.change_below_param_attr(i, path, span);
         }
@@ -12575,6 +12585,7 @@ impl<'a> Extractor<'a> {
         let mut origin = ArgOrigin {
             param,
             binding: Some(binding),
+            indexed_params: self.indexed_params(root, step),
             ..ArgOrigin::default()
         };
         let param_elements = self.element_paths(root, step, Some(budget()));
@@ -12585,7 +12596,6 @@ impl<'a> Extractor<'a> {
         };
         origin.set_rare(RareOrigin {
             reach: self.reach_of(root),
-            indexed_params: self.indexed_params(root, step, &param_elements),
             param_elements,
             param_entries,
             ..RareOrigin::default()

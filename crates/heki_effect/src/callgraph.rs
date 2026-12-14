@@ -3286,7 +3286,7 @@ fn add_param_changes(
     t.entry_change_params |= entry_changes_at_call(o, i, paths, callee, facts);
     // The callee's parameter is an object the caller's parameter holds as an item or an
     // element, or one below it: any change of it is a change below that parameter.
-    t.indexed_element_params |= o.rare().indexed_params;
+    t.indexed_element_params |= o.indexed_params;
     for (p, path) in &o.rare().param_elements {
         t.note_param_change(*p, path.clone(), paths.iter().all(memo));
         t.changed_param_attrs
