@@ -238,11 +238,11 @@ allowed-writers = [
   them in their MRO, the named class included. `typing.Protocol` and
   `typing_extensions.Protocol` select the methods of the same protocols.
 - `decorated-with`: decorators by the object they are bound to, as in a
-  [class table](#selector-tables): the functions and methods carrying one, and the methods of
-  the project classes carrying one. A subclass of such a class is not selected, as the decorator
-  ran on the class it decorates only: `subclasses-of` names the subclasses. On a function,
-  `staticmethod`, `classmethod`, `abc.abstractmethod`, `typing.override`, `typing.final`, and
-  `functools.wraps` select nothing, as they return it unchanged.
+  [class table](#selector-tables). It selects the functions and methods carrying one, and the
+  methods of the project classes carrying one. A subclass of such a class is not selected, as
+  the decorator ran on the class it decorates only. `subclasses-of` names the subclasses. On a
+  function, `staticmethod`, `classmethod`, `abc.abstractmethod`, `typing.override`,
+  `typing.final`, and `functools.wraps` select nothing, as they return it unchanged.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
