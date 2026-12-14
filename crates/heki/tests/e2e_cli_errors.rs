@@ -485,6 +485,38 @@ fn contract_errors_point_at_the_value() {
             ],
             "configuration/#effect-boundaries",
         ),
+        // A contract without a name is found among the tables without one.
+        (
+            "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"M.g\"]\n\n[[tool.heki.call-owners]]\ntargets = [\"M.f\"]\nreferences = \"reads\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:10:14: `references` value `reads` in call-owners `M.f` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            "[[tool.heki.effect-boundaries]]\nscopes = [\"*.render\"]\nforbid = [\"slep\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:11: unknown `forbid` token `slep` in effect-boundaries `*.render`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        // A value of a group is said at the group's entry, for a contract with or without a name,
+        // and not at another table that writes the same value.
+        (
+            "[tool.heki.groups]\ntokens = [\"slep\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"*.render\"]\nforbid = [\"@tokens\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:5:11: unknown `forbid` token `slep` in effect-boundaries `*.render`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            "[tool.heki.groups]\ntokens = [\"slep\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"*.render\"]\nforbid = [\"@tokens\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"*.view\"]\nforbid = [\"slep\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:5:11: unknown `forbid` token `slep` in effect-boundaries `b`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
         (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\"Store.[*\"]\n".to_owned(),
             vec![

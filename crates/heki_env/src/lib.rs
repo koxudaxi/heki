@@ -1870,7 +1870,7 @@ impl HekiConfig {
             name: fn(&mut R) -> &mut String,
             sources: &ConfigSources,
             derived: &mut BTreeSet<(&'static str, usize)>,
-        ) -> Result<(), SameName> {
+        ) -> Option<SameName> {
             for (i, rule) in rules.iter_mut().enumerate() {
                 if name(rule).is_empty() {
                     let subject = (subject_keys(kind).iter())
@@ -1886,7 +1886,7 @@ impl HekiConfig {
             for (i, n) in names.iter().enumerate() {
                 first.entry(n.as_str()).or_default().push(i);
             }
-            let same = (derived.iter())
+            (derived.iter())
                 .filter(|(k, _)| *k == kind)
                 .find_map(|&(_, i)| {
                     let other = *first[names[i].as_str()].iter().find(|&&j| j != i)?;
@@ -1896,62 +1896,62 @@ impl HekiConfig {
                         other,
                         name: names[i].clone(),
                     })
-                });
-            same.map_or(Ok(()), Err)
+                })
         }
         let (sources, derived) = (&self.sources, &mut self.derived_names);
-        name_all(
-            "write-owners",
-            &mut self.write_owners,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )?;
-        name_all(
-            "read-owners",
-            &mut self.read_owners,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )?;
-        name_all(
-            "call-owners",
-            &mut self.call_owners,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )?;
-        let boundaries = &mut self.effect_boundaries;
-        name_all(
-            "effect-boundaries",
-            boundaries,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )?;
-        let producers = &mut self.readonly_returns;
-        name_all(
-            "readonly-returns",
-            producers,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )?;
-        name_all(
-            "invalidation",
-            &mut self.invalidation,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )?;
-        let importers = &mut self.import_boundaries;
-        name_all(
-            "import-boundaries",
-            importers,
-            |r| &mut r.name,
-            sources,
-            derived,
-        )
+        // Every kind is named, and the first kind with two contracts of one name is the error.
+        let same = [
+            name_all(
+                "write-owners",
+                &mut self.write_owners,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "read-owners",
+                &mut self.read_owners,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "call-owners",
+                &mut self.call_owners,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "effect-boundaries",
+                &mut self.effect_boundaries,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "readonly-returns",
+                &mut self.readonly_returns,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "invalidation",
+                &mut self.invalidation,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "import-boundaries",
+                &mut self.import_boundaries,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+        ];
+        same.into_iter().flatten().next().map_or(Ok(()), Err)
     }
 
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].

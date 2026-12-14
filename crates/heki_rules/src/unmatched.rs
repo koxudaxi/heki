@@ -1254,13 +1254,10 @@ pub(crate) fn unmatched_entries(
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
                         Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to, Selects::Passed),
-                        Some(TableOf::Names(table)) => unmatched_names(
-                            cx,
-                            &mut names,
-                            key.shape,
-                            (kind, key.context),
-                            table.pattern(),
-                        )?,
+                        Some(TableOf::Names(table)) => {
+                            let context = (kind, key.context);
+                            unmatched_names(cx, &mut names, key.shape, context, table.pattern())?
+                        }
                         // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);

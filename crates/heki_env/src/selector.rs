@@ -245,12 +245,6 @@ impl ImportExclusion {
     }
 }
 
-impl From<&str> for ImportExclusion {
-    fn from(pattern: &str) -> Self {
-        Self::Importers(pattern.to_owned())
-    }
-}
-
 impl<'de> Deserialize<'de> for ImportExclusion {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Entry;

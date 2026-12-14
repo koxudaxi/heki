@@ -602,6 +602,16 @@ enum Field {
     Value(toml::Value),
 }
 
+impl Field {
+    /// The entries of a list.
+    fn entries(&self) -> Option<&Vec<Entry>> {
+        match self {
+            Self::List(entries) => Some(entries),
+            Self::Value(_) => None,
+        }
+    }
+}
+
 type Table = BTreeMap<String, Field>;
 
 /// A defaults table with its lists written out, each key with the groups it uses.
@@ -1217,13 +1227,8 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                         let field = table.get(key).or_else(|| {
                             raw_defaults.into_iter().flatten().find_map(|d| d.get(key))
                         });
-                        match field? {
-                            Field::List(entries) => {
-                                let texts = entries.iter().map(|e| e.text.clone()).collect();
-                                Some((key.to_owned(), texts))
-                            }
-                            Field::Value(_) => None,
-                        }
+                        let texts = field?.entries()?.iter().map(|e| e.text.clone()).collect();
+                        Some((key.to_owned(), texts))
                     })
                     .collect();
                 subjects[k].push(written);
@@ -1268,10 +1273,7 @@ impl Defined<'_> {
     /// Where `table`, written as `origin` says, and the entries of its lists are defined.
     fn contract(&self, table: &Table, origin: &Origin) -> ContractPlaces {
         let entries = (table.iter())
-            .filter_map(|(key, field)| match field {
-                Field::List(entries) => Some((key, entries)),
-                Field::Value(_) => None,
-            })
+            .filter_map(|(key, field)| Some((key, field.entries()?)))
             .map(|(key, entries)| {
                 let places = (entries.iter())
                     .map(|e| (e.text.clone(), self.entry(e)))
@@ -1330,18 +1332,21 @@ pub(crate) fn group_origin(main: &Path, setting: &Setting) -> Option<(PathBuf, (
     let shown: Vec<String> = files.iter().map(|f| shown_path(&f.path, root)).collect();
     let groups = Groups::new(&files, &shown, &settings).ok()?;
     let merged = merge(&files, &settings, &groups).ok()?;
-    let named = |table: &&Table| {
-        setting.entry.as_deref().is_none_or(|name| {
-            matches!(table.get("name"), Some(Field::Value(toml::Value::String(n))) if n == name)
-        })
+    let name_of = |table: &Table| match table.get("name") {
+        Some(Field::Value(toml::Value::String(name))) => name.clone(),
+        _ => String::new(),
     };
+    // A contract without `name` is named by its subject, which no table writes, as
+    // [`crate::problem::find_settings`] reads it.
+    let wanted = (setting.entry.as_deref()).map(|name| {
+        let tables = merged.tables[kind].iter();
+        tables.map(name_of).find(|n| n == name).unwrap_or_default()
+    });
+    let named = |table: &&Table| wanted.as_ref().is_none_or(|name| name_of(table) == *name);
     let entry = (merged.tables[kind].iter().filter(named))
         .flat_map(|table| table.iter())
         .filter(|(key, _)| setting.key.as_deref().is_none_or(|k| k == key.as_str()))
-        .filter_map(|(_, field)| match field {
-            Field::List(entries) => Some(entries),
-            Field::Value(_) => None,
-        })
+        .filter_map(|(_, field)| field.entries())
         .flatten()
         .find(|e| e.group.is_some() && e.text == value)?;
     let file = &files[entry.file];
