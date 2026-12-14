@@ -505,7 +505,7 @@ impl Inferred {
 const NARROWS_NAME_OWNER: &str = "heki_effect::infer::NarrowedVals::narrows_name";
 
 /// What `isinstance` checks give variables in the blocks they guard, as consumers see it.
-pub(crate) struct NarrowedVals {
+pub struct NarrowedVals {
     /// By block and the variable naming the value ([`values_named`]), `None` where the checks
     /// leave its class unknown ([`Narrowed`]).
     by_value: FxHashMap<(BlockId, VarId), Option<Val>>,
@@ -530,6 +530,19 @@ impl NarrowedVals {
     pub(crate) fn get(&self, bb: BlockId, var: VarId) -> Option<Option<&Val>> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
         self.by_value.get(&(bb, value)).map(Option::as_ref)
+    }
+
+    /// The value of `var` in block `bb`, where `own` is what it holds before the checks: a
+    /// check narrows the value, so a variable whose own class is already within the narrowed
+    /// ones keeps it (a copy of the value typed `a: A = x`), and one the checks leave of unknown
+    /// class has none, as `Engine::need` does.
+    pub fn val_in<'v>(&'v self, bb: BlockId, var: VarId, own: Option<&'v Val>) -> Option<&'v Val> {
+        match (self.get(bb, var), own) {
+            (Some(None), _) => None,
+            (Some(Some(narrowed)), Some(own)) if own.within(narrowed) => Some(own),
+            (Some(Some(narrowed)), _) => Some(narrowed),
+            (None, own) => own,
+        }
     }
 
     /// Whether the checks guarding block `bb` narrow the name `var` binds for a type checker too,
@@ -1500,6 +1513,19 @@ impl<'a> TypeCtx<'a> {
         Engine::new(self, &FnShape::new(f), seed).run()
     }
 
+    /// The type the annotation `text` of a parameter of `f` declares, before `Self` is bound.
+    fn declared_param(&self, f: &IrFunction, text: &str) -> Option<Ty> {
+        let t = self.module.resolve_signature_ty(f, text)?;
+        self.project.declared_ty(&t)
+    }
+
+    /// Whether the annotation `text` of a parameter of `f` gives it a class: not `Any`, `object`,
+    /// a type variable, or a name heki does not resolve.
+    pub(crate) fn annotation_names_class(&self, f: &IrFunction, text: &str) -> bool {
+        self.declared_param(f, text)
+            .is_some_and(|t| !names_no_class(&t))
+    }
+
     /// Whether [`Self::infer_types`] of `f` now runs `f` and its child scopes and nothing else:
     /// `f` reads no enclosing scope's types (no iterable handed to it, no closure cell), and no
     /// earlier inference ran it. Another inference runs `f` only for a scope nested in it, which
@@ -1812,6 +1838,13 @@ fn item_ty(e: Elem) -> Step {
         Elem::Of(t) => Ok(Some(t)),
         Elem::Unknown => Ok(None),
     }
+}
+
+/// Whether `t` says nothing of a value's class: an instance of `Any` or `object`, as a
+/// declaration of either gives.
+fn names_no_class(t: &Ty) -> bool {
+    let members = t.members();
+    !members.is_empty() && members.iter().all(|o| resolver::of_any_class(&o.class))
 }
 
 /// An instance of `class`, which may be a subclass, without tracked arguments.
@@ -2229,7 +2262,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         engine.seed_params();
         for (i, t) in seed.params {
             let var = f.params[i].var.0 as usize;
-            if engine.facts[var] == Fact::Unknown {
+            // A declaration of `Any` or `object` says nothing the seed does not.
+            let fact = &engine.facts[var];
+            if *fact == Fact::Unknown || matches!(fact, Fact::Known(t) if names_no_class(t)) {
                 engine.facts[var] = t.map_or(Fact::Unset, Fact::Known);
             }
         }
@@ -2273,8 +2308,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 _ => match p
                     .annotation
                     .as_deref()
-                    .and_then(|a| cx.module.resolve_signature_ty(f, a))
-                    .and_then(|t| cx.project.declared_ty(&t))
+                    .and_then(|a| cx.declared_param(f, a))
                     .and_then(|t| t.bind_self(self.self_ty.as_ref()))
                 {
                     // `*args: T` is a tuple of `T`, `**kwargs: T` a dict of them.
@@ -2305,6 +2339,65 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             self.facts[p.var.0 as usize] = fact;
         }
+    }
+
+    /// The value an identity test `kind` compares with an `object()` sentinel the code names
+    /// ([`Self::named_sentinel`]), and whether the test is `is not`: `value is MISSING`,
+    /// `MISSING is not value`, where `value` is what a call handed that sentinel gives
+    /// ([`Self::given_sentinel`]).
+    fn sentinel_test(&self, kind: &InstKind) -> Option<(VarId, bool)> {
+        let InstKind::Compare {
+            op: op @ (CompareOpKind::Is | CompareOpKind::IsNot),
+            lhs,
+            rhs,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let (tested, sentinel) = match (self.named_sentinel(*lhs), self.named_sentinel(*rhs)) {
+            (None, Some(sentinel)) => (*lhs, sentinel),
+            (Some(sentinel), None) => (*rhs, sentinel),
+            _ => return None,
+        };
+        (self.given_sentinel(tested, &sentinel)).then_some((tested, *op == CompareOpKind::IsNot))
+    }
+
+    /// Whether `value` is what a call passed the sentinel `sentinel` gives (`rows.get(key,
+    /// MISSING)`, `getattr(obj, name, MISSING)`, `next(items, MISSING)`). A sentinel is typed as
+    /// an instance of `object`, as a value declared `object` is, so only there is such an
+    /// instance among what the value may be the sentinel, which the call hands back.
+    fn given_sentinel(&self, value: VarId, sentinel: &str) -> bool {
+        let names = |v: &VarId| self.named_sentinel(*v).as_deref() == Some(sentinel);
+        match self
+            .shape
+            .inst(self.shape.copy_root(value))
+            .map(|i| &i.kind)
+        {
+            Some(
+                InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. },
+            ) => args.iter().any(names) || kwargs.iter().any(|(_, v)| names(v)),
+            _ => false,
+        }
+    }
+
+    /// The `object()` sentinel ([`ProjectDecls::object_sentinel`]) `var` reads by its name: a
+    /// global the module binds or imports, or a member of a module an import binds
+    /// (`marks.MISSING`).
+    fn named_sentinel(&self, var: VarId) -> Option<String> {
+        let module = self.cx.module;
+        let kind = |v: VarId| self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
+        let fqn = match kind(var)? {
+            InstKind::LoadGlobal { name, .. } => module.global_read(name),
+            InstKind::AttrLoad { obj, attr, .. } => match kind(*obj) {
+                Some(InstKind::LoadGlobal { name, .. }) => {
+                    format!("{}.{attr}", module.fixed_import(name)?)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.cx.project.object_sentinel(&fqn)
     }
 
     /// Whether the function calls a function declared `-> TypeIs[T]` or `-> TypeGuard[T]` by a
@@ -2370,6 +2463,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if !f.class_patterns.is_empty() || insts().any(|i| {
             matches!(&i.kind, InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                 if name == "isinstance")
+                || self.sentinel_test(&i.kind).is_some()
         }) || self.calls_predicate()
         {
             let mut defs = FxHashMap::default();
@@ -2792,8 +2886,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// The narrowed types that `cond` being `truth` implies, where the narrowed types at the
-    /// entry of `from` hold: `isinstance(x, C)` (with `not`, and through the values `and` /
-    /// `or` join).
+    /// entry of `from` hold: `isinstance(x, C)` and `x is not MISSING` of an `object()` sentinel
+    /// (with `not`, and through the values `and` / `or` join).
     fn implied(
         &self,
         n: &Narrowing<'_>,
@@ -2898,9 +2992,55 @@ impl<'e, 'a> Engine<'e, 'a> {
                     self.narrow_predicate(n, args[0], p, truth, from, &mut out);
                 }
             }
+            Some(kind @ InstKind::Compare { .. }) => {
+                if let Some((value, is_not)) = self.sentinel_test(kind)
+                    && truth == is_not
+                {
+                    self.narrow_past_sentinel(n, value, from, &mut out);
+                }
+            }
             _ => {}
         }
         out
+    }
+
+    /// What an identity test of the value `value` names with an `object()` sentinel a call
+    /// handed gives it where the test fails (`value is not MISSING`), with the narrowed types at
+    /// the entry of `from`: the instances of `object` itself it may be leave
+    /// ([`Self::given_sentinel`]). No type checker narrows a name so, so the test marks none as
+    /// tested.
+    fn narrow_past_sentinel(
+        &self,
+        n: &Narrowing<'_>,
+        value: VarId,
+        from: BlockId,
+        out: &mut Narrowed,
+    ) {
+        let (x, current) = self.narrowed_at(n, value, from);
+        let members = current.map_or(&[][..], Ty::members);
+        let kept: Vec<Obj> = (members.iter())
+            .filter(|o| o.class != "builtins.object")
+            .cloned()
+            .collect();
+        if kept.len() < members.len() {
+            out.insert(x, Ty::of_part(kept, members));
+        }
+    }
+
+    /// The variable naming the value `value` names ([`Narrowing::value`]) and its type at the
+    /// entry of `from`: as the checks before narrow it, or as inferred.
+    fn narrowed_at<'n>(
+        &'n self,
+        n: &'n Narrowing<'_>,
+        value: VarId,
+        from: BlockId,
+    ) -> (VarId, Option<&'n Ty>) {
+        let x = n.value(value);
+        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
+            Some(narrowed) => narrowed.as_ref(),
+            None => self.need(value).ok().flatten(),
+        };
+        (x, current)
     }
 
     /// The [`TypePredicate`] a call of `method` on the value `recv` reads: a function of the
@@ -2968,11 +3108,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         out: &mut Narrowed,
     ) {
-        let x = n.value(value);
-        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
-            Some(narrowed) => narrowed.as_ref(),
-            None => self.need(value).ok().flatten(),
-        };
+        let (x, current) = self.narrowed_at(n, value, from);
         if let Some(t) = self.narrow(current, classes, truth) {
             out.insert(x, t);
             n.tested.borrow_mut().insert(value);

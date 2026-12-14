@@ -2230,6 +2230,9 @@ const OWN_GETS: &str = r#"import sys
 from collections import ChainMap, OrderedDict, UserDict
 from collections.abc import Mapping
 from functools import cache
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 
 class Header:
@@ -2358,6 +2361,26 @@ class Versioned(dict[str, Header]):
             return dict.get(self, key.lower(), default)
 
 
+class AnyDefault(dict[str, Header]):
+    def get(self, key, default: Any = None):
+        return super().get(key.lower(), default)
+
+
+class ObjectDefault(dict[str, Header]):
+    def get(self, key: str, default: object = None):
+        return super().get(key.lower(), default)
+
+
+class VarDefault(dict[str, Header]):
+    def get(self, key: str, default: T = None):
+        return super().get(key.lower(), default)
+
+
+class ParamDefault(dict[str, Header]):
+    def get[D](self, key: str, default: D = None):
+        return super().get(key.lower(), default)
+
+
 class Lowered(dict[str, Header]):
     def __getitem__(self, key):
         return super().__getitem__(key.lower())
@@ -2468,6 +2491,26 @@ def versioned_keyword(headers: Versioned, fallback: Other) -> None:
     headers.get("content", default=fallback).fields(",").append("x")
 
 
+def any_default(headers: AnyDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def any_default_other(headers: AnyDefault, fallback: Other) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def object_default(headers: ObjectDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def var_default(headers: VarDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def param_default(headers: ParamDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
 def lowered(headers: Lowered) -> None:
     headers["content"].fields(",").append("x")
 
@@ -2500,7 +2543,9 @@ def untyped(headers, key: str) -> None:
 /// `__missing__` a subclass may define, nor for `dict.values(self)`. A project base's `get`
 /// called through its class (`Viewed.get(self, key)`) gives what that `get` declares. A default
 /// passed by keyword to `ChainMap.get`, which takes it by name too, joins the value, and a value
-/// of two classes handed on as the default of an own `get` leaves what it returns open.
+/// of two classes handed on as the default of an own `get` leaves what it returns open. A default
+/// annotated `Any`, `object` or a type variable, also one the method declares itself, which
+/// names no class, is handed on as an unannotated one.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -2533,6 +2578,11 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
             ("ordered", "exact"),
             ("through_base", "exact"),
             ("chain_keyword", "heuristic"),
+            ("any_default", "exact"),
+            ("any_default_other", "heuristic"),
+            ("object_default", "exact"),
+            ("var_default", "exact"),
+            ("param_default", "exact"),
             ("elsewhere", "exact"),
             ("elsewhere_pattern", "exact"),
         ],
@@ -2612,6 +2662,218 @@ fn mut114_types_a_lambda_parameter_by_its_own_default_beside_a_keyword() {
     assert_eq!(
         reports,
         [("kept_default.<locals>.<lambda>", 40, "exact")],
+        "{diags:#?}"
+    );
+}
+
+const SENTINEL_GETS: &str = r#"from collections import ChainMap
+from collections.abc import MutableMapping
+from functools import cache
+
+import marks
+from marks import MISSING as IMPORTED
+
+MISSING = object()
+TWICE = object()
+TWICE = object()
+
+
+class Header:
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Holder:
+    def __init__(self, header: Header) -> None:
+        self.header = header
+
+
+class Other:
+    pass
+
+
+def instance_tested(value: Header | Other) -> None:
+    if isinstance(value, Other):
+        return
+    value.fields(",").append("x")
+
+
+def returned(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def raised(headers: dict[str, Header]) -> None:
+    value = headers.pop("content", MISSING)
+    if value is MISSING:
+        raise KeyError("content")
+    value.fields(",").append("x")
+
+
+def tested_apart(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def swapped(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if MISSING is not value:
+        value.fields(",").append("x")
+
+
+def combined(headers: dict[str, Header], strict: bool) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING and strict:
+        value.fields(",").append("x")
+
+
+def chained(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", default=MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def mutable(headers: MutableMapping[str, Header]) -> None:
+    value = headers.pop("content", default=MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def imported(headers: dict[str, Header]) -> None:
+    value = headers.get("content", IMPORTED)
+    if value is IMPORTED:
+        return
+    value.fields(",").append("x")
+
+
+def module_member(headers: dict[str, Header]) -> None:
+    value = headers.get("content", marks.MISSING)
+    if value is marks.MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def iterated(headers: list[Header]) -> None:
+    value = next(iter(headers), MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def attribute(holder: Holder) -> None:
+    value = getattr(holder, "header", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def forwarded(headers: dict[str, Header], default: object = MISSING) -> None:
+    value = headers.get("content", default)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def parameter(header=MISSING) -> None:
+    if header is MISSING:
+        return
+    header.fields(",").append("x")
+
+
+class Store:
+    missing = object()
+
+    def __init__(self, headers: dict[str, Header]) -> None:
+        self.headers = headers
+
+    def through_self(self) -> None:
+        value = self.headers.get("content", self.missing)
+        if value is self.missing:
+            return
+        value.fields(",").append("x")
+
+    def through_class(self) -> None:
+        value = self.headers.get("content", Store.missing)
+        if value is Store.missing:
+            return
+        value.fields(",").append("x")
+
+
+def rebound(headers: dict[str, Header]) -> None:
+    value = headers.get("content", TWICE)
+    if value is TWICE:
+        return
+    value.fields(",").append("x")
+
+
+def compared(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value == MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def held(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is MISSING:
+        value.fields(",").append("x")
+
+
+def copied(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is MISSING:
+        return
+    list(value.fields(",")).append("x")
+"#;
+
+/// A `get` or `pop` given an `object()` sentinel as its default gives the stored header or the
+/// sentinel, and where an identity test with the sentinel fails, only the header is left: after
+/// `if value is MISSING: return` or `raise`, under `is not` with the operands either way and
+/// joined by `and`, through `ChainMap` and `MutableMapping` with `default=`, for a sentinel
+/// another module binds, imported by name or read as a member of its module, and for `next` and
+/// `getattr` given the sentinel. Nothing where the default is a parameter declared `object`,
+/// which a caller may pass anything, for a parameter defaulting to the sentinel, of no known
+/// class, for a sentinel a class body binds, for a name bound twice, which is no sentinel, for `==`,
+/// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
+/// sentinel, and for a change of a copy. The call on the narrowed value runs every
+/// implementation the narrowed class has, as past a failed `isinstance` test, so the claim is
+/// exact.
+#[test]
+fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
+    let p = Project::new("mut114_sentinel_gets");
+    p.write("marks.py", "MISSING = object()\n")
+        .write("sentinels.py", SENTINEL_GETS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("instance_tested", "exact"),
+            ("returned", "exact"),
+            ("raised", "exact"),
+            ("tested_apart", "exact"),
+            ("swapped", "exact"),
+            ("combined", "exact"),
+            ("chained", "exact"),
+            ("mutable", "exact"),
+            ("imported", "exact"),
+            ("module_member", "exact"),
+            ("iterated", "exact"),
+            ("attribute", "exact"),
+        ],
         "{diags:#?}"
     );
 }

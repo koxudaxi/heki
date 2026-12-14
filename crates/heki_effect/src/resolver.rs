@@ -19515,6 +19515,12 @@ impl<'a> TypeCtx<'a> {
         self.infer_types(f).vals()
     }
 
+    /// [`Self::infer`], with the values the checks give variables in the blocks they guard.
+    pub fn infer_narrowed(&self, f: &IrFunction) -> (FxHashMap<VarId, Val>, crate::NarrowedVals) {
+        let inferred = self.infer_types(f);
+        (inferred.vals(), inferred.narrowed_vals())
+    }
+
     /// [`Self::infer`], with the values `isinstance` checks give variables in the blocks they
     /// guard, the classes each check names (by its second argument), and the types with their
     /// arguments.
