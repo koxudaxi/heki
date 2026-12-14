@@ -10,7 +10,7 @@
 //! invalidating the property themselves. A property getter or a helper that reads the property is
 //! the function reported; the functions calling it are not.
 
-use super::{CacheEvents, Holding, Holds, StaleWrite, invalidates};
+use super::{CacheEvents, Holding, Holds, OpenCall, StaleWrite};
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::{Place, Span};
 use heki_diagnostics::{Diagnostic, FoldKey};
@@ -55,8 +55,9 @@ type HoldingAtReads = FxHashMap<Span, Holding>;
 /// later read gets that value, which a write or call between them may have made stale. The
 /// method's `MUT101` facts decide it ([`CacheEvents`]), joined over the definitions that make
 /// the read.
-fn holding_at_reads(
-    index: &ProjectIndex,
+fn holding_at_reads<'a>(
+    index: &'a ProjectIndex,
+    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
     path: &Path,
     reader: &FuncKey,
     attr: &str,
@@ -67,7 +68,8 @@ fn holding_at_reads(
         .get(path)
         .and_then(|f| f.cache_flows.get(reader));
     for flow in flows.into_iter().flatten() {
-        let events = CacheEvents::of(index, path, reader, flow, attr);
+        let method = (path, reader);
+        let events = CacheEvents::of(index, sites, method, flow, attr, OpenCall::MayInvalidate);
         for (b, block) in flow.blocks.iter().enumerate() {
             let b = BlockId(u32::try_from(b).unwrap_or(u32::MAX));
             let spans: FxHashMap<u32, Span> = (block.events.iter())
@@ -251,11 +253,13 @@ impl MethodsRun {
 
     /// Whether `method` runs on an instance and can leave the cached property `prop` stale
     /// there: an instance runs it ([`Self::runs_after`]), and no definition it runs before
-    /// invalidates `prop` itself (as for a private helper whose every caller invalidates it,
-    /// `MUT101`).
+    /// invalidates `prop` itself whenever it returns (as for a private helper whose every
+    /// caller does, `MUT101`).
     fn runs_stale(&self, index: &ProjectIndex, method: &FuncKey, prop: &str) -> bool {
         self.runs_after(index, method).is_some_and(|before| {
-            !(before.iter()).any(|d| index.summary(d).is_some_and(|s| invalidates(s, prop)))
+            !(before.iter()).any(|d| {
+                (index.summary(d)).is_some_and(|s| s.invalidates_cached_on_every_return(prop))
+            })
         })
     }
 
@@ -361,7 +365,10 @@ pub(super) struct CachedReads<'a> {
 }
 
 impl<'a> CachedReads<'a> {
-    pub(super) fn of(cx: &CheckContext<'a>) -> Self {
+    pub(super) fn of(
+        cx: &CheckContext<'a>,
+        by_caller: &std::cell::OnceCell<SitesByCaller<'a>>,
+    ) -> Self {
         let mut out = Self::default();
         let sites = cx
             .units
@@ -396,8 +403,9 @@ impl<'a> CachedReads<'a> {
             let before = Holding::of(Holds::Before);
             let at = if site.kind == ReadKind::DirectAttr && site.obj_params == 1 {
                 let path = unit.input.path.as_path();
-                let at = (after_removal.entry((reader, site.attr.as_str())))
-                    .or_insert_with(|| holding_at_reads(cx.index, path, reader, &site.attr));
+                let at = (after_removal.entry((reader, site.attr.as_str()))).or_insert_with(|| {
+                    holding_at_reads(cx.index, by_caller, path, reader, &site.attr)
+                });
                 at.get(&site.span).copied().unwrap_or(before)
             } else {
                 before

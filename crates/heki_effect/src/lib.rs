@@ -1491,6 +1491,17 @@ pub struct KeptFacts {
     /// nothing; over several targets, what every one reads).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
+    /// The names among [`EffectSummary::invalidates_cached`] whose entry the function may leave
+    /// in its own instance's `__dict__` when it returns normally (`*`: every name), as its cache
+    /// flows decide once the facts of the `self` methods it calls are known: some path on which
+    /// it returns passes no removal under the name, no `self.__dict__.clear()`, no other call,
+    /// and only `self` calls that may return with the entry held themselves
+    /// ([`cache_flow::returns_keeping`]). A removal that raised counts: it raises only when the
+    /// entry is absent. Where the flow cannot tell (no flow, a call of the function's own
+    /// call-graph component, a spent budget), the name is left out: the function then counts as
+    /// removing the entry whenever it returns.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub returns_keeping_cached: BTreeSet<String>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
     /// remove or replace, on any object, itself or through the calls it makes
     /// ([`KeptRemoval`]).
@@ -2356,6 +2367,22 @@ impl EffectSummary {
         self.kept
             .as_ref()
             .map_or(&NONE, |k| &k.must_read_self_attrs)
+    }
+
+    /// Whether the function removes the entry of the cached property `prop` from its own
+    /// instance ([`Self::invalidates_cached`]), and no path on which it returns normally is known
+    /// to leave it there ([`KeptFacts::returns_keeping_cached`]).
+    pub fn invalidates_cached_on_every_return(&self, prop: &str) -> bool {
+        !self.may_return_holding_cached(prop)
+    }
+
+    /// Whether the function may return normally with its own instance still holding the entry
+    /// of the cached property `prop`: it removes no entry named so, or one of the paths on which
+    /// it returns leaves it ([`KeptFacts::returns_keeping_cached`]).
+    pub fn may_return_holding_cached(&self, prop: &str) -> bool {
+        let named = |set: &BTreeSet<String>| set.contains(prop) || set.contains("*");
+        !named(&self.invalidates_cached)
+            || (self.kept.as_ref()).is_some_and(|k| named(&k.returns_keeping_cached))
     }
 
     /// [`KeptFacts::removes_kept`] (nothing while the facts are not computed).

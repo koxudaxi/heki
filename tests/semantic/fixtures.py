@@ -211,6 +211,62 @@ class Reloaded:
         return ""
 
 
+class Invalidated:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def maybe_clear(self, force: bool) -> None:
+        if force:
+            self.__dict__.pop("config", None)
+
+    def reset(self) -> None:
+        self.__dict__.pop("config", None)
+
+    def set_path(self, path: str) -> None:
+        try:
+            del self.config
+        except AttributeError:
+            pass
+        # MUST NOT report MUT101: the handler runs only when the instance held no value
+        self.path = path
+
+    def rename(self, path: str) -> None:
+        # MUST NOT report MUT101: `reset` removes the entry whenever it returns
+        self.path = path
+        self.reset()
+
+    def move(self, path: str) -> None:
+        # EXPECT: MUT101 (`maybe_clear` removes the entry only when forced)
+        self.path = path
+        self.maybe_clear(False)
+
+    def relocate(self, path: str) -> None:
+        # MUST NOT report MUT101: where the test fails the instance holds no value
+        self.path = path
+        if "config" in self.__dict__:
+            delattr(self, "config")
+
+    def shift(self, path: str, force: bool) -> None:
+        # EXPECT: MUT101 (`delattr` removes the entry only when forced)
+        self.path = path
+        if force:
+            delattr(self, "config")
+
+    def reloaded(self) -> str:
+        self.reset()
+        # MUST NOT report MUT111: `reset` removes the entry, so the read computes it again
+        return self.config
+
+    def maybe_reloaded(self, force: bool) -> str:
+        self.maybe_clear(force)
+        # EXPECT: MUT111 (`maybe_clear` removes the entry only when forced)
+        return self.config
+
+
 class ModelMixin:
     @cached_property
     def has_model(self) -> bool:

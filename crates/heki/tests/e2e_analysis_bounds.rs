@@ -9360,6 +9360,47 @@ fn reads_on_every_path_through_a_long_chain_of_self_helpers_are_joined_once() {
     assert_eq!(found, vec!["C.bump"]);
 }
 
+/// A method removing a thousand cached entries, each on both sides of a branch, called after a
+/// write: the walk for each name goes as far as its branch, so the names walk the function's
+/// blocks again and again until its budget is spent. A name the walk leaves undecided counts as
+/// removed whenever the method returns, as one removed on both sides is, and the call covers
+/// the write before it.
+#[test]
+fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
+    let keeping = "heki_effect::callgraph::returns_keeping";
+    let found = kept_value_changes("bounds_removed_names", 1_000, &[keeping], |names| {
+        let mut lines = vec![
+            "from functools import cached_property".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.a = 0".to_owned(),
+            "        self.flag = False".to_owned(),
+            String::new(),
+            "    @cached_property".to_owned(),
+            "    def p0(self):".to_owned(),
+            "        return self.a".to_owned(),
+            String::new(),
+            "    def reset(self):".to_owned(),
+        ];
+        for i in 0..names {
+            lines.push("        if self.flag:".to_owned());
+            lines.push(format!("            self.__dict__.pop(\"p{i}\", None)"));
+            lines.push("        else:".to_owned());
+            lines.push(format!("            del self.p{i}"));
+        }
+        lines.extend([
+            String::new(),
+            "    def bump(self):".to_owned(),
+            "        self.a += 1".to_owned(),
+            "        self.reset()".to_owned(),
+        ]);
+        lines.join("\n") + "\n"
+    });
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// A getter reading a thousand constant keys of one attribute, on alternating sides of
 /// branches: each key's reads are asked together once, and past the function's budget nothing
 /// is established.
@@ -17287,6 +17328,103 @@ class Settings:
         })
         .collect();
     assert_eq!(found, vec![("MUT101", "Settings.set_path")], "{reports:?}");
+}
+
+/// Writes of a cached property's input, each after a removal in a `try` of its own whose body
+/// first converts a value: the exception edges of every `try` carry what the entry holds at the
+/// points that may raise, one per run of them, so the method's facts grow with its `try`
+/// statements.
+#[test]
+fn removals_in_trys_carry_one_point_per_run_to_their_handlers() {
+    const TRYS: usize = 1_000;
+    let shape = |n| {
+        let trys = (0..n)
+            .map(|i| {
+                format!(
+                    "        try:\n            depth = int(values[{i}]) + 1\n            del self.config\n        except (AttributeError, ValueError):\n            depth = 0\n        self.path = str(depth)\n"
+                )
+            })
+            .collect::<String>();
+        module_project(
+            &format!("bounds_removals_in_trys_{n}"),
+            MUT111_CONFIG,
+            &format!(
+                r#"from functools import cached_property
+
+class Settings:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def config(self):
+        return "loaded:" + self.path
+
+    def reload(self, values):
+{trys}        return depth
+"#
+            ),
+        )
+    };
+    let reports = past_budgets(TRYS, &[], shape, |p| {
+        check_counted_with(p, &["--select", "MUT101,MUT111"])
+    });
+    let found: Vec<(&str, &str)> = (reports.iter())
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, vec![("MUT101", "Settings.reload")], "{reports:?}");
+}
+
+/// A thousand writes in one `try`, each converting a value first, before a removal: the
+/// conversions are points that may raise, each after a write, and keeping the first of each run
+/// takes one pass over the block.
+#[test]
+fn writes_in_one_try_keep_their_raise_points_in_one_pass() {
+    const WRITES: usize = 1_000;
+    let shape = |n| {
+        let writes = (0..n)
+            .map(|i| format!("            self.a{i} = int(values[{i}])\n"))
+            .collect::<String>();
+        module_project(
+            &format!("bounds_writes_in_one_try_{n}"),
+            MUT111_CONFIG,
+            &format!(
+                r#"from functools import cached_property
+
+class Settings:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def config(self):
+        return "loaded:" + self.path
+
+    def reload(self, values):
+        try:
+{writes}            del self.config
+        except (AttributeError, ValueError):
+            pass
+        self.path = "reloaded"
+"#
+            ),
+        )
+    };
+    let reports = past_budgets(WRITES, &[], shape, |p| {
+        check_counted_with(p, &["--select", "MUT101,MUT111"])
+    });
+    let found: Vec<(&str, &str)> = (reports.iter())
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, vec![("MUT101", "Settings.reload")], "{reports:?}");
 }
 
 /// Repeating a string by name grows the input by the number of arguments plus

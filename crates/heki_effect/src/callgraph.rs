@@ -773,6 +773,13 @@ fn recompute(
             in_scc,
             &mut s,
         );
+        returns_keeping_through_self_calls(
+            index,
+            func,
+            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
+            in_scc,
+            &mut s,
+        );
     }
     if !s.returns_self_attrs.is_empty() {
         drop_attrs_read_by_discarded_calls(index, &self_calls, local, &mut s);
@@ -1128,29 +1135,15 @@ fn must_reads_through_self_calls(
     let mut gained: BTreeSet<AttrKeyPath> = BTreeSet::new();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if !site.recv_is_self
-            || !site.complete
-            || !site.on_every_return.returned
-            || site.role != SiteRole::Call
-            || site.runner != Runner::Caller
-        {
+        if !site.on_every_return.returned {
             continue;
         }
+        let Some(targets) = self_call_targets(index, site, in_scc) else {
+            continue;
+        };
         let mut common: Option<BTreeSet<AttrKeyPath>> = None;
-        for bc in site.project_callees() {
-            let callee = index.summary(&bc.callee);
-            // An abstract method never runs: an override does.
-            if callee.is_some_and(EffectSummary::is_abstract) {
-                continue;
-            }
-            let reads = callee
-                .filter(|callee| {
-                    callee.binds_self()
-                        && !in_scc(&bc.callee)
-                        && runs_at_call(callee, site)
-                        && !callee.decorator_may_replace
-                })
-                .map(EffectSummary::must_read_self_attrs);
+        for callee in targets {
+            let reads = callee.map(EffectSummary::must_read_self_attrs);
             let reads: BTreeSet<AttrKeyPath> = reads.into_iter().flatten().cloned().collect();
             common = Some(match common {
                 None => reads,
@@ -1163,6 +1156,116 @@ fn must_reads_through_self_calls(
         return;
     }
     s.kept_mut().must_read_self_attrs.extend(gained);
+}
+
+/// [`crate::KeptFacts::returns_keeping_cached`] of the function from its cache flows, one per
+/// definition bound to its name: a `self` call passes with the entry held when one of its targets
+/// may return so ([`self_call_targets`], [`EffectSummary::may_return_holding_cached`]; with every
+/// entry held: one that removes none, or may return keeping them all). A call of the function's
+/// own call-graph component, or one whose targets heki cannot list, removes it.
+fn returns_keeping_through_self_calls(
+    index: &ProjectIndex,
+    func: &FuncKey,
+    sites: &[(PathBuf, usize)],
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+    s: &mut EffectSummary,
+) {
+    // A function that removes no entry leaves each one held, whatever its flows say.
+    let flows = (index.func_files.get(func))
+        .and_then(|path| index.files[path].cache_flows.get(func))
+        .filter(|_| !s.invalidates_cached.is_empty());
+    let Some(flows) = flows else {
+        return;
+    };
+    let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        if site.recv_is_self && site.caller == *func {
+            by_span.entry(site.span).or_default().push(site);
+        }
+    }
+    let keeps = |t: &EffectSummary, name: Option<&str>| match name {
+        Some(name) => t.may_return_holding_cached(name),
+        None => {
+            t.invalidates_cached.is_empty()
+                || (t.kept.as_ref()).is_some_and(|k| k.returns_keeping_cached.contains("*"))
+        }
+    };
+    let call_keeps = |span: Span, name: Option<&str>| {
+        (by_span.get(&span).into_iter().flatten()).any(|site| {
+            self_call_targets(index, site, in_scc)
+                .is_some_and(|targets| targets.iter().any(|t| t.is_some_and(|t| keeps(t, name))))
+        })
+    };
+    let mut keeping: BTreeSet<String> = BTreeSet::new();
+    for flow in flows {
+        let units = flow.blocks.iter().map(|b| 1 + b.events.len()).sum();
+        let budget = Budget::of_graph("heki_effect::callgraph::returns_keeping", units);
+        let also = (s.invalidates_cached.iter())
+            .map(String::as_str)
+            .filter(|name| *name != "*");
+        keeping.extend(cache_flow::returns_keeping(flow, &budget, also, call_keeps));
+    }
+    if !keeping.is_empty() {
+        s.kept_mut().returns_keeping_cached = keeping;
+    }
+}
+
+/// The targets of the `self` call `site` whose facts hold for the caller's instance once the call
+/// returned ([`must_reads_through_self_calls`], [`returns_keeping_through_self_calls`],
+/// [`ProjectIndex::self_call_keeps_cached`]), one per target (`None` for a target whose
+/// facts do not apply: a static or class method, a callee of `in_scc`, a generator or an
+/// unawaited coroutine function, one a decorator may replace), an abstract method left out as it
+/// never runs. `None` unless the targets are every implementation the call can run, called by
+/// the caller itself.
+fn self_call_targets<'i>(
+    index: &'i ProjectIndex,
+    site: &CallSite,
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+) -> Option<Vec<Option<&'i EffectSummary>>> {
+    if !site.recv_is_self
+        || !site.complete
+        || site.role != SiteRole::Call
+        || site.runner != Runner::Caller
+    {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for bc in site.project_callees() {
+        let callee = index.summary(&bc.callee);
+        // An abstract method never runs: an override does.
+        if callee.is_some_and(EffectSummary::is_abstract) {
+            continue;
+        }
+        targets.push(callee.filter(|callee| {
+            callee.binds_self()
+                && !in_scc(&bc.callee)
+                && runs_at_call(callee, site)
+                && !callee.decorator_may_replace
+        }));
+    }
+    Some(targets)
+}
+
+impl ProjectIndex {
+    /// Whether the `self` call `site` may return with the instance still holding the entry of
+    /// the cached property `prop`: one of its targets ([`self_call_targets`]) removes no entry
+    /// named so, or leaves it on some path on which it returns normally
+    /// ([`EffectSummary::may_return_holding_cached`]). `false` when every target removes it
+    /// whenever it returns. Open when heki cannot list the targets, or one of them has no facts
+    /// that hold for the caller's instance and none of the others may keep it.
+    pub fn self_call_keeps_cached(&self, site: &CallSite, prop: &str) -> Answer<bool> {
+        let Some(targets) = self_call_targets(self, site, &|_| false) else {
+            return Answer::Open;
+        };
+        if (targets.iter()).any(|t| t.is_some_and(|t| t.may_return_holding_cached(prop))) {
+            Answer::Known(true)
+        } else if targets.iter().all(Option::is_some) {
+            Answer::Known(false)
+        } else {
+            Answer::Open
+        }
+    }
 }
 
 /// The reads both `a` and `b` make on every path ([`crate::KeptFacts::must_read_self_attrs`]): an

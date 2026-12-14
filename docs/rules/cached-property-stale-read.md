@@ -27,12 +27,16 @@ on a parameter, attribute, or value whose class heki knows (as for `MUT203`),
 namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) when the function
 uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
 nothing. A read of `self.prop` in a method that removed the entry on every path before it,
-itself or through a `self` call of a method that removes it, as `MUT101` counts a removal,
+itself or through a `self` call of a method that removes it on every path on which it returns
+normally, as `MUT101` counts a removal (`delattr(self, "prop")`, a removal in a `try` whose
+handler takes the error it raises, and one under `if "prop" in self.__dict__:` included),
 with nothing storing a value back since (`self.__dict__.pop("prop", None)`, then
 `return self.prop`), runs the getter there and is not reported. A later read gets the value
 that read computed and is not reported either (`if self.prop: return self.prop`), unless a
 write of a `self` attribute, a store or removal under another name in the namespace, or a
-project call between them may change what the getter reads: then it is heuristic. A read that
+project call between them may change what the getter reads: then it is heuristic. A `self`
+call of a method that removes the entry on some paths only (`if force:`), or of one whose code
+heki cannot see (a decorator may replace it), keeps a read after it reported. A read that
 may find only a value a store put back after the removal (`self.__dict__.update(other)`) is
 heuristic too. The
 object may be an instance of the read's class or of any project subclass of
@@ -42,7 +46,8 @@ runs the method: not one of a subclass that replaces the method without calling 
 `super()`. The read is reported when
 an instance of one of those classes runs both the cached property and the method that leaves it
 stale: the first definition of each along its MRO, or one that the definitions before it call
-through `super()` without invalidating the property themselves. `super()` follows the MRO of the
+through `super()` without invalidating the property themselves on every path on which they
+return normally. `super()` follows the MRO of the
 instance: in a mixin it reaches the class that the subclass's MRO puts after the mixin, and
 `super(Cls, obj)` naming the method's own class reaches the same definition. A method of a
 sibling class, or one that a subclass replaces without calling it, does not count for that
@@ -130,8 +135,9 @@ Its premises:
 - **Runs the writer**: every class the object may be (R2) gets the property from a
   `@cached_property` getter and runs a write of it whose `MUT101` report is exact: the first
   definition of the writing method along its MRO, or one that the definitions before it reach
-  through `super()` without invalidating the property. Where the class body defines the method
-  more than once, every definition it may leave bound makes such a write. Established.
+  through `super()` without invalidating the property on every path on which they return
+  normally. Where the class body defines the method more than once, every definition it may leave
+  bound makes such a write. Established.
 
 Besides R1-R10, the claim assumes what that `MUT101` report assumes: no finalizer (`__del__`,
 which reference counting or the garbage collector runs when it frees an object) and no other

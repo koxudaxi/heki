@@ -209,8 +209,10 @@ It does not report:
   whatever its annotation says. When such a method can run, the different keys alone cannot
   rule out a dependency. A report based on this possibility is heuristic.
 - writes after which every path invalidates the property (`del self.prop`,
+  `delattr(self, "prop")`, `object.__delattr__(self, "prop")`,
   `self.__dict__.pop("prop", None)` or `vars(self).pop("prop", None)`, also with the key in a
-  string constant as `MUT201` follows it, a `self` method that does, or a loop over a display
+  string constant as `MUT201` follows it, a `self` method that removes the entry on every path
+  on which it returns normally, or a loop over a display
   of string constants that removes the entry of its item on every iteration and has no `break`,
   no read of the property, and no `self` call in its body, as in
   `for name in ("prop", "other"): self.__dict__.pop(name, None)`). The rule also skips a write
@@ -222,9 +224,20 @@ It does not report:
   under the property's name after the removal, in a removal loop or after a removal
   (`self.__dict__["prop"] = v`, `setdefault`, `setattr`, `self.prop = v`, `update(prop=v)`),
   or an `update` with keys heki cannot list (`self.__dict__.update(other)`), may put back a
-  value no getter computed: the write after it is reported, heuristic. An invalidation under a
-  condition, such as `if clear:`, leaves the other path stale and is reported.
-- private helpers whose every caller invalidates the property.
+  value no getter computed: the write after it is reported, heuristic. A removal in a `try`
+  whose handler takes the error it raises (`try: del self.prop` with `except AttributeError:`,
+  `contextlib.suppress(AttributeError)`, `except KeyError:` around a removal from
+  `self.__dict__`) leaves no value on the handler's path either: the removal raises only when
+  the instance holds none. An exception from code before the removal in the same `try` may bring
+  the value to the handler, and a write after it is reported. A removal under a test that finds
+  the entry there (`if "prop" in self.__dict__:` or `in vars(self)`, or after
+  `if "prop" not in self.__dict__: return`) leaves no value on the other path either: where the
+  test fails the instance holds none. A test of another name or of anything else counts as any
+  condition. An invalidation under a
+  condition, such as `if clear:`, leaves the other path stale and is reported, also in a `self`
+  method that removes the entry on some paths only (`self.maybe_clear(force)`).
+- private helpers whose every caller invalidates the property on every path on which it
+  returns normally.
 - lazy initialization: a write where a `None` / falsy test of the attribute found it unset
   (`if self._conn is None: self._conn = connect()`, also in a `@property` getter, and the test may
   be of `getattr(self, "_conn", None)` or `hasattr(self, "_conn")`, or the write in the

@@ -1497,6 +1497,13 @@ const KEPT_READER: &str =
 /// whose keys heki cannot list may store a value back.
 const STORED_MACHINE: &str = "from functools import cached_property\n\n\nclass Machine:\n    def __init__(self, state: str, extra: dict[str, object]) -> None:\n        self.state = state\n        self.extra = extra\n\n    @cached_property\n    def running(self) -> bool:\n        return self.state == \"running\"\n\n    def merge(self, state: str) -> None:\n        self.__dict__.pop(\"running\", None)\n        self.__dict__.update(stamp=1)\n        self.state = state\n";
 const STORED_POLL: &str = "from pkg.stored_machine import Machine\n\n\ndef poll(m: Machine) -> bool:\n    return m.running\n";
+/// A base class whose `reset()` removes the cached property's entry whenever it returns, and a
+/// subclass in another file whose writer calls it after the write (`MUT101`).
+const RESET_BASE: &str = "from functools import cached_property\n\n\nclass Base:\n    def __init__(self, path: str) -> None:\n        self.path = path\n\n    @cached_property\n    def config(self) -> str:\n        return \"loaded:\" + self.path\n\n    def reset(self, force: bool = True) -> None:\n        self.__dict__.pop(\"config\", None)\n";
+const RESET_CHILD: &str = "from pkg.reset_base import Base\n\n\nclass Child(Base):\n    def set_path(self, path: str) -> None:\n        self.path = path\n        self.reset()\n";
+/// A subclass in another file whose reader calls the base-class `reset()` before reading the
+/// cached property (`MUT111`), and whose writer leaves it stale (`MUT101`).
+const RESET_READER: &str = "from pkg.reset_base import Base\n\n\nclass Reader(Base):\n    def move(self, path: str) -> None:\n        self.path = path\n\n    def fresh(self) -> str:\n        self.reset()\n        return self.config\n";
 
 // A dict built in a set's order in one module and written in another (`EFF112`): the builder
 // sorts and stops, the writer sorts the keys and stops.
@@ -2282,8 +2289,10 @@ impl Step {
 /// name that a property defined later in another file comes to have (the stores a summary keeps
 /// are those of names of property getters: `KeyKind::PropertyName`), and a function anywhere
 /// in the project that removes the value of a lazy setup's cached property by name
-/// (`FileSummary::kept_removals`), and a store in the writer's namespace after it removed the
-/// property's entry that may put a value back (`CacheEvent::StoresAnyEntry`).
+/// (`FileSummary::kept_removals`), a store in the writer's namespace after it removed the
+/// property's entry that may put a value back (`CacheEvent::StoresAnyEntry`), and a `self`
+/// method of a base class in another file that removes the entry on every path or on some
+/// (`KeptFacts::returns_keeping_cached`), called by a writer or before a read.
 fn steps_kept_values() -> Vec<Step> {
     const BOTH: &[(&str, &str)] = &[
         ("pkg/kept_holder.py", "MUT101"),
@@ -2405,6 +2414,61 @@ fn steps_kept_values() -> Vec<Step> {
             vec![save("pkg/stored_machine.py", STORED_MACHINE)],
         )
         .absent(STORED),
+        Step::new(
+            "a subclass's writer calls a base-class reset that removes the entry whenever it returns",
+            vec![
+                Action::Create("pkg/reset_base.py", RESET_BASE.to_owned()),
+                Action::Create("pkg/reset_child.py", RESET_CHILD.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/reset_child.py", "MUT101")]),
+        Step::new(
+            "the reset removes the entry only when forced",
+            vec![save(
+                "pkg/reset_base.py",
+                &RESET_BASE.replace(
+                    "        self.__dict__.pop",
+                    "        if force:\n            self.__dict__.pop",
+                ),
+            )],
+        )
+        .present(&[("pkg/reset_child.py", "MUT101")]),
+        Step::new(
+            "the reset removes it on every path again",
+            vec![save("pkg/reset_base.py", RESET_BASE)],
+        )
+        .absent(&[("pkg/reset_child.py", "MUT101")]),
+        Step::new(
+            "a subclass in another file reads the property after calling the base-class reset",
+            vec![Action::Create(
+                "pkg/reset_reader.py",
+                RESET_READER.to_owned(),
+            )],
+        )
+        .present(&[("pkg/reset_reader.py", "MUT101")])
+        .absent(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the reset removes the entry only when forced: the read may find the value from before",
+            vec![save(
+                "pkg/reset_base.py",
+                &RESET_BASE.replace(
+                    "        self.__dict__.pop",
+                    "        if force:\n            self.__dict__.pop",
+                ),
+            )],
+        )
+        .present(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
+            "the reset deletes the entry where a test finds it there",
+            vec![save(
+                "pkg/reset_base.py",
+                &RESET_BASE.replace(
+                    "        self.__dict__.pop(\"config\", None)",
+                    "        if \"config\" in self.__dict__:\n            delattr(self, \"config\")",
+                ),
+            )],
+        )
+        .absent(&[("pkg/reset_reader.py", "MUT111")]),
     ]
 }
 
