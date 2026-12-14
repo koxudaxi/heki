@@ -518,6 +518,39 @@ fn a_handler_taking_the_missing_module_silences_the_rules() {
             &[],
         ),
         (
+            "an outer hint after a nested handler of other classes",
+            Box::new(move |i| {
+                nested(
+                    i,
+                    "    except KeyError:\n        fallback = None\n",
+                    "except ImportError as e:\n    raise ImportError(\"pip install acme[redis]\") from e\n",
+                )
+            }),
+            &meant,
+        ),
+        (
+            "an outer hint after a nested `finally` body",
+            Box::new(move |i| {
+                nested(
+                    i,
+                    "    finally:\n        cleanup()\n",
+                    "except ImportError as e:\n    raise ImportError(\"pip install acme[redis]\") from e\n",
+                )
+            }),
+            &meant,
+        ),
+        (
+            "a nested import error handler under an outer hint",
+            Box::new(move |i| {
+                nested(
+                    i,
+                    "    except ImportError:\n        fallback = None\n",
+                    "except ImportError as e:\n    raise ImportError(\"pip install acme[redis]\") from e\n",
+                )
+            }),
+            &[],
+        ),
+        (
             "neither handler takes it",
             Box::new(move |i| {
                 nested(
