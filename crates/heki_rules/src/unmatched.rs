@@ -2224,7 +2224,7 @@ impl OldFormKind {
             }
             Self::ModuleCode => "`module:*` in a list of code is written `module`",
             Self::ScopeModule => {
-                "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` and `module.<module>.<locals>.*`"
+                "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it"
             }
             Self::ModuleDefinitions => {
                 "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes"
@@ -2574,6 +2574,10 @@ fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
     let differs = format!(
         "also checks the class bodies, which the colon form left out: `{{ modules = [\"{module}\"], names = [\"C\"], exclude = [\"{module}.C.?*\"] }}` in the table's `exclude` leaves out the body of a class `C` and keeps its methods{of}"
     );
+    let differs = match form.differs {
+        Some(nested) => format!("{differs}. It {nested}"),
+        None => differs,
+    };
     NewForm::differing(form.kind, form.instead, differs)
 }
 
@@ -2808,6 +2812,16 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
         (false, _) => GlobModule,
     };
     if part.plain() && literal {
+        // In a list of code a class is its body and its methods now: the colon form named the
+        // body only, and only the project says whether the name is a class.
+        if let (Reading::Code, ModulePart::Named(module), false) = (reading, part, nested)
+            && stem != "<module>"
+        {
+            let differs = format!(
+                "also allows the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
+            );
+            return Some(NewForm::differing(kind, part.dotted(&dotted), differs));
+        }
         return Some(NewForm::same(kind, part.dotted(&dotted)));
     }
     // A module body is no member of a class, so the dotted names of a glob module part name the
@@ -2861,11 +2875,14 @@ fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
     match (reading, part) {
         // The scopes nested in a module body (a lambda it passes) were in, the body itself out:
         // the table leaves out the body with what is nested in it, and the dotted names put
-        // that back.
+        // that back. Only the project says whether the body has any, and an entry naming
+        // nothing is an error under `unmatched-contract-entries`, so the help adds it as a note.
         (Reading::Scopes, _) => {
-            let mut instead = vec![part.without_bodies()];
-            instead.extend(part.dotted("<module>.<locals>.*"));
-            NewForm::same(ScopeModule, instead)
+            let nested = part.dotted("<module>.<locals>.*").join("` and `");
+            let differs = format!(
+                "leaves out the code nested in the module body (a lambda it passes) with the body: add `{nested}` when the module body has some, for an entry naming no code is an error under `unmatched-contract-entries = \"error\"`"
+            );
+            NewForm::differing(ScopeModule, vec![part.without_bodies()], differs)
         }
         // A bare module names its own code, `pkg.*` `pkg` and the modules below it. The code of
         // the modules a glob names is a table's.
