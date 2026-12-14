@@ -418,3 +418,149 @@ fn stale_cache_entries_name_the_cached_property() {
          \x20 { rule_code = \"MUT111\", path = \"pkg/parser.py\", qualname = \"Parser.features\", target = \"Parser.features\", count = 2, heuristic = 2 },\n]\n";
     assert!(written.ends_with(expected), "{written}");
 }
+
+/// `heki check --baseline base.toml --update-baseline`, then the written file.
+fn record(p: &Project) -> String {
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "base.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    p.read("base.toml")
+}
+
+/// A project of `pkg/store.py`, `pkg/api.py` and the contracts `contracts`, selecting `code`.
+fn union_project(name: &str, code: &str, contracts: &str, store: &str, api: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"{code}\"]\n\n{contracts}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/store.py", store)
+    .write("pkg/api.py", api);
+    p
+}
+
+const SUBCLASSES: &str = "\
+class Store:
+    _items: list[str]
+
+
+class Local(Store):
+    pass
+
+
+class Remote(Store):
+    pass
+";
+
+/// One write through a receiver of either of two classes is one site, which may reach the member
+/// of either: its entry names both, and two writes, one of each, are new.
+#[test]
+fn a_write_through_a_union_receiver_is_one_entry_of_either_member() {
+    let p = union_project(
+        "reached_union_write",
+        "MUT201",
+        "[[tool.heki.write-owners]]\nname = \"private\"\ntargets = [\"pkg.store.Store._*\"]\nallowed-writers = [\"pkg.store.Store.*\"]\n",
+        SUBCLASSES,
+        "from pkg.store import Local, Remote\n\n\ndef clear(s: Local | Remote) -> None:\n    s._items = []\n",
+    );
+    let written = record(&p);
+    assert!(
+        written.contains(
+            "target = \"pkg.store.Local._items|pkg.store.Remote._items\", heuristic = 1, contracts = [\"private\"] }"
+        ),
+        "{written}"
+    );
+    p.write(
+        "pkg/api.py",
+        "from pkg.store import Local, Remote\n\n\ndef clear(local: Local, remote: Remote) -> None:\n    local._items = []\n    remote._items = []\n",
+    );
+    let (code, stdout, stderr) = p.heki(&[
+        "check",
+        "--baseline",
+        "base.toml",
+        "--output-format",
+        "concise",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("Found 2 Ratchet regression(s)"),
+        "{stdout}{stderr}"
+    );
+}
+
+/// A call through a receiver of either of two classes, whose methods a contract both names, is
+/// keyed by both methods: the entry of a call through a receiver of one class does not hold it.
+#[test]
+fn a_call_through_a_union_receiver_is_keyed_by_each_method_it_may_call() {
+    let store = "class A:\n    def commit(self) -> None:\n        pass\n\n\nclass B:\n    def commit(self) -> None:\n        pass\n";
+    let call = |types: &str| {
+        format!("from pkg.store import A, B\n\n\ndef save(x: {types}) -> None:\n    x.commit()\n")
+    };
+    let p = union_project(
+        "reached_union_call",
+        "MUT204",
+        "[[tool.heki.call-owners]]\nname = \"transactions\"\ntargets = [\"pkg.store.A.commit\", \"pkg.store.B.commit\"]\nallowed-callers = [\"pkg.store.*\"]\n",
+        store,
+        &call("A"),
+    );
+    let written = record(&p);
+    assert!(
+        written.contains("target = \"pkg.store.A.commit\", heuristic = 1"),
+        "{written}"
+    );
+    p.write("pkg/api.py", &call("A | B"));
+    let (code, stdout, stderr) = p.heki(&[
+        "check",
+        "--baseline",
+        "base.toml",
+        "--output-format",
+        "concise",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline entry pkg/api.py::save MUT204 `pkg.store.A.commit|pkg.store.B.commit` allows 0 site(s), found 1"
+        ),
+        "{stderr}"
+    );
+}
+
+/// A version 7 file of a site that two contracts with one target and a third with a glob report
+/// keeps matching: the two report it under one key, as heki 0.30.0 wrote it.
+#[test]
+fn a_version_7_entry_of_two_contracts_with_one_target_counts_once() {
+    let contract = |name: &str, target: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = [\"{target}\"]\nallowed-writers = [\"pkg.store.Store.*\"]\n\n"
+        )
+    };
+    let p = union_project(
+        "reached_v7_shared_target",
+        "MUT201",
+        &format!(
+            "{}{}{}",
+            contract("private", "pkg.store.Store._*"),
+            contract("items", "pkg.store.Store._items"),
+            contract("ops", "pkg.store.Store._items")
+        ),
+        SUBCLASSES,
+        "from pkg.store import Store\n\n\ndef clear(s: Store) -> None:\n    s._items = []\n",
+    );
+    p.write(
+        "base.toml",
+        "version = 7\nwritten-by = \"0.30.0\"\nentries = [\n\
+         \x20 { rule_code = \"MUT201\", path = \"pkg/api.py\", qualname = \"clear\", target = \"pkg.store.Store._*\", heuristic = 1, contracts = [\"private\"] },\n\
+         \x20 { rule_code = \"MUT201\", path = \"pkg/api.py\", qualname = \"clear\", target = \"pkg.store.Store._items\", heuristic = 1, contracts = [\"items\", \"ops\"] },\n]\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check", "--baseline", "base.toml"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let written = record(&p);
+    assert!(
+        written.ends_with(
+            "entries = [\n  { rule_code = \"MUT201\", path = \"pkg/api.py\", qualname = \"clear\", target = \"pkg.store.Store._items\", heuristic = 1, contracts = [\"items\", \"ops\", \"private\"] },\n]\n"
+        ),
+        "{written}"
+    );
+}

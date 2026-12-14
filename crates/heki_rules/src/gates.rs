@@ -169,8 +169,16 @@ fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
     kept.reached = (reached.into_iter())
         .map(|(name, sites)| Reached { name, sites })
         .collect();
-    let folded = (other.target != kept.target).then(|| (other.target.to_string(), other.sites));
-    kept.folded.extend(folded.into_iter().chain(other.folded));
+    // A target two folded reports name counts as one report of it did, with the sites of the
+    // one that gives it more.
+    let folded = std::iter::once((other.target.to_string(), other.sites)).chain(other.folded);
+    for (target, sites) in folded {
+        match kept.folded.iter_mut().find(|(t, _)| *t == target) {
+            Some((_, most)) => *most = (*most).max(sites),
+            None if kept.target != target.as_str() => kept.folded.push((target, sites)),
+            None => {}
+        }
+    }
     kept.contracts.append(&mut other.contracts);
     kept.contracts.sort_unstable();
     kept.contracts.dedup();

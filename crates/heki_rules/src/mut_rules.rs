@@ -4032,6 +4032,10 @@ pub(crate) fn facts_run_at<'s>(
 /// One violation site: the function holding the write, read, or call (fqn) and its span there.
 pub(crate) type SiteId = (String, Span);
 
+/// The members some reports reach, each with its own sites and the groups of sites it stands
+/// for ([`MergedReports::reached`]).
+type ReachedOf<'r> = Vec<(&'r str, BTreeSet<&'r SiteId>, BTreeSet<usize>)>;
+
 /// The reports of a contract rule, merged by `(reporting function, span, K, target)`: the first
 /// report of a key gives the message, the help, and the related chain, and every distinct
 /// violation site behind the key counts (`Diagnostic::sites`), so a second write inside a
@@ -4187,23 +4191,54 @@ impl<'u, K: Ord> MergedReports<'u, K> {
         }
     }
 
-    /// What the reports `members` reach together, each member with its distinct sites, at
-    /// least one: a group of no site still stands for the access reported.
-    fn reached(&self, reports: &[&MergedReport<'_>]) -> Vec<Reached> {
-        let mut sites: BTreeMap<&str, BTreeSet<&SiteId>> = BTreeMap::new();
+    /// What the reports `reports` reach together: the members of each site, joined by `|` where
+    /// one site may reach several (a write through a receiver of a union type), with the number
+    /// of distinct sites reaching them. A member no site reaches counts one: a group of no site
+    /// still stands for the access reported. Groups are named by `canonical`, and `known` holds
+    /// what reports of the same members, sites, and groups reached (the calls of one function
+    /// each stand for its groups), so a group's sites are walked once.
+    fn reached<'r>(
+        &'r self,
+        reports: &[&'r MergedReport<'_>],
+        canonical: &[usize],
+        known: &mut FxHashMap<ReachedOf<'r>, Vec<Reached>>,
+    ) -> Vec<Reached> {
+        let mut of: BTreeMap<&str, (BTreeSet<&SiteId>, BTreeSet<usize>)> = BTreeMap::new();
         for r in reports {
             for (member, (own, groups)) in &r.reached {
-                let of = sites.entry(member.as_str()).or_default();
-                of.extend(own);
-                of.extend(groups.iter().flat_map(|g| &self.groups[g.0]));
+                let at = of.entry(member.as_str()).or_default();
+                at.0.extend(own);
+                at.1.extend(groups.iter().map(|g| canonical[g.0]));
             }
         }
-        (sites.into_iter())
-            .map(|(name, sites)| Reached {
-                name: name.to_owned(),
-                sites: u32::try_from(sites.len()).unwrap_or(u32::MAX).max(1),
-            })
-            .collect()
+        let of: ReachedOf<'r> = (of.into_iter())
+            .map(|(member, (own, groups))| (member, own, groups))
+            .collect();
+        if let Some(reached) = known.get(&of) {
+            return reached.clone();
+        }
+        let mut members_at: BTreeMap<&SiteId, BTreeSet<&str>> = BTreeMap::new();
+        let mut sites: BTreeMap<String, u32> = BTreeMap::new();
+        for (member, own, groups) in &of {
+            let grouped = groups.iter().flat_map(|&g| &self.groups[g]);
+            let mut none = true;
+            for site in own.iter().copied().chain(grouped) {
+                members_at.entry(site).or_default().insert(member);
+                none = false;
+            }
+            if none {
+                sites.insert((*member).to_owned(), 1);
+            }
+        }
+        for members in members_at.values() {
+            let name = members.iter().copied().collect::<Vec<_>>().join("|");
+            *sites.entry(name).or_default() += 1;
+        }
+        let reached: Vec<Reached> = (sites.into_iter())
+            .map(|(name, sites)| Reached { name, sites })
+            .collect();
+        known.insert(of, reached.clone());
+        reached
     }
 
     /// Emit the reports under `code`. The help of each names the functions doing what it shows
@@ -4274,6 +4309,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 (distinct, members, lead)
             })
             .collect();
+        let mut known = FxHashMap::default();
         let mut examples = AllowedExamples::wanting(merged.iter().map(|&(_, _, lead)| {
             let ((_, _, key, target), r) = reports[lead];
             (key, target.as_str(), r.named.as_str())
@@ -4308,7 +4344,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .copied()
                 .collect();
             let merged: Vec<&MergedReport<'_>> = members.iter().map(|&i| reports[i].1).collect();
-            let reached = self.reached(&merged);
+            let reached = self.reached(&merged, &canonical, &mut known);
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
             if let Some(d) = cx.emit_in(

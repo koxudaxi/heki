@@ -298,7 +298,8 @@ an import loads. So splitting a contract in two, merging two, reordering their t
 a target another way (a glob, a table, or the short name of a class), or renaming a contract
 never makes an entry fail, and the next `--update-baseline` writes the new names. A report that
 stands for several members, such as a call of a helper that writes two attributes, has an entry
-for each. Contracts of one kind that report the same site give one report, which names each of
+for each. A site that may reach either of several, such as a write through a parameter typed
+`Local | Remote`, has one entry naming them all, joined by `|`. Contracts of one kind that report the same site give one report, which names each of
 them in `contracts`, and the site counts once.
 
 A file before version 8 keys a contract report by the target its contract spells, and an
