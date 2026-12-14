@@ -6375,13 +6375,14 @@ impl ProjectDecls {
     }
 
     /// Whether every instance of the project class `class` holds its own `attr` once its
-    /// construction has returned, never `None`, so that `obj.attr is None`, `getattr(obj,
-    /// "attr", None) is None` and `not hasattr(obj, "attr")` are false on it. Over the classes of
-    /// its family ([`Self::instance_family`]):
-    /// - every store binds a value of a type heki knows ([`Self::stored_attr_type`]), through
-    ///   `self` in a method of the class, never one that may be `None`, and the class annotates
-    ///   no type allowing `None` (`ClassDecl::unowned_attrs`); no other module stores it, and no
-    ///   module stores or deletes it through a receiver of no class heki knows;
+    /// construction has returned, bound by no store heki sees bind `None`: `getattr(obj, "attr",
+    /// None)` gives the attribute and `hasattr(obj, "attr")` is true on it. What the stores
+    /// bind is the caller's to tell, as the types leave `None` out. Over the classes of its
+    /// family ([`Self::instance_family`]):
+    /// - the stores are through `self` in a method of the class, none of a value that may be
+    ///   `None`, and the class annotates no type allowing `None` (`ClassDecl::unowned_attrs`); no
+    ///   other module stores it, and no module stores or deletes it through a receiver of no
+    ///   class heki knows;
     /// - nothing deletes it ([`ConstructionFacts::deleted`]), stores names heki cannot read, or
     ///   binds it at class level (`_conn = None` in the body), and no property has the name;
     /// - the construction of the class and of each of its project subclasses binds it: along
@@ -6434,7 +6435,6 @@ impl ProjectDecls {
             false
         };
         self.instance_family(&class).iter().all(plain)
-            && self.stored_attr_type(&class, attr).is_some()
             && std::iter::once(class.clone())
                 .chain(self.subclasses_of(&class, Asker::Tests))
                 .all(|c| built_with(&c))
