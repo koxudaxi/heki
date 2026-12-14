@@ -6,7 +6,7 @@
 //! `ProjectIndex::build` runs it over every function; `ProjectIndex::update_file` over the
 //! edited file's SCC closure and then over the affected callers only.
 
-use crate::cache_flow::CallLeaves;
+use crate::cache_flow::{CacheFlow, CallLeaves};
 use crate::fresh::FreshReturn;
 use crate::guards;
 use crate::guards::{given_at_call, returned_given};
@@ -291,6 +291,12 @@ pub(crate) fn propagate_with_budget(
 /// How many lone components of a level [`propagate_with_budget`] solves before it stores their
 /// facts: enough for every thread, and few enough that the facts it holds stay small.
 const SOLVED_AT_ONCE: usize = 256;
+
+/// The names a function records as possibly stored in its instance's `__dict__`
+/// ([`crate::ReturnsHolding::stored`]) when its flows have fewer blocks and events. Past both, it
+/// records a value stored under any name (`*`), as for keys heki cannot list, so a chain of
+/// `self` helpers each storing a name of its own keeps a bounded set per helper.
+const STORED_NAMES_KEPT: usize = 64;
 
 /// A lone component solved: its function, and its new summary and fresh return where they
 /// changed.
@@ -1161,7 +1167,9 @@ fn must_reads_through_self_calls(
 
 /// [`crate::KeptFacts::returns_holding_cached`] of the function from its cache flows, one per
 /// definition bound to its name, each `self` call leaving what its targets may return holding
-/// ([`self_call_leaves`]).
+/// ([`self_call_leaves`]). A name the function removes by name holds what the walk of its flows
+/// finds. Any other it may store a value under, itself or through a `self` call, may hold that
+/// value beside what the walk finds for every name ([`EffectSummary::returns_holding_cached`]).
 fn returns_keeping_through_self_calls(
     index: &ProjectIndex,
     func: &FuncKey,
@@ -1169,10 +1177,8 @@ fn returns_keeping_through_self_calls(
     in_scc: &dyn Fn(&FuncKey) -> bool,
     s: &mut EffectSummary,
 ) {
-    // A function that removes no entry leaves each one held, whatever its flows say.
-    let flows = (index.func_files.get(func))
-        .and_then(|path| index.files[path].cache_flows.get(func))
-        .filter(|_| !s.invalidates_cached.is_empty());
+    let flows =
+        (index.func_files.get(func)).and_then(|path| index.files[path].cache_flows.get(func));
     let Some(flows) = flows else {
         return;
     };
@@ -1183,23 +1189,54 @@ fn returns_keeping_through_self_calls(
             by_span.entry(site.span).or_default().push(site);
         }
     }
-    let call_leaves = |span: Span, name: Option<&str>| {
-        (by_span.get(&span).into_iter().flatten())
-            .map(|site| self_call_leaves(index, site, name, in_scc))
-            .fold(CallLeaves::default(), CallLeaves::join)
-    };
-    let every = s.invalidates_cached.contains("*");
     let mut holding: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
-    for flow in flows {
-        let units = flow.blocks.iter().map(|b| 1 + b.events.len()).sum();
-        let budget = Budget::of_graph("heki_effect::callgraph::returns_keeping", units);
-        let also = (s.invalidates_cached.iter())
-            .map(String::as_str)
-            .filter(|name| *name != "*");
-        for (name, held) in cache_flow::returns_keeping(flow, &budget, also, every, call_leaves) {
-            let joined = holding.entry(name).or_default();
-            *joined = joined.join(held);
+    // A function that removes no entry leaves each one held, whatever its flows say.
+    if !s.invalidates_cached.is_empty() {
+        let call_leaves = |span: Span, name: Option<&str>| {
+            (by_span.get(&span).into_iter().flatten())
+                .map(|site| self_call_leaves(index, site, name, in_scc))
+                .fold(CallLeaves::default(), CallLeaves::join)
+        };
+        let every = s.invalidates_cached.contains("*");
+        for flow in flows {
+            let units = flow.blocks.iter().map(|b| 1 + b.events.len()).sum();
+            let budget = Budget::of_graph("heki_effect::callgraph::returns_keeping", units);
+            let also = (s.invalidates_cached.iter())
+                .map(String::as_str)
+                .filter(|name| *name != "*");
+            for (name, held) in cache_flow::returns_keeping(flow, &budget, also, every, call_leaves)
+            {
+                let joined = holding.entry(name).or_default();
+                *joined = joined.join(held);
+            }
         }
+    }
+    let mut targets: FxHashSet<*const EffectSummary> = FxHashSet::default();
+    let own = flows.iter().flat_map(CacheFlow::stored_names);
+    let through_calls = (by_span.values().flatten())
+        .filter_map(|site| self_call_targets(index, site, in_scc))
+        .flatten()
+        .flatten()
+        .filter(|t| targets.insert(std::ptr::from_ref(*t)))
+        .filter_map(|t| t.kept.as_deref())
+        .flat_map(|k| &k.returns_holding_cached)
+        .filter(|(_, held)| held.stored)
+        .map(|(name, _)| name.as_str());
+    let walked = |name: &str| name != "*" && s.invalidates_cached.contains(name);
+    let size: usize = (flows.iter().flat_map(|f| &f.blocks))
+        .map(|b| 1 + b.events.len())
+        .sum();
+    let limit = size.max(STORED_NAMES_KEPT);
+    let mut stored: BTreeSet<&str> = BTreeSet::new();
+    for name in own.chain(through_calls).filter(|name| !walked(name)) {
+        stored.insert(name);
+        if stored.len() > limit {
+            stored = BTreeSet::from(["*"]);
+            break;
+        }
+    }
+    for name in stored {
+        holding.entry(name.to_owned()).or_default().stored = true;
     }
     if !holding.is_empty() {
         s.kept_mut().returns_holding_cached = holding;

@@ -344,11 +344,14 @@ fn stale_writes<'m, 'a>(
                 .get(m.path)
                 .and_then(|f| f.cache_flows.get(&m.key))
                 .map_or(&[][..], Vec::as_slice);
-            // Filter 4: the method invalidates the cache after the write on every path.
+            // Filter 4: the method invalidates the cache after the write on every path. A
+            // method that may store a value under the name, itself or through a `self` call, may
+            // hold that value at the write instead of one the getter computed.
+            let flow_decides = invalidates(ms, p_name) || ms.returns_holding_cached(p_name).stored;
             let invalidations: Vec<Option<CacheEvents>> = flows
                 .iter()
                 .map(|flow| {
-                    invalidates(ms, p_name).then(|| {
+                    flow_decides.then(|| {
                         let method = (m.path, &m.key);
                         CacheEvents::of(index, sites, method, flow, p_name, OpenCall::Invalidates)
                     })
@@ -702,8 +705,9 @@ struct CacheEvents {
     /// paths only, or where heki cannot tell, as the rule reads it ([`OpenCall`],
     /// [`ProjectIndex::self_call_leaves_cached`]), with what they may compute again after the
     /// removal ([`Recomputed`]); `self.prop`, and
-    /// calls on `self` of methods whose summary reads it, which may also change what the getter
-    /// reads ([`Point::CallReads`]); `self.prop = v` and the stores in
+    /// calls on `self` of methods that invalidate it nowhere, which may compute it, change what
+    /// the getter reads, and store a value under it ([`Point::CallKeeps`]); `self.prop = v` and
+    /// the stores in
     /// `self.__dict__` that may put a value under `prop` ([`CacheEvent::StoresEntry`],
     /// [`CacheEvent::StoresAnyEntry`]);
     /// the writes of other attributes, the stores and removals under other names, and the other
@@ -734,17 +738,21 @@ enum Point {
     /// may hold what it held, or nothing, or what the method computed again.
     MayInvalidate(Recomputed),
     Reads,
-    /// A `self` call of a method that reads the property and invalidates it nowhere: it may
-    /// compute the value, and then, as any call, change what the getter reads.
-    CallReads,
+    /// A `self` call of a method that invalidates the property nowhere: as any call, it may
+    /// change what the getter reads, after it computed the value when it reads the property
+    /// (`reads`), and it may leave a value it stored under the name (`again`).
+    CallKeeps {
+        reads: bool,
+        again: Recomputed,
+    },
     Stores,
     /// A write of another attribute of `self`, a store or removal under another name in
     /// `self.__dict__`, or a project call: what the getter reads may change.
     Changes,
 }
 
-/// What a `self` call that removes the entry may leave of a value its method computed or
-/// stored after the removal ([`heki_effect::ReturnsHolding`]).
+/// What a `self` call may leave beside the value from before it: one its method computed after
+/// removing the entry, or one it stored under the name ([`heki_effect::ReturnsHolding`]).
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Recomputed {
     computed: bool,
@@ -832,7 +840,14 @@ impl Holding {
             Point::Reads if self.has(Holds::Nothing) => {
                 self.without(Holds::Nothing).with(Holds::Computed)
             }
-            Point::CallReads => self.after(Point::Reads).after(Point::Changes),
+            Point::CallKeeps { reads, again } => {
+                let read = if reads {
+                    self.after(Point::Reads)
+                } else {
+                    self
+                };
+                again.added_to(read.after(Point::Changes))
+            }
             Point::Stores => self.with(Holds::Stored),
             Point::Changes if self.has(Holds::Computed) => {
                 self.without(Holds::Computed).with(Holds::Changed)
@@ -958,26 +973,25 @@ impl CacheEvents {
                     CacheEvent::ClearDict => Some(Point::Invalidates(Recomputed::default())),
                     CacheEvent::StoresEntry(name) => Some(named(name, Point::Stores)),
                     CacheEvent::StoresAnyEntry => Some(Point::Stores),
-                    CacheEvent::SelfCall(span) => Some(match self_call(span) {
-                        SelfCallDoes {
-                            invalidates: true,
+                    CacheEvent::SelfCall(span) => Some({
+                        let SelfCallDoes {
+                            invalidates,
                             leaves,
-                            ..
-                        } => {
-                            let again = Recomputed {
-                                computed: leaves.computed,
-                                changed: leaves.changed,
-                                stored: leaves.stored,
-                            };
-                            let open_keeps = matches!(open_call, OpenCall::MayInvalidate);
-                            if leaves.kept || (leaves.open && open_keeps) {
-                                Point::MayInvalidate(again)
-                            } else {
-                                Point::Invalidates(again)
-                            }
+                            reads,
+                        } = self_call(span);
+                        let again = Recomputed {
+                            computed: leaves.computed,
+                            changed: leaves.changed,
+                            stored: leaves.stored,
+                        };
+                        let open_keeps = matches!(open_call, OpenCall::MayInvalidate);
+                        if !invalidates {
+                            Point::CallKeeps { reads, again }
+                        } else if leaves.kept || (leaves.open && open_keeps) {
+                            Point::MayInvalidate(again)
+                        } else {
+                            Point::Invalidates(again)
                         }
-                        SelfCallDoes { reads: true, .. } => Point::CallReads,
-                        SelfCallDoes { .. } => Point::Changes,
                     }),
                     // Points that may remove the value are no invalidation the code states,
                     // and they may change what the getter reads.

@@ -38,8 +38,8 @@ project call between them may change what the getter reads: then it is heuristic
 for a `self` call of a method that reads the property too, as it may compute the value and then
 change what the getter reads. A `self` call of a method that removes the entry and then reads
 the property returns holding the value it computed, which a write or call after it may make
-stale, and one that stores a value under the name after the removal returns holding a value no
-getter computed: a read after the call is then heuristic. A `self`
+stale, and one that stores a value under the name after the removal, itself or through a method
+it calls, returns holding a value no getter computed: a read after the call is then heuristic. A `self`
 call of a method that removes the entry on some paths only (`if force:`), or of one whose code
 heki cannot see (a decorator may replace it), also through a method it calls, keeps a read after
 it reported. A read that

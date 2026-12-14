@@ -2743,3 +2743,303 @@ fn a_call_that_stores_a_value_again_leaves_heuristic_reports() {
         ]
     );
 }
+
+/// A value a `self` call may store under the property's name, through another method's store in
+/// the namespace (`Seeded.seed` after `refresh` removed the entry, `Primed.seed` alone), or a
+/// store the writer makes itself (`Set`): the write after it may find that value, which no getter
+/// computed, and so may a read after the call (`Seeded.view`).
+const STORED_BY_OTHER_METHODS: &str = r#"from functools import cached_property
+
+
+class Seeded:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, value):
+        self.refresh(value)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, value):
+        self.__dict__.pop("data", None)
+        if value is None:
+            return self.data
+        self.seed(value)
+
+    def seed(self, value):
+        self.__dict__["data"] = value
+
+    def view(self, value):
+        self.refresh(value)
+        return self.data
+
+
+class Primed:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, value):
+        self.seed(value)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def seed(self, value):
+        self.__dict__["data"] = value
+
+
+class Set:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, value):
+        self.__dict__["data"] = value
+        self.path = path
+
+    def show(self):
+        return self.data
+"#;
+
+#[test]
+fn a_value_another_method_stores_leaves_heuristic_reports() {
+    let p = project("mut101_stored_by_other_methods", STORED_BY_OTHER_METHODS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 14, false),
+            report("MUT111", 17, false),
+            report("MUT111", 30, false),
+            report("MUT101", 43, false),
+            report("MUT111", 46, false),
+            report("MUT101", 62, false),
+            report("MUT111", 65, false),
+        ]
+    );
+}
+
+/// A `self` call that may store a value under the property's name through an attribute store:
+/// a base class's helper rebinding the attribute (`Inherited`), `setattr` under the names of a
+/// mapping (`Applied`), and a new namespace (`Loaded`).
+const STORED_BY_ATTRIBUTE_STORES: &str = r#"from functools import cached_property
+
+
+class Seeding:
+    def seed(self, value):
+        self.data = value
+
+
+class Inherited(Seeding):
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, value):
+        self.refresh(value)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, value):
+        self.__dict__.pop("data", None)
+        if value is None:
+            return self.data
+        self.seed(value)
+
+
+class Applied:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, values):
+        self.refresh(values)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, values):
+        self.__dict__.pop("data", None)
+        if not values:
+            return self.data
+        self.apply(values)
+
+    def apply(self, values):
+        for name, value in values.items():
+            setattr(self, name, value)
+
+
+class Loaded:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, state):
+        self.refresh(state)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, state):
+        self.__dict__.pop("data", None)
+        if state is None:
+            return self.data
+        self.load(state)
+
+    def load(self, state):
+        self.__dict__ = dict(state)
+"#;
+
+#[test]
+fn a_value_a_call_stores_as_an_attribute_leaves_heuristic_reports() {
+    let p = project(
+        "mut101_stored_by_attribute_stores",
+        STORED_BY_ATTRIBUTE_STORES,
+    );
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 19, false),
+            report("MUT111", 22, false),
+            report("MUT101", 41, false),
+            report("MUT111", 44, false),
+            report("MUT101", 67, false),
+            report("MUT111", 70, false),
+        ]
+    );
+}
+
+/// A `self` call that may restore the namespace: `clear()` and `update(state)` with keys heki
+/// cannot list (`Restored.restore`), and a loop removing named entries that stores some back
+/// (`Reloaded.reload`).
+const RESTORED_BY_CALLS: &str = r#"from functools import cached_property
+
+
+class Restored:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, state):
+        self.restore(state)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def restore(self, state):
+        if state:
+            self.__dict__.clear()
+            self.__dict__.update(state)
+
+
+class Reloaded:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, state):
+        self.reload(state)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def reload(self, state):
+        for name in ("data", "schema"):
+            self.__dict__.pop(name, None)
+            if name in state:
+                self.__dict__[name] = state[name]
+        return self.data
+"#;
+
+#[test]
+fn a_call_that_may_restore_the_namespace_leaves_heuristic_reports() {
+    let p = project("mut101_restored_by_calls", RESTORED_BY_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 14, false),
+            report("MUT111", 17, false),
+            report("MUT101", 35, false),
+            report("MUT111", 38, false),
+            report("MUT111", 45, false),
+        ]
+    );
+}
+
+/// The same `refresh` whose other path calls a helper that only removes the entry: what it may
+/// hold after the call is the value it computed, which the write leaves stale, and a read right
+/// after the call gets that value (`view`).
+const DROPPED_BY_CALLS: &str = r#"from functools import cached_property
+
+
+class Dropped:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return "loaded:" + self.path
+
+    def replace(self, path, value):
+        self.refresh(value)
+        self.path = path
+
+    def show(self):
+        return self.data
+
+    def refresh(self, value):
+        self.__dict__.pop("data", None)
+        if value is None:
+            return self.data
+        self.drop()
+
+    def drop(self):
+        self.__dict__.pop("data", None)
+
+    def view(self, value):
+        self.refresh(value)
+        return self.data
+"#;
+
+#[test]
+fn a_call_whose_helper_only_removes_keeps_the_reports_exact() {
+    let p = project("mut101_dropped_by_calls", DROPPED_BY_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 14, true), report("MUT111", 17, true)]
+    );
+}

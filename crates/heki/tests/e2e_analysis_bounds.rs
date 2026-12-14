@@ -9401,6 +9401,58 @@ fn removals_on_every_path_of_many_names_stay_within_the_function_budget() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// A chain of three thousand `self` helpers, each storing its own name in the instance
+/// namespace and calling the next: a helper records a bounded number of stored names, and past
+/// that a value stored under any name, so the names do not pile up along the chain. The write
+/// after the chain's first call may find a stored value, and is heuristic.
+#[test]
+fn names_stored_along_a_chain_of_self_helpers_stay_linear() {
+    let found = check_linear(3_000, |helpers| {
+        let mut lines = vec![
+            "from functools import cached_property".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.a = 0".to_owned(),
+            String::new(),
+            "    @cached_property".to_owned(),
+            "    def p(self):".to_owned(),
+            "        return self.a".to_owned(),
+        ];
+        for i in 0..helpers {
+            lines.push(String::new());
+            lines.push(format!("    def _s{i}(self):"));
+            lines.push(format!("        self.__dict__[\"f{i}\"] = 0"));
+            lines.push(format!("        self._s{}()", i + 1));
+        }
+        lines.extend([
+            String::new(),
+            format!("    def _s{helpers}(self):"),
+            "        pass".to_owned(),
+            String::new(),
+            "    def bump(self):".to_owned(),
+            "        self._s0()".to_owned(),
+            "        self.a += 1".to_owned(),
+        ]);
+        module_project(
+            &format!("bounds_stored_chain_{helpers}"),
+            MUT101_CONFIG,
+            &(lines.join("\n") + "\n"),
+        )
+    });
+    let reports: Vec<(&str, &str)> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT101")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(reports, [("C.bump", "heuristic")]);
+}
+
 /// A getter reading a thousand constant keys of one attribute, on alternating sides of
 /// branches: each key's reads are asked together once, and past the function's budget nothing
 /// is established.
