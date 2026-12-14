@@ -1388,6 +1388,96 @@ unresolved = "report"
     let calls = reported(&p, "pkg/helpers.py", &["MUT207"]);
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].2.contains("`call_it` calls `reset`"), "{calls:?}");
+
+    // Without `unresolved = "report"` the classes still decide the reads and writes. Only the
+    // accesses on an object of unknown class go unreported.
+    let ignoring = PASSED_BOUNDARY.replace("unresolved = \"report\"\n", "");
+    p.write("pyproject.toml", &ignoring);
+    let judged: Vec<_> = (expected.iter())
+        .filter(|(_, _, text)| !text.contains("cannot tell"))
+        .cloned()
+        .collect();
+    assert_eq!(judged.len(), 10);
+    assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), judged);
+}
+
+/// A boundary reports a helper's write of an entry on its untyped parameter at the same target
+/// whether it reports what it cannot judge or not.
+#[test]
+fn the_unresolved_setting_keeps_the_target_of_a_helpers_entry_write() {
+    let p = Project::new("unattributed_entry_setting");
+    let boundary = |name: &str, setting: &str| {
+        format!(
+            r#"
+[[tool.heki.effect-boundaries]]
+name = "{name}"
+scopes = ["m.gate*"]
+forbid-writes = ['m.Parser.results', 'm.Parser.results["locked"]']
+{setting}"#
+        )
+    };
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[tool.heki.lint]\nselect = [\"EFF201\"]\n{}{}",
+            boundary("told", "unresolved = \"report\"\n"),
+            boundary("quiet", "")
+        ),
+    );
+    p.write(
+        "m.py",
+        r#"class Parser:
+    results: dict[str, int]
+
+    def __init__(self) -> None:
+        self.results = {}
+
+
+def put_other(x):
+    x.results["other"] = 1
+
+
+def put_key(x, k):
+    x.results[k] = 1
+
+
+def gate_other(p: Parser) -> None:
+    put_other(p)
+
+
+def gate_locked(p: Parser) -> None:
+    put_key(p, "locked")
+"#,
+    );
+    let (rc, out, err) = p.check(&["--output-format", "json"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let mut actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let how = message
+                .split(" (")
+                .nth(1)
+                .unwrap()
+                .split(')')
+                .next()
+                .unwrap();
+            (
+                d["line"].as_u64().unwrap(),
+                d["target"].as_str().unwrap(),
+                how.to_owned(),
+            )
+        })
+        .collect();
+    actual.sort();
+    let how = |helper: &str| format!("in place via `m.{helper}`");
+    let expected = [
+        (17, "quiet:m.Parser.results", how("put_other")),
+        (17, "told:m.Parser.results", how("put_other")),
+        (21, r#"quiet:m.Parser.results["locked"]"#, how("put_key")),
+        (21, r#"told:m.Parser.results["locked"]"#, how("put_key")),
+    ];
+    assert_eq!(actual, expected, "{out}");
 }
 
 const DECORATED_MODEL: &str = r#"class Parser:

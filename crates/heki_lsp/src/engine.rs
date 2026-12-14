@@ -2116,17 +2116,25 @@ impl Workspace {
         if self.reach.calls {
             affected.extend(self.above_files(&changed));
         } else if self.reach.ecosystem_calls && self.selection.is_enabled("EFF201") {
-            // A boundary that skips unknown calls can still reach a method on a helper's
-            // parameter. Compare only calls to those helpers, so a change to an unrelated
-            // call in the same function leaves its callers alone.
+            // A boundary that skips unknown calls still judges what a helper does to an
+            // object of the class a call hands it: the methods it calls on its parameter, the
+            // attributes it reads or writes there, and the helpers it hands the object on to.
+            // Compare only calls to those helpers, so a change to an unrelated call in the same
+            // function leaves its callers alone.
             let decls = self.decls.completed();
+            let index = &self.index;
+            let uses_class = |callee: &FuncKey| {
+                decls
+                    .function_decl(callee)
+                    .is_some_and(|d| d.calls_members.is_some() || d.passes_params != 0)
+                    || index.summary(callee).is_some_and(|s| {
+                        (s.unresolved_access_sites.iter()).any(|a| a.obj_params != 0)
+                            || (s.unresolved_write_sites.iter()).any(|w| w.obj_params != 0)
+                    })
+            };
             let hands_receiver = |site: &&CallSite| {
-                site.project_callees().iter().any(|bc| {
-                    !bc.params.is_empty()
-                        && decls
-                            .function_decl(&bc.callee)
-                            .is_some_and(|d| d.calls_members.is_some())
-                })
+                (site.project_callees().iter())
+                    .any(|bc| !bc.params.is_empty() && uses_class(&bc.callee))
             };
             let changed_receiver = |k: &&FuncKey| {
                 let [before, after] = [callers.0, callers.1].map(|view| {

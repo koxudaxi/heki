@@ -13620,6 +13620,62 @@ unresolved = "report"
     );
 }
 
+/// `n / 8` scopes each passing an instance of every one of a few classes into a chain of helpers
+/// that call a method on their parameter: each scope's search makes a node of each helper per
+/// class and asks for the method each of them calls, so its steps stay the same as scopes are
+/// added. The methods themselves are resolved once per helper and class for all the scopes.
+#[test]
+fn classes_passed_into_shared_helpers_by_many_scopes_stay_linear() {
+    const CLASSES: usize = 4;
+    const HELPERS: usize = 8;
+    let reports = check_linear(800, |n| {
+        let p = Project::new(&format!("bounds_receiver_classes_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "top"
+scopes = ["m.gate*"]
+forbid = ["blocking"]
+"#,
+        );
+        let mut code = "import time\n\n\n".to_owned();
+        for c in 0..CLASSES {
+            let body = if c == 0 {
+                "time.sleep(1)"
+            } else {
+                "return self"
+            };
+            code.push_str(&format!(
+                "class A{c}:\n    def step(self):\n        {body}\n\n\n"
+            ));
+        }
+        code.push_str("def h0(x):\n    x.step()\n");
+        for k in 1..HELPERS {
+            code.push_str(&format!(
+                "\n\ndef h{k}(x):\n    x.step()\n    h{}(x)\n",
+                k - 1
+            ));
+        }
+        for s in 0..n / 8 {
+            code.push_str(&format!("\n\ndef gate{s}():\n"));
+            for c in 0..CLASSES {
+                code.push_str(&format!("    h{}(A{c}())\n", HELPERS - 1));
+            }
+        }
+        p.write("m.py", &code);
+        p
+    });
+    let targets: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| d["target"].as_str().unwrap())
+        .collect();
+    assert_eq!(targets, ["top:sleep"; 100]);
+}
+
 /// A private class whose method stores its parameter, called at the end of a chain of `n`
 /// private functions each handing its own parameter on, the first passed a function that waits,
 /// and `n` attributes the method stores the same parameter in.

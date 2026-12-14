@@ -7750,7 +7750,8 @@ fn steps_unique_names() -> Vec<Step> {
 /// while `allow-calls` names each of them (`heki_effect::Blind::Unresolved::values`, kept
 /// with the calling file), so the table's module gaining a value from elsewhere reports the
 /// call; a helper in another file reading a universe object's attribute under a computed name
-/// (`EffectSummary::computed_reads`) reports the scope function calling it.
+/// (`EffectSummary::computed_reads`) reports the scope function calling it. The class a relay in
+/// another file passes decides a helper's read under the default setting too.
 fn steps_boundary_reads_and_callees() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"glue\"\nscopes = [\"pkg.glue\"]\nforbid-reads = [\"Knob.*\"]\nallow-calls = [\"pkg.knob_steps\"]\nunresolved = \"report\"\n"
@@ -7910,6 +7911,18 @@ unresolved = "report"
             vec![Action::Save("pkg/knob_relay.py", relay("o"))],
         )
         .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the boundary stops reporting what it cannot judge",
+            vec![Action::Configure(
+                strict.replace("unresolved = \"report\"\n", ""),
+            )],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only the argument at the middle call changes to a Knob under the default setting",
+            vec![Action::Save("pkg/knob_relay.py", relay("n"))],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
         Step::new(
             "an untyped helper stores a permitted entry of the knob",
             vec![

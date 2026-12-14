@@ -1275,6 +1275,32 @@ def lookup_elsewhere_tn(rows: list[Lookup], pool: ThreadPoolExecutor) -> list[in
 
 
 # ==============================================================================
+# EFF201: A read through an untyped helper parameter, tied by the class passed
+# Scopes: read_* | Forbidden reads: ReadModel.results (unresolved not reported)
+# ==============================================================================
+class ReadModel:
+    results: list[int] = []
+
+
+class OtherModel:
+    results: list[int] = []
+
+
+def _results_of(model):
+    return model.results
+
+
+def read_model_tp(model: ReadModel) -> list[int]:
+    # EXPECT: EFF201 (the helper reads the results of the model passed)
+    return _results_of(model)
+
+
+def read_other_tn(model: OtherModel) -> list[int]:
+    # MUST NOT report EFF201: the helper reads the results of another class
+    return _results_of(model)
+
+
+# ==============================================================================
 # EFF102: a cached property behind a dotted getter
 # ==============================================================================
 class ClientHolder:
