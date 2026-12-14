@@ -87,7 +87,13 @@ fn store_project(name: &str) -> Project {
         ("table", TABLE),
         ("split", SPLIT),
     ] {
-        let tables = contracts.replace("]\n", &format!("]\n{ALLOWED}"));
+        // Each contract allows the class's own methods to write.
+        let tables: String = (contracts.split_inclusive('\n'))
+            .map(|line| match line.starts_with("targets = ") {
+                true => format!("{line}{ALLOWED}"),
+                false => line.to_owned(),
+            })
+            .collect();
         p.write(
             &format!("cfg/{file}.toml"),
             &format!("baseline = \"base.toml\"\n\n[lint]\nselect = [\"MUT201\"]\n\n{tables}"),
@@ -131,8 +137,8 @@ fn contract_changes_keep_the_entries_of_what_the_code_writes() {
         let (code, stdout, stderr) = check(&p, config, &["--output-format", "concise"]);
         assert_eq!(code, 0, "`{config}` keeps the entries:\n{stdout}{stderr}");
         assert!(
-            stdout.contains("no reports besides the 2 recorded in base.toml."),
-            "{config}: {stdout}"
+            stderr.contains("no reports besides the 2 recorded in base.toml."),
+            "{config}: {stderr}"
         );
     }
     // A rewrite names the contracts of the configuration it runs with.
@@ -194,7 +200,7 @@ fn a_member_two_reports_of_one_call_reach_counts_once() {
     );
     assert_eq!(code, 1, "{stdout}");
     assert_eq!(
-        stdout.matches("pkg/app.py:11:5: MUT201").count(),
+        stdout.matches("pkg/app.py:10:5: MUT201").count(),
         2,
         "{stdout}"
     );
@@ -235,14 +241,15 @@ fn a_report_suppressed_inline_names_the_member_it_writes() {
     assert_eq!(targets, ["pkg.core.store.Store._items"], "{suppressed}");
 }
 
-/// A version 7 file with the `MUT201` entries of `reset` keyed by the contract's spellings, as
-/// heki 0.30.0 wrote it for [`TABLE`] and [`SPLIT`].
+/// A version 7 file with the `MUT201` entries of `reset` keyed by the contracts' spellings, as
+/// heki 0.30.0 wrote it for [`SPLIT`]: both contracts report the write of `_items`, and the
+/// table's entry counts it with the write of `_count`.
 fn version_7() -> String {
     let table = "{ classes = \\\"pkg.core.store.Store\\\", attributes = \\\"_[!_]*\\\" }";
     format!(
         "version = 7\nwritten-by = \"0.29.0\"\nentries = [\n\
          {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._items\", heuristic = 1, contracts = [\"store-items\"] }},\n\
-         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"{table}\", heuristic = 1, contracts = [\"store-private\"] }},\n]\n"
+         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"{table}\", count = 2, heuristic = 2, contracts = [\"store-private\"] }},\n]\n"
     )
 }
 
@@ -255,15 +262,16 @@ fn a_version_7_file_matches_its_own_keys_until_it_is_rewritten() {
 
     // A run over part of the project would keep entries it cannot key again.
     let (code, _, stderr) = check(&p, "split", &["--update-baseline", "pkg/core"]);
-    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
     assert!(
         stderr.contains(
-            "baseline `base.toml` not updated: it was written before version 8, which keys some reports another way, and this run covers part of the project"
+            "not updated: it was written before version 8, which keys some reports another way, and this run covers part of the project"
         ),
         "{stderr}"
     );
     assert_eq!(p.read("base.toml"), version_7());
 
+    // The entry of `_items` already has its key: the table's entry moves to `_count`.
     let (code, stdout, stderr) = p.heki(&["baseline", "upgrade", "--config", "cfg/split.toml"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     let flat: String = (stderr.lines())
@@ -277,8 +285,8 @@ fn a_version_7_file_matches_its_own_keys_until_it_is_rewritten() {
     let written = p.read("base.toml");
     let expected = format!(
         "version = 8\nwritten-by = \"{RUNNING}\"\nentries = [\n\
-         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._count\", heuristic = 1, contracts = [\"store-private\"] }},\n\
-         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._items\", heuristic = 1, contracts = [\"store-items\", \"store-private\"] }},\n]\n"
+         \x20 {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._count\", heuristic = 1, contracts = [\"store-private\"] }},\n\
+         \x20 {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._items\", heuristic = 1, contracts = [\"store-items\", \"store-private\"] }},\n]\n"
     );
     assert!(written.ends_with(&expected), "{written}");
     for config in ["merged", "glob"] {
