@@ -18455,6 +18455,13 @@ impl<'a> TypeCtx<'a> {
                     Some(SubscriptRead::Indexed) | None => complete(),
                 }
             }
+            // The next item of a `for` loop or a comprehension runs `__getitem__` where iterating
+            // reads subscripts.
+            InstKind::IterNext { iter, .. } => shape.inst(*iter).is_some_and(|i| {
+                matches!(i.kind, InstKind::MakeIter { iterable, .. }
+                    if self.iterates_by_subscript(val(iterable))
+                        && self.subscript_targets_complete(val(iterable)))
+            }),
             _ => false,
         }
     }
@@ -18534,6 +18541,18 @@ impl<'a> TypeCtx<'a> {
                 self.resolve_method(obj, "__iter__"),
                 Callee::Project(..) | Callee::TooMany(..)
             )
+    }
+
+    /// Whether iterating `obj` may read its items by subscripts: a class it may be does
+    /// ([`Self::iterates_by_subscript`]).
+    pub(crate) fn may_iterate_by_subscript(&self, obj: Option<&Val>) -> bool {
+        match obj.map(Val::closed) {
+            Some(Val::Union(members)) => members.with_excluded().any(|(class, excluded)| {
+                let member = Val::Inst(class.clone(), InstReach::Subclasses(excluded.clone()));
+                self.iterates_by_subscript(Some(&member))
+            }),
+            other => self.iterates_by_subscript(other),
+        }
     }
 
     /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with

@@ -5552,6 +5552,20 @@ fn site_calls<'s, 'i: 's>(
                     },
                     kwargs: &[],
                 },
+                // The next item iterating by subscripts takes is what `iterable.__getitem__(i)`
+                // gives.
+                InstKind::IterNext { iter, .. }
+                    if site.gives.is_some()
+                        && let Some(InstKind::MakeIter { iterable, .. }) =
+                            def(*iter).map(|i| &i.kind) =>
+                {
+                    CallInst {
+                        callee_var: None,
+                        recv: Some((*iterable, "__getitem__")),
+                        args: &[],
+                        kwargs: &[],
+                    }
+                }
                 kind => CallInst::of(kind)?,
             };
             if wraps_call_at_own_span(def, inst, &call) {
