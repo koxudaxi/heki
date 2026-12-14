@@ -2358,11 +2358,16 @@ fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fre
 }
 
 /// A function the method hands its instance to that may remove the entry of its parameter
-/// (`invalidate(self)`) leaves an open answer: no fact tells whether it removes the entry on every
-/// path, or before it raises. The read after `refresh` is heuristic, never exact, and so are a
-/// write before such a call (`move`) and one in a handler the function raises into (`reload`).
-/// A function that keeps the entry (`show(self)`) leaves the value from before: the read after
-/// `shown` stays reported, exact.
+/// (`invalidate(self)`) may leave the value from before: no fact tells whether it removes the
+/// entry on every path, or before it raises. The read after `refresh` is heuristic, never exact,
+/// and so are a write before such a call (`move`) and one in a handler the function raises into
+/// (`reload`). A function that keeps the entry (`show(self)`) leaves the value from before: the
+/// read after `shown` stays reported, exact. A method that removes the entry itself on one branch
+/// and hands the instance to such a function on the other (`Matched.refresh`, under `match`) may
+/// leave the value from before too, and no caller takes its call for an invalidation: the write
+/// before the call in `update` and the read after it stay reported, heuristic, the private
+/// writer `_set` its callers do not cover stays reported, exact, and so does the write in the
+/// handler of the private `_reload`, heuristic, where `load_first` may raise before its removal.
 const HANDED_REMOVALS: &str = r#"from functools import cached_property
 
 
@@ -2435,10 +2440,62 @@ class Config:
             reread(self)
         except OSError:
             self.path = "default"
+
+
+def drop(obj, *, force=False):
+    if force:
+        obj.__dict__.pop("data", None)
+
+
+def load_first(obj):
+    with open(obj.path) as f:
+        obj.raw = f.read()
+    obj.__dict__.pop("data", None)
+
+
+class Matched:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return self.path.upper()
+
+    def refresh(self, force=False):
+        match self.path:
+            case None:
+                self.__dict__.pop("data", None)
+            case _:
+                drop(self, force=force)
+
+    def update(self, path, force=False):
+        self.path = path
+        self.refresh(force)
+        return self.data
+
+    def _set(self, path):
+        self.path = path
+
+    def rename(self, path, force=False):
+        self._set(path)
+        self.refresh(force)
+
+    def _reload(self, path=None):
+        if path is not None:
+            self.path = path
+            self.__dict__.pop("data", None)
+            return
+        try:
+            load_first(self)
+        except OSError:
+            self.path = "default"
+
+    def reload(self):
+        self._reload()
 "#;
 
 #[test]
-fn a_function_handed_the_instance_that_may_remove_the_entry_leaves_an_open_answer() {
+fn a_function_handed_the_instance_that_may_remove_the_entry_may_leave_the_value_from_before() {
     let p = project("mut111_handed_removals", HANDED_REMOVALS);
     assert_eq!(
         tiers(&p),
@@ -2449,6 +2506,10 @@ fn a_function_handed_the_instance_that_may_remove_the_entry_leaves_an_open_answe
             report("MUT101", 55, false),
             report("MUT101", 61, false),
             report("MUT101", 72, false),
+            report("MUT101", 102, false),
+            report("MUT111", 104, false),
+            report("MUT101", 107, true),
+            report("MUT101", 121, false),
         ]
     );
 }

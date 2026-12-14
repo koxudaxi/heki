@@ -1494,10 +1494,10 @@ pub struct KeptFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
     /// By name among [`EffectSummary::invalidates_cached`] (`*`: every name, of which only
-    /// [`ReturnsHolding::kept`], [`ReturnsHolding::open`] and [`ReturnsHolding::stored`] are
-    /// kept), what the entry in the function's own instance's `__dict__` may hold when it returns
-    /// normally, as its cache flows decide once the facts of the `self` methods it calls are known
-    /// ([`cache_flow::returns_keeping`]), and each other name it may store a value under, itself
+    /// [`ReturnsHolding::kept`], [`ReturnsHolding::open`], [`ReturnsHolding::may_remain`] and
+    /// [`ReturnsHolding::stored`] are kept), what the entry in the function's own instance's
+    /// `__dict__` may hold when it returns normally, as its cache flows decide once the facts of
+    /// the `self` methods it calls are known ([`cache_flow::returns_keeping`]), and each other name it may store a value under, itself
     /// or through those calls ([`cache_flow::CacheFlow::stored_names`], `*` for keys heki cannot
     /// list, and for any name past a count that grows with the function), as
     /// [`ReturnsHolding::stored`]. A name of the first kind left out holds nothing at
@@ -1506,12 +1506,13 @@ pub struct KeptFacts {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub returns_holding_cached: BTreeMap<String, ReturnsHolding>,
     /// By name among [`EffectSummary::invalidates_cached`] (`*`: every name, of which only
-    /// [`ReturnsHolding::kept`] and [`ReturnsHolding::open`] are kept), what the entry in the
-    /// function's own instance's `__dict__` may hold where an exception leaves the function, from
-    /// the same walk of its cache flows as [`Self::returns_holding_cached`]: the value from
-    /// before where it may raise before removing the entry, nothing where it raises only after.
-    /// A name of the first kind left out holds nothing at any raise, and one of neither kind
-    /// what it held ([`EffectSummary::raises_holding_cached`]).
+    /// [`ReturnsHolding::kept`], [`ReturnsHolding::open`] and [`ReturnsHolding::may_remain`] are
+    /// kept), what the entry in the function's own instance's `__dict__` may hold where an
+    /// exception leaves the function, from the same walk of its cache flows as
+    /// [`Self::returns_holding_cached`]: the value from before where it may raise before removing
+    /// the entry, nothing where it raises only after. A name of the first kind left out holds
+    /// nothing at any raise, and one of neither kind what it held
+    /// ([`EffectSummary::raises_holding_cached`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub raises_holding_cached: BTreeMap<String, ReturnsHolding>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
@@ -1558,6 +1559,13 @@ pub struct ReturnsHolding {
     /// removal, `MUT111` a value that may be there on which no exact claim stands.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
+    /// The value it held when the function was called may still be there: some path to the
+    /// return passes a function handed the instance that may remove the entry, which heki cannot
+    /// tell it does on that path, and no removal after it. Unlike [`Self::open`], every use takes
+    /// it for a value that may be there on which no exact claim stands, `MUT101` included: no
+    /// call that leaves it covers a write before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_remain: bool,
 }
 
 impl ReturnsHolding {
@@ -1568,6 +1576,7 @@ impl ReturnsHolding {
         changed: false,
         stored: false,
         open: false,
+        may_remain: false,
     };
 
     /// What either may hold.
@@ -1579,6 +1588,7 @@ impl ReturnsHolding {
             changed: self.changed || other.changed,
             stored: self.stored || other.stored,
             open: self.open || other.open,
+            may_remain: self.may_remain || other.may_remain,
         }
     }
 }
@@ -2477,12 +2487,14 @@ impl EffectSummary {
 
     /// Whether the function removes the entry of the cached property `prop` from its own
     /// instance ([`Self::invalidates_cached`]), and no path on which it returns normally is known
-    /// to keep the value that was there ([`ReturnsHolding::kept`]). A value the function computes
-    /// again after its removal is not one from before its call (its callers read it from
-    /// [`Self::returns_holding_cached`]), and where heki cannot tell, the function counts as
-    /// removing the entry, as `MUT101` takes an undecided call.
+    /// to keep the value that was there ([`ReturnsHolding::kept`]) or may leave it there
+    /// ([`ReturnsHolding::may_remain`]). A value the function computes again after its removal is
+    /// not one from before its call (its callers read it from [`Self::returns_holding_cached`]),
+    /// and where heki cannot tell, the function counts as removing the entry, as `MUT101` takes an
+    /// undecided call.
     pub fn invalidates_cached_on_every_return(&self, prop: &str) -> bool {
-        !self.returns_holding_cached(prop).kept
+        let held = self.returns_holding_cached(prop);
+        !held.kept && !held.may_remain
     }
 
     /// What the entry of the cached property `prop` in the function's own instance may hold
@@ -2524,6 +2536,7 @@ impl EffectSummary {
             ReturnsHolding {
                 kept: every.kept,
                 open: every.open,
+                may_remain: every.may_remain,
                 ..ReturnsHolding::default()
             }
         } else if self.invalidates_cached.contains("*") {

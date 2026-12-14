@@ -248,7 +248,9 @@ It does not report:
   removes the entry itself on some path, a call of a function it hands the instance to that may
   remove the entry of its parameter (`invalidate(self)` with `obj.__dict__.pop("prop", None)` or
   `del obj.prop`) leaves heki unable to tell whether a value is there after it, or where it
-  raises: a write before it, after it, or in a handler it raises into is heuristic. A read of the property computes the value where the entry is absent, as `getattr(self, "prop")`
+  raises: a write before it, after it, or in a handler it raises into is heuristic. A `self`
+  call of that method leaves the same: a write before it stays reported, heuristic, and a
+  private writer the method calls is not covered by it. A read of the property computes the value where the entry is absent, as `getattr(self, "prop")`
   and `hasattr(self, "prop")` do too. A `self` method
   that removes the entry and then reads the property (`self.__dict__.pop("prop", None)`, then
   `return self.prop`) returns holding the value it computed: a write after the call is

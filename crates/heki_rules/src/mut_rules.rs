@@ -699,8 +699,9 @@ fn invalidates(s: &EffectSummary, prop: &str) -> bool {
 /// What the entry may hold at a point is a set of [`Hold`], one along each path, from the walk
 /// over the blocks and the exception edges ([`at_block_starts`]): a value the getter computed
 /// before (at the entry), nothing after an invalidation, a value a read computed after it, that
-/// value after a write or call, a value a store put there, and an open one after a `self` call
-/// heki cannot tell about. A read of a stored value returns it, and a store whose keys heki
+/// value after a write or call, a value a store put there, an open one after a `self` call heki
+/// cannot tell about, and one from before that may remain after a function handed the instance
+/// that may remove the entry. A read of a stored value returns it, and a store whose keys heki
 /// cannot list may store nothing, so a store adds to what may be there.
 struct CacheEvents {
     /// Per block, by instruction index in order, what each instruction does to the property's
@@ -734,8 +735,9 @@ enum Cover {
     Covered,
     /// A value may be left behind. `stored`: it may be one a store put back after the
     /// invalidation, which no getter computed from the attribute, so the exact claim does not
-    /// hold for it. `open`: heki cannot tell whether one is there (an open answer of a function
-    /// handed the instance), and the exact claim does not hold either.
+    /// hold for it. `open`: heki cannot tell whether one is there (a value from before that may
+    /// remain after a function handed the instance, [`Hold::MayRemain`]), and the exact claim
+    /// does not hold either.
     Uncovered { stored: bool, open: bool },
 }
 
@@ -777,10 +779,10 @@ impl CacheEvents {
         {
             let mut left = index.call_leaves_cached(site, prop);
             // An open answer is given only for a call of a method that removes the entry, which
-            // `MUT101` takes as an invalidation. A function handed the instance that may remove
-            // it is no `self` method whose code heki cannot see: a write before it stays
+            // `MUT101` takes as an invalidation. A value that may remain after a function handed
+            // the instance, here or in a `self` method called, is none: a write before it stays
             // reported, as before any call that may remove the entry.
-            if matches!(open_call, OpenCall::Invalidates) && site.recv_is_self {
+            if matches!(open_call, OpenCall::Invalidates) {
                 left.holding.open = false;
                 left.raised.open = false;
             }

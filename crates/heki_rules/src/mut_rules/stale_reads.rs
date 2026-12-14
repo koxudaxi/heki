@@ -42,8 +42,9 @@ struct CachedRead<'a> {
     props: Vec<(String, FuncKey)>,
     /// No value the getter computed before the reader removed the entry may be at the read: only
     /// one a store put back, one a read of the reader computed that a write or call since may
-    /// have made stale, or an open one a `self` call heki cannot tell about may have left
-    /// ([`holding_at_reads`]). The exact claim does not hold for those.
+    /// have made stale, an open one a `self` call heki cannot tell about may have left, or one
+    /// from before that may remain after a function handed the instance ([`holding_at_reads`]).
+    /// The exact claim does not hold for those.
     after_removal: bool,
 }
 

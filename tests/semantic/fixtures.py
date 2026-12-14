@@ -421,6 +421,40 @@ class Handed:
         return self.config
 
 
+def drop_settings(holder: Dropped, *, force: bool = False) -> None:
+    if force:
+        holder.__dict__.pop("settings", None)
+
+
+class Dropped:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def settings(self) -> str:
+        return "loaded:" + self.path
+
+    def _set_path(self, path: str) -> None:
+        # EXPECT: MUT101 (`update` keeps the cached settings where `drop_settings` keeps them)
+        self.path = path
+
+    def update(self, path: str | None, force: bool = False) -> None:
+        self._set_path(path or "")
+        if path is None:
+            self.__dict__.pop("settings", None)
+        else:
+            drop_settings(self, force=force)
+
+    def _rename(self, path: str) -> None:
+        # MUST NOT report MUT101: `rename` removes the entry after `drop_settings` on every path
+        self.path = path
+
+    def rename(self, path: str) -> None:
+        self._rename(path)
+        drop_settings(self)
+        self.__dict__.pop("settings", None)
+
+
 class Invalidated:
     def __init__(self, path: str) -> None:
         self.path = path

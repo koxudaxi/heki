@@ -1558,9 +1558,12 @@ fn reset_checking(after: bool) -> String {
 }
 /// A function of another file that removes the entry of the instance it is handed, and a subclass
 /// whose method removes the entry itself on one branch and through that function on the other
-/// before a read (`MUT111`), and whose writer leaves the property stale (`MUT101`).
+/// before a read (`MUT111`), and whose writer leaves the property stale (`MUT101`). A subclass of
+/// it in a third file writes the path before it calls that method, which may leave the value from
+/// before (`MUT101`).
 const DROP_HELPER: &str = "def drop(obj) -> None:\n    obj.__dict__.pop(\"config\", None)\n";
 const DROP_READER: &str = "from pkg.drop_helper import drop\nfrom pkg.reset_base import Base\n\n\nclass Dropper(Base):\n    def move(self, path: str) -> None:\n        self.path = path\n\n    def refresh(self, path: str | None) -> None:\n        if path is None:\n            drop(self)\n        else:\n            self.path = path\n            self.__dict__.pop(\"config\", None)\n\n    def fresh(self, path: str | None = None) -> str:\n        self.refresh(path)\n        return self.config\n";
+const DROP_WRITER: &str = "from pkg.drop_reader import Dropper\n\n\nclass Renamer(Dropper):\n    def rename(self, path: str) -> None:\n        self.path = path\n        self.refresh(None)\n";
 
 // A dict built in a set's order in one module and written in another (`EFF112`): the builder
 // sorts and stops, the writer sorts the keys and stops.
@@ -2671,13 +2674,15 @@ fn steps_kept_values() -> Vec<Step> {
         Step::new(
             "a subclass's method removes the entry itself on one branch and through a function of \
              another file it hands the instance to on the other, then reads the property: heki \
-             cannot tell whether the function removes it on every path",
+             cannot tell whether the function removes it on every path, and a writer of a third \
+             file that calls the method stays reported",
             vec![
                 Action::Create("pkg/drop_helper.py", DROP_HELPER.to_owned()),
                 Action::Create("pkg/drop_reader.py", DROP_READER.to_owned()),
+                Action::Create("pkg/drop_writer.py", DROP_WRITER.to_owned()),
             ],
         )
-        .present(&[("pkg/drop_reader.py", "MUT111")]),
+        .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
         Step::new(
             "the function only reads the instance: the read may find the value from before",
             vec![save(
@@ -2685,12 +2690,12 @@ fn steps_kept_values() -> Vec<Step> {
                 "def drop(obj) -> None:\n    print(obj.path)\n",
             )],
         )
-        .present(&[("pkg/drop_reader.py", "MUT111")]),
+        .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
         Step::new(
             "the function removes the entry again",
             vec![save("pkg/drop_helper.py", DROP_HELPER)],
         )
-        .present(&[("pkg/drop_reader.py", "MUT111")]),
+        .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
     ]
 }
 

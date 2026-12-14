@@ -1331,9 +1331,9 @@ impl CallLeaves {
     }
 
     /// The call removes the entry whenever it returns, as heki can tell: no target may return
-    /// with the value from before, and none leaves an open answer.
+    /// with the value from before (also one that may remain), and none leaves an open answer.
     pub fn removes_on_every_return(self) -> bool {
-        self.removes && !self.holding.kept && !self.holding.open
+        self.removes && !self.holding.kept && !self.holding.may_remain && !self.holding.open
     }
 }
 
@@ -1353,6 +1353,10 @@ pub enum Hold {
     Open,
     /// A value a store under the name put there, which no getter computed.
     Stored,
+    /// What a function handed the instance that may remove the entry left of the value from
+    /// before the call ([`ReturnsHolding::may_remain`]): it may be there, but no exact claim
+    /// stands on it, and unlike [`Self::Open`] no rule takes the call for a removal.
+    MayRemain,
 }
 
 impl Hold {
@@ -1365,6 +1369,7 @@ impl Hold {
             Self::Changed,
             Self::Open,
             Self::Stored,
+            Self::MayRemain,
         ][self as usize]
     }
 
@@ -1377,6 +1382,7 @@ impl Hold {
             Self::Changed,
             Self::Open,
             Self::Stored,
+            Self::MayRemain,
         ][self as usize]
     }
 
@@ -1390,6 +1396,7 @@ impl Hold {
             Self::Changed,
             Self::Open,
             Self::Stored,
+            Self::MayRemain,
         ][self as usize]
     }
 
@@ -1404,6 +1411,22 @@ impl Hold {
             Self::Changed,
             Self::Open,
             Self::Stored,
+            Self::Open,
+        ][self as usize]
+    }
+
+    /// What a function handed the instance that may remove the entry leaves where it does not:
+    /// the value from before the call may remain, and one the method computed may have changed,
+    /// as [`Self::changed`].
+    fn may_remain(self) -> Self {
+        [
+            Self::MayRemain,
+            Self::Absent,
+            Self::Changed,
+            Self::Changed,
+            Self::Open,
+            Self::Stored,
+            Self::MayRemain,
         ][self as usize]
     }
 }
@@ -1413,13 +1436,14 @@ impl Hold {
 pub struct Holds(u8);
 
 impl Holds {
-    const ALL: [Hold; 6] = [
+    const ALL: [Hold; 7] = [
         Hold::Kept,
         Hold::Absent,
         Hold::Computed,
         Hold::Changed,
         Hold::Open,
         Hold::Stored,
+        Hold::MayRemain,
     ];
 
     pub fn of(held: Hold) -> Self {
@@ -1461,24 +1485,39 @@ impl Holds {
     /// Only the paths that may still hold every entry: walking every name at once
     /// ([`returns_keeping`]) follows a path only while each entry may be kept.
     fn of_every_entry(self) -> Self {
-        Self(self.0 & (Self::of(Hold::Kept).0 | Self::of(Hold::Open).0))
+        Self(
+            self.0
+                & (Self::of(Hold::Kept).0 | Self::of(Hold::Open).0 | Self::of(Hold::MayRemain).0),
+        )
     }
 
-    /// A value a getter computed may be there: one from before, one a read computed, or an open
-    /// one.
+    /// A value a getter computed may be there: one from before (also one that may remain), one a
+    /// read computed, or an open one.
     pub fn computed_possible(self) -> bool {
-        [Hold::Kept, Hold::Computed, Hold::Changed, Hold::Open]
-            .into_iter()
-            .any(|h| self.has(h))
+        [
+            Hold::Kept,
+            Hold::Computed,
+            Hold::Changed,
+            Hold::Open,
+            Hold::MayRemain,
+        ]
+        .into_iter()
+        .any(|h| self.has(h))
     }
 
     /// A read here may return a value it did not just compute, or one computed in the method
-    /// that a write or call since may have made stale: a value from before, an open one, one a
-    /// store put there, or a changed one.
+    /// that a write or call since may have made stale: a value from before (also one that may
+    /// remain), an open one, one a store put there, or a changed one.
     pub fn stale_possible(self) -> bool {
-        [Hold::Kept, Hold::Open, Hold::Stored, Hold::Changed]
-            .into_iter()
-            .any(|h| self.has(h))
+        [
+            Hold::Kept,
+            Hold::Open,
+            Hold::Stored,
+            Hold::Changed,
+            Hold::MayRemain,
+        ]
+        .into_iter()
+        .any(|h| self.has(h))
     }
 
     /// What the entry may hold after `step` ([`EntryStep`]), `leaves` saying what the `self` call
@@ -1515,18 +1554,21 @@ impl Holds {
     }
 }
 
-/// What the entry under one name holds after a `self` call that leaves `leaves`, along a path
-/// holding `held` before it. A call heki cannot tell about leaves the value from before it open,
-/// and may leave nothing ([`Hold::opened`]). A call keeping the entry leaves what was there (a
-/// value computed after a removal changed by the call, which also computes the value where it is
-/// absent when it reads the property), and a call removing it leaves nothing or what it put
-/// there again, whatever was there before.
+/// What the entry under one name holds after a call that leaves `leaves`, along a path holding
+/// `held` before it. A call heki cannot tell about leaves the value from before it open, and may
+/// leave nothing ([`Hold::opened`]). A function handed the instance that may remove the entry
+/// leaves it as it may remain, or nothing ([`Hold::may_remain`]). A call keeping the entry leaves
+/// what was there (a value computed after a removal changed by the call, which also computes the
+/// value where it is absent when it reads the property), and a call removing it leaves nothing or
+/// what it put there again, whatever was there before.
 fn after_call(held: Hold, leaves: CallLeaves) -> Holds {
     let kept = if leaves.reads { held.read() } else { held }.changed();
     let open = leaves.holding.open;
+    let may_remain = leaves.holding.may_remain;
     Holds::of_each([
         (open, held.opened()),
-        (open, Hold::Absent),
+        (may_remain, held.may_remain()),
+        (open || may_remain, Hold::Absent),
         (leaves.holding.kept, kept),
         (leaves.removes, Hold::Absent),
         (leaves.holding.computed, Hold::Computed),
@@ -1539,8 +1581,9 @@ fn after_call(held: Hold, leaves: CallLeaves) -> Holds {
 /// path holding `held` before it: what its targets may hold where they raise
 /// ([`CallLeaves::raised`]). Where that is the value from before the call, it is what was there,
 /// also changed by writes and calls done before the raise, and computed where a target reads the
-/// property, also changed since. Nothing may be there where a target removes the entry, and an
-/// open answer leaves the value from before open.
+/// property, also changed since. Nothing may be there where a target removes the entry, an
+/// open answer leaves the value from before open, and the answer of a function handed the
+/// instance that may remove the entry leaves it as it may remain.
 fn raised_call(held: Hold, leaves: CallLeaves) -> Holds {
     let raised = leaves.raised;
     let read = (raised.kept && leaves.reads).then(|| held.read());
@@ -1548,7 +1591,11 @@ fn raised_call(held: Hold, leaves: CallLeaves) -> Holds {
         (raised.kept, held),
         (raised.kept, held.changed()),
         (raised.open, held.opened()),
-        (raised.open || leaves.removes, Hold::Absent),
+        (raised.may_remain, held.may_remain()),
+        (
+            raised.open || raised.may_remain || leaves.removes,
+            Hold::Absent,
+        ),
         (raised.computed, Hold::Computed),
         (raised.changed, Hold::Changed),
         (raised.stored, Hold::Stored),
@@ -1577,8 +1624,9 @@ pub enum EntryStep {
     StoresAny,
     /// A project call on another receiver or the getter of another property
     /// ([`CacheEvent::Calls`]): one handed the instance, whose targets may remove the entry of
-    /// the parameter they bind it to, leaves an open answer ([`CallLeaves`]), and any other
-    /// changes what the getter reads, as [`Self::Changes`].
+    /// the parameter they bind it to, leaves the value from before as it may remain
+    /// ([`Hold::MayRemain`], [`CallLeaves`]), and any other changes what the getter reads, as
+    /// [`Self::Changes`].
     Calls(Span),
     /// Anything else that may change what the getter reads: a write of another attribute, a
     /// store or removal under another name, a removal that may be another object's
@@ -1851,7 +1899,7 @@ pub fn at_block_starts(
 
 /// [`crate::KeptFacts::returns_holding_cached`] and [`crate::KeptFacts::raises_holding_cached`]
 /// of a method from its cache flow: for each name (`*`: every name, only
-/// [`ReturnsHolding::kept`] and [`ReturnsHolding::open`]), what the entry may hold at a normal
+/// [`ReturnsHolding::kept`], [`ReturnsHolding::open`] and [`ReturnsHolding::may_remain`]), what the entry may hold at a normal
 /// return, from what it holds where each block starts ([`at_block_starts`]) carried to the
 /// block's return, and where an exception leaves the method. The value held when the method was
 /// called stays along a path that passes no removal under the name and no
@@ -1974,6 +2022,7 @@ impl ReturnsHolding {
             changed: holds.has(Hold::Changed),
             stored: holds.has(Hold::Stored),
             open: holds.has(Hold::Open),
+            may_remain: holds.has(Hold::MayRemain),
         }
     }
 }

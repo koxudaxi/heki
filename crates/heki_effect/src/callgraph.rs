@@ -1272,8 +1272,8 @@ fn call_leaves(
 }
 
 /// What the `self` call `site` leaves of the entry of the cached property `name` in the caller's
-/// instance (`None`: of every entry at once, [`ReturnsHolding::kept`] and
-/// [`ReturnsHolding::open`] only): what each of its targets ([`self_call_targets`]) may return
+/// instance (`None`: of every entry at once, [`ReturnsHolding::kept`], [`ReturnsHolding::open`]
+/// and [`ReturnsHolding::may_remain`] only): what each of its targets ([`self_call_targets`]) may return
 /// holding ([`EffectSummary::returns_holding_cached`]) and may hold where it raises
 /// ([`EffectSummary::raises_holding_cached`]), joined, and whether some callee heki sees removes
 /// the entry or reads the property (a target a decorator may replace included). Open where some
@@ -1354,9 +1354,11 @@ pub fn hands_instance(site: &CallSite) -> bool {
 /// name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may remove the
 /// value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a removal from
 /// `obj.__dict__` do, the call may remove the entry. No fact of the target tells whether it does
-/// on every path, or where it raises: heki cannot tell what the entry holds after the call, as
-/// after a `self` call whose code it cannot see. Any other call leaves the entry as it was,
-/// changed.
+/// on every path, or where it raises: the value from before may remain after the call and where
+/// it raises, with no exact claim on it ([`ReturnsHolding::may_remain`]). That answer stays what
+/// it is through the `self` calls of the caller's callers: unlike the open answer of a `self`
+/// call whose code heki cannot see, no rule takes it for a removal. Any other call leaves the
+/// entry as it was, changed.
 fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>) -> CallLeaves {
     let removes_handed = |bc: &BoundCallee| {
         let handed = (bc.params.iter().zip(0u8..)).filter(|(arg, _)| arg.param == Some((0, None)));
@@ -1381,13 +1383,13 @@ fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>)
         && !callees.is_empty()
         && callees.iter().all(removes_handed);
     if removes {
-        let open = ReturnsHolding {
-            open: true,
+        let may_remain = ReturnsHolding {
+            may_remain: true,
             ..ReturnsHolding::default()
         };
         CallLeaves {
-            holding: open,
-            raised: open,
+            holding: may_remain,
+            raised: may_remain,
             removes: true,
             reads: false,
         }
@@ -1438,8 +1440,8 @@ impl ProjectIndex {
     /// ([`ReturnsHolding::kept`] when one removes no entry named so or keeps it on some path,
     /// [`ReturnsHolding::open`] when heki cannot tell) and hold where they raise, and whether a
     /// callee removes the entry or reads the property. A project call handed the instance whose
-    /// targets may remove the entry of the parameter they bind it to leaves an open answer
-    /// ([`handed_call_leaves`]).
+    /// targets may remove the entry of the parameter they bind it to leaves the value from before
+    /// as it may remain ([`ReturnsHolding::may_remain`], [`handed_call_leaves`]).
     pub fn call_leaves_cached(&self, site: &CallSite, prop: &str) -> CallLeaves {
         call_leaves(self, site, Some(prop), &|_| false)
     }
