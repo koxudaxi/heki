@@ -920,7 +920,7 @@ fn removed_contract_keys_say_what_to_write() {
         (
             "[tool.heki.import-boundaries-defaults]\nignored-imports = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n",
             "error: pyproject.toml:5:1: unknown key `ignored-imports` in [tool.heki.import-boundaries-defaults]",
-            "  = help: `ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out".to_owned(),
+            "  = help: `ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both".to_owned(),
             docs("configuration/#import-boundaries"),
             "",
         ),

@@ -681,12 +681,12 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
     (
         "import-boundaries",
         "exempt-importers",
-        "`exempt-importers` is now `exclude`: rename the key, its module patterns are the same",
+        "`exempt-importers` is now `exclude`: rename the key, its module patterns are the same. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both",
     ),
     (
         "import-boundaries",
         "ignored-imports",
-        "`ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out",
+        "`ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both",
     ),
     (
         "invalidation",

@@ -99,6 +99,11 @@ how it differs after the form.
 | `"reads"` | `references`, of a call contract or an effect boundary | `"all"`, which counts the same uses |
 | `inherited-contract-entries` | `[tool.heki.lint]` | a [project test](#checks-that-move-to-a-project-test) over the configuration that requires a `Class.attr` entry to name the class that declares `attr` |
 
+`exempt-importers` and `ignored-imports` are one key now. A contract that sets `exclude` replaces
+the `exclude` of `[tool.heki.import-boundaries-defaults]`, as it replaced each of the two keys
+before. Where the defaults table set one of the two keys and a contract the other, the contract's
+`exclude` lists the entries of both.
+
 The help of `lambda-parameters` writes out each table from the configuration as heki reads it,
 the included files and the defaults table taken in. Where two boundaries type one passed-to
 table, the table takes the first boundary's classes, as the first table selecting a lambda types
