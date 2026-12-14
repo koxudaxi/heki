@@ -661,9 +661,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         };
                         match (holds, &bb.terminator) {
                             (None, _) => tested,
-                            (Some(holds), Terminator::Branch { cond, then_bb, else_bb })
-                                if cond == dst =>
-                            {
+                            (
+                                Some(holds),
+                                Terminator::Branch {
+                                    cond,
+                                    then_bb,
+                                    else_bb,
+                                },
+                            ) if cond == dst => {
                                 let entry = if holds { *then_bb } else { *else_bb };
                                 if self.input.shape.preds(entry) != [bb.id] {
                                     continue;
