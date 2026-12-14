@@ -340,18 +340,16 @@ impl TableKeys {
 /// protocol base stands for both (`typing.Protocol`, `typing_extensions.Protocol`): either makes
 /// a class a protocol, and a project imports the one the Python versions it supports need.
 fn named_bases(project: &ProjectDecls, written: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<String> = Vec::with_capacity(written.len() + 1);
+    let mut protocol = false;
     for base in written.iter().map(|base| project.canonical(base)) {
-        let protocol = PROTOCOL_BASES.contains(&base.as_str());
-        let stands_for = match protocol {
-            true => PROTOCOL_BASES.iter().map(|b| (*b).to_owned()).collect(),
-            false => vec![base],
-        };
-        for base in stands_for {
-            if !out.contains(&base) {
-                out.push(base);
-            }
+        match PROTOCOL_BASES.contains(&base.as_str()) {
+            true => protocol = true,
+            false => out.push(base),
         }
+    }
+    if protocol {
+        out.extend(PROTOCOL_BASES.iter().map(|b| (*b).to_owned()));
     }
     out
 }
