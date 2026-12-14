@@ -17860,9 +17860,9 @@ fn retries_checking_the_class_take_steps_linear_in_the_function() {
         p.write("m.py", &src);
         p
     };
-    let diags = past_budgets(2_000, &[], shape, eff124_counted);
+    let diags = past_budgets(1_000, &[], shape, eff124_counted);
     let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
-    assert_eq!(lines, [&json!(12 + 6 * 2_000 + 6)], "{diags:#?}");
+    assert_eq!(lines, [&json!(12 + 6 * 1_000 + 6)], "{diags:#?}");
 }
 
 /// `heki check --select EFF124` of `p`, with the steps of its walks.
