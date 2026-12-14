@@ -9031,7 +9031,7 @@ fn members_of_a_ring_the_overrides_close_are_decided_within_a_budget() {
                 format!("def call{k}(s: S{k}, key):"),
                 "    try:".to_owned(),
                 "        return s.run(key)".to_owned(),
-                "    except RecursionError:".to_owned(),
+                "    except Exception:".to_owned(),
                 "        return None".to_owned(),
                 String::new(),
                 String::new(),
@@ -15303,7 +15303,7 @@ fn subclass_cycles_and_changes_on_two_parameters_stay_bounded_down_a_long_chain(
                 format!("def {name}({params}):"),
                 "    try:".to_owned(),
                 format!("        {call}"),
-                "    except RecursionError:".to_owned(),
+                "    except Exception:".to_owned(),
                 "        return None".to_owned(),
             ]);
         }

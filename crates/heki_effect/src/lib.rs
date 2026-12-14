@@ -28,6 +28,7 @@ pub use callgraph::{
     HopGap, MustExplainer, MustGap, SiteMust, call_cycle_parts, hands_instance, param_change_at,
 };
 pub mod capacity;
+pub mod cli_boundary;
 pub mod code_kind;
 mod paths;
 pub use paths::with_paths;
@@ -1998,6 +1999,11 @@ pub struct EffectSummary {
     /// only while the rule runs: [`OptInFacts::call_cycles`]; `None`: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_cycle: Option<CallCycle>,
+    /// What the function does with the exception being handled when an `except` clause calls
+    /// it: reports it, and returns an exit status (`EFF114`'s CLI boundary through a helper;
+    /// computed only while the rule runs: [`OptInFacts::call_cycles`]). Not propagated.
+    #[serde(default, skip_serializing_if = "cli_boundary::ErrorReport::is_silent")]
+    pub error_report: cli_boundary::ErrorReport,
     /// Whether this context-manager generator holds a cancel scope of the running task at every
     /// one of its yields, at some, or at none (`EFF119`; computed only while the rule runs:
     /// [`OptInFacts::task_scopes`]). Propagated: a yield inside calls of project context
