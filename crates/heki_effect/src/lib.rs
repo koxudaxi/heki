@@ -1699,10 +1699,13 @@ pub struct EffectSummary {
     /// through its calls: an item it indexes, looks up, or removes (`p[0].name = v`,
     /// `p.get(k).append(v)`, `p.pop(0).clear()`), what a call handed the parameter returns
     /// (`first(p).append(v)`), an element of an item or of a view (`for v in p.values():
-    /// v.clear()`), or a helper handed one of those. Without the bit, every change of an object
-    /// the parameter holds ([`ELEMENTS_PATH`] of `changed_param_attrs`) is of an element an
-    /// iteration over the parameter yields (`for x in p: x.done = True`), or below one: a loop
-    /// over a copy of the container changes those on purpose (`MUT115`).
+    /// v.clear()`), an item of a container it builds (`[x for x in p if x.on][0]`), or a helper
+    /// handed one of those. A change of an object heki cannot account for (a variable of an
+    /// enclosing function, the items a nested function keeps) sets every bit. Without the bit,
+    /// every change of an object the parameter holds ([`ELEMENTS_PATH`] of
+    /// `changed_param_attrs`) is of an element an iteration over the parameter yields (`for x in
+    /// p: x.done = True`), or below one: a loop over a copy of the container changes those on
+    /// purpose (`MUT115`).
     #[serde(default, skip_serializing_if = "no_params")]
     pub indexed_element_params: u64,
     /// `param index -> paths` of `mutated_param_paths` that every change, in the function and
@@ -3325,6 +3328,12 @@ pub struct ArgOrigin {
     /// [`EffectSummary::indexed_element_params`] change of theirs.
     #[serde(default, skip_serializing_if = "no_params")]
     pub indexed_params: u64,
+    /// [`Self::indexed_params`] of a change of an item or element of the argument: also the
+    /// parameter the argument is or is a shallow copy of, and every parameter for a container
+    /// or generator the caller builds (`[x for x in p if x.on]`), whose items heki does not
+    /// follow.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub indexed_item_params: u64,
     /// The argument is a value a call handed back as itself (`typing.cast(T, p)`, a project
     /// function returning its parameter): a type checker types it by that call, so it reports
     /// no mismatch of the original's annotation at this call.

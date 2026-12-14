@@ -2708,7 +2708,8 @@ def by_positions(rows, positions):
 /// purpose. One that indexes an element, iterates an item, iterates a view, or does both is
 /// reported, and so is a part of the copy handed over, and one that also changes an element it
 /// removes, that a call returns (also in a helper it calls), that it picks from a list it fills,
-/// or that a nested function indexes. Filling a new mapping with the elements is no such change.
+/// or that a nested function indexes, and one that changes an item of a container or generator
+/// it builds (grouping, a filtered list handed to a helper, `next(...)` of a generator).
 const ITERATING_HELPERS: &str = r#"class Leaf:
     def __init__(self) -> None:
         self.orphaned = False
@@ -2837,6 +2838,45 @@ def grouped(leaves: list[Leaf]) -> dict[str, list[Leaf]]:
         leaf.orphaned = True
         groups.setdefault(str(leaf.orphaned), []).append(leaf)
     return groups
+
+
+def first_tagged(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    mark_first([leaf for leaf in leaves if leaf.tags])
+
+
+def mark_first(leaves: list[Leaf]) -> None:
+    if leaves:
+        leaves[0].orphaned = False
+
+
+def queued(leaves: list[Leaf]) -> None:
+    queue: list[Leaf] = []
+    for leaf in leaves:
+        leaf.orphaned = True
+    queue.extend(leaf for leaf in leaves if leaf.tags)
+    if queue:
+        queue[0].orphaned = False
+
+
+def found(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    match = next((leaf for leaf in leaves if leaf.tags), None)
+    if match is not None:
+        match.orphaned = False
+
+
+def kept(leaves: list[Leaf]) -> None:
+    tagged = [leaf for leaf in leaves if leaf.tags]
+
+    def select(at: int = 0) -> None:
+        tagged[at].orphaned = False
+
+    for leaf in leaves:
+        leaf.orphaned = True
+    select()
 "#;
 
 const ITERATING_CALLERS: &str = r#"from pkg.leaves import (
@@ -2965,6 +3005,25 @@ from pkg.leaves import grouped
 
 def grouped_of(leaves: list[Leaf]) -> None:
     grouped(leaves[1:])
+
+
+from pkg.leaves import first_tagged, found, kept, queued
+
+
+def first_tagged_of(leaves: list[Leaf]) -> None:
+    first_tagged(leaves[:])
+
+
+def queued_of(leaves: list[Leaf]) -> None:
+    queued(list(leaves))
+
+
+def found_of(leaves: list[Leaf]) -> None:
+    found(leaves.copy())
+
+
+def kept_of(leaves: list[Leaf]) -> None:
+    kept(leaves[1:])
 "#;
 
 #[test]
@@ -2995,7 +3054,12 @@ fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
             (104, false),
             (111, false),
             (115, false),
-            (119, false)
+            (119, false),
+            (126, false),
+            (133, false),
+            (137, false),
+            (141, false),
+            (145, false)
         ],
         "{diags:#?}"
     );
