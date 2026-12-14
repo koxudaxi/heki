@@ -102,6 +102,7 @@ struct Indexes {
     changed_paths: BTreeMap<String, PathChange>,
     copy_registered: FxHashSet<String>,
     families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
+    open_instance_tests: FxHashSet<String>,
     setstate_called: bool,
     pytest_modules: FxHashMap<String, Vec<String>>,
     rebound_owners: FxHashSet<String>,
@@ -4892,6 +4893,9 @@ pub struct ProjectDecls {
     /// For each family and level of the container families, the project classes a value may be
     /// in the code of each asker (`Self::family_members`).
     families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
+    /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
+    /// a class not deriving from them (`Self::open_instance_tests`).
+    open_instance_tests: FxHashSet<String>,
     recorder: Recorder,
     /// The MROs computed so far, by how the bases are named (`Self::mro`,
     /// `Self::declared_mro`) and class; cleared with the indexes they read
@@ -5348,6 +5352,7 @@ impl ProjectDecls {
                     changed_paths,
                     copy_registered,
                     families,
+                    open_instance_tests,
                     setstate_called,
                     pytest_modules,
                     rebound_owners,
@@ -5387,6 +5392,7 @@ impl ProjectDecls {
             changed_paths,
             copy_registered,
             families,
+            open_instance_tests,
             recorder: Default::default(),
             mros: Default::default(),
             lines: Default::default(),
@@ -5518,6 +5524,11 @@ impl ProjectDecls {
             &self.copy_registered,
         );
         differ(
+            KeyKind::ClassFact,
+            &before.open_instance_tests,
+            &self.open_instance_tests,
+        );
+        differ(
             KeyKind::ReboundOwner,
             &before.rebound_owners,
             &self.rebound_owners,
@@ -5598,6 +5609,7 @@ impl ProjectDecls {
             changed_paths: self.changed_paths.clone(),
             copy_registered: self.copy_registered.clone(),
             families: self.families.clone(),
+            open_instance_tests: self.open_instance_tests.clone(),
             setstate_called: self.setstate_called,
             pytest_modules: self.pytest_modules.clone(),
             rebound_owners: self.rebound_owners.clone(),
@@ -5771,6 +5783,7 @@ impl ProjectDecls {
             .flat_map(|m| &m.copy_registrations)
             .map(|c| self.canonical(c))
             .collect();
+        self.open_instance_tests = self.open_instance_tests();
         // Last: what a name of another module is reads every index above.
         let mut aliased: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for m in self.modules.values() {
@@ -8326,6 +8339,17 @@ impl ProjectDecls {
         })
     }
 
+    /// Whether a true `isinstance` test of the project class `class` may pass for a value of a
+    /// class that does not derive from it: a metaclass heki does not know may define
+    /// `__instancecheck__` ([`Self::has_custom_metaclass`]), and `abc.ABCMeta` passes the
+    /// classes registered with it or with a subclass and those a `__subclasshook__` accepts
+    /// ([`Self::open_instance_tests`]).
+    pub fn instance_test_open(&self, class: &str) -> bool {
+        let class = self.canonical(class);
+        self.read(|k| k.note(KeyKind::ClassFact, &class));
+        self.has_custom_metaclass(&class) || self.open_instance_tests.contains(&class)
+    }
+
     /// Whether the metaclass the class statement of `decl` names may run code heki does not
     /// read when the class is called or its fields are read ([`ClassDecl::custom_metaclass`]),
     /// where a metaclass carrying a `dataclass_transform` builds the class as R8 says: unless the
@@ -8937,6 +8961,39 @@ impl ProjectDecls {
         ContainerFamily::nominal_abc(class).is_some_and(|(kind, level)| {
             self.implementers(kind, level, Asker::Tests).open.is_none()
         })
+    }
+
+    /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
+    /// a class not deriving from them. It passes the classes registered with the class or with
+    /// a subclass (`ModuleDecls::abc_registrations`, unless a project class along the MRO of
+    /// the one registered with defines the `register` called), and those a `__subclasshook__`
+    /// of the class or of a subclass accepts. So a class registered with is one with the
+    /// project classes along its MRO, and a class defining the hook is one with those and the
+    /// project subclasses inheriting it.
+    fn open_instance_tests(&self) -> FxHashSet<String> {
+        let defines = |class: &str, name: &str| {
+            self.mro(class)
+                .iter()
+                .any(|c| self.class(c).is_some_and(|d| d.members.contains(name)))
+        };
+        let registered = (self.modules.values())
+            .flat_map(|m| m.abc_registrations.keys())
+            .map(|r| self.canonical(r))
+            .filter(|r| self.is_project_class(r) && !defines(r, "register"));
+        let hooked = (self.modules.values()).flat_map(|m| {
+            (m.classes.iter())
+                .filter(|(_, d)| d.members.contains("__subclasshook__"))
+                .map(|(qualname, _)| format!("{}.{qualname}", m.module_name))
+        });
+        let mut out = FxHashSet::default();
+        for class in registered.chain(hooked) {
+            if defines(&class, "__subclasshook__") {
+                out.extend(self.subclasses_of(&class, Asker::Tests));
+            }
+            let along = self.mro(&class);
+            out.extend(along.iter().filter(|c| self.is_project_class(c)).cloned());
+        }
+        out
     }
 
     /// [`Self::implementers`] of every family and level.
