@@ -237,7 +237,7 @@ store = { reason = "The store builds models.", entries = ["pkg.store.build", "pk
 [[tool.heki.write-owners]]
 name = "fields"
 targets = ["pkg.model.Model.fields"]
-allowed-writers = ["@store", "pkg.store", "pkg.store.*", "pkg.store.Store.*", "pkg.store.build.*", "pkg.*.build", { modules = ["pkg.store"], names = ["build"] }, "pkg.store.{build,gone}", "pkg.store.Store.sav*"]
+allowed-writers = ["@store", "pkg.store", "pkg.store.*", "pkg.store.Store.*", "pkg.store.build.*", "build.*", "pkg.*.build", { modules = ["pkg.store"], names = ["build"] }, "pkg.store.{build,gone}", "pkg.store.Store.sav*"]
 allowed-protocols = ["pkg.model.Saver", { modules = ["pkg.model"], names = ["Saver"] }]
 
 [[tool.heki.read-owners]]
@@ -371,6 +371,8 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
             row("pkg.store.Store.*", "pattern", true, true, store),
             // `build` and the function nested in it.
             row("pkg.store.build.*", "named", false, true, store),
+            // The same, by the qualname of `build`.
+            row("build.*", "named", false, true, store),
             row("pkg.*.build", "pattern", false, true, store),
             row(
                 r#"{ modules = ["pkg.store"], names = ["build"] }"#,
@@ -494,8 +496,8 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
     assert_eq!(
         report["total"],
         json!({
-            "tables": 7, "allowing": 34, "modules": 9, "named": 14, "patterns": 11,
-            "allow_nothing": 19, "name_nothing": 1, "covered": 10, "baseline_sites": null,
+            "tables": 7, "allowing": 35, "modules": 9, "named": 15, "patterns": 11,
+            "allow_nothing": 20, "name_nothing": 1, "covered": 11, "baseline_sites": null,
         })
     );
     let (code, out, err) = p.heki(&["inspect", "--contracts"]);
@@ -504,7 +506,7 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
         "readonly-returns   `pkg.store.build`                 0        0      0         0              -             -        -               -",
         r#"  pyproject.toml:5   `pkg.store.build` (named, group `store`, reason "The store builds models."): allows nothing, covered by `pkg.store`"#,
         "  pyproject.toml:15  `pkg.old.*` (pattern): names nothing, allows nothing",
-        "  ... and 1 more: `--output-format json` lists every entry",
+        "  ... and 2 more: `--output-format json` lists every entry",
     ] {
         assert!(out.contains(&format!("{line}\n")), "{line}\n{out}");
     }
@@ -694,5 +696,23 @@ fn a_project_without_contracts_has_nothing_to_list() {
     assert_eq!(
         out,
         "Contracts of pyproject.toml: 0 table(s), 0 allowing entry(ies) (0 module(s), 0 named, 0 pattern(s)), judged over the whole project\n"
+    );
+}
+
+#[test]
+fn a_configuration_that_does_not_load_is_an_error() {
+    let p = Project::new("inspect_contracts_bad_config");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\ntargets = [\"m.Model.x\"]\nallowed-writers = [\"m.[z\"]\n",
+    )
+    .write("m.py", "class Model:\n    x = 1\n");
+    let (code, out, err) = p.heki(&["inspect", "--contracts"]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(
+        err.starts_with(
+            "error: pyproject.toml:6:20: invalid glob `m.[z` in write-owners.allowed-writers"
+        ),
+        "{err}"
     );
 }
