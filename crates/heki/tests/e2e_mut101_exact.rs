@@ -2662,6 +2662,108 @@ class Config:
     );
 }
 
+/// A function that removes the entry under its parameter's name and then reads the attribute
+/// under it (`getattr(obj, name)`) computes the value again: a write after the call leaves it
+/// stale, as after a read in the method itself. One that reads under another name after the
+/// removal (`obj.data`) may compute the value the call names, or not: the write is heuristic.
+const REMOVED_AND_READ: &str = r#"from functools import cached_property
+
+
+def refresh(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    return getattr(obj, name)
+
+
+def warm(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    return obj.data
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def _reload(self, name):
+        self.__dict__.pop(name, None)
+        return getattr(self, name)
+
+    def set_refreshed(self, raw):
+        refresh(self)
+        self.raw = raw
+
+    def set_reloaded(self, raw):
+        self._reload("data")
+        self.raw = raw
+
+    def set_warmed(self, raw):
+        warm(self)
+        self.raw = raw
+
+    def set_dropped(self, raw):
+        self.raw = raw
+        refresh(self)
+"#;
+
+#[test]
+fn a_function_that_removes_the_entry_by_name_and_reads_it_again_leaves_a_value() {
+    let p = project("mut101_handed_removal_read_again", REMOVED_AND_READ);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 28, true),
+            report("MUT101", 32, true),
+            report("MUT101", 36, false),
+        ]
+    );
+}
+
+/// Definitions of one function under `if` and `else` with other literal defaults: a call
+/// leaving the argument out may remove either entry, and the read after it is heuristic. A call
+/// passing the name removes it under both.
+const DEFAULTS_BY_DEFINITION: &str = r#"import os
+from functools import cached_property
+
+if os.environ.get("RELOAD_DATA"):
+    def refresh(obj, name="data"):
+        obj.__dict__.pop(name, None)
+else:
+    def refresh(obj, name="path"):
+        obj.__dict__.pop(name, None)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def set_raw(self, raw):
+        self.raw = raw
+
+    def reload(self):
+        refresh(self)
+        return self.data
+
+    def reload_data(self):
+        refresh(self, "data")
+        return self.data
+"#;
+
+#[test]
+fn definitions_with_other_defaults_leave_the_entry_a_call_removes_open() {
+    let p = project("mut111_handed_removal_defaults", DEFAULTS_BY_DEFINITION);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 21, true), report("MUT111", 25, false)]
+    );
+}
+
 /// A deletion of the entry under a test that finds it there, `"data" in self.__dict__` or `in
 /// vars(self)` (or an early return where `not in` finds it missing), invalidates the property on
 /// every path: where the test fails no value is cached. `delattr` and `object.__delattr__` with
