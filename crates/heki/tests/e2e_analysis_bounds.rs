@@ -13715,7 +13715,9 @@ forbid-writes = ['m.Model7.fields["id"]']
                 .collect::<String>()
         };
         for i in 0..n {
-            source.push_str(&format!("\nclass Model{i}(Model):\n    def load(self, row):\n"));
+            source.push_str(&format!(
+                "\nclass Model{i}(Model):\n    def load(self, row):\n"
+            ));
             source.push_str(&stores(i, "self", "        "));
         }
         for i in 0..n {

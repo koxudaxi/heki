@@ -1468,7 +1468,9 @@ impl ClassFamilies {
             instances.extend(decls.mro_of(&c));
         }
         let shared = instances.contains(&other);
-        self.instances.borrow_mut().insert(class.to_owned(), instances);
+        self.instances
+            .borrow_mut()
+            .insert(class.to_owned(), instances);
         shared
     }
 
@@ -1485,7 +1487,9 @@ impl ClassFamilies {
         let subclasses = decls.subclasses_of(class, Asker::Tests);
         self.steps.take(subclasses.len());
         let names = subclasses.iter().any(|sub| named(sub));
-        self.named_below.borrow_mut().insert(class.to_owned(), names);
+        self.named_below
+            .borrow_mut()
+            .insert(class.to_owned(), names);
         names
     }
 }
