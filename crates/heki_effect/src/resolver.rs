@@ -3122,6 +3122,10 @@ impl ModuleDecls {
     /// `None` for an object the module binds itself (a class or function it defines, any other
     /// store of the name).
     pub fn decorator_symbol(&self, text: &str) -> Option<String> {
+        // A conditional or other expression decorates with no one object.
+        if !heki_ast::decorator_is_plain(text) {
+            return None;
+        }
         let (head, _) = decorator_parts(text);
         let first = head.split('.').next().unwrap_or(head);
         if self.imports.contains_key(first) || self.aliases.contains_key(first) {

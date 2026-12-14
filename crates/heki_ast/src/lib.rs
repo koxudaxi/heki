@@ -698,6 +698,45 @@ fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     }
 }
 
+/// What a decorator expression decorates with, as `(dotted name, called)` pairs: a dotted name
+/// is itself (`@a.b`), a call of one is what calling it returns (`@a.b(x)`), and a conditional
+/// expression is either branch's (`@a() if c else b`), so it holds both. `None` for any other
+/// expression, or one with a branch of another kind.
+pub fn decorator_uses(text: &str) -> Option<Vec<(String, bool)>> {
+    fn uses(expr: &ruff_python_ast::Expr, out: &mut Vec<(String, bool)>) -> Option<()> {
+        match expr {
+            ruff_python_ast::Expr::Call(c) => out.push((dotted_name(&c.func)?, true)),
+            ruff_python_ast::Expr::If(i) => {
+                uses(&i.body, out)?;
+                uses(&i.orelse, out)?;
+            }
+            other => out.push((dotted_name(other)?, false)),
+        }
+        Some(())
+    }
+    let expr = parse_expression(text)?;
+    let mut out = Vec::new();
+    uses(&expr, &mut out)?;
+    Some(out)
+}
+
+/// Whether the decorator text is a dotted name or a call of one: the only forms whose head,
+/// the text before its first `(`, is what the decorator names.
+pub fn decorator_is_plain(text: &str) -> bool {
+    let text = text.trim();
+    if text
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+    {
+        return true;
+    }
+    match parse_expression(text) {
+        Some(ruff_python_ast::Expr::Call(c)) => dotted_name(&c.func).is_some(),
+        Some(e) => dotted_name(&e).is_some(),
+        None => false,
+    }
+}
+
 /// The heads of the subscripts in the type expression `text` that hold, past their first
 /// item, a value other than a string, `None`, or `...` (`Annotated` of `Annotated[list[str],
 /// Field(max_length=3)]`, also nested), as dotted names, which only the module's names resolve.
