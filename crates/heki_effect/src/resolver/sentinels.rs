@@ -725,6 +725,20 @@ pub(super) fn abc_registrations(
             }
         }
     }
+    // `@cls.register` on a class a class method defines registers with the method's class.
+    for g in input.ir.functions.iter().filter(|g| g.is_class_body) {
+        let Some(method) = g.enclosing.map(|id| input.ir.function(id)) else {
+            continue;
+        };
+        let (Some(class), Some(cls)) = (&method.owner_class_qualname, method.params.first()) else {
+            continue;
+        };
+        let decorated =
+            (g.decorators.iter()).any(|d| d.strip_suffix(".register") == Some(cls.name.as_str()));
+        if decorated && method.has_decorator(&["classmethod"]) {
+            through_cls.insert(format!("{}.{class}", decls.module_name));
+        }
+    }
     let bound = register_bindings(input, decls);
     let cells = std::cell::OnceCell::new();
     for f in &input.ir.functions {
@@ -801,15 +815,6 @@ pub(super) fn abc_registrations(
                     args,
                     ..
                 } => match dotted(*callee) {
-                    // `@cls.register` on a class a class method defines.
-                    None if let Some(InstKind::AttrLoad { obj, attr, .. }) =
-                        shape.inst(shape.copy_root(*callee)).map(|i| &i.kind)
-                        && attr == "register"
-                        && let Some(class) = cls_class(*obj) =>
-                    {
-                        through_cls.insert(class);
-                        continue;
-                    }
                     Some(name) if name.ends_with(".register") => (
                         Some(name[..name.len() - ".register".len()].to_owned()),
                         args,
