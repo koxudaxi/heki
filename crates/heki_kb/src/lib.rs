@@ -5437,7 +5437,7 @@ mod tests {
     }
 
     /// The calls and module attributes `reads-environment` effect boundaries forbid, the
-    /// environment variables among them (`reads-environment-variables`); they carry no other
+    /// environment variables among them (`reads-environment-variables`). They carry no other
     /// fact.
     fn environment_reads() -> Vec<(Vec<String>, EcosystemEntry)> {
         const PLATFORM: &[&str] = &[
