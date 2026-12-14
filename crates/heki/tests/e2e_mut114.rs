@@ -2966,7 +2966,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     );
 }
 
-const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC
+const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC, ABCMeta
 from functools import cache
 from typing import TypeIs
 
@@ -3087,7 +3087,7 @@ class Hosted(ABC):
 class Hosts(Hosted):
     @classmethod
     def register(cls, other):
-        return super().register(other)
+        return ABCMeta.register(cls, other)
 
 
 Hosts.register(Loaded)
@@ -3129,6 +3129,54 @@ class Formats(ABC):
                 return [key + suffix]
 
         return Defined
+
+
+class Adapts(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def adapter(cls, prefix: str):
+        def wrap(fetch):
+            @cls.register
+            class Adapter:
+                def items(self, key: str) -> list[str]:
+                    return fetch(prefix + key)
+
+            return Adapter
+
+        return wrap
+
+
+class Sources(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Plugins(Sources):
+    registry = {}
+
+    @classmethod
+    def register(cls, name, plugin):
+        cls.registry[name] = plugin
+
+    @classmethod
+    def named(cls, name):
+        def decorate(plugin):
+            cls.register(name=name, plugin=plugin)
+            return plugin
+
+        return decorate
+
+
+@Plugins.named("csv")
+class CsvReader:
+    pass
+
+
+Plugins.register("json", CsvReader)
 
 
 class Structural(ABC):
@@ -3250,6 +3298,16 @@ def defined_by_decorator(source):
         source.items("new").append("x")
 
 
+def adapted(source):
+    if isinstance(source, Adapts):
+        source.items("new").append("x")
+
+
+def kept_by_registry(source):
+    if isinstance(source, Sources):
+        source.items("new").append("x")
+
+
 def hooked(source):
     if isinstance(source, Structural):
         source.items("new").append("x")
@@ -3273,7 +3331,9 @@ def own_register(source):
 /// and the claim is heuristic, also past a failed identity test with a sentinel and under a
 /// class pattern, for a registration through `cls` in a class method an ABC inherits from a
 /// plain mixin and calls on a subclass, also in the decorator such a method returns, and
-/// `@cls.register` on a class a class method defines, or through a subclass's own `register`, and for a class whose base heki cannot name, whose metaclass is unknown. An
+/// `@cls.register` on a class a class method or a function nested in it defines, or through a
+/// subclass's own `register` that calls `ABCMeta.register` (one that only fills a table keeps
+/// the test exact), and for a class whose base heki cannot name, whose metaclass is unknown. An
 /// ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
 /// nothing is registered with, and a class with no ABC along its MRO whose own `register`
 /// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
@@ -3310,6 +3370,8 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("registered_by_override", "heuristic"),
             ("installed_by_decorator", "heuristic"),
             ("defined_by_decorator", "heuristic"),
+            ("adapted", "heuristic"),
+            ("kept_by_registry", "exact"),
             ("hooked", "heuristic"),
             ("unregistered", "exact"),
             ("own_register", "exact"),
