@@ -4,11 +4,11 @@
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, dataclass_decorator, decorator_parts,
-    is_summarized_function, qualifiers, split_top_level,
+    ModuleDecls, NamedAttr, PartialAttr, const_literal, dataclass_decorator, decorator_parts,
+    is_summarized_function, literal_value, qualifiers, split_top_level,
 };
 use crate::ModuleInput;
-use crate::types::HeldKeywords;
+use crate::types::{Getter, HeldKeywords};
 
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -220,6 +220,7 @@ impl NamedAttr {
         }
         self.body_partial = self.body_partial.take().or(other.body_partial);
         self.body_call = self.body_call.take().or(other.body_call);
+        self.body_getter = self.body_getter.take().or(other.body_getter);
         self.annotated |= other.annotated;
         self.validates_default |= other.validates_default;
         self.held.extend(other.held);
@@ -399,7 +400,10 @@ fn class_body_names(
                             && let Some(callee) = called_name(&shape, value, decls, stores)
                         {
                             let attr = NamedAttr {
+                                body_getter: getter_made(&shape, value, &callee).map(Box::new),
                                 body_call: Some(callee),
+                                annotated: field,
+                                validates_default,
                                 ..NamedAttr::default()
                             };
                             found.push((body.qualname.clone(), name.to_owned(), attr));
@@ -570,6 +574,36 @@ fn called_name(
         )),
         _ => None,
     }
+}
+
+/// The `operator.attrgetter` or `operator.itemgetter` object `value` holds when it is what a
+/// call of `callee`, the name [`called_name`] gives the call, makes of constants
+/// ([`Getter::made`]): neither class takes a keyword, and what `*` unpacks is no constant heki
+/// reads.
+fn getter_made(shape: &FnShape<'_>, value: VarId, callee: &str) -> Option<Getter> {
+    if !Getter::is_class(callee) {
+        return None;
+    }
+    let (InstKind::Call {
+        args,
+        kwargs,
+        star_from: None,
+        ..
+    }
+    | InstKind::MethodCall {
+        args,
+        kwargs,
+        star_from: None,
+        ..
+    }) = &shape.inst(shape.copy_root(value))?.kind
+    else {
+        return None;
+    };
+    let constant = |a: &VarId| const_literal(|v| shape.inst(v), *a).and_then(literal_value);
+    kwargs
+        .is_empty()
+        .then(|| Getter::made(callee, args.iter().map(constant)))
+        .flatten()
 }
 
 /// `(default, init)` of a field specifier `value` holds (`dataclasses.field(default=NAME)`):

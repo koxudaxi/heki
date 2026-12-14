@@ -2840,3 +2840,77 @@ def renamed_maybe(schema: Maybe[dict[str, Any]]) -> Any:
         ]
     );
 }
+
+/// A subscript of an instance whose class has a project `__getitem__` is what the method
+/// returns, as the call `rows.__getitem__("a")` and the getter `itemgetter("a")(rows)` are: a
+/// subclass builds a new list where the base hands out its memo, so each of the three is a new
+/// object on one path and what `Rows.__getitem__` returns on another. A `__getitem__` handing out
+/// an item it keeps is borrowed on every path, through the subscript and the getter, and so is
+/// the item of a `dict`.
+#[test]
+fn mut112_reads_a_subscript_as_its_getitem_call() {
+    let p = Project::new("mut112_subscript_getitem");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/rows.py",
+        r#"from functools import cache
+from operator import itemgetter
+
+
+class Rows:
+    @cache
+    def __getitem__(self, key):
+        return [key]
+
+
+class EmptyRows(Rows):
+    def __getitem__(self, key):
+        return []
+
+
+class Kept:
+    def __init__(self) -> None:
+        self.items = {"a": [1]}
+
+    def __getitem__(self, key):
+        return self.items[key]
+
+
+def add(rows: Rows):
+    rows["a"].append(1)
+
+
+def add_by_getter(rows: Rows):
+    itemgetter("a")(rows).append(1)
+
+
+def add_by_call(rows: Rows):
+    rows.__getitem__("a").append(1)
+
+
+def add_kept(kept: Kept):
+    kept["a"].append(1)
+
+
+def add_kept_by_getter(kept: Kept):
+    itemgetter("a")(kept).append(1)
+
+
+def add_item(table: dict[str, list[int]]):
+    table["a"].append(1)
+"#,
+    );
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/rows.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 25, "add", "a value"),
+            d(path, 29, "add_by_getter", "a value"),
+            d(path, 33, "add_by_call", "a value"),
+        ]
+    );
+    assert_eq!(
+        message(at(&diags, path, 25)),
+        "`add` changes a value in place, which is a new object on one path and what `Rows.__getitem__` returns on another"
+    );
+}

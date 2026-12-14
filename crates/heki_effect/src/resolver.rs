@@ -1420,6 +1420,11 @@ pub struct NamedAttr {
     /// (`objects = StreamManager()`): `body` is then `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_call: Option<String>,
+    /// The getter object that call makes, when `body_call` is `operator.attrgetter` or
+    /// `operator.itemgetter` called with constants (`KEY = attrgetter("name")`). Neither is a
+    /// descriptor: the class and its instances read the object itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_getter: Option<Box<Getter>>,
     /// The class body annotates the attribute outside `ClassVar` and `InitVar`: a field, where
     /// a base the project does not define may build an `__init__` that stores the default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1483,6 +1488,8 @@ pub(crate) struct ClassAlias<'d> {
     pub defined: Option<String>,
     /// It holds this `functools.partial` object of a name instead (`names` is empty).
     pub partial: Option<&'d PartialAttr>,
+    /// It holds this getter object instead (`names` is empty).
+    pub getter: Option<&'d Getter>,
 }
 
 /// An `object()` sentinel an instance of a class may hold in an attribute
@@ -5668,7 +5675,8 @@ impl ProjectDecls {
                 for (attr, named) in &class.named_attrs {
                     let binds = named.body.is_some()
                         || !named.body_paths.is_empty()
-                        || named.body_partial.is_some();
+                        || named.body_partial.is_some()
+                        || named.body_getter.is_some();
                     if binds && !named.annotated {
                         alias_names.insert(attr.clone());
                     }
@@ -11048,6 +11056,7 @@ impl ProjectDecls {
                 names,
                 defined: None,
                 partial: None,
+                getter: None,
             } if names.len() == 1 => names.first().copied(),
             _ => None,
         }
@@ -11085,12 +11094,13 @@ impl ProjectDecls {
     /// What reading `attr` on the class `class` or on one of its instances finds, when the first
     /// class along the MRO defining it binds it in its body to a module-level name
     /// (`ClassDecl::named_attrs`: `factory = Scope`, `REQUIRE: ClassVar[...] =
-    /// staticmethod(require)`), or to different names, or its own `def`, on different paths. None
-    /// of the module's code may store the attribute on the class or an instance (`rebound_attrs`,
-    /// what `stores::record` decides, attributes stored under names heki cannot read), another
-    /// module may rebind it, or a hook run on the read (`__getattribute__`, a metaclass heki
-    /// does not know); a field the class body annotates is the instance's own. For a read in the
-    /// code `asker` names.
+    /// staticmethod(require)`), or to different names, or its own `def`, on different paths, or
+    /// to a `functools.partial` or getter object (`KEY = attrgetter("name")`). No code may store
+    /// the attribute on a class along the MRO up to that one or on an instance of one, in its
+    /// module or another (`rebound_attrs`, what `stores::record` decides, attributes stored under
+    /// names heki cannot read, [`Self::attr_stored_elsewhere`], [`Self::rebound_elsewhere`]), nor
+    /// may a hook run on the read (`__getattribute__`, a metaclass heki does not know). A field
+    /// the class body annotates is the instance's own. For a read in the code `asker` names.
     pub(crate) fn class_aliases(
         &self,
         class: &str,
@@ -11104,7 +11114,12 @@ impl ProjectDecls {
         for c in self.mro(&class).iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
-            if decl.rebound_attrs.contains(attr) {
+            if decl.rebound_attrs.contains(attr)
+                || self.attr_store(c, decl, attr).is_some()
+                || self.stores_any_attr(c, decl)
+                || self.attr_stored_elsewhere(c, attr)
+                || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
+            {
                 return None;
             }
             if !decl.members.contains(attr) {
@@ -11120,16 +11135,18 @@ impl ProjectDecls {
                     .collect(),
             };
             let partial = named.body_partial.as_deref();
-            let alias = (!names.is_empty() || partial.is_some()).then(|| ClassAlias {
-                names,
-                defined: named.body_defined.then(|| format!("{c}.{attr}")),
-                partial,
-            })?;
-            let stored = self.attr_store(c, decl, attr).is_some() || self.stores_any_attr(c, decl);
-            if named.annotated || !named.held.is_empty() || stored {
-                return None;
-            }
-            if self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
+            let getter = named.body_getter.as_deref();
+            let alias =
+                (!names.is_empty() || partial.is_some() || getter.is_some()).then(|| {
+                    ClassAlias {
+                        names,
+                        defined: named.body_defined.then(|| format!("{c}.{attr}")),
+                        partial,
+                        getter,
+                    }
+                })?;
+            if named.annotated
+                || !named.held.is_empty()
                 || self.attr_read(&class, attr).runs_hook(false)
             {
                 return None;
@@ -18397,10 +18414,25 @@ impl<'a> TypeCtx<'a> {
                 let callee = self.resolve_method(recv, &method.name);
                 self.held_targets_complete(&method, recv, &callee)
             }
-            InstKind::MethodCall { recv, method, .. } => {
+            // `self.KEY(row)` of a getter object an attribute holds also runs what the getter's
+            // reads run.
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => {
                 let recv = val(*recv);
                 let callee = self.resolve_method(recv, method);
-                self.method_targets_complete(recv, method, &callee)
+                let getter = match (args.as_slice(), kwargs.is_empty(), star_from) {
+                    ([obj], true, None) => {
+                        self.getter_call_complete(&callee, None, *obj, shape, types, &val)
+                    }
+                    _ => None,
+                };
+                self.method_targets_complete(recv, method, &callee) && getter != Some(false)
             }
             // A comprehension in a frame of its own (before Python 3.12) runs the code written
             // there and no other.
@@ -18423,8 +18455,14 @@ impl<'a> TypeCtx<'a> {
                 ..
             } if kwargs.is_empty()
                 && let [obj] = args.as_slice()
-                && let Some(complete) =
-                    self.getter_call_complete(*getter, *obj, shape, types, &val) =>
+                && let Some(complete) = self.getter_call_complete(
+                    &self.resolve_call(val(*getter)),
+                    Some(*getter),
+                    *obj,
+                    shape,
+                    types,
+                    &val,
+                ) =>
             {
                 complete
             }
@@ -18565,28 +18603,30 @@ impl<'a> TypeCtx<'a> {
             )
     }
 
-    /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
-    /// the one argument `obj` runs what the reads it makes run: an item read what a subscript of
-    /// `obj` runs, a read of one name what that attribute read runs. `None` for a call of no
-    /// getter, and for a getter of one name that runs no property getter, which runs the
-    /// library's code alone. A dotted name or several names read objects no variable holds, so
-    /// what they run stays open, as it does for a getter whose name is not read here
-    /// ([`Self::getter_name`]).
+    /// A call resolved to `callee`, that of a getter object (`operator.itemgetter` /
+    /// `attrgetter`), with the one argument `obj` runs what the reads it makes run: an item read
+    /// what a subscript of `obj` runs, a read of one name what that attribute read runs. `None`
+    /// for a call of no getter, and for a getter of one name that runs no property getter, which
+    /// runs the library's code alone. A dotted name or several names read objects no variable
+    /// holds, so what they run stays open, as it does for a getter whose name is not read where
+    /// the variable `made` holds it ([`Self::getter_name`]), and for one an attribute holds
+    /// (`self.KEY(obj)`, no `made`).
     fn getter_call_complete<'v>(
         &self,
-        getter: VarId,
+        callee: &Callee,
+        made: Option<VarId>,
         obj: VarId,
         shape: &FnShape<'_>,
         types: &FxHashMap<VarId, Val>,
         val: &dyn Fn(VarId) -> Option<&'v Val>,
     ) -> Option<bool> {
-        let Callee::External(symbol) = self.resolve_call(val(getter)) else {
+        let Callee::External(symbol) = callee else {
             return None;
         };
-        if Getter::class_called(&symbol)? == Getter::ITEMS {
+        if Getter::class_called(symbol)? == Getter::ITEMS {
             return Some(self.subscript_targets_complete(val(obj)));
         }
-        let Some(name) = self.getter_name(getter, shape, types, val) else {
+        let Some(name) = made.and_then(|getter| self.getter_name(getter, shape, types, val)) else {
             return Some(false);
         };
         let getters = self.resolve_attr_load(val(obj), &name)?;
@@ -19025,6 +19065,12 @@ impl<'a> TypeCtx<'a> {
             .then(|| self.defined_method_targets(Some(recv), method));
         let partials: Vec<&PartialAttr> =
             found.iter().flatten().filter_map(|a| a.partial).collect();
+        // A getter object is no descriptor: on an instance too, the call passes its arguments
+        // to the object alone.
+        let getters: Vec<Callee> = (found.iter().flatten())
+            .filter_map(|a| a.getter)
+            .map(|getter| Callee::External(getter_call(getter)))
+            .collect();
         let names = found.into_iter().flatten().flat_map(|alias| alias.names);
         let named = names.map(|(named, is_static)| {
             let named = self.project.object_named(named, self.asker());
@@ -19049,7 +19095,7 @@ impl<'a> TypeCtx<'a> {
                 None => Callee::Unresolved,
             }
         });
-        join_all(out, named.chain(partial))
+        join_all(out, named.chain(partial).chain(getters))
     }
 
     /// The classes whose bodies may bind `method` for a call on `recv`, and whether the call is
@@ -19162,16 +19208,34 @@ impl<'a> TypeCtx<'a> {
         Some(value)
     }
 
+    /// What reading `attr` on the class object `class` gives when the class body defining it binds
+    /// it to a getter object ([`ClassAlias::getter`]): the object itself, as on an instance. On a
+    /// class object that may be a subclass (`cls`, `subclasses`), what every class it may be
+    /// reads there ([`Self::instance_alias`]). `None` when `class` binds no getter.
+    pub(crate) fn class_object_getter(
+        &self,
+        class: &str,
+        attr: &str,
+        subclasses: bool,
+    ) -> Option<Option<Ty>> {
+        let getter = (self.project.class_aliases(class, attr, self.asker()))?.getter?;
+        match subclasses {
+            true => self.instance_alias(class, attr),
+            false => Some(Some(Ty::Getter(getter.clone()))),
+        }
+    }
+
     /// What reading `attr` on an instance of exactly `class` gives when the class body defining
     /// it binds it to a name ([`ProjectDecls::class_alias`]): the named object, unless it is a
     /// function outside `staticmethod`, which the read binds to the instance (`Some(None)`, a
-    /// bound method); `None` for no such attribute.
+    /// bound method); `None` for no such attribute. A getter object it binds the name to
+    /// ([`ClassAlias::getter`]) is read as it is.
     fn exact_instance_alias(&self, class: &str, attr: &str) -> Option<Option<Ty>> {
-        if let Some(partial) = self
-            .project
-            .class_aliases(class, attr, self.asker())
-            .and_then(|a| a.partial)
-        {
+        let alias = self.project.class_aliases(class, attr, self.asker());
+        if let Some(getter) = alias.as_ref().and_then(|a| a.getter) {
+            return Some(Some(Ty::Getter(getter.clone())));
+        }
+        if let Some(partial) = alias.and_then(|a| a.partial) {
             let callable = self.partial_attr_callable(partial, true);
             return Some(callable.map(|c| {
                 Ty::Partial(

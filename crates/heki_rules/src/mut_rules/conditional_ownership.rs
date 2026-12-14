@@ -692,7 +692,9 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let kb = self.u.cx.kb;
         match &inst.kind {
             InstKind::AttrLoad { .. } if self.getter_call(inst).is_some() => Source::Project,
-            InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+            InstKind::Call { .. }
+            | InstKind::MethodCall { .. }
+            | InstKind::SubscriptLoad { .. } => {
                 let constructs = self
                     .sites_at(inst.span)
                     .iter()

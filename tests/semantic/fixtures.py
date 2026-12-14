@@ -1004,6 +1004,20 @@ def getter_new_row_tn(rows: _NewRows) -> None:
     itemgetter("user")(rows).append("extra")
 
 
+class _RowKeys:
+    USER = itemgetter("user")
+
+
+def class_getter_cached_row_tp(rows: _RowCache) -> None:
+    # EXPECT: MUT114 (the `itemgetter` the class attribute holds runs the memo `__getitem__`)
+    _RowKeys.USER(rows).append("corrupted")
+
+
+def class_getter_new_row_tn(rows: _NewRows) -> None:
+    # MUST NOT report MUT114: the class attribute's `itemgetter` runs a `__getitem__` building a new list
+    _RowKeys.USER(rows).append("extra")
+
+
 class _Labels:
     def __init__(self) -> None:
         self.by_group: dict[str, list[str]] = {}
