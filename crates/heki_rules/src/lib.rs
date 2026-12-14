@@ -2318,9 +2318,14 @@ pub fn check_project(
 fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
     let unlocked = &premises::UNLOCKED_LIBRARY_TYPE;
     for d in reports {
-        // A contract report taking a default rule's report claims what that one would.
-        let claim = d.takes_report_of.as_deref().unwrap_or(&d.rule_code);
-        if premises::of_rule(claim).is_empty() || !rests_on_the_environment(cx.index, d) {
+        // A contract report taking a default rule's report claims what that one does, from the
+        // same function.
+        if let Some(taken) = &mut d.takes_report_of {
+            cap_environment_reports(cx, std::slice::from_mut(&mut **taken));
+            d.certainty = taken.certainty;
+            continue;
+        }
+        if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx.index, d) {
             continue;
         }
         d.certainty = Certainty::Heuristic;

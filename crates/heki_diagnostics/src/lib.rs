@@ -499,10 +499,10 @@ pub struct Diagnostic {
     /// Written by no output format.
     #[serde(skip)]
     pub folded: Vec<(String, u32)>,
-    /// A contract of the report has `fail = true`, or `lint.fail` names its rule or the rule whose
-    /// report it takes ([`Self::takes_report_of`]): the report fails the run whatever its tier
-    /// and severity ([`Self::fails_run`]). Set once the contracts of a report are known
-    /// (`heki_rules::check_project`); written by no output format.
+    /// A contract of the report has `fail = true`, `lint.fail` names its rule, or the report it
+    /// takes fails the run ([`Self::takes_report_of`]): the report fails the run whatever its
+    /// tier and severity ([`Self::fails_run`]). Set once the contracts of a report are known
+    /// (`heki_rules::check_project`) and written by no output format.
     #[serde(skip)]
     pub fails_run_by_config: bool,
     /// A contract of the report has `baseline = "never"`: a Ratchet baseline neither records the
@@ -510,12 +510,13 @@ pub struct Diagnostic {
     /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
     #[serde(skip)]
     pub baseline_never: bool,
-    /// The default rule whose report on the same change this contract report takes in its place
-    /// (`MUT114` for a `MUT202` report on a change of what a cached function returned): the
-    /// report fails the run, and is as severe, as that rule's report would be, and its exact
-    /// tier rests on that rule's premises. Set by the rule; written by no output format.
+    /// The report of a default rule this contract report takes the place of (the `MUT114` report
+    /// of a change of what a cached function a contract names returned). The report has its
+    /// tier, which rests on that report's premises, fails the run and is as severe as that
+    /// report, and where a comment suppresses this report but not that one, that one is shown.
+    /// Set by the rule and written by no output format.
     #[serde(skip)]
-    pub takes_report_of: Option<String>,
+    pub takes_report_of: Option<Box<Diagnostic>>,
 }
 
 /// Why a heuristic report of an exact rule is not exact.
@@ -618,6 +619,9 @@ impl Diagnostic {
         }
         for edit in self.fix.iter_mut().flatten() {
             edit.replacement.render(sources);
+        }
+        if let Some(taken) = &mut self.takes_report_of {
+            taken.render(sources);
         }
     }
 

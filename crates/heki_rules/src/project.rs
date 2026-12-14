@@ -2226,17 +2226,11 @@ impl Indexed {
         &self,
     ) -> Result<(Vec<Diagnostic>, Vec<Diagnostic>), RuleConfigError> {
         let units = self.project.units();
-        let mut diags = self.reports(&units, false)?;
-        let mut kept = diags.clone();
-        self.retain_unsuppressed_in(&units, &mut kept, None);
-        // Both are in the same order, so one pass pairs them up; the reports on suppression
-        // comments are not among `diags`.
-        let mut next = kept
-            .iter()
-            .filter(|k| !on_suppression_comment(&k.rule_code))
-            .peekable();
-        diags.retain(|d| next.next_if(|k| *k == d).is_none());
-        let mut suppressed = diags;
+        let mut kept = self.reports(&units, false)?;
+        let mut hidden = Vec::new();
+        self.retain_unsuppressed_in(&units, &mut kept, Some(&mut hidden));
+        let mut suppressed: Vec<Diagnostic> = hidden.into_iter().map(|h| h.report).collect();
+        heki_diagnostics::sort_diagnostics(&mut suppressed);
         self.selection.take_heuristic(&mut kept);
         self.selection.take_heuristic(&mut suppressed);
         Ok((kept, suppressed))
@@ -2505,6 +2499,36 @@ fn retain_unsuppressed_recording<'f>(
         })
         .collect();
     let judged = run.unused_reported() || run.codes_required() || run.inline_reported();
+    // A contract report that a comment suppresses gives back the default rule's report it took
+    // the place of ([`Diagnostic::takes_report_of`]) where no comment suppresses that one: a
+    // suppression of the contract's rule leaves the default rule's report as with no contract.
+    for d in diags.iter_mut() {
+        let (Some(taken), Some((_, ign, suppressed))) = (
+            d.takes_report_of.as_deref(),
+            ignores.get_mut(d.path.as_path()),
+        ) else {
+            continue;
+        };
+        let by: Vec<usize> = ign
+            .suppressing(d.line, &d.rule_code, &d.rule_slug)
+            .collect();
+        if by.is_empty() || ign.is_suppressed(taken.line, &taken.rule_code, &taken.rule_slug) {
+            continue;
+        }
+        for &i in &by {
+            suppressed[i].insert(d.rule_code.clone());
+        }
+        let taken = (*taken).clone();
+        if let Some(hidden) = hidden.as_deref_mut() {
+            let by = HiddenBy::Comment(ign.suppressions()[by[0]].clone());
+            hidden.push(Hidden {
+                report: std::mem::replace(d, taken),
+                by,
+            });
+        } else {
+            *d = taken;
+        }
+    }
     diags.retain(|d| {
         let mut kept = true;
         // A diagnostic on a path without a checked source has no suppressions: no iteration.
@@ -2523,6 +2547,13 @@ fn retain_unsuppressed_recording<'f>(
                     });
                 }
                 kept = false;
+            }
+            // The report a contract report took the place of is hidden with it: the comments
+            // that suppress it on its line count as used.
+            if let Some(taken) = d.takes_report_of.as_deref().filter(|_| judged && !kept) {
+                for i in ign.suppressing(taken.line, &taken.rule_code, &taken.rule_slug) {
+                    suppressed[i].insert(taken.rule_code.clone());
+                }
             }
         }
         kept

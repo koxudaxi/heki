@@ -230,12 +230,8 @@ pub(crate) fn add_contract_facts(
                 .filter(|s| s.iter().any(|s| s.fails || s.never_baselined))
         })
         .collect();
-    for d in diags {
-        // A contract report taking a default rule's report in its place fails the run, and is
-        // as severe, as that report would be ([`Diagnostic::takes_report_of`]).
-        let taken = (d.takes_report_of.as_deref()).and_then(find_rule);
-        let taken_fails = taken.is_some_and(|t| selection.fails_run(t.code));
-        d.fails_run_by_config = selection.fails_run(&d.rule_code) || taken_fails;
+    let facts = |d: &mut Diagnostic| {
+        d.fails_run_by_config = selection.fails_run(&d.rule_code);
         if let Some(kind) = contract_table_of_rule(&d.rule_code) {
             add_contract_stances(config, kind, &stances, d);
         }
@@ -243,10 +239,17 @@ pub(crate) fn add_contract_facts(
         if let Some(rule) = find_rule(&d.rule_code) {
             d.severity = rule.report_severity(config, d.certainty, d.fails_run_by_config);
         }
-        if let Some(t) = taken
-            && t.report_severity(config, d.certainty, taken_fails) == Severity::Error
-        {
-            d.severity = Severity::Error;
+    };
+    for d in diags {
+        facts(d);
+        // A contract report taking a default rule's report in its place fails the run, and is
+        // as severe, as that report ([`Diagnostic::takes_report_of`]).
+        if let Some(taken) = &mut d.takes_report_of {
+            facts(taken);
+            d.fails_run_by_config |= taken.fails_run_by_config;
+            if taken.severity == Severity::Error {
+                d.severity = Severity::Error;
+            }
         }
     }
 }

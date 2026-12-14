@@ -5395,6 +5395,16 @@ impl RoOrigin {
     }
 }
 
+/// How a value from a wrapper got to the change: the wrapper called here, then the hops down to
+/// the producer, then the hop to the mutating helper of `chain`, as the message names it and as
+/// related places.
+fn through(r: &RoOrigin, chain: &[CallHop]) -> (String, Vec<CallHop>) {
+    let through = (r.via.first()).map(|h| format!(" through `{}`", h.callee));
+    let mut related = r.via.clone();
+    related.extend(chain.iter().cloned());
+    (through.unwrap_or_default(), related)
+}
+
 /// Read-only origin of a value: the cached function (`MUT114`) and the declared producer
 /// (`MUT202`) it may come from, each kept apart, so a value that is one's on some paths and the
 /// other's on others is reported under both rules.
@@ -6660,9 +6670,8 @@ impl<'a> Mut202Fn<'a> {
     /// cached function, exact when its narrowed claim holds ([`Self::cached_change_steps`]).
     /// A contract naming the cached function whose result changes takes the change where `MUT202`
     /// runs on the file: its report stands in place of `MUT114`'s, with that report's tier, and
-    /// fails the run and is as severe as that report would be ([`Diagnostic::takes_report_of`]).
-    /// Elsewhere `MUT114` reports the change as with no contract. A value that is a producer's and
-    /// another function's cached result is reported under each rule.
+    /// fails the run and is as severe as that report ([`Diagnostic::takes_report_of`]).
+    /// Elsewhere `MUT114` reports the change as with no contract.
     fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: &SharedChange) {
         let SharedChange {
             origin,
@@ -6670,20 +6679,17 @@ impl<'a> Mut202Fn<'a> {
             chain,
             contracts,
         } = change;
-        // A value from a wrapper: the wrapper called here, then the hops down to the producer,
-        // then the hop to the mutating helper.
-        let through = |r: &RoOrigin| {
-            let through = (r.via.first()).map(|h| format!(" through `{}`", h.callee));
-            let mut related = r.via.clone();
-            related.extend(chain.iter().cloned());
-            (through.unwrap_or_default(), related)
-        };
         let changed = *changed;
+        // The `MUT114` report of the change, made first: a contract report may take its place.
+        let mut cached = Vec::new();
+        if let Some(r) = &origin.cached {
+            self.report_cached(&mut cached, inst, changed, r, chain);
+        }
         let declared = (origin.declared.as_ref()).filter(|_| self.cx.enabled("MUT202", self.unit));
         let taken =
             (declared.zip(origin.cached.as_ref())).is_some_and(|(d, c)| d.producer == c.producer);
         if let Some(r) = declared {
-            let (through, related) = through(r);
+            let (through, related) = through(r, chain);
             // The message of the first contract of the report that has one.
             let message = (contracts.iter()).find_map(|&c| {
                 let rule = self
@@ -6711,21 +6717,29 @@ impl<'a> Mut202Fn<'a> {
             );
             if let Some(d) = d {
                 d.contracts.clone_from(contracts);
-                if let Some(r) = origin.cached.as_ref().filter(|_| taken)
-                    && self.cx.enabled("MUT114", self.unit)
-                {
-                    let exact = self.cached_change_steps(inst, changed, r, chain, &mut |_| {
-                        ControlFlow::Break(())
-                    });
-                    d.certainty = premises::tier("MUT114", exact.is_some());
-                    d.takes_report_of = Some("MUT114".to_owned());
+                // `MUT202`'s own claims are heuristic: the report takes the tier of the one it
+                // stands in for.
+                if taken && let Some(taken) = cached.pop() {
+                    d.certainty = taken.certainty;
+                    d.takes_report_of = Some(Box::new(taken));
                 }
             }
         }
-        let Some(r) = origin.cached.as_ref().filter(|_| !taken) else {
-            return;
-        };
-        let (through, related) = through(r);
+        out.append(&mut cached);
+    }
+
+    /// Report under `MUT114` the change `inst` makes to `changed`, the result of the cached
+    /// function of `r`, through the helpers of `chain`: exact when its narrowed claim holds
+    /// ([`Self::cached_change_steps`]).
+    fn report_cached(
+        &self,
+        out: &mut Vec<Diagnostic>,
+        inst: &'a Inst,
+        changed: VarId,
+        r: &RoOrigin,
+        chain: &[CallHop],
+    ) {
+        let (through, related) = through(r, chain);
         let exact =
             self.cached_change_steps(inst, changed, r, chain, &mut |_| ControlFlow::Break(()));
         let (message, help) = match exact {
