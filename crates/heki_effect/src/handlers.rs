@@ -233,10 +233,7 @@ impl WithExit<'_> {
         tcx: &TypeCtx<'_>,
         decls: &ProjectDecls,
     ) -> Vec<Vec<Option<String>>> {
-        let suppress = |inst: &Inst| {
-            let InstKind::ExitWith { mgr, .. } = inst.kind else {
-                return None;
-            };
+        let suppress = |mgr: VarId| {
             let (at, made) = shape.defining(mgr)?;
             let (callee, args, star_from) = match &made.kind {
                 InstKind::Call {
@@ -269,16 +266,24 @@ impl WithExit<'_> {
                     .collect()
             })
         };
-        self.exits.iter().filter_map(suppress).collect()
+        (self.exits.iter().filter_map(exited))
+            .filter_map(suppress)
+            .collect()
+    }
+}
+
+/// The context manager whose `__exit__` the instruction calls, when it is an `ExitWith`.
+fn exited(inst: &Inst) -> Option<VarId> {
+    match inst.kind {
+        InstKind::ExitWith { mgr, .. } => Some(mgr),
+        _ => None,
     }
 }
 
 /// Block `b` as the exit block of a `with` statement, `None` for any other block.
 pub fn with_exit<'f>(shape: &FnShape<'f>, b: BlockId) -> Option<WithExit<'f>> {
     let block = shape.f.block(b);
-    let managers = (block.insts.iter())
-        .take_while(|i| matches!(i.kind, InstKind::ExitWith { .. }))
-        .count();
+    let managers = block.insts.iter().map_while(exited).count();
     (managers > 0).then(|| WithExit {
         exits: &block.insts[..managers],
         onward: block.exc_target,
