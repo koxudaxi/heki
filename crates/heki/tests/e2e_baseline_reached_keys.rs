@@ -168,6 +168,50 @@ fn a_site_two_contracts_of_one_kind_report_is_one_report() {
     );
 }
 
+/// `clear` calls a private helper that writes `Store._items` and `Store._count`.
+const HELPER: &str = "\
+from pkg.core.store import Store
+
+
+def _reset(store: Store) -> None:
+    store._items = []
+    store._count = 0
+
+
+def clear(store: Store) -> None:
+    _reset(store)
+";
+
+#[test]
+fn a_member_two_reports_of_one_call_reach_counts_once() {
+    let p = store_project("reached_helper");
+    p.write("pkg/app.py", HELPER);
+    // `store-items` reports `_items` at the call, `store-private` both members.
+    let (code, stdout, _) = check(
+        &p,
+        "split",
+        &["--no-baseline", "--output-format", "concise"],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(
+        stdout.matches("pkg/app.py:11:5: MUT201").count(),
+        2,
+        "{stdout}"
+    );
+    let entries = "entries = [\n\
+         \x20 { rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"clear\", target = \"pkg.core.store.Store._count\", heuristic = 1, contracts = [\"store-private\"] },\n\
+         \x20 { rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"clear\", target = \"pkg.core.store.Store._items\", heuristic = 1, contracts = [\"store-items\", \"store-private\"] },\n]\n";
+    // Written anew, and written again from a file of the same keys.
+    for _ in 0..2 {
+        let (code, _, stderr) = check(&p, "split", &["--update-baseline"]);
+        assert_eq!(code, 0, "{stderr}");
+        let written = p.read("base.toml");
+        assert!(written.ends_with(entries), "{written}");
+    }
+    let (code, stdout, stderr) = check(&p, "glob", &["--output-format", "concise"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+}
+
 #[test]
 fn a_report_suppressed_inline_names_the_member_it_writes() {
     let p = store_project("reached_suppressed");

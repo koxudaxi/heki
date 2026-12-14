@@ -40,7 +40,9 @@ struct Entry {
     code: String,
     /// Relative to the project root, with forward slashes.
     file: String,
-    /// The qualified name of the function the report is in; none at module level.
+    /// The qualified name of the function of the report's Ratchet baseline key: the function the
+    /// report is in, or the cached property of a `MUT101` or `MUT111` report. None at module
+    /// level.
     function: Option<String>,
     /// The target of the report's Ratchet baseline key, which the baseline counts it under: for
     /// a contract report, what its code reaches, as the baseline names it.
@@ -104,7 +106,7 @@ fn document(
                 .map(|(key, _)| Entry {
                     code: d.rule_code.clone(),
                     file: file.rel.clone(),
-                    function: Some(d.qualname.clone()).filter(|q| !q.is_empty()),
+                    function: Some(key.qualname).filter(|q| !q.is_empty()),
                     target: key.target,
                     line: d.line,
                     column: d.column,

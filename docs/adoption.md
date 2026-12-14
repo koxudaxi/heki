@@ -883,7 +883,8 @@ to any `--output-format`:
 - `file`, `function`, `code`, and `target` are the key of the report in a
   [baseline](#ratchet-baselines), so a change of line numbers does not change what a CI job
   compares. Compare the entries as a multiset of those four fields: one removed entry does not
-  offset an added one.
+  offset an added one. A contract report that reaches several members has an entry for each, as
+  the baseline counts it.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When
   several suppressions on a line hide the same report, the first one in
   the source is named.

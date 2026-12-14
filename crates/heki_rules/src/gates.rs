@@ -7,7 +7,7 @@
 use crate::contracts::contract_table_of_rule;
 use crate::find_rule;
 use crate::selection::RuleSelection;
-use heki_diagnostics::{BaselineKey, ContractLocation, Diagnostic, EntryContract};
+use heki_diagnostics::{BaselineKey, ContractLocation, Diagnostic, EntryContract, Reached};
 use heki_env::{BaselineMode, DefinedAt, HekiConfig};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,29 +148,32 @@ pub(crate) fn fold_reports(diags: &mut Vec<Diagnostic>) {
     *diags = out;
 }
 
-/// Whether two reports of one place and rule stand for the same: the same members, effect, or
-/// modules for contract reports ([`Diagnostic::reached`]), else the same target.
+/// Whether two reports of one place and rule stand for the same: the same target, or for
+/// contract reports the same members, effect, or modules ([`Diagnostic::reached`]).
 fn same_of(a: &Diagnostic, b: &Diagnostic) -> bool {
-    if a.reached.is_empty() || b.reached.is_empty() {
-        a.target == b.target
-    } else {
-        a.reached
+    let names = |d: &Diagnostic| {
+        d.reached
             .iter()
-            .map(|r| &r.name)
-            .eq(b.reached.iter().map(|r| &r.name))
-    }
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    a.target == b.target || (!a.reached.is_empty() && names(a) == names(b))
 }
 
 /// Let `kept` stand for the contracts of `other` too, which it replaces: the entry of a contract
-/// both stand for is the kept report's, and each member it reaches counts the sites of the one
-/// that gives it more.
+/// both stand for is the kept report's, and it reaches what either reaches, each member with the
+/// sites of the one that gives it more. A report of no contract adds nothing.
 fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
-    if other.contracts.is_empty() {
-        return;
+    let mut reached: BTreeMap<String, u32> = (kept.reached.drain(..))
+        .map(|r| (r.name, r.sites))
+        .collect();
+    for r in other.reached {
+        let sites = reached.entry(r.name).or_default();
+        *sites = (*sites).max(r.sites);
     }
-    for (r, o) in kept.reached.iter_mut().zip(&other.reached) {
-        r.sites = r.sites.max(o.sites);
-    }
+    kept.reached = (reached.into_iter())
+        .map(|(name, sites)| Reached { name, sites })
+        .collect();
     kept.contracts.append(&mut other.contracts);
     kept.contracts.sort_unstable();
     kept.contracts.dedup();

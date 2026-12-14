@@ -75,7 +75,7 @@
           "type": "integer"
         },
         "target": {
-          "description": "The target of the report's Ratchet baseline key, which the baseline counts it under.",
+          "description": "The target of the report's Ratchet baseline key, which the baseline counts it under: for\na contract report, what its code reaches, as the baseline names it.",
           "type": "string"
         }
       },
@@ -104,7 +104,7 @@
       "type": "integer"
     },
     "suppressed": {
-      "description": "The reports the inline suppressions hid, sorted by file, function, code, target, and\nposition.",
+      "description": "The reports the inline suppressions hid, one entry for each Ratchet baseline key a\nreport is counted under (a contract report reaching several members has one for each),\nsorted by file, function, code, target, and position.",
       "items": {
         "$ref": "#/$defs/Entry"
       },
