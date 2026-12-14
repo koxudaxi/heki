@@ -923,6 +923,106 @@ fn a_clause_running_the_call_again_for_some_classes_counts_those() {
     assert_eq!(reports(&p), expected);
 }
 
+/// Checks that do not rule the class out: a retry in a `try` inside the clause, which a failed
+/// lookup enters, an alias of the class (`socket.timeout`), a subclass of a library class a call
+/// may raise (`OSError(errno.ETIMEDOUT, ...)` is a `TimeoutError`), and a guard of a protocol.
+const OPEN_CHECKS: &str = r#"import socket
+from typing import Protocol, TypeGuard
+
+
+def fetch(key: str, offline: bool = False) -> str:
+    print("fetch", key)
+    if not offline:
+        raise ConnectionError(key)
+    return key
+
+
+def load(key: str, cache: dict[str, str]) -> str:
+    try:
+        return fetch(key)
+    except ConnectionError as error:
+        try:
+            return cache[key]
+        except KeyError:
+            print(error)
+            return fetch(key, offline=True)
+
+
+def send(data: str, backup: bool = False) -> None:
+    print("sending", data)
+    if not backup:
+        raise TimeoutError("primary timed out")
+
+
+def post(data: str) -> None:
+    try:
+        send(data)
+    except OSError as error:
+        match error:
+            case socket.timeout():
+                send(data, backup=True)
+            case _:
+                raise
+
+
+def connect(host: str, status: int, backup: bool = False) -> None:
+    print("connecting", host)
+    if status and not backup:
+        raise OSError(status, host)
+
+
+def open_host(host: str, status: int) -> None:
+    try:
+        connect(host, status)
+    except OSError as error:
+        if not isinstance(error, TimeoutError):
+            raise
+        connect(host, status, backup=True)
+
+
+class Retryable(Protocol):
+    retry_after: int
+
+
+class Busy(Exception):
+    def __init__(self, seconds: int) -> None:
+        self.retry_after = seconds
+
+
+def can_retry(error: Exception) -> TypeGuard[Retryable]:
+    return isinstance(error, Busy)
+
+
+def submit(job: str, busy: bool) -> None:
+    print("submit", job)
+    if busy:
+        raise Busy(1)
+
+
+def enqueue(job: str, busy: bool) -> None:
+    while True:
+        try:
+            return submit(job, busy)
+        except Exception as error:
+            if not can_retry(error):
+                raise
+"#;
+
+#[test]
+fn checks_that_do_not_rule_the_class_out_keep_the_report() {
+    let p = Project::new("eff124_open_checks");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/checks.py", OPEN_CHECKS);
+    let expected = [
+        "pkg/checks.py:20: This second attempt of `fetch` over the same input may repeat what the call at line 14 changed before it raised `ConnectionError`: the output",
+        "pkg/checks.py:35: This second attempt of `send` over the same input may repeat what the call at line 31 changed before it raised `TimeoutError`: the output",
+        "pkg/checks.py:52: This second attempt of `connect` over the same input may repeat what the call at line 48 changed before it raised `OSError`: the output",
+        "pkg/checks.py:77: This retried call of `submit` may repeat in its next iteration what it changed before it raised `Busy`: the output",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

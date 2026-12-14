@@ -186,9 +186,18 @@ impl Judge<'_, '_> {
     /// clause whose classes are not all known may take it first, so it gives no report.
     fn reaches_last_clause(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
         let takes = |clause| {
-            clause_takes(self.shape, self.tcx, self.cx.decls, clause, |_, fqn| {
-                instance_of(mro, fqn)
-            })
+            clause_takes(
+                self.shape,
+                self.tcx,
+                self.cx.decls,
+                clause,
+                |_, fqn| match (fqn, mro) {
+                    (Some(BASE_EXCEPTION), _) => Takes::Yes,
+                    (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
+                    (Some(_), Some(_)) => Takes::No,
+                    _ => Takes::Unknown,
+                },
+            )
         };
         (a.clauses.split_last()).is_some_and(|(last, earlier)| {
             takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) == Takes::No)
@@ -199,20 +208,7 @@ impl Judge<'_, '_> {
     /// last clause takes ([`Attempt::runs_again_as`]): a check of the exception in the clause
     /// may raise it again or leave the loop. Past the budget it gives no report.
     fn runs_again(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
-        let of_class = |fqn: &str| instance_of(mro, Some(fqn));
-        (a.runs_again_as(self.shape, self.budget, &self.values, self.tcx, of_class))
-            .open_means(false)
-    }
-}
-
-/// Whether an exception of a class with the MRO `mro` is an instance of the class named `fqn`
-/// (`None` for a class heki cannot name).
-fn instance_of(mro: Option<&[String]>, fqn: Option<&str>) -> Takes {
-    match (fqn, mro) {
-        (Some(BASE_EXCEPTION), _) => Takes::Yes,
-        (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
-        (Some(_), Some(_)) => Takes::No,
-        _ => Takes::Unknown,
+        (a.runs_again_as(self.shape, self.budget, &self.values, self.tcx, mro)).open_means(false)
     }
 }
 
