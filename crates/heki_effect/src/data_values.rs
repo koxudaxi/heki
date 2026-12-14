@@ -18,10 +18,10 @@
 //!   `frozenset()`, `dict()`); `==`, `!=`, `in`, and `not in` against anything but a constant
 //!   that cannot merge with a boolean (`x == 200`, `x in ("a", "b")`) or a value whose type
 //!   holds no boolean and no number (a `frozenset` of strings); and a truthiness test (`if v`,
-//!   `not v`, `v or d`, `bool(v)`). A site whose operand an `isinstance(v, bool)` or `type(v)`
-//!   test reaches on every path (a test in a dominating block), or whose operand's type there
-//!   ([`crate::infer::Inferred::ty_in`]) holds only one of the kinds that merge, keeps the kinds
-//!   apart and is no site.
+//!   `not v`, `v or d`, `bool(v)`). A hashing or equality site whose operand an
+//!   `isinstance(v, bool)` or `type(v)` test reaches on every path (a test in a dominating
+//!   block) keeps the kinds apart and is no site, and so is any site whose operand's type there
+//!   ([`crate::infer::Inferred::ty_in`]) cannot meet the other kind or be a falsy scalar.
 //!
 //! Each function keeps, IR-free, the ends each source reaches ([`DataValueFacts::flows`]).
 //! Propagation resolves them against the callees' facts into how the function returns data
@@ -433,6 +433,12 @@ impl JsonKinds {
         }
     }
 
+    /// Whether a value of these kinds may equal one of `other` of the other kind: a boolean and
+    /// a number.
+    fn merges_with(self, other: JsonKinds) -> bool {
+        (self.boolean && other.number) || (self.number && other.boolean)
+    }
+
     fn or(self, other: JsonKinds) -> JsonKinds {
         JsonKinds {
             boolean: self.boolean || other.boolean,
@@ -484,9 +490,11 @@ pub(crate) fn local_facts(
         input,
         calls: calls.iter().map(|c| (c.at, c)).collect(),
         kind_tests: Vec::new(),
+        tagged: FxHashSet::default(),
     };
     let flow = LocalFlow {
         kind_tests: flow.kind_tests(),
+        tagged: flow.tagged_displays(),
         ..flow
     };
     let mut sources = flow.sources();
@@ -555,8 +563,11 @@ struct LocalFlow<'f, 'c> {
     input: LocalInput<'f, 'c>,
     calls: FxHashMap<(BlockId, usize), &'c DataCall<'c>>,
     /// The values an `isinstance(v, bool)` or `type(v)` test reads, by their copy root, with
-    /// where the test is.
-    kind_tests: Vec<(VarId, BlockId, usize)>,
+    /// where the test is (`None`: on entry to the block, see [`LocalFlow::kind_tests`]).
+    kind_tests: Vec<(VarId, BlockId, Option<usize>)>,
+    /// Each list or tuple display with the copy root of a value whose class or class name it
+    /// holds (`(type(v), v)`).
+    tagged: FxHashSet<(VarId, VarId)>,
 }
 
 impl<'f, 'c> LocalFlow<'f, 'c> {
@@ -603,12 +614,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// The tests of a value's kind: `isinstance(v, bool)` (or a tuple naming `bool`) and
-    /// `type(v)` compared with `is`, `is not`, `==`, or `!=` (`type(a) is not type(b)` tests
-    /// both).
-    fn kind_tests(&self) -> Vec<(VarId, BlockId, usize)> {
+    /// `type(v)` compared with `is` or `==` (`type(a) is type(b)` tests both), and with `is not`
+    /// or `!=` where the comparison is false: on entry to the block its branch takes then
+    /// (`None`), as in `type(v) is not int or v != 1`.
+    fn kind_tests(&self) -> Vec<(VarId, BlockId, Option<usize>)> {
         let mut out = Vec::new();
         for bb in &self.input.f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
+                let mut at = (bb.id, Some(i));
                 let tested = match &inst.kind {
                     InstKind::Call { args, .. }
                         if args.len() == 2
@@ -619,19 +632,29 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         [Some(args[0]), None]
                     }
                     InstKind::Compare {
-                        op:
-                            CompareOpKind::Is
-                            | CompareOpKind::IsNot
-                            | CompareOpKind::Eq
-                            | CompareOpKind::NotEq,
+                        op: CompareOpKind::Is | CompareOpKind::Eq,
                         lhs,
                         rhs,
                         ..
                     } => [self.type_of_call(*lhs), self.type_of_call(*rhs)],
+                    InstKind::Compare {
+                        dst,
+                        op: CompareOpKind::IsNot | CompareOpKind::NotEq,
+                        lhs,
+                        rhs,
+                    } => match bb.terminator {
+                        Terminator::Branch { cond, else_bb, .. }
+                            if cond == *dst && self.input.shape.preds(else_bb) == [bb.id] =>
+                        {
+                            at = (else_bb, None);
+                            [self.type_of_call(*lhs), self.type_of_call(*rhs)]
+                        }
+                        _ => [None, None],
+                    },
                     _ => [None, None],
                 };
                 for v in tested.into_iter().flatten() {
-                    out.push((self.input.shape.copy_root(v), bb.id, i));
+                    out.push((self.input.shape.copy_root(v), at.0, at.1));
                 }
             }
         }
@@ -651,22 +674,44 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// Whether the site at `at` cannot merge the kinds of `v`: a test of its kind runs on every
-    /// path to it, or the type `v` has there ([`crate::infer::Inferred::ty_in`], narrowed by
-    /// `isinstance`, class, sequence, and mapping patterns) holds no boolean or no number for a
-    /// hashing or equality site, and no falsy scalar for a truthiness test.
-    fn kept_apart(&self, v: VarId, at: (BlockId, usize), site: SiteKind) -> bool {
+    /// Whether the site at `at` cannot merge the kinds of `v`, where it meets a value of the kinds
+    /// `meets` (any for a set, a dict key, or a cache). The type `v` has there
+    /// ([`crate::infer::Inferred::ty_in`], narrowed by `isinstance`, class, sequence, and mapping
+    /// patterns) decides it: a boolean meeting no number and a number meeting no boolean never
+    /// merge, and a truthiness test needs a falsy scalar. A test of the value's kind on every path
+    /// keeps a hashing or equality site apart too.
+    fn kept_apart(&self, v: VarId, at: (BlockId, usize), site: SiteKind, meets: JsonKinds) -> bool {
         let kinds = JsonKinds::of(self.input.inferred.ty_in(at.0, v));
-        let merges = match site {
-            SiteKind::Hashed | SiteKind::Compared { .. } => kinds.boolean && kinds.number,
-            SiteKind::Truth => kinds.falsy,
-        };
-        !merges || self.kind_tested(v, at)
+        match site {
+            SiteKind::Truth => !kinds.falsy,
+            SiteKind::Hashed | SiteKind::Compared { .. } => {
+                !kinds.merges_with(meets) || self.kind_tested(v, at)
+            }
+        }
     }
 
-    /// Whether `t` holds the class of the value `v` holds (`type(v)`) or its name
-    /// (`type(v).__name__`, `type(v).__qualname__`): `bool` and `int` tell apart.
-    fn names_class_of(&self, t: VarId, v: VarId) -> bool {
+    /// The list and tuple displays holding the class of a value or its name
+    /// ([`LocalFlow::tagged`]).
+    fn tagged_displays(&self) -> FxHashSet<(VarId, VarId)> {
+        let mut out = FxHashSet::default();
+        for inst in self.input.f.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::AllocBuiltin {
+                dst,
+                kind: BuiltinKind::List | BuiltinKind::Tuple,
+                elems,
+            } = &inst.kind
+            {
+                for x in elems.iter().filter_map(|e| self.class_named_by(*e)) {
+                    out.insert((*dst, self.input.shape.copy_root(x)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The value whose class `t` holds (`type(v)`), or whose class name (`type(v).__name__`,
+    /// `type(v).__qualname__`): `bool` and `int` tell apart.
+    fn class_named_by(&self, t: VarId) -> Option<VarId> {
         let class = match self.defining(t).map(|at| self.inst_kind(at)) {
             Some(InstKind::AttrLoad { obj, attr, .. })
                 if matches!(attr.as_str(), "__name__" | "__qualname__") =>
@@ -675,8 +720,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             _ => t,
         };
-        (self.type_of_call(class))
-            .is_some_and(|x| self.input.shape.copy_root(x) == self.input.shape.copy_root(v))
+        self.type_of_call(class)
     }
 
     /// Whether a test of `v`'s kind runs on every path to the site at `at` (an instruction
@@ -687,7 +731,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         (self.kind_tests.iter()).any(|&(tested, b, i)| {
             tested == root
                 && if b == at.0 {
-                    i < at.1
+                    i.is_none_or(|i| i < at.1)
                 } else {
                     dominators.dominates(b, at.0)
                 }
@@ -834,7 +878,20 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         site: SiteKind,
         kind: ValueKind,
     ) -> Option<Step> {
-        (!self.kept_apart(v, at, site)).then_some({
+        self.site_meeting(v, at, span, site, kind, JsonKinds::ANY)
+    }
+
+    /// [`Self::site`] where the value meets one of the kinds `meets`.
+    fn site_meeting(
+        &self,
+        v: VarId,
+        at: (BlockId, usize),
+        span: Span,
+        site: SiteKind,
+        kind: ValueKind,
+        meets: JsonKinds,
+    ) -> Option<Step> {
+        (!self.kept_apart(v, at, site, meets)).then_some({
             Step::End(DataEnd::Site(DataSite {
                 span,
                 kind: site,
@@ -890,10 +947,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             // A display holding the value's class or its name beside it (`(type(v), v)`,
             // `(type(v).__name__, v)`) keeps the kinds apart, as a `data-key` function does.
             InstKind::AllocBuiltin {
+                dst,
                 kind: BuiltinKind::List | BuiltinKind::Tuple,
-                elems,
                 ..
-            } if elems.iter().any(|e| self.names_class_of(*e, v)) => {}
+            } if (self.tagged).contains(&(*dst, self.input.shape.copy_root(v))) => {}
             InstKind::AllocBuiltin {
                 dst,
                 kind: BuiltinKind::List | BuiltinKind::Tuple,
@@ -928,8 +985,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     CompareOpKind::In | CompareOpKind::NotIn => true,
                     _ => false,
                 };
-                if compared && let Some(literal) = self.may_merge(other, at.0) {
-                    out.extend(self.site(v, at, span, SiteKind::Compared { literal }, kind));
+                let meets = JsonKinds::of(self.input.inferred.ty_in(at.0, other));
+                if compared && let Some(literal) = self.may_merge(other, meets) {
+                    let site = SiteKind::Compared { literal };
+                    out.extend(self.site_meeting(v, at, span, site, kind, meets));
                 }
             }
             InstKind::UnaryOp {
@@ -1030,10 +1089,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// `Some(true)` when `v` is a constant (or a display of constants) that merges with a
     /// boolean (`True`, `False`, `0`, `1`, `0.0`, `1.0`), `None` when it is a constant that never
-    /// does (`200`, `"a"`, `None`) or a value whose type in block `bb` holds no boolean and no
+    /// does (`200`, `"a"`, `None`) or a value of the kinds `kinds` holding no boolean and no
     /// number (`str`, `bytes`, a module's `frozenset` of strings), `Some(false)` otherwise.
-    fn may_merge(&self, v: VarId, bb: BlockId) -> Option<bool> {
-        let kinds = JsonKinds::of(self.input.inferred.ty_in(bb, v));
+    fn may_merge(&self, v: VarId, kinds: JsonKinds) -> Option<bool> {
         if !kinds.boolean && !kinds.number {
             return None;
         }

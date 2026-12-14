@@ -45,8 +45,9 @@ It does not report:
 - a value whose kind an `isinstance(v, bool)` or `type(v)` test reads on every path into the
   site, also in the same condition (`isinstance(a, bool) == isinstance(b, bool) and a == b`,
   `type(v) is not int or v != VERSION`).
-- a value whose type at the site cannot be both a boolean and a number, as declared
-  (`name: str`) or narrowed by `isinstance` or a class pattern (`case str() as name`).
+- a value whose type at the site, as declared (`name: str`) or narrowed by `isinstance` or a
+  class pattern (`case str() as name`), holds no boolean and no number, or that is compared
+  only with values of its own kind (a value narrowed to `bool` compared with `False`).
   `isinstance(v, int)` keeps the booleans, and the items of a list or dict still merge.
 - a value passed through a function declared `data-key = true`, or held beside its type in a
   tuple or list (`(type(v), v)`, `(type(v).__name__, v)`, also as a function returns it): both
@@ -65,7 +66,7 @@ Its premises:
   declared union of `bool` and a number, followed through copies, sequences, and project calls;
   a `data-key` function ends it. Open for a value that comes out of a call heki cannot resolve
   (`unresolved-call`).
-- **Both kinds**: the value's type at the site holds a boolean and a number, and what it meets
+- **Both kinds**: the value's type at the site holds a boolean or a number, and what it meets
   can hold the other kind: a set, a dict key, or a cache holds any value, and the other side of
   `==`, `!=`, or `in` is not a constant that never merges with a boolean or a value whose type
   holds no boolean and no number. Established.

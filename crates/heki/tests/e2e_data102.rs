@@ -411,7 +411,9 @@ fn a_default_run_reports_nothing_of_the_pair() {
 
 /// Values whose kind is fixed at the site: narrowed by a test or a pattern, declared, compared
 /// with a module's set of strings, or kept beside their type (also through a helper's return).
-/// `isinstance(v, int)` still takes a boolean, a list's items still merge, and `""` is falsy.
+/// `isinstance(v, int)` still takes a boolean, a list's items still merge, a float or a boolean
+/// still meets the other kind, `""` is falsy, a kind test does not make `0` truthy, and
+/// `type(v) is not str` keeps the kinds apart only where it is false.
 const NARROWED: &str = r#"import json
 
 VERSION = 1
@@ -424,6 +426,13 @@ def version_of(path):
     if type(version) is not int or version != VERSION:
         raise ValueError(path)
     return version
+
+
+def unchanged(path, other):
+    value = json.loads(path.read_text())
+    if type(value) is not type(other):
+        return False
+    return value == other
 
 
 def same_kind(path, other):
@@ -496,7 +505,7 @@ def is_list(path):
 def a_float(path, limit):
     value = json.loads(path.read_text())
     if isinstance(value, float):
-        return value == limit
+        return value == limit  # DATA102
     return False
 
 
@@ -506,6 +515,27 @@ def blank(path):
 
 def known(path, names: dict[str, str]):
     return json.loads(path.read_text()) in names
+
+
+def a_bool(path):
+    match json.loads(path.read_text()):
+        case bool() as flag:
+            return flag == 1  # DATA102
+    return False
+
+
+def not_a_string(path):
+    value = json.loads(path.read_text())
+    if type(value) is not str:
+        return value == 1  # DATA102
+    return False
+
+
+def a_count(path):
+    value = json.loads(path.read_text())
+    if type(value) is not int:
+        raise ValueError(path)
+    return value or 3  # DATA103
 
 
 def an_int(path):
