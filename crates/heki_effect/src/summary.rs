@@ -10248,9 +10248,8 @@ impl<'a> Extractor<'a> {
         let split: FxHashSet<Span> = (copies.into_iter())
             .filter(|(_, at)| {
                 let first = self.callees.get(&at[0]);
-                !at.iter().all(|p| {
-                    self.callees.get(p) == first && self.targets_complete_at(*p)
-                })
+                !at.iter()
+                    .all(|p| self.callees.get(p) == first && self.targets_complete_at(*p))
             })
             .map(|((span, _), _)| span)
             .collect();
