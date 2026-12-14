@@ -61,7 +61,7 @@
           ]
         },
         "covered": {
-          "description": "The entries of a list of code (`allowed-writers`, `allowed-readers`, `allowed-callers`,\n`allow-calls`) whose every function, class body, and module body another entry of the\nsame list names. None in a run over part of the project, and for a contract without a\nlist of code.",
+          "description": "The entries of a list of the code an access is judged in (`allowed-writers`,\n`allowed-readers`, `allowed-callers`) whose every function, class body, and module body\nanother entry of the same list names. None in a run over part of the project, and for a\ncontract without such a list (`allow-calls` also names functions outside the project).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -307,7 +307,7 @@
           ]
         },
         "covered": {
-          "description": "The entries of a list of code (`allowed-writers`, `allowed-readers`, `allowed-callers`,\n`allow-calls`) whose every function, class body, and module body another entry of the\nsame list names. None in a run over part of the project, and for a contract without a\nlist of code.",
+          "description": "The entries of a list of the code an access is judged in (`allowed-writers`,\n`allowed-readers`, `allowed-callers`) whose every function, class body, and module body\nanother entry of the same list names. None in a run over part of the project, and for a\ncontract without such a list (`allow-calls` also names functions outside the project).",
           "format": "uint64",
           "minimum": 0,
           "type": [

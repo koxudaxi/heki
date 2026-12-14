@@ -102,10 +102,10 @@ pub struct Counts {
     /// judges them. None in a run over part of the project without that key, and for a contract
     /// whose rules do not run.
     pub name_nothing: Option<u64>,
-    /// The entries of a list of code (`allowed-writers`, `allowed-readers`, `allowed-callers`,
-    /// `allow-calls`) whose every function, class body, and module body another entry of the
-    /// same list names. None in a run over part of the project, and for a contract without a
-    /// list of code.
+    /// The entries of a list of the code an access is judged in (`allowed-writers`,
+    /// `allowed-readers`, `allowed-callers`) whose every function, class body, and module body
+    /// another entry of the same list names. None in a run over part of the project, and for a
+    /// contract without such a list (`allow-calls` also names functions outside the project).
     pub covered: Option<u64>,
     /// The violation sites of the contract that the baseline records. None without a baseline,
     /// or with one before version 7.
@@ -253,7 +253,10 @@ pub fn contracts_report(
             };
             let code_list = match list {
                 Allowing::Code(entries, context) => {
-                    columns.covered = judged.whole_project;
+                    // An `allow-calls` entry also names functions outside the project, which
+                    // heki does not list: whether another entry covers it is not known.
+                    let callees = contract.kind.kind == "effect-boundaries";
+                    columns.covered = judged.whole_project && !callees;
                     Some(enclosed.of(&cx, &code, (entries, context), contract.kind.kind)?)
                 }
                 _ => None,
@@ -678,12 +681,16 @@ impl<'a> ProjectCode<'a> {
         }
     }
 
-    /// The code `matcher` names (by number, ascending), as `names` reads an entry: the code
-    /// whose dotted names hold `literal`, when every piece of code the entry names does.
-    fn named_by(&self, literal: Option<&str>, names: impl Fn(&FuncKey) -> bool) -> Vec<u32> {
+    /// The code an entry names (by number, ascending), as `names` reads it. Every piece of code
+    /// the entry names holds each of `literal` among the dotted names of its module and
+    /// qualname, so only the code holding the rarest of them is tried.
+    fn named_by(&self, literal: &[&str], names: impl Fn(&FuncKey) -> bool) -> Vec<u32> {
         let all: Vec<u32>;
-        let candidates = match literal {
-            Some(name) => self.by_name.get(name).map_or(&[][..], Vec::as_slice),
+        let rarest = (literal.iter())
+            .map(|name| self.by_name.get(*name).map_or(&[][..], Vec::as_slice))
+            .min_by_key(|code| code.len());
+        let candidates = match rarest {
+            Some(code) => code,
             None => {
                 all = (0..self.keys.len() as u32).collect();
                 &all
@@ -731,11 +738,11 @@ impl Enclosed {
                 continue;
             }
             let matcher = FunctionMatcher::entry(entry, context, Overrides::Project(cx), true)?;
-            let literal = literal_name(entry);
+            let literal = literal_names(entry);
             let named = if callees {
-                code.named_by(literal, |k| matcher.encloses(k))
+                code.named_by(&literal, |k| matcher.encloses(k))
             } else {
-                code.named_by(literal, |k| matcher.names_code(k))
+                code.named_by(&literal, |k| matcher.names_code(k))
             };
             self.by_entry.insert(cache_key, named.clone());
             out.push(named);
@@ -744,20 +751,20 @@ impl Enclosed {
     }
 }
 
-/// A name every piece of code `entry` names holds among the dotted names of its module and
-/// qualname: the last name of a pattern when it is literal, or of what holds a trailing `.*`
-/// written out (`pkg.store` of `pkg.store.*`). None for a table, and for a pattern whose last
-/// name and holder are globs.
-fn literal_name(entry: &FunctionEntry) -> Option<&str> {
+/// The names every piece of code `entry` names holds among the dotted names of its module and
+/// qualname: the names of a pattern without glob syntax (`pkg`, `store`, and `Store` of
+/// `pkg.store.Store.*`), each of which the pattern matches as a whole name. No name for a
+/// table, nor for a pattern with an escape or a group of characters or names.
+fn literal_names(entry: &FunctionEntry) -> Vec<&str> {
     let FunctionEntry::Pattern(text) = entry else {
-        return None;
+        return Vec::new();
     };
-    let text = text.strip_suffix(".*").unwrap_or(text);
     if text.contains(['\\', '[', '{']) {
-        return None;
+        return Vec::new();
     }
-    let last = text.rsplit(['.', ':']).next().unwrap_or(text);
-    (!last.is_empty() && !has_glob_syntax(last)).then_some(last)
+    (text.split(['.', ':']))
+        .filter(|name| !name.is_empty() && !has_glob_syntax(name))
+        .collect()
 }
 
 /// The text of `report`: its totals, a table of the contracts with the most allowing entries,

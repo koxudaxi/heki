@@ -6726,9 +6726,10 @@ Modules named one function at a time:
   contract whose rule runs, whether the contract sets `unused-allowances` or not. Name nothing
   is judged as [entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) are, and an entry with
   a `{...}` group of names counts only when none of them names anything.
-- Covered applies to the lists of code (`allowed-writers`, `allowed-readers`,
-  `allowed-callers`, `allow-calls`): an entry is covered when another entry of the same list
-  names every function, class body, and module body it names. Of entries naming the same code,
+- Covered applies to the lists of the code an access is judged in (`allowed-writers`,
+  `allowed-readers`, `allowed-callers`): an entry is covered when another entry of the same list
+  names every function, class body, and module body it names. An `allow-calls` entry also names
+  functions outside the project, so its contract shows `-`. Of entries naming the same code,
   the first is not covered. The text names the entry that covers each, one that no other
   covers.
 - Baseline sites counts the sites that the

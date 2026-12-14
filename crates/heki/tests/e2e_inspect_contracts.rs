@@ -440,7 +440,8 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
     assert_eq!(
         entries(&report, "pure"),
         [
-            row("pkg.store.nap", "named", true, true, Some("pkg.store.*")),
+            // An `allow-calls` entry also names functions outside the project: none is covered.
+            row("pkg.store.nap", "named", true, true, None),
             row("pkg.store.*", "module", true, true, None),
             // The writes of `build` are to the model it makes.
             row("pkg.model.Model.cache", "named", false, true, None),
@@ -487,13 +488,14 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
             none
         ]
     );
-    // No list of code: nothing covered.
+    // No list of the code an access is judged in: nothing covered.
     assert_eq!(counts("layers")[6], Value::Null);
+    assert_eq!(counts("pure")[6], Value::Null);
     assert_eq!(
         report["total"],
         json!({
             "tables": 7, "allowing": 34, "modules": 9, "named": 14, "patterns": 11,
-            "allow_nothing": 19, "name_nothing": 1, "covered": 11, "baseline_sites": null,
+            "allow_nothing": 19, "name_nothing": 1, "covered": 10, "baseline_sites": null,
         })
     );
     let (code, out, err) = p.heki(&["inspect", "--contracts"]);
