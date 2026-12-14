@@ -122,6 +122,10 @@ or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as
 The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
 for the file system. Every rule sees these calls, so a report does not depend on which other rules are
 selected. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
+Iterating an instance of a project class that takes `__iter__` from `Sequence` (a `for` loop, a
+comprehension, an unpacking such as `first, *rest = pages`, a sequence pattern) runs its
+`__getitem__` for each item, reported at the target in the same way. A class with its own
+`__iter__` and a subclass of `list` run no `__getitem__` there.
 
 In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
 call of such a parameter is judged by what every followed call binds it to: the functions, or
