@@ -144,6 +144,15 @@ It does not report:
   write is compared with the writes that hold the lock: when one of them stores another value,
   it stays reported. A third writer without the lock that stores another value is reported on
   its own and does not change that.
+- a write in a lazy initialization of an attribute of the instance that every instance holds
+  once built, bound to an object its methods make: the branch of `if self._pending is None:`, of
+  `getattr(self, "_pending", None) is None`, or of `not hasattr(self, "_pending")`, where the
+  constructor of the class, and of each subclass (through `super().__init__()`), stores the
+  attribute, every binding of it through `self` is a new container or an instance a class call
+  makes, and nothing deletes it, stores `None` in it, binds it at class level, or annotates it as
+  allowing `None`. A truthiness test (`if not self._pending:`) runs for an empty container and
+  stays reported. Open: a store in the constructor counts on every path, and an instance made
+  without its constructor (`cls.__new__(cls)`) is not told apart.
 - a write in test code.
 - state no writer changes holding a lock, and a write where heki finds any thread lock held,
   whether or not it is the one the other writer holds.
