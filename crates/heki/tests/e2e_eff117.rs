@@ -4165,11 +4165,15 @@ class Emptied:
 /// The same lazy initializations where an instance may hold `None` or lack the attribute: a
 /// method of a class deriving from `ABC` stores `None`, the constructor binds a parameter whose
 /// annotation allows `None` through a type alias or that has a `None` default, one a test of
-/// another value picks, or what a function returning `None` at times gives, a method binds a
-/// parameter that may be `None`, and a method makes a copy through the class's `__new__`
-/// without the attribute.
+/// another value picks, or what a function returning `None` at times gives, a parameter whose
+/// annotation is a nullable alias another module defines or `Hashable` (`None` is hashable), a
+/// method binds a parameter that may be `None`, and a method makes a copy through the class's
+/// `__new__`, also as `self.__class__.__new__(self.__class__)`, without the attribute.
 const MAY_HOLD_NONE: &str = r#"import threading
 from abc import ABC
+from collections.abc import Hashable
+
+from pkg.aliases import MaybeQueued
 
 MaybePending = dict[str, str] | None
 
@@ -4280,6 +4284,56 @@ class Replaced:
         self._pending = pending
 
 
+class ImportedAlias:
+    def __init__(self, pending: MaybeQueued) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Keyed:
+    def __init__(self, pending: Hashable) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = ("local", id(self))
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending = ("remote", id(self))
+
+
+class Mirrored:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+    def copy(self) -> "Mirrored":
+        other = self.__class__.__new__(self.__class__)
+        other._lock = threading.Lock()
+        return other
+
+
 class Copied:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -4305,6 +4359,7 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
     let p = Project::new("eff117_held_given");
     p.write("pkg/__init__.py", "")
         .write("pkg/given.py", HELD_GIVEN)
+        .write("pkg/aliases.py", "MaybeQueued = dict[str, str] | None\n")
         .write("pkg/maybe.py", MAY_HOLD_NONE);
     let diags = diagnostics(&p, SELECT);
     let write = |class: &str, method: &str| {
@@ -4330,6 +4385,9 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
         write("Loaded", "reserve"),
         write("Replaced", "reserve"),
         write("Replaced", "replace"),
+        write("ImportedAlias", "reserve"),
+        write("Keyed", "reserve"),
+        write("Mirrored", "reserve"),
         write("Copied", "reserve"),
     ];
     expected.sort();

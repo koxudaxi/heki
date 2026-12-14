@@ -3374,9 +3374,10 @@ impl ModuleDecls {
     }
 
     /// The class the annotation of the parameter `p` of `f` names, when it names one class and
-    /// does not allow `None` ([`Self::admits_none`]: also through a nullable type alias or an
-    /// `Optional` imported under another name): under R2 the parameter's object is an instance of it or of a
-    /// subclass. `None` for `*args` and `**kwargs`, whose annotation types their items.
+    /// does not allow `None` ([`Self::admits_none`]: also through a nullable type alias, one an
+    /// import names too ([`ProjectDecls::nullable_type_name`]), or an `Optional` imported under
+    /// another name): under R2 the parameter's object is an instance of it or of a subclass.
+    /// `None` for `*args` and `**kwargs`, whose annotation types their items.
     pub fn param_class(
         &self,
         project: &ProjectDecls,
@@ -3385,7 +3386,14 @@ impl ModuleDecls {
     ) -> Option<String> {
         let text = (p.annotation.as_deref())
             .filter(|t| !p.is_vararg && !p.is_kwarg && !self.admits_none(t))?;
-        match project.declared_ty(&self.resolve_signature_ty(f, text)?)? {
+        let ty = self.resolve_signature_ty(f, text)?;
+        if ty
+            .obj()
+            .is_some_and(|o| project.nullable_type_name(&o.class))
+        {
+            return None;
+        }
+        match project.declared_ty(&ty)? {
             Ty::Inst(o) => Some(o.class),
             _ => None,
         }
@@ -16821,6 +16829,12 @@ pub(crate) fn of_any_class(class: &str) -> bool {
         class,
         "typing.Any" | "typing_extensions.Any" | "builtins.object"
     )
+}
+
+/// Whether `None` is a value of `class`: one of any class ([`of_any_class`]), or `Hashable`,
+/// which `None` implements.
+pub(crate) fn none_is_instance(class: &str) -> bool {
+    of_any_class(class) || matches!(class, "collections.abc.Hashable" | "typing.Hashable")
 }
 
 /// Whether a value of `class` may be any module: `types.ModuleType` says nothing of the names

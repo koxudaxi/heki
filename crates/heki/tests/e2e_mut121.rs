@@ -1,8 +1,9 @@
 //! `MUT121` (`restored-attribute-unset`) end to end: the request's toy (a `__getstate__` that
 //! filters the namespace with no `__setstate__`, a `__setstate__` that sets one attribute of
 //! two, and a `cls.__new__(cls)` constructor that leaves one out), copies made through
-//! `Snapshot.__new__(Snapshot)` in an instance method and `object.__new__(Blank)` in a function
-//! of the module (one that sets every attribute is not reported), a subclass of a base with the
+//! `Snapshot.__new__(Snapshot)` and `self.__class__.__new__(self.__class__)` in an instance
+//! method and `object.__new__(Blank)` in a function of the module (one that sets every
+//! attribute is not reported), a subclass of a base with the
 //! restore path, a class with `__deepcopy__` (the claim names pickle only), and one class per
 //! premise taken away: a later setter, a `copyreg` registration, `__reduce__`, `hasattr` and
 //! `except` guards, an escape into a call, an external base, a metaclass, `__getattr__`, a
@@ -777,6 +778,20 @@ class Snapshot:
 
     def copy(self) -> "Snapshot":
         new = Snapshot.__new__(Snapshot)
+        return new
+
+    def size(self) -> int:
+        return len(self.items)  # MUT121
+
+
+class Mirror:
+    """A copy made through `self.__class__.__new__(self.__class__)`: reported."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def copy(self) -> "Mirror":
+        new = self.__class__.__new__(self.__class__)
         return new
 
     def size(self) -> int:

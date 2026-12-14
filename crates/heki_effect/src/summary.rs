@@ -13148,14 +13148,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether `var` holds a parameter whose annotation names one class, which leaves `None`
-    /// out ([`resolver::ModuleDecls::param_class`]; not `object` or `Any`). A `None` default
+    /// out ([`resolver::ModuleDecls::param_class`]), and that `None` is no instance of
+    /// ([`resolver::none_is_instance`]: not `object`, `Any` or `Hashable`). A `None` default
     /// makes the annotation an implicit `Optional` (PEP 484 before 2018).
     fn typed_set(&self, var: VarId) -> bool {
         let root = self.shape.copy_root(var);
         (self.f.params.iter())
             .find(|p| p.var == root && !matches!(p.default, Some(ConstLiteral::None)))
             .and_then(|p| self.cx.module.param_class(self.cx.project, self.f, p))
-            .is_some_and(|class| !resolver::of_any_class(&class))
+            .is_some_and(|class| !resolver::none_is_instance(&class))
     }
 
     /// The function's thread starts ([`guarded::GuardFacts::thread_starts`]), and

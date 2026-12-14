@@ -4619,10 +4619,24 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
         let vals = types.vals();
         let def = |v: VarId| shape.inst(v);
         let key = |v: VarId| key_name(cx, f, v, &def, &vals);
-        // A class object: `cls`, `type(self)`, or a class by its name (`Pool`, `object`).
+        // A class object: `cls`, `type(self)`, a class by its name (`Pool`, `object`), or
+        // `self.__class__` where reading it gives the instance's class
+        // (`ProjectDecls::reads_own_class`).
         let class_of = |v: VarId| match types.ty(v) {
             Some(Ty::Class(c) | Ty::Ref(c)) => Some(cx.project.canonical(c)),
-            _ => None,
+            _ => match def(shape.copy_root(v)).map(|i| &i.kind) {
+                Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => {
+                    match types.ty(*obj) {
+                        Some(Ty::Inst(o))
+                            if cx.project.reads_own_class(&o.class, cx.kb, cx.asker()) =>
+                        {
+                            Some(cx.project.canonical(&o.class))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
         };
         let budget = Budget::of_function("construction sites", f);
         let mut own: FxHashSet<VarId> = FxHashSet::default();
