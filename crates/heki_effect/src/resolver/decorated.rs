@@ -167,12 +167,20 @@ pub enum HandsCallOn {
     Decorator,
     /// `@d(...)`: every `return` of `d` gives a function defined in it that is such a decorator.
     Factory,
+    /// `@d(...)` where `d` is a generator function that `contextmanager` decorates
+    /// ([`decorators::makes_context_manager`]): calling `d` returns a
+    /// `contextlib.ContextDecorator`, which runs the function it decorates with the call's
+    /// arguments inside a fresh copy of the manager.
+    ContextManager,
 }
 
 impl HandsCallOn {
     /// What `f`, a function of `ir` in the module `decls` describes, does as a decorator. A
     /// factory's decorator is a decorator, never a factory again.
     pub(super) fn of(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<Self> {
+        if decorators::makes_context_manager(f, decls) {
+            return Some(Self::ContextManager);
+        }
         if decorates(f, ir, decls) {
             return Some(Self::Decorator);
         }
@@ -342,8 +350,8 @@ impl ProjectDecls {
     /// binds the parameter `decl` lists for it: every decorator keeps them, a project one by
     /// handing them on wherever it is defined ([`CallArguments`], [`HandsCallOn`]), an offloading
     /// one of the catalog ([`FunctionDecl::offloaded_by`]) by running the definition with them. A
-    /// decorator that is also decorated by one replacing it, or that has definitions binding
-    /// otherwise, may hand any.
+    /// decorator that is also decorated by one replacing it (but `contextmanager`, whose call
+    /// is known), or that has definitions binding otherwise, may hand any.
     pub fn binds_call_arguments(&self, decl: &FunctionDecl) -> bool {
         let uses = match &decl.call_arguments {
             CallArguments::AsWritten => return true,
@@ -358,12 +366,14 @@ impl ProjectDecls {
             let Symbol::Function(_, d) = self.symbol(&object) else {
                 return offloads;
             };
-            let wanted = if u.called {
-                HandsCallOn::Factory
-            } else {
-                HandsCallOn::Decorator
+            let hands_on = match d.hands_call_on {
+                Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
+                Some(HandsCallOn::Factory) => u.called && d.called_as_defined,
+                // `contextmanager` replaces the generator function with one whose call is known.
+                Some(HandsCallOn::ContextManager) => u.called,
+                None => false,
             };
-            d.hands_call_on == Some(wanted) && d.called_as_defined && !d.definitions_differ
+            hands_on && !d.definitions_differ
         })
     }
 }

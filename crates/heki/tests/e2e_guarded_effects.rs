@@ -14,7 +14,9 @@
 //!   `await asyncio.wrap_future(f)` returns at once.
 //! - Arguments that decide a guard (`EFF102`, `EFF101`): `load(name, cache=False)` does not
 //!   reach the `if cache:` branch of the callee; neither does an omitted parameter whose literal
-//!   default is falsy, nor a call of a `functools.partial` object holding `cache=False`.
+//!   default is falsy, nor a call of a `functools.partial` object holding `cache=False`, nor a
+//!   call of a method whose decorator hands it the call's arguments (Django's
+//!   `transaction.atomic`, a `contextmanager` function applied with a call).
 //! - Tests the caller has made (`EFF105`): a call made only when `isinstance(self._input,
 //!   PathLike)` is false does not reach the callee's `isinstance(self._input, PathLike)` branch.
 //! - Paths or buffers (`EFF105`, `EFF101`, `EFF102`): an `io.StringIO` handed to a helper that
@@ -3999,6 +4001,100 @@ fn constant_arguments_switch_guarded_effects_off() {
         ],
         &[],
         &["EFF101", "EFF102"],
+    );
+}
+
+/// A method whose decorator hands it the call's arguments (Django's `transaction.atomic`, bare
+/// and called with its options, and a `contextmanager` function of another module applied with
+/// a call) takes `notify=False` as the call wrote it. A decorator heki does not know, or one
+/// that changes the keywords, may hand it other arguments.
+const DECORATED_FLAGS: &str = r#"import httpx
+from django.db import transaction
+from django.db.transaction import atomic
+from vendor import audited
+
+from pkg.tracing import traced
+
+
+def always_notify(fn):
+    def wrapper(*args, **kwargs):
+        kwargs["notify"] = True
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+class Engine:
+    def _notify(self, url):
+        httpx.post(url)
+
+    @transaction.atomic
+    def upsert(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @transaction.atomic(using="replica")
+    def upsert_replica(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @atomic
+    def upsert_imported(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced("upsert")
+    def upsert_traced(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @audited
+    def upsert_audited(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @always_notify
+    def upsert_notified(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+
+def backfill(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url, notify=False)
+        engine.upsert_replica(url, notify=False)
+        engine.upsert_imported(url, notify=False)
+        engine.upsert_traced(url, notify=False)
+        engine.upsert_audited(url, notify=False)  # EFF102
+        engine.upsert_notified(url, notify=False)  # EFF102
+
+
+def notify_all(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url)  # EFF102
+"#;
+
+const TRACING: &str = r#"from contextlib import contextmanager
+
+
+@contextmanager
+def traced(name):
+    print("enter", name)
+    yield
+    print("exit", name)
+"#;
+
+#[test]
+fn constant_arguments_pass_through_decorators_that_hand_them_on() {
+    check_marks(
+        "guards_decorated_constants",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/tracing.py", TRACING),
+            ("pkg/engine.py", DECORATED_FLAGS),
+        ],
+        &[],
+        &["EFF102"],
     );
 }
 
