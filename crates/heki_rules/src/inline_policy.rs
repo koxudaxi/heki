@@ -77,8 +77,9 @@ enum Scope {
 static NO_DECLARATIONS: LazyLock<ProjectDecls> = LazyLock::new(ProjectDecls::default);
 
 impl Scope {
-    /// The entry compiled. The comments of a file are judged without the classes of the
-    /// project, so a table that selects by them (`subclasses-of`, `methods`) is an error.
+    /// The entry compiled. The comments of a file are judged without the declarations of the
+    /// project, so a table that selects by them (`subclasses-of`, `decorated-with`, `methods`)
+    /// is an error.
     fn new(entry: &FunctionEntry) -> Result<Self, SelectionError> {
         let error = |message: String| SelectionError::InlineScope {
             pattern: entry.text().to_owned(),
@@ -90,9 +91,9 @@ impl Scope {
                 .map(|m| Self::Pattern(Box::new(m)))
                 .map_err(|e| error(e.to_string())),
             FunctionEntry::Table(table) => {
-                if selects_by_classes(table) {
+                if selects_by_declarations(table) {
                     return Err(error(format!(
-                        "a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of` or `methods`, as the comments of a file are judged without the classes of the project: `{}`",
+                        "a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of`, `decorated-with`, or `methods`, as the comments of a file are judged without the declarations of the project: `{}`",
                         entry.text()
                     )));
                 }
@@ -113,14 +114,15 @@ impl Scope {
     }
 }
 
-/// Whether `table`, or a table of its `exclude` at any depth, selects by the classes of the
-/// project: `subclasses-of` or `methods`.
-fn selects_by_classes(table: &FunctionTable) -> bool {
+/// Whether `table`, or a table of its `exclude` at any depth, selects by the declarations of
+/// the project: `subclasses-of`, `decorated-with`, or `methods`.
+fn selects_by_declarations(table: &FunctionTable) -> bool {
     !table.subclasses_of.is_empty()
+        || !table.decorated_with.is_empty()
         || table.methods.is_some()
         || (table.exclude.iter()).any(|e| match e {
             FunctionEntry::Pattern(_) => false,
-            FunctionEntry::Table(t) => selects_by_classes(t),
+            FunctionEntry::Table(t) => selects_by_declarations(t),
         })
 }
 

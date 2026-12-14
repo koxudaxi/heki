@@ -5123,8 +5123,10 @@ allowed-readers = ["pkg.parser.index.*"]
   [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) names a method and its overrides in the project
   subclasses of a class, in any module: `{ subclasses-of = ["pkg.hooks.Base"], methods = "hook" }`
   names `hook` of `Base` and of every project subclass, also one written later, which a project
-  using the configuration as a review wall should know. In `scopes`, `exclude`, and the lists of
-  code the table also selects the code nested in them.
+  using the configuration as a review wall should know. `{ decorated-with =
+  ["pkg.registry.register"], methods = "run" }` names `run` of the classes a registry decorator
+  marks, and of no subclass of theirs. In `scopes`, `exclude`, and the lists of code the table
+  also selects the code nested in them.
 
   ```toml
   [[tool.heki.call-owners]]
@@ -6826,8 +6828,11 @@ allowed-protocols = [
   `*.<locals>.*`).
 - `subclasses-of`: classes by their full name (`typing.Protocol`, `pkg.model.Base`), the project
   classes with one of them in their MRO, the named class included, as `issubclass` tells.
+  `typing.Protocol` and `typing_extensions.Protocol` select the same classes, the protocols
+  based on either.
 - `decorated-with`: decorators by the object they are bound to (`@r` after
-  `from pkg.store import register as r` is `pkg.store.register`).
+  `from pkg.store import register as r` is `pkg.store.register`, and `@registered("x")` is
+  `pkg.store.registered`).
 - `exclude`: patterns or tables whose classes the table leaves out.
 
 The keys of one table must all hold, the entries of a list add up, and `exclude` removes from
@@ -6862,6 +6867,7 @@ pattern:
 allowed-writers = [
   { subclasses-of = ["pkg.store.Store"], methods = "bump" },
   { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users.poke"] },
+  { decorated-with = ["pkg.registry.register"], methods = "run" },
 ]
 ```
 
@@ -6869,7 +6875,14 @@ allowed-writers = [
   bodies (`*` spans dots).
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
-  them in their MRO, the named class included.
+  them in their MRO, the named class included. `typing.Protocol` and
+  `typing_extensions.Protocol` select the methods of the same protocols.
+- `decorated-with`: decorators by the object they are bound to, as in a
+  [class table](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables). It selects the functions and methods carrying one, and the
+  methods of the project classes carrying one. A subclass of such a class is not selected, as
+  the decorator ran on the class it decorates only. `subclasses-of` names the subclasses. On a
+  function, `staticmethod`, `classmethod`, `abc.abstractmethod`, `typing.override`,
+  `typing.final`, and `functools.wraps` select nothing, as they return it unchanged.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
@@ -6880,9 +6893,8 @@ selects the code nested in what it selects, and its `exclude` entries name code 
 added later ([Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/effects/#leaving-part-of-a-scope-out)), and
 `exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
 `targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
-group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
-function table for now. A function table takes no `classes`, as `subclasses-of` names the
-classes whose methods it selects. An unknown key, a key a function table does not take, an empty
+group's entries inside `modules` and `exclude`. A function table takes no `classes`, as
+`subclasses-of` and `decorated-with` name the classes whose methods it selects. An unknown key, a key a function table does not take, an empty
 table, `exclude` alone, and a bad `methods` value are configuration errors at the line of the
 table.
 [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
@@ -7340,7 +7352,7 @@ stop early says so. For a configuration that heki 0.29 reads, in this order:
 | `exempt-importers` | `import-boundaries` | `exclude`, with the same module patterns |
 | `ignored-imports` | `import-boundaries` | `exclude`, its import pair tables beside the module patterns of the importers the contract leaves out |
 | `exempt-writers` | `invalidation` | `allowed-writers`, with the same entries |
-| `classes` | a [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), `{ ... }` | the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = ["pkg.Base"], methods = "run" }`, which takes in their subclasses as the old key did, or the methods by their qualified name in `names`, `{ names = ["*Host.run"] }` |
+| `classes` | a [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), `{ ... }` | the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = ["pkg.Base"], methods = "run" }`, which takes in their subclasses as the old key did, by their decorators in `decorated-with`, `{ decorated-with = ["pkg.registry.register"], methods = "run" }`, or the methods by their qualified name in `names`, `{ names = ["*Host.run"] }`. A class table with `decorated-with` in `classes` took in the subclasses of the classes the decorators mark. The function table selects the methods of the marked classes alone, and a table with `subclasses-of` names the others. |
 | `"reads"` | `references`, of a call contract or an effect boundary | `"all"`, which counts the same uses |
 | `writes-environment` | `forbid` | `writes-environment-variables`, which forbids the same changes. Its reports name the new token |
 | `pkg.*:NAME` | a key that names attributes, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `{ modules = ["pkg.*"], names = ["NAME"] }`, a [table of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names) with the same glob and name, one table for each name |
@@ -9399,8 +9411,8 @@ places as a contract's `allowed-*` entries do:
 - A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) of `modules`, `names`, and `exclude`
   selects as in contracts, with what is nested in what it selects:
   `{ modules = ["app.legacy"], exclude = ["app.legacy.<module>"] }` is every function and class of
-  `app.legacy` without its body. `subclasses-of` and `methods` are a configuration error here, as
-  a comment is judged without the classes of the project.
+  `app.legacy` without its body. `subclasses-of`, `decorated-with`, and `methods` are a
+  configuration error here, as a comment is judged without the declarations of the project.
 
 The reports, with the table above, for this `app/io.py`:
 

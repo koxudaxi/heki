@@ -5844,8 +5844,9 @@ const SEL_DEC: &str = "from pkg.sel_reg import register\n\n\n@register\nclass De
 /// The class tables of the attribute tables of a contract's targets follow the project: a
 /// subclass in a new file joins a `subclasses-of` table, a class in the module of an `exclude`
 /// table stays out, a class decorator a `decorated-with` table names counts while the class
-/// carries it, and a class whose base stops being `typing.Protocol` leaves a
-/// `subclasses-of = ["typing.Protocol"]` table. Each file reads the attribute its table guards.
+/// carries it, and a `subclasses-of = ["typing.Protocol"]` table holds a class based on
+/// `typing_extensions.Protocol` and leaves it once its base stops being a protocol. Each file
+/// reads the attribute its table guards.
 fn steps_selector_tables() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"selected\"\ntargets = [{{ classes = {{ modules = [\"pkg.sel_*\"], subclasses-of = [\"pkg.sel_base.SelBase\"], exclude = [{{ modules = [\"pkg.sel_skip\"] }}] }}, attributes = \"extra\" }}, {{ classes = {{ decorated-with = [\"pkg.sel_reg.register\"] }}, attributes = \"size\" }}, {{ classes = {{ modules = [\"pkg.sel_proto\"], subclasses-of = [\"typing.Protocol\"] }}, attributes = \"slot\" }}]\nforbidden-readers = [\"pkg.sel_*\"]\n"
@@ -5855,6 +5856,7 @@ fn steps_selector_tables() -> Vec<Step> {
             "from typing import Protocol\n\n\nclass Shape{base}:\n    slot: int\n\n\ndef peek(shape: Shape) -> int:\n    return shape.slot\n"
         )
     };
+    let extensions = protocol("(Protocol)").replace("from typing ", "from typing_extensions ");
     vec![
         Step::new(
             "the contract selects the classes of a base by tables",
@@ -5903,7 +5905,12 @@ fn steps_selector_tables() -> Vec<Step> {
         )
         .present(&[("pkg/sel_proto.py", "MUT203")]),
         Step::new(
-            "its base stops being `typing.Protocol`",
+            "its base becomes `typing_extensions.Protocol`",
+            vec![save("pkg/sel_proto.py", &extensions)],
+        )
+        .present(&[("pkg/sel_proto.py", "MUT203")]),
+        Step::new(
+            "its base stops being a protocol",
             vec![save("pkg/sel_proto.py", &protocol(""))],
         )
         .absent(&[("pkg/sel_proto.py", "MUT203")]),
@@ -5971,8 +5978,9 @@ const FN_BASE: &str = "class FnBase:\n    def __init__(self) -> None:\n        s
 const FN_OK: &str = "from pkg.fn_base import FnBase\n\n\nclass Ok(FnBase):\n    def bump(self, b: FnBase) -> None:\n        b.count = 2\n";
 
 /// The function tables of a contract's `allowed-writers` follow the project: a class that
-/// becomes a subclass of the base joins a `subclasses-of` table, and a method that leaves the
-/// `methods` glob of the table stops being allowed. The help of a report in another module stops
+/// becomes a subclass of the base joins a `subclasses-of` table, a method that leaves the
+/// `methods` glob of the table stops being allowed, and a `decorated-with` table allows a
+/// function and the methods of a class while they carry the decorator. The help of a report in another module stops
 /// naming an allowed method once it no longer writes the attribute. A table of `call-owners`
 /// targets selects the classes of another module, whose construction it then names: a renamed
 /// class leaves it.
@@ -5989,6 +5997,10 @@ fn steps_function_tables() -> Vec<Step> {
         "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"ct-jobs\"\ntargets = [{{ modules = [\"pkg.ct_model\"], names = [\"Ct*\"] }}]\nforbidden-callers = [\"pkg.ct_use\"]\n"
     );
     let ct_use = "from pkg.ct_model import CtJob\n\n\ndef make():\n    return CtJob()\n";
+    let decorated = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"fn-decorated\"\ntargets = [\"FnBase.count\"]\nallowed-writers = [{{ decorated-with = [\"pkg.fn_reg.register\"] }}]\n"
+    );
+    let fn_dec = "from pkg.fn_base import FnBase\nfrom pkg.fn_reg import register\n\n\n@register\nclass Dec:\n    def bump(self, b: FnBase) -> None:\n        b.count = 1\n\n\n@register\ndef reset(b: FnBase) -> None:\n    b.count = 0\n";
     vec![
         Step::new(
             "a class outside the table writes the attribute",
@@ -6020,6 +6032,49 @@ fn steps_function_tables() -> Vec<Step> {
             vec![
                 Action::Delete("pkg/fn_late.py"),
                 Action::Delete("pkg/fn_ok.py"),
+                Action::Delete("pkg/fn_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+        Step::new(
+            "a decorated class and a decorated function write the attribute",
+            vec![
+                Action::Configure(decorated),
+                Action::Create("pkg/fn_base.py", FN_BASE.to_owned()),
+                Action::Create(
+                    "pkg/fn_reg.py",
+                    "def register(obj):\n    return obj\n".to_owned(),
+                ),
+                Action::Create("pkg/fn_dec.py", fn_dec.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/fn_dec.py", "MUT201")]),
+        Step::new(
+            "the class loses the decorator",
+            vec![save(
+                "pkg/fn_dec.py",
+                &fn_dec.replace("@register\nclass", "class"),
+            )],
+        )
+        .present(&[("pkg/fn_dec.py", "MUT201")]),
+        Step::new(
+            "the class carries it again",
+            vec![save("pkg/fn_dec.py", fn_dec)],
+        )
+        .absent(&[("pkg/fn_dec.py", "MUT201")]),
+        Step::new(
+            "the function loses the decorator",
+            vec![save(
+                "pkg/fn_dec.py",
+                &fn_dec.replace("@register\ndef", "def"),
+            )],
+        )
+        .present(&[("pkg/fn_dec.py", "MUT201")]),
+        Step::new(
+            "the decorated files and contract are removed",
+            vec![
+                Action::Delete("pkg/fn_dec.py"),
+                Action::Delete("pkg/fn_reg.py"),
                 Action::Delete("pkg/fn_base.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],

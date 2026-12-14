@@ -1047,6 +1047,299 @@ fn subclasses_of_names_the_methods_of_a_class_and_its_subclasses() {
     );
 }
 
+const READERS: &str = r#"from typing import Protocol as TP
+
+from typing_extensions import Protocol
+
+
+class ExtReader(Protocol):
+    _limit: int
+
+    def _legacy(self) -> int: ...
+
+
+class StdReader(TP):
+    _limit: int
+
+    def _legacy(self) -> int: ...
+"#;
+
+const READS: &str = r#"from pkg.core import ExtReader, StdReader
+
+
+def ext(r: ExtReader) -> int:
+    return r._legacy()
+
+
+def std(r: StdReader) -> int:
+    return r._legacy()
+
+
+def ext_read(r: ExtReader) -> int:
+    return r._limit
+
+
+def std_read(r: StdReader) -> int:
+    return r._limit
+
+
+class Impl:
+    _limit = 3
+
+    def _legacy(self) -> int:
+        return 1
+
+
+def run() -> None:
+    ext(Impl())
+    std(Impl())
+    ext_read(Impl())
+    std_read(Impl())
+"#;
+
+/// A group of a function table that several contracts name selects for each as its list reads
+/// it: the code nested in the class it names where the list is one of code (`allowed-callers`),
+/// and the class alone in the `targets` of `call-owners`, also after a contract read it the
+/// other way.
+#[test]
+fn a_function_table_several_contracts_name_selects_for_each_as_its_list_reads_it() {
+    let p = Project::new("selectors_shared_table");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.groups]\njobs = [{ modules = [\"pkg.jobs\"], names = [\"Runner\"] }]\n\n[[tool.heki.call-owners]]\nname = \"save\"\ntargets = [\"pkg.store.save\"]\nallowed-callers = [\"@jobs\"]\n\n[[tool.heki.call-owners]]\nname = \"build\"\ntargets = [\"@jobs\"]\nforbidden-callers = [\"pkg.use\"]\n\n[[tool.heki.call-owners]]\nname = \"load\"\ntargets = [\"pkg.store.load\"]\nallowed-callers = [\"@jobs\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "def save() -> None:\n    pass\n\n\ndef load() -> None:\n    pass\n",
+    )
+    .write(
+        "pkg/jobs.py",
+        "from pkg.store import load, save\n\n\nclass Runner:\n    def run(self) -> None:\n        save()\n        load()\n\n\ndef helper() -> None:\n    save()\n",
+    )
+    .write(
+        "pkg/use.py",
+        "from pkg.jobs import Runner\nfrom pkg.store import load, save\n\n\ndef use(r: Runner) -> None:\n    Runner()\n    r.run()\n    save()\n    load()\n",
+    );
+    let at = |path: &str, line: u64| (path.to_owned(), line);
+    assert_eq!(
+        reports_lines(&p, "MUT204"),
+        [
+            at("pkg/jobs.py", 11),
+            at("pkg/use.py", 6),
+            at("pkg/use.py", 8),
+            at("pkg/use.py", 9),
+        ]
+    );
+}
+
+/// `subclasses-of` naming `typing.Protocol` or `typing_extensions.Protocol`, also through a
+/// module re-exporting it, or both, selects the protocols based on either, in a function table
+/// and in the class table of an attribute table: both make a class a protocol.
+#[test]
+fn subclasses_of_a_protocol_base_selects_the_protocols_of_both_modules() {
+    for (i, base) in [
+        "typing.Protocol",
+        "typing_extensions.Protocol",
+        "pkg.compat.Protocol",
+        "typing.Protocol\", \"typing_extensions.Protocol",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = Project::new(&format!("selectors_protocol_bases_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{{ subclasses-of = [\"{base}\"], methods = \"_[!_]*\" }}]\nforbidden-callers = [\"pkg.use\"]\n\n[[tool.heki.read-owners]]\nname = \"reads\"\ntargets = [{{ classes = {{ subclasses-of = [\"{base}\"] }}, attributes = \"_[!_]*\" }}]\nforbidden-readers = [\"pkg.use\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/compat.py", "from typing_extensions import Protocol\n")
+        .write("pkg/core.py", READERS)
+        .write("pkg/use.py", READS);
+        let lines: Vec<u64> = (reports_lines(&p, "MUT203,MUT204").into_iter())
+            .map(|(file, line)| {
+                assert_eq!(file, "pkg/use.py");
+                line
+            })
+            .collect();
+        assert_eq!(lines, [5, 9, 13, 17], "{base}");
+    }
+}
+
+const REGISTRY: &str = r#"def register(cls):
+    return cls
+
+
+def registered(name):
+    def mark(cls):
+        return cls
+
+    return mark
+"#;
+
+const ORDER: &str = r#"class Order:
+    def __init__(self) -> None:
+        self.status = "new"
+"#;
+
+/// The classes of a registry: one a decorator marks, one it does not, an undecorated subclass
+/// of the marked one, a marked class nested in another, one marked through an alias of the
+/// decorator, one marked by a decorator a call returns, and a function the same decorator
+/// marks. Each writes `Order.status` once.
+const JOBS: &str = r#"from pkg.order import Order
+from pkg.registry import register, registered
+from pkg.registry import register as reg
+
+
+@register
+class Nightly:
+    def run(self, order: Order) -> None:
+        order.status = "nightly"
+
+
+class Manual:
+    def run(self, order: Order) -> None:
+        order.status = "manual"
+
+
+class Later(Nightly):
+    def run(self, order: Order) -> None:
+        order.status = "later"
+
+
+class Outer:
+    @register
+    class Inner:
+        def run(self, order: Order) -> None:
+            order.status = "inner"
+
+    def run(self, order: Order) -> None:
+        order.status = "outer"
+
+
+@reg
+class Aliased:
+    def run(self, order: Order) -> None:
+        order.status = "aliased"
+
+
+@registered("weekly")
+class Weekly:
+    def run(self, order: Order) -> None:
+        order.status = "weekly"
+
+
+@register
+def handle(order: Order) -> None:
+    order.status = "handled"
+"#;
+
+/// A project whose `write-owners` contract guards `Order.status` with the allowed writers
+/// `writers` (and `__init__`), for the classes of [`JOBS`], with `rest` after the contract.
+fn jobs_project(name: &str, writers: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"status\"\ntargets = [\"pkg.order.Order.status\"]\nallowed-writers = [\"pkg.order.Order.__init__\", {writers}]\n{rest}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/registry.py", REGISTRY)
+    .write("pkg/order.py", ORDER)
+    .write("pkg/jobs.py", JOBS);
+    p
+}
+
+/// `decorated-with` in a function table selects the functions a decorator marks and the
+/// methods of the classes it marks, each by the object the decorator is bound to: an alias of
+/// it and a call returning it count, a marked nested class counts, a subclass of a marked class
+/// does not, as the decorator ran on the marked class only. `subclasses-of` names the
+/// subclasses. The removed `classes` table names the key in its error.
+#[test]
+fn decorated_with_selects_what_a_decorator_marks() {
+    let lines = |p: &Project| -> Vec<u64> {
+        (reports_lines(p, "MUT201").into_iter())
+            .map(|(file, line)| {
+                assert_eq!(file, "pkg/jobs.py");
+                line
+            })
+            .collect()
+    };
+    let cases = [
+        (
+            r#""pkg.order.Order.__init__""#,
+            vec![9, 14, 19, 26, 29, 35, 41, 46],
+        ),
+        (
+            r#"{ decorated-with = ["pkg.registry.register"], methods = "run" }"#,
+            vec![14, 19, 29, 41, 46],
+        ),
+        (
+            r#"{ decorated-with = ["pkg.registry.register", "pkg.registry.registered"], methods = "run" }"#,
+            vec![14, 19, 29, 46],
+        ),
+        (
+            r#"{ decorated-with = ["pkg.registry.register"] }"#,
+            vec![14, 19, 29, 41],
+        ),
+        (
+            r#"{ subclasses-of = ["pkg.jobs.Nightly"], decorated-with = ["pkg.registry.register"] }"#,
+            vec![14, 19, 26, 29, 35, 41, 46],
+        ),
+        (
+            r#"{ decorated-with = ["pkg.registry.register"], methods = "run" }, { subclasses-of = ["pkg.jobs.Nightly"], methods = "run" }"#,
+            vec![14, 29, 41, 46],
+        ),
+    ];
+    for (i, (writers, expected)) in cases.into_iter().enumerate() {
+        let p = jobs_project(&format!("selectors_decorated_with_{i}"), writers, "");
+        assert_eq!(lines(&p), expected, "{writers}");
+    }
+    // A group holds the table as a list holds it, where its keys are those of a class table too.
+    let p = jobs_project(
+        "selectors_decorated_with_group",
+        r#""@registry""#,
+        "\n[tool.heki.groups]\nregistry = [{ decorated-with = [\"pkg.registry.register\"] }]\n",
+    );
+    assert_eq!(lines(&p), [14, 19, 29, 41]);
+    let p = jobs_project(
+        "selectors_decorated_with_classes",
+        r#"{ classes = { decorated-with = ["pkg.registry.register"] }, methods = "run" }"#,
+        "",
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, by their decorators in `decorated-with`, `{ decorated-with = [\"pkg.registry.register\"], methods = \"run\" }`"),
+        "{stderr}"
+    );
+}
+
+/// The toy of the registry a class decorator marks: the method of the marked class is allowed,
+/// the same method of an unmarked class is reported.
+#[test]
+fn decorated_with_allows_the_methods_of_the_classes_a_registry_marks() {
+    let p = Project::new("selectors_decorated_with_registry");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"status\"\ntargets = [\"pkg.order.Order.status\"]\nallowed-writers = [\"pkg.order.Order.__init__\", { decorated-with = [\"pkg.registry.register\"], methods = \"run\" }]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/registry.py", "def register(cls):\n    return cls\n")
+    .write("pkg/order.py", ORDER)
+    .write(
+        "pkg/jobs.py",
+        "from pkg.order import Order\nfrom pkg.registry import register\n\n\n@register\nclass Nightly:\n    def run(self, order: Order) -> None:\n        order.status = \"done\"\n\n\nclass Manual:\n    def run(self, order: Order) -> None:\n        order.status = \"done\"\n",
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [("pkg/jobs.py".to_owned(), 13)]
+    );
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let cases = [
@@ -1086,12 +1379,12 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
             "a function table does not take `attributes`, a key of attribute tables",
         ),
         (
-            r#"[{ modules = ["pkg.*"], decorated-with = ["pkg.reg.op"] }]"#,
-            "a function table does not take `decorated-with`",
+            r#"[{ modules = ["pkg.*"], decorated-with = "pkg.reg.op" }]"#,
+            "`decorated-with` takes a non-empty list of strings",
         ),
         (
             "[{}]",
-            "an empty function table selects nothing; give it one of `modules`, `names`, `subclasses-of`, `methods`",
+            "an empty function table selects nothing; give it one of `modules`, `names`, `subclasses-of`, `decorated-with`, `methods`",
         ),
         (
             r#"[{ exclude = ["pkg.users.poke"] }]"#,
@@ -1103,7 +1396,7 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
         ),
         (
             r#"[{ classes = "pkg.store.Store", methods = "bump" }]"#,
-            "`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
+            "`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, by their decorators in `decorated-with`, `{ decorated-with = [\"pkg.registry.register\"], methods = \"run\" }`, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
         ),
         (
             r#"[{ modules = ["pkg.*"], exclude = [1] }]"#,
@@ -1131,6 +1424,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
   { modules = ["pkg.missing"] },
   { modules = ["pkg.users"], names = ["missing_*"] },
   { subclasses-of = ["pkg.store.Store"], methods = "drop" },
+  { decorated-with = ["pkg.store.missing"] },
   { modules = ["pkg.users"], exclude = ["pkg.store.Store.bump"] },
   { modules = ["pkg.users"], exclude = [{ modules = ["pkg.*"] }] },
 ]"#,
@@ -1147,6 +1441,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
             "selects no function: `modules = pkg.missing` names none",
             "selects no function: `modules` names 3 functions, `names = missing_*` none of them",
             "selects no function: `subclasses-of` names 3 functions, `methods = drop` none of them",
+            "selects no function: `decorated-with = pkg.store.missing` names none",
             "has an `exclude` entry, `pkg.store.Store.bump`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
         ],
@@ -1607,7 +1902,7 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
         ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", decorated-with = ["functools.cached_property"] }]"#,
-            "an attribute table does not take `decorated-with`, a key of class tables",
+            "an attribute table does not take `decorated-with`, a key of class and function tables",
         ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", methods = "y" }]"#,

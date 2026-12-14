@@ -41,7 +41,7 @@ const KEYS: [(&str, &[&str]); 13] = [
     ("modules", &["class", "function", "module"]),
     ("names", &["class", "function"]),
     ("subclasses-of", &["class", "function"]),
-    ("decorated-with", &["class"]),
+    ("decorated-with", &["class", "function"]),
     ("methods", &["function"]),
     ("attributes", &["attribute"]),
     ("key", &["attribute"]),
@@ -686,6 +686,7 @@ impl<'de> Deserialize<'de> for FunctionEntry {
         {"required": ["modules"]},
         {"required": ["names"]},
         {"required": ["subclasses-of"]},
+        {"required": ["decorated-with"]},
         {"required": ["methods"]},
     ])
 )]
@@ -705,6 +706,11 @@ pub struct FunctionTable {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(min = 1))]
     pub subclasses_of: Vec<String>,
+    /// Decorators by the object they are bound to (`pkg.registry.register`): the functions
+    /// carrying one, and the methods of the project classes carrying one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 1))]
+    pub decorated_with: Vec<String>,
     /// A glob of the method names (`run`, `_[!_]*`): the methods so named.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
@@ -740,6 +746,7 @@ fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
         modules: globs(table, "modules")?,
         names: globs(table, "names")?,
         subclasses_of: globs(table, "subclasses-of")?,
+        decorated_with: globs(table, "decorated-with")?,
         methods: member_glob(table, "methods", "method")?,
         exclude: excluded(table, function_entry)?,
         text: written(table),
@@ -1353,7 +1360,7 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
 }
 
 /// Why a function table takes no `classes`: the keys that name the methods of classes.
-const REMOVED_FUNCTION_CLASSES: &str = "`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`";
+const REMOVED_FUNCTION_CLASSES: &str = "`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, by their decorators in `decorated-with`, `{ decorated-with = [\"pkg.registry.register\"], methods = \"run\" }`, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`";
 
 /// The groups the `@name` entries of `table` name: in its [`GROUP_KEYS`] lists, in the tables
 /// of its `exclude`, and in the class table of its `classes`.

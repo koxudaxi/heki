@@ -352,6 +352,7 @@ f = lambda: 4  # noqa: E731
     for table in [
         "{ subclasses-of = [\"pkg.core.C\"] }",
         "{ methods = \"meth\" }",
+        "{ decorated-with = [\"pkg.core.mark\"] }",
         "{ modules = [\"pkg\"], exclude = [{ methods = \"meth\" }] }",
     ] {
         let p = project("inline_scope_table_errors", &lint(table), &files);
@@ -359,7 +360,7 @@ f = lambda: 4  # noqa: E731
         assert_eq!(code, 2, "{table}: {stderr}");
         assert!(
             stderr.contains(&format!(
-                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of` or `methods`, as the comments of a file are judged without the classes of the project: `{table}`"
+                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of`, `decorated-with`, or `methods`, as the comments of a file are judged without the declarations of the project: `{table}`"
             )),
             "{table}: {stderr}"
         );
