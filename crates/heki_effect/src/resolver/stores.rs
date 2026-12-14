@@ -6380,11 +6380,11 @@ impl ProjectDecls {
     /// bind is the caller's to tell, as the types leave `None` out. Over the classes of its
     /// family ([`Self::instance_family`]):
     /// - the stores are through `self` in a method of the class, none of a value that may be
-    ///   `None`, and the class annotates no type allowing `None` (`ClassDecl::unowned_attrs`); no
+    ///   `None`, and the class annotates no type allowing `None` (`ClassDecl::unowned_attrs`), no
     ///   other module stores it, and no module stores or deletes it through a receiver of no
-    ///   class heki knows;
+    ///   class heki knows.
     /// - nothing deletes it ([`ConstructionFacts::deleted`]), stores names heki cannot read, or
-    ///   binds it at class level (`_conn = None` in the body), and no property has the name;
+    ///   binds it at class level (`_conn = None` in the body), and no property has the name.
     /// - the construction of the class and of each of its project subclasses binds it: along
     ///   the MRO, an `__init__` or `__post_init__` storing it through `self` comes before any
     ///   `__init__` of its own that does not call the next one through `super()`
@@ -6394,12 +6394,9 @@ impl ProjectDecls {
     /// ([`AttrStore::Established`]).
     pub(crate) fn held_once_built(&self, class: &str, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
-        if self.property_names.contains(attr)
+        let open = self.property_names.contains(attr)
             || self.attr_stored_untyped(attr)
-            || self.attr_deleted_untyped(attr)
-        {
-            return false;
-        }
+            || self.attr_deleted_untyped(attr);
         let class = self.canonical(class);
         // A deletion is noted by the receiver's class, a store in `__init__` by the class's own
         // qualname.
@@ -6416,25 +6413,28 @@ impl ProjectDecls {
         let plain = |c: &String| {
             self.class(c).is_some_and(|decl| {
                 !self.stores_any_attr(c, decl)
-                    && decl.unowned_attrs.binary_search_by(|a| (**a).cmp(attr)).is_err()
+                    && decl
+                        .unowned_attrs
+                        .binary_search_by(|a| (**a).cmp(attr))
+                        .is_err()
                     && !self.attr_stored_elsewhere(c, attr)
                     && self.class_binding(c, attr) == ClassBinding::None
                     && !deleted(c)
             })
         };
+        // The first class along the MRO whose `__init__` stores it or ends the chain of calls.
+        let chains =
+            |c: &str| (self.class(c)).is_some_and(|d| d.may_chain_to_next.contains("__init__"));
+        let ends =
+            |c: &&String| init_binds(c) || self.own_method(c, "__init__").is_some() && !chains(c);
         let built_with = |instance: &String| {
-            for c in self.mro(instance).iter() {
-                if init_binds(c) {
-                    return true;
-                }
-                let chains = |d: &ClassDecl| d.may_chain_to_next.contains("__init__");
-                if self.own_method(c, "__init__").is_some() && !self.class(c).is_some_and(chains) {
-                    return false;
-                }
-            }
-            false
+            self.mro(instance)
+                .iter()
+                .find(ends)
+                .is_some_and(|c| init_binds(c))
         };
-        self.instance_family(&class).iter().all(plain)
+        !open
+            && self.instance_family(&class).iter().all(plain)
             && std::iter::once(class.clone())
                 .chain(self.subclasses_of(&class, Asker::Tests))
                 .all(|c| built_with(&c))

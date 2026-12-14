@@ -3472,3 +3472,300 @@ fn a_write_the_module_body_makes_holding_the_lock_guards_nothing() {
     );
     assert_eq!(found(&diagnostics(&p, SELECT)), vec![]);
 }
+
+/// Lazy initializations of an attribute every built instance holds bound to an object its
+/// methods make, which no run on a shared instance takes: under a `None` test of `getattr` with a
+/// `None` default (read into a local first, or not), of the attribute itself, and under a
+/// presence test. A subclass whose constructor calls the base class's through `super()` builds
+/// its instances holding it too.
+const HELD_ONCE_BUILT: &str = r#"import threading
+from pathlib import Path
+
+
+class Supervisor:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[Path, str] = {}
+
+    def reserve(self, path: Path) -> None:
+        pending = getattr(self, "_pending", None)
+        if pending is None:
+            pending = {}
+            self._pending = pending
+        with self._lock:
+            pending[path] = "x"
+
+    def finish(self, path: Path) -> None:
+        with self._lock:
+            self._pending[path] = "done"
+
+
+class Extended(Supervisor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.extra = 1
+
+
+def supervise(paths: list[Path]) -> None:
+    sup = Supervisor()
+    for p in paths:
+        threading.Thread(target=sup.reserve, args=(p,)).start()
+    sup.finish(paths[0])
+
+
+class Inline:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Direct:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if self._pending is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Present:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if not hasattr(self, "_pending"):
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+"#;
+
+/// The same lazy initializations where a shared instance may lack the attribute or hold `None`,
+/// or may hold an object handed in: a method stores `None`, only the lazy store binds it, the
+/// class body binds `None`, a method deletes it, the test is of truthiness (an empty dict is
+/// false), a subclass's constructor skips the base class's, the constructor stores a parameter
+/// that may be `None` or annotates the attribute as allowing `None`, and the test is of another
+/// object's attribute.
+const MAY_BE_UNSET: &str = r#"import threading
+
+
+class ResetToNone:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+    def close(self) -> None:
+        with self._lock:
+            self._pending = None
+
+
+class OnlyLazy:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class ClassLevelNone:
+    _pending = None
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if self._pending is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Deleted:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+    def drop(self) -> None:
+        del self._pending
+
+
+class FalsyTest:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if not self._pending:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Base:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class SkipsBase(Base):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        threading.Thread(target=self.finish).start()
+
+
+class GivenOrNone:
+    def __init__(self, pending: dict[str, str] | None = None) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Optional:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] | None = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Adopted:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def adopt(self, other: "Adopted") -> None:
+        if other._pending is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+"#;
+
+/// The line of the last of `needles`, each the first line holding it after the one before.
+fn line_along(source: &str, needles: &[&str]) -> u64 {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut at = 0;
+    for needle in needles {
+        let found = lines[at..].iter().position(|l| l.contains(needle));
+        at += found.unwrap_or_else(|| panic!("{needle} in {needles:?}")) + 1;
+    }
+    at as u64
+}
+
+#[test]
+fn a_lazy_initialization_of_an_attribute_every_built_instance_holds_is_not_reported() {
+    let p = Project::new("eff117_held_once_built");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/held.py", HELD_ONCE_BUILT)
+        .write("pkg/unset.py", MAY_BE_UNSET);
+    let diags = diagnostics(&p, SELECT);
+    let lazy = |class: &str, method: &str| {
+        d(
+            "pkg/unset.py",
+            line_along(
+                MAY_BE_UNSET,
+                &[
+                    &format!("class {class}"),
+                    &format!("def {method}"),
+                    "self._pending = {}",
+                ],
+            ),
+            &format!("{class}.{method}"),
+            "self._pending->self._lock",
+        )
+    };
+    let mut expected = vec![
+        lazy("ResetToNone", "reserve"),
+        lazy("OnlyLazy", "reserve"),
+        lazy("ClassLevelNone", "reserve"),
+        lazy("Deleted", "reserve"),
+        d(
+            "pkg/unset.py",
+            line_of(MAY_BE_UNSET, "del self._pending"),
+            "Deleted.drop",
+            "self._pending->self._lock",
+        ),
+        lazy("FalsyTest", "reserve"),
+        lazy("Base", "reserve"),
+        lazy("GivenOrNone", "reserve"),
+        lazy("Optional", "reserve"),
+        lazy("Adopted", "adopt"),
+    ];
+    expected.sort();
+    assert_eq!(found(&diags), expected, "{diags:#?}");
+}
