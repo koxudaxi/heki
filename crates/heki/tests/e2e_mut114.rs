@@ -2672,8 +2672,10 @@ from functools import cache
 
 import marks
 from marks import MISSING as IMPORTED
+from vendor import Unknown
 
 MISSING = object()
+DEFAULT = object()
 TWICE = object()
 TWICE = object()
 
@@ -2713,6 +2715,11 @@ def instance_tested(value: Header | Other) -> None:
     if isinstance(value, Other):
         return
     value.fields(",").append("x")
+
+
+def instance_unknown(value: Header | Other) -> None:
+    if isinstance(value, Unknown):
+        value.fields(",").append("x")
 
 
 def returned(headers: dict[str, Header]) -> None:
@@ -2764,6 +2771,15 @@ def chained_positional(headers: ChainMap[str, Header]) -> None:
     value = headers.get("content", MISSING)
     if value is not MISSING:
         value.fields(",").append("x")
+
+
+def keyed_by_sentinel(headers: dict[object, Header]) -> None:
+    value = headers.get(DEFAULT, MISSING)
+    if value is MISSING:
+        return
+    if value is DEFAULT:
+        raise KeyError("default")
+    value.fields(",").append("x")
 
 
 def mutable(headers: MutableMapping[str, Header]) -> None:
@@ -2895,7 +2911,8 @@ def copied(headers: dict[str, Header]) -> None:
 /// A `get` or `pop` given an `object()` sentinel as its default gives the stored header or the
 /// sentinel, and where an identity test with the sentinel fails, only the header is left: after
 /// `if value is MISSING: return` or `raise`, under `is not` with the operands either way and
-/// joined by `and`, through `ChainMap` and `MutableMapping` with `default=`, for a sentinel
+/// joined by `and`, also beside a test with another sentinel the call is given as its key,
+/// through `ChainMap` and `MutableMapping` with `default=`, for a sentinel
 /// another module binds, imported by name or read as a member of its module, for `next` and
 /// `getattr` given the sentinel (also on a receiver an `isinstance` test narrowed), and for a
 /// helper handing it on to `get`. Nothing where the default is a parameter declared `object`,
@@ -2906,7 +2923,8 @@ def copied(headers: dict[str, Header]) -> None:
 /// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
 /// sentinel, and for a change of a copy. The call on the narrowed value runs every
 /// implementation the narrowed class has, as past a failed `isinstance` test, so the claim is
-/// exact.
+/// exact. A test of a class heki does not know leaves the value of no known class, so its call
+/// is heuristic.
 #[test]
 fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     let p = Project::new("mut114_sentinel_gets");
@@ -2926,6 +2944,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
         reports,
         [
             ("instance_tested", "exact"),
+            ("instance_unknown", "heuristic"),
             ("returned", "exact"),
             ("raised", "exact"),
             ("tested_apart", "exact"),
@@ -2934,6 +2953,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
             ("chained", "exact"),
             ("chained_apart", "exact"),
             ("chained_positional", "exact"),
+            ("keyed_by_sentinel", "exact"),
             ("mutable", "exact"),
             ("imported", "exact"),
             ("module_member", "exact"),

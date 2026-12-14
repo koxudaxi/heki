@@ -2074,11 +2074,13 @@ struct Engine<'e, 'a> {
     /// A pass added a value to `child_stored`.
     child_stored_grew: Cell<bool>,
     /// The calls an identity test with an `object()` sentinel tests the result of, by the
-    /// variable of the result, with the argument naming the sentinel ([`Engine::sentinel_test`]).
-    sentinel_calls: FxHashMap<VarId, VarId>,
-    /// By each of those calls, whether it gives no instance of `object` but the sentinel: typed
-    /// as if it did not pass the sentinel ([`Engine::is_left_out`]), it gives none.
-    only_sentinel: FxHashMap<VarId, bool>,
+    /// variable of the result, with the arguments naming the sentinels the tests name
+    /// ([`Engine::sentinel_test`]).
+    sentinel_calls: FxHashMap<VarId, Vec<VarId>>,
+    /// By each of those calls and arguments, whether the call gives no instance of `object` but
+    /// the sentinel the argument names: typed as if it did not pass the argument
+    /// ([`Engine::is_left_out`]), it gives none.
+    only_sentinel: FxHashMap<(VarId, VarId), bool>,
     /// The argument the call being typed again is typed without.
     left_out_arg: Cell<Option<VarId>>,
 }
@@ -2494,10 +2496,11 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             self.store_read = own_store_reads(self.shape, &stored, &budget);
         }
-        self.sentinel_calls = insts()
-            .filter_map(|i| self.sentinel_test(&i.kind))
-            .map(|test| (test.call, test.arg))
-            .collect();
+        let mut sentinel_calls: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
+        for test in insts().filter_map(|i| self.sentinel_test(&i.kind)) {
+            sentinel_calls.entry(test.call).or_default().push(test.arg);
+        }
+        self.sentinel_calls = sentinel_calls;
         if !f.class_patterns.is_empty() || !self.sentinel_calls.is_empty() || insts().any(|i| {
             matches!(&i.kind, InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                 if name == "isinstance")
@@ -2666,15 +2669,15 @@ impl<'e, 'a> Engine<'e, 'a> {
                             Err(Pending) => Fact::Unset,
                         };
                         self.update(dst, fact);
-                        // A call a sentinel test tests the result of, typed again without the
+                        // A call a sentinel test tests the result of, typed again without each
                         // sentinel, under the checks guarding its block.
-                        if let Some(&arg) = self.sentinel_calls.get(&dst) {
+                        for &arg in self.sentinel_calls.get(&dst).into_iter().flatten() {
                             self.left_out_arg.set(Some(arg));
                             let past = self.step(inst);
                             self.left_out_arg.set(None);
                             let only = matches!(past, Ok(Some(t))
                                 if !t.members().iter().any(|o| o.class == "builtins.object"));
-                            self.only_sentinel.insert(dst, only);
+                            self.only_sentinel.insert((dst, arg), only);
                         }
                     }
                 }
@@ -3072,7 +3075,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             .filter(|o| !is_object(o))
             .cloned()
             .collect();
-        if kept.len() < members.len() && self.only_sentinel.get(&test.call) == Some(&true) {
+        let only_sentinel = self.only_sentinel.get(&(test.call, test.arg));
+        if kept.len() < members.len() && only_sentinel == Some(&true) {
             out.insert(x, Ty::of_part(kept, members));
         }
     }
