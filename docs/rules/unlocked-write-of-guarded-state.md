@@ -151,10 +151,12 @@ It does not report:
   subclass stores the attribute on every path to a `return` (an `__init__` calling
   `super().__init__()` leaves it to the next one, and a dataclass's generated `__init__` to its
   `__post_init__`). Every binding of it through `self` is a new container, an instance a class
-  call makes, a parameter whose annotation names one class without `None` and that has no `None`
-  default, or such a value where a test found it set (`pending or {}`, `pending if pending is
-  not None else {}`, the fall-through past `if pending is None: pending = {}`). Nothing deletes it (also `self.__dict__.pop("_pending", None)` or a function of
-  another module), stores `None` in it, binds it at class level, or annotates it as allowing
+  call makes, a parameter whose annotation names one class without `None` (not `object`, `Any`
+  or `Hashable`, also not through a type alias of any module) and that has no `None` default,
+  or such a value where a test found it set (`pending or {}`, `pending if pending is not None
+  else {}`, the fall-through past `if pending is None: pending = {}`). Nothing deletes it (also
+  `self.__dict__.pop("_pending", None)` or a function of another module), stores `None` in it,
+  binds it at class level, or annotates it as allowing
   `None`. No class of the instance decides what pickle or `copy` rebuilds (`__getstate__`,
   `__setstate__`), and no method makes an instance through `__new__` without it. A truthiness
   test (`if not self._pending:`) runs for an empty container and stays reported, and so does a
