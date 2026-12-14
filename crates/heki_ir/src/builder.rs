@@ -3134,11 +3134,19 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 self.branch_on_test(cond, fail, span);
             }
             Pattern::MatchSequence(ms) => {
-                self.structural_test(subject, crate::PatternShape::Sequence, fail, span);
                 let star = ms
                     .patterns
                     .iter()
                     .position(|p| matches!(p, Pattern::MatchStar(_)));
+                let indexed = star.is_some_and(
+                    |s| matches!(&ms.patterns[s], Pattern::MatchStar(st) if st.name.is_none()),
+                );
+                let shape = if indexed {
+                    crate::PatternShape::IndexedSequence
+                } else {
+                    crate::PatternShape::Sequence
+                };
+                self.structural_test(subject, shape, fail, span);
                 let len = ms.patterns.len();
                 for (i, sub) in ms.patterns.iter().enumerate() {
                     if let Pattern::MatchStar(st) = sub {

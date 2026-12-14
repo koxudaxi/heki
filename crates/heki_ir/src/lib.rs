@@ -849,8 +849,11 @@ pub const UNPACKED: &str = ".unpacked";
 /// ([`IrFunction::shape_patterns`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PatternShape {
-    /// `case [a, b]`, `case []`.
+    /// `case [a, b]`, `case [a, *rest]`, `case []`: CPython unpacks the subject, which iterates
+    /// it.
     Sequence,
+    /// `case [a, *_]`: CPython reads each item a sub-pattern tests by a subscript.
+    IndexedSequence,
     /// `case {"k": v}`.
     Mapping,
 }

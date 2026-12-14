@@ -1770,6 +1770,28 @@ class Lazy(Mapping):
         return self._memo[key]
 
 
+class Overlay(Mapping):
+    def __init__(self, raw: dict[str, str]) -> None:
+        self._raw = raw
+        self._memo: dict[str, list[str]] = {}
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __iter__(self):
+        return iter(self._raw)
+
+    def __getitem__(self, key: str) -> list[str]:
+        if key not in self._memo:
+            self._memo[key] = self._raw[key].split(",")
+        return self._memo[key]
+
+    def get(self, key: str, default=None):
+        if key in self._raw:
+            return self._raw[key].split(",")
+        return default
+
+
 def fixed(rows: Rows) -> None:
     match rows:
         case [first, _]:
@@ -1817,17 +1839,30 @@ def mapping(conf: Lazy) -> None:
 
 def mapping_subscript(conf: Lazy) -> None:
     conf["names"].append("x")
+
+
+def own_get(conf: Overlay) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
+
+
+def untyped(conf) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
 "#;
 
-/// An item a sequence pattern takes is not the call of the cached `__getitem__` that a subscript
-/// is: without `*_` CPython unpacks the subject, which runs `__iter__` (here a new list per row),
-/// as `first, _ = rows` does. A mapping pattern reads a value by the subject's `get`, which runs
-/// `__getitem__` only when the class takes `get` from `Mapping`. So a change of such an item or
-/// value is heuristic, also in a nested pattern and with `*_`, while the subscripts beside them,
-/// with a constant or a local index, stay exact. The items of a star capture are items of a new
-/// list.
+/// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
+/// a subscript is: CPython unpacks the subject, which runs `__iter__` (here a new list per row),
+/// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
+/// a nested pattern. With `*_` CPython reads the item by a subscript: exact. A mapping pattern
+/// reads a value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
+/// subscripts the object, heuristic where it defines its own. The subscripts beside them, with a
+/// constant or a local index, stay exact. The items of a star capture are items of a new list,
+/// and a value of no known class gives nothing.
 #[test]
-fn mut114_leaves_the_item_a_pattern_takes_heuristic() {
+fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     let p = Project::new("mut114_pattern_items");
     p.write("patterns.py", PATTERN_ITEMS);
     let diags = diagnostics(&p, &["--select", "MUT114"]);
@@ -1846,11 +1881,12 @@ fn mut114_leaves_the_item_a_pattern_takes_heuristic() {
             ("fixed", "heuristic"),
             ("named_star", "heuristic"),
             ("nested", "heuristic"),
-            ("wildcard_star", "heuristic"),
+            ("wildcard_star", "exact"),
             ("subscript", "exact"),
             ("local_index", "exact"),
-            ("mapping", "heuristic"),
+            ("mapping", "exact"),
             ("mapping_subscript", "exact"),
+            ("own_get", "heuristic"),
         ],
         "{diags:#?}"
     );

@@ -236,7 +236,7 @@ impl ReadKinds {
     /// What the shape test of a pattern reads of its subject.
     pub(crate) const fn of_pattern(shape: PatternShape) -> Self {
         match shape {
-            PatternShape::Sequence => Self::SEQUENCE_PATTERN,
+            PatternShape::Sequence | PatternShape::IndexedSequence => Self::SEQUENCE_PATTERN,
             PatternShape::Mapping => Self::MAPPING_PATTERN,
         }
     }

@@ -30,7 +30,7 @@ use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, re
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
     FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, Must,
-    PathReader, Paths, Progress, SmallDisplay, Terminator, VarId,
+    PathReader, Paths, PatternShape, Progress, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
@@ -17028,17 +17028,25 @@ fn constructor(project: &ProjectDecls, class: &str, init: Callee) -> Callee {
     }
 }
 
-/// Whether the subscript of `obj` at `span` is one the builder emits for an item of a sequence
-/// pattern or a value of a mapping pattern that tests `obj` (`case [a, b]:`, `case {"k": v}:`):
-/// it lies inside the pattern, whose test is lowered at the pattern's own location. A subscript
-/// written in the source is never inside a pattern.
-fn pattern_takes(shape: &FnShape<'_>, obj: VarId, span: Span) -> bool {
-    (shape.f.shape_patterns.iter()).any(|p| {
-        p.subject == obj
-            && (shape.inst(p.test))
-                .is_some_and(|test| test.span.start <= span.start && span.end <= test.span.end)
-    })
+/// The shape of the sequence or mapping pattern testing `obj` for which the builder emits the
+/// subscript of `obj` at `span` (`case [a, b]:`, `case {"k": v}:`): the subscript lies inside
+/// the pattern, whose test is lowered at the pattern's own location. A subscript written in the
+/// source is never inside a pattern.
+fn pattern_taking(shape: &FnShape<'_>, obj: VarId, span: Span) -> Option<PatternShape> {
+    let inside = |test: &Inst| test.span.start <= span.start && span.end <= test.span.end;
+    (shape.f.shape_patterns.iter())
+        .find(|p| p.subject == obj && shape.inst(p.test).is_some_and(inside))
+        .map(|p| p.shape)
 }
+
+/// The library bases whose `get` reads the object's own subscript (`Mapping.get` runs
+/// `self[key]`; `MutableMapping` takes it from `Mapping`).
+const MAPPING_GET_BASES: &[&str] = &[
+    "collections.abc.Mapping",
+    "collections.abc.MutableMapping",
+    "typing.Mapping",
+    "typing.MutableMapping",
+];
 
 /// Resolution of a call target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18128,17 +18136,23 @@ impl<'a> TypeCtx<'a> {
             } => true,
             // An unpacking (`a, b = obj`, lowered to subscripts) runs `__iter__` when the class of
             // `obj` has one, which the targets of a subscript leave out. So does a sequence
-            // pattern without `*_` (`case [a, b]:`), and a mapping pattern (`case {"k": v}:`)
-            // reads a value by `obj.get(key, default)`, which runs `__getitem__` only when the
-            // class takes `get` from `Mapping`.
+            // pattern without `*_` (`case [a, b]:`), while one with `*_` reads its items by
+            // subscripts. A mapping pattern (`case {"k": v}:`) reads a value by
+            // `obj.get(key, default)` ([`Self::gets_by_subscript`]).
             InstKind::SubscriptLoad {
                 dst, obj, index, ..
             } => {
-                let taken = (shape.inst(*dst)).is_some_and(|i| {
-                    crate::consumption::is_unpacking(shape, *index, i.span)
-                        || pattern_takes(shape, *obj, i.span)
-                });
-                !taken && self.subscript_targets_complete(val(*obj))
+                let at = shape.inst(*dst).map(|i| i.span);
+                let complete = || self.subscript_targets_complete(val(*obj));
+                match at.and_then(|span| pattern_taking(shape, *obj, span)) {
+                    Some(PatternShape::Sequence) => false,
+                    Some(PatternShape::Mapping) => self.gets_by_subscript(val(*obj)) && complete(),
+                    Some(PatternShape::IndexedSequence) | None => {
+                        !at.is_some_and(|span| {
+                            crate::consumption::is_unpacking(shape, *index, span)
+                        }) && complete()
+                    }
+                }
             }
             _ => false,
         }
@@ -18158,6 +18172,24 @@ impl<'a> TypeCtx<'a> {
         let callee = self.resolve_method(obj, "__getitem__");
         matches!(callee, Callee::Project(..))
             && self.method_targets_complete(obj, "__getitem__", &callee)
+    }
+
+    /// Whether a mapping pattern over `obj` reads its values through `__getitem__`. Python reads a
+    /// value by `obj.get(key, default)`: the class of `obj` must take `get` from a base of
+    /// [`MAPPING_GET_BASES`], the first base outside the project along its MRO, with no project
+    /// class it or a subclass may be defining its own. `dict.get` reads the stored value and runs
+    /// no `__getitem__`.
+    fn gets_by_subscript(&self, obj: Option<&Val>) -> bool {
+        let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
+            return false;
+        };
+        let mro = self.project.declared_mro(class);
+        let base = mro.iter().find(|c| !self.project.is_project_class(c));
+        base.is_some_and(|b| MAPPING_GET_BASES.contains(&b.as_str()))
+            && !matches!(
+                self.resolve_method(obj, "get"),
+                Callee::Project(..) | Callee::TooMany(..)
+            )
     }
 
     /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
