@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1075,6 +1076,42 @@ def stopped_per_item_tn(conn: _ResetConnection, names: list[str]) -> None:
         except sqlite3.Error:
             conn.drop()
             break
+
+
+class _TableNames:
+    def __init__(self, cur: sqlite3.Cursor) -> None:
+        self.cur = cur
+        self._names = None
+
+    def forget(self) -> None:
+        self._names = None
+
+    def print_names_tp(self, keys: list[str]) -> None:
+        for key in keys:
+            self.forget()
+            if self._names is None:
+                # EXPECT: EFF103 (the helper clears the names the loop keeps, so the loop queries them again)
+                self._names = self.cur.execute("SELECT name FROM sqlite_master").fetchall()
+            print(key, self._names)
+
+
+class _Columns:
+    def __init__(self, cur: sqlite3.Cursor) -> None:
+        self.cur = cur
+
+    @cached_property
+    def names(self):
+        return self.cur.execute("SELECT name FROM sqlite_master").fetchall()
+
+    def disable(self) -> None:
+        self.names = None
+
+    def print_rows_tn(self, rows: list[str]) -> None:
+        for row in rows:
+            if not row:
+                self.disable()
+            # MUST NOT report EFF103: the None stored in the cached property stays, so no read queries again
+            print(row, self.names)
 
 
 class _DatabaseRow:

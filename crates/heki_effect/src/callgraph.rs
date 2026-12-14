@@ -810,6 +810,7 @@ fn recompute(
             attr: name.to_owned(),
             container: false,
             direct: true,
+            presence: true,
         };
         guards::kept_per(&mut s, 1, &slot);
     }
@@ -1096,7 +1097,7 @@ fn through_hand_ons(
                         None,
                         &index.param_capacities,
                         &[],
-                        0,
+                        guards::ResetLoops::default(),
                     ) else {
                         continue;
                     };
@@ -2681,7 +2682,7 @@ fn transfer(
             handed.map(|(by, call)| (&by.helper, &call.guards)),
             &index.param_capacities,
             drops,
-            0,
+            guards::ResetLoops::default(),
         ) else {
             continue;
         };

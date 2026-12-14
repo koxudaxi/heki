@@ -317,7 +317,9 @@ pub(crate) fn through_call(
         return None;
     }
     let mapped = lock.through(bc)?;
-    let mut through = guards::through_call(site, bc, Some(&acq.guards), None, capacities, &[], 0)?;
+    let resets = guards::ResetLoops::default();
+    let mut through =
+        guards::through_call(site, bc, Some(&acq.guards), None, capacities, &[], resets)?;
     through.guards.once_per = None;
     through.guards.forced = crate::MayGiven::default();
     through.guards.retain_inputs(|g| !assigned(g, own_writes));

@@ -104,7 +104,14 @@ A loop that resets the attribute or the global again makes the client again in e
 deletes it on the same object (`self._drop()`, `close(pool)`, `del self.conn` for a cached
 property, also through a helper that calls one), on a way that returns with no call and no
 store after the reset. Every lookup in that loop counts, a second one in the same iteration
-too. A reset counts only where the loop goes round again after it: one followed by `break`,
+too, and so does the loop's own lazy initialization (`self._drop()` then
+`if self._conn is None: self._conn = connect()` in the loop body). An attribute kept by its
+presence, a `functools.cached_property` or one a `hasattr` test or an `except AttributeError:`
+clause finds missing, is reset only by deleting it: storing `None` in it (`self.client = None`)
+leaves it there, and the next read returns `None` without making a client. A helper under a
+decorator that may pass it other arguments (`return fn(current_pool(), *args, **kwargs)`)
+counts as resetting only its receiver: what the loop passes may not reach its parameters.
+A reset counts only where the loop goes round again after it: one followed by `break`,
 `return`, or `raise` (`self._conn = None` then `break` in an `except` clause) leaves the loop
 and is not reported, while one followed by `continue`, or one that leaves only an inner loop
 of a loop that goes round, is. Not reported: a helper that connects again after the reset (`self._conn = None` then

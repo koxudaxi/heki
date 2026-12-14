@@ -1,10 +1,11 @@
 //! The tables of one function that walks read in place of scans over its blocks.
 
+use super::{Answer, Budget, Visit, reach};
 use crate::{
     BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, NaturalLoop, Terminator,
     VarId,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 
 /// Where a value is defined.
@@ -42,8 +43,11 @@ pub struct FnShape<'a> {
     dominators: OnceCell<DominatorTree>,
     loops: OnceCell<Loops>,
     /// Per loop (an index into `f.loops`), the blocks of [`Self::repeats`], sorted, each loop's
-    /// computed on first use.
-    repeating: OnceCell<Vec<OnceCell<Vec<BlockId>>>>,
+    /// computed on first use: open once [`Self::repeating_steps`] is spent.
+    repeating: OnceCell<Vec<OnceCell<Answer<Vec<BlockId>>>>>,
+    /// The budget of the walks of [`Self::repeats`], one step per block a walk reaches: nested
+    /// loops walk the blocks they share once each.
+    repeating_steps: OnceCell<Budget>,
     starred: OnceCell<Vec<(VarId, u32)>>,
     except_star: OnceCell<ExceptStarIndex>,
 }
@@ -114,6 +118,7 @@ impl<'a> FnShape<'a> {
             dominators: OnceCell::new(),
             loops: OnceCell::new(),
             repeating: OnceCell::new(),
+            repeating_steps: OnceCell::new(),
             starred: OnceCell::new(),
             except_star: OnceCell::new(),
         }
@@ -454,32 +459,41 @@ impl<'a> FnShape<'a> {
     /// Whether some way from `b` along normal and exception edges comes back to the header of
     /// `lp`, one of `f.loops`, without leaving its body: the loop goes round again after `b`.
     /// Every way on from another block of the body leaves the loop (`break`, `return`, `raise`).
-    pub fn repeats(&self, lp: &NaturalLoop, b: BlockId) -> bool {
-        self.index_of(lp)
-            .is_some_and(|li| self.repeating_in(li).binary_search(&b).is_ok())
+    /// Open once the walks of this function's loops have spent their budget.
+    pub fn repeats(&self, lp: &NaturalLoop, b: BlockId) -> Answer<bool> {
+        self.index_of(lp).map_or(Answer::Known(false), |li| {
+            (self.repeating_in(li)).map(|blocks| blocks.binary_search(&b).is_ok())
+        })
     }
 
     /// The blocks of [`Self::repeats`] for loop `li`: one walk back from the loop's back edges
     /// over the edges inside its body.
-    fn repeating_in(&self, li: usize) -> &[BlockId] {
+    fn repeating_in(&self, li: usize) -> Answer<&[BlockId]> {
         let loops = self
             .repeating
             .get_or_init(|| (self.f.loops.iter()).map(|_| OnceCell::new()).collect());
-        loops[li].get_or_init(|| {
-            let header = self.f.loops[li].header;
+        let blocks = loops[li].get_or_init(|| {
+            let budget = self
+                .repeating_steps
+                .get_or_init(|| Budget::of_function("walk::FnShape::repeats", self.f));
             let inside = |b: &BlockId| self.in_loop(li, *b);
-            let mut stack: Vec<BlockId> =
-                self.preds(header).iter().copied().filter(inside).collect();
-            let mut seen: FxHashSet<BlockId> = FxHashSet::default();
-            while let Some(b) = stack.pop() {
-                if seen.insert(b) {
-                    stack.extend(self.preds(b).iter().copied().filter(inside));
-                }
-            }
-            let mut out: Vec<BlockId> = seen.into_iter().collect();
-            out.sort();
-            out
-        })
+            let back_edges = self.preds(self.f.loops[li].header).iter().copied();
+            let mut found: Vec<BlockId> = Vec::new();
+            let walked = reach(
+                budget,
+                back_edges.filter(inside),
+                |b, next| next.extend(self.preds(b).iter().copied().filter(inside)),
+                |b| {
+                    found.push(b);
+                    Visit::<()>::Expand
+                },
+            );
+            walked.map(|_| {
+                found.sort_unstable();
+                found
+            })
+        });
+        blocks.as_ref().map(Vec::as_slice)
     }
 
     fn loops_table(&self) -> &Loops {

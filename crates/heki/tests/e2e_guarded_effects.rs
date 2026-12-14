@@ -2150,14 +2150,18 @@ fn lazy_initialization_reset_through_helpers() {
 /// A reset a project helper makes in a loop, which lasts until the helper returns, undoes the
 /// lazy initialization of the other calls in that loop on the same object or global: the next
 /// lookup makes the client again (`self._drop()` then `self.conn()`), also through a property,
-/// a helper calling the helper, a function passed the object, a cached property deleted, or a
-/// reset at the end of the iteration. Not reported: a helper that sets the slot again before
-/// it returns (`reopen()`) or raises after the reset, a flag that switches the reset off, a
-/// reset after the loop, of another object (another parameter, another local, an object reached
-/// through the receiver with an attribute of the same name, objects `*args` unpacks), and an
-/// object the loop constructs, whose freshness decides. A method that sets the attribute to
-/// `None` right before its own test makes the client on each call, as one of a global does, also
-/// with a store of another attribute between them.
+/// a helper calling the helper, a function passed the object (also through a decorator handing
+/// on its arguments), a cached property or an attribute a `hasattr` test keeps deleted, or a
+/// reset at the end of the iteration. So is the loop's own lazy initialization, also of a global
+/// and also when the loop resets it inline only before `break`. Not reported: a helper that
+/// sets the slot again before it returns (`reopen()`) or raises after the reset, a flag that
+/// switches the reset off, a reset after the loop, of another object (another parameter,
+/// another local, an object reached through the receiver with an attribute of the same name,
+/// objects `*args` unpacks, the object a decorator passes in place of the call's argument), an
+/// object the loop constructs, whose freshness decides, `None` stored in a cached property, by a
+/// helper or inline, and the loop's own lazy initialization on a way that returns. A method that
+/// sets the attribute to `None` right before its own test makes the client on each call, as one
+/// of a global does, also with a store of another attribute between them.
 const LOOP_RESETS: &str = r#"import functools
 import sqlite3
 
@@ -2264,6 +2268,31 @@ class Pool:
         for job in jobs:
             self.fresh().execute(job)  # EFF102
 
+    def run_own(self, jobs):
+        for job in jobs:
+            self._drop()
+            if self._conn is None:
+                self._conn = sqlite3.connect("data.db")  # EFF102
+            self._conn.execute(job)
+
+    def run_own_stopped(self, jobs, stop):
+        for job in jobs:
+            self._drop()
+            if self._conn is None:
+                self._conn = sqlite3.connect("data.db")  # EFF102
+            self._conn.execute(job)
+            if stop(job):
+                self._conn = None
+                break
+
+    def first_ready(self, jobs):
+        for job in jobs:
+            self._drop()
+            if job.ready:
+                if self._conn is None:
+                    self._conn = sqlite3.connect("data.db")
+                return self._conn.execute(job)
+
 
 class Cached:
     @functools.cached_property
@@ -2273,10 +2302,44 @@ class Cached:
     def invalidate(self):
         del self.conn
 
+    def disable(self):
+        self.conn = None
+
     def run(self, jobs):
         for job in jobs:
             self.invalidate()
             self.conn.execute(job)  # EFF102
+
+    def run_disabled(self, jobs):
+        for job in jobs:
+            if not job:
+                self.disable()
+            conn = self.conn
+            if conn is not None:
+                conn.execute(job)
+
+    def run_disabled_here(self, jobs):
+        for job in jobs:
+            if not job:
+                self.conn = None
+            conn = self.conn
+            if conn is not None:
+                conn.execute(job)
+
+
+class Probed:
+    def conn(self):
+        if not hasattr(self, "_conn"):
+            self._conn = sqlite3.connect("data.db")
+        return self._conn
+
+    def forget(self):
+        del self._conn
+
+    def run(self, jobs):
+        for job in jobs:
+            self.forget()
+            self.conn().execute(job)  # EFF102
 
 
 class Wrapper:
@@ -2309,6 +2372,47 @@ def by_function(pool: Pool, jobs):
     for job in jobs:
         drop(pool)
         pool.conn().execute(job)  # EFF102
+
+
+_default = Pool()
+
+
+def logged(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def with_default(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(_default, *args, **kwargs)
+
+    return wrapper
+
+
+@logged
+def drop_logged(pool):
+    pool._conn = None
+
+
+@with_default
+def release(pool, other):
+    pool._conn = None
+
+
+def by_logged_function(pool: Pool, jobs):
+    for job in jobs:
+        drop_logged(pool)
+        pool.conn().execute(job)  # EFF102
+
+
+def by_injecting_function(pool: Pool, jobs):
+    for job in jobs:
+        release(pool)
+        pool.conn().execute(job)
 
 
 def unpacked(pool: Pool, pools: list, jobs):
@@ -2368,6 +2472,15 @@ def get_conn():
 def dispose():
     global _conn
     _conn = None
+
+
+def run_all(jobs):
+    global _conn
+    for job in jobs:
+        dispose()
+        if _conn is None:
+            _conn = sqlite3.connect("data.db")  # EFF102
+        _conn.execute(job)
 "#;
 
 const LOOP_RESETS_GLOBAL_USE: &str = r#"from pkg.conns import dispose, get_conn
@@ -2400,7 +2513,8 @@ fn lazy_initialization_reset_by_a_helper_in_the_loop() {
 }
 
 /// A query result kept lazily is queried again in each iteration of a loop that also calls a
-/// helper clearing it, not when the loop only reads it after a clear before the loop.
+/// helper clearing it, through a method or in the loop itself, not when the loop only reads it
+/// after a clear before the loop.
 #[test]
 fn lazy_query_reset_by_a_helper_in_the_loop() {
     let source = r#"import sqlite3
@@ -2428,6 +2542,13 @@ class Store:
         self.clear()
         for row in rows:
             self.columns()
+
+    def lookup(self, rows):
+        for row in rows:
+            self.clear()
+            if self._columns is None:
+                self._columns = self.cur.execute("SELECT * FROM meta")  # EFF103 [heuristic]
+            row.check(self._columns)
 "#;
     check_marks(
         "guards_query_reset",
