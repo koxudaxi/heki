@@ -536,7 +536,7 @@ impl NarrowedVals {
     /// check narrows the value, so a variable whose own class is already within the narrowed
     /// ones keeps it (a copy of the value typed `a: A = x`), and one the checks leave of unknown
     /// class has none, as `Engine::need` does.
-    pub fn val_in<'v>(&'v self, bb: BlockId, var: VarId, own: Option<&'v Val>) -> Option<&'v Val> {
+    pub fn val_at<'v>(&'v self, bb: BlockId, var: VarId, own: Option<&'v Val>) -> Option<&'v Val> {
         match (self.get(bb, var), own) {
             (Some(None), _) => None,
             (Some(Some(narrowed)), Some(own)) if own.within(narrowed) => Some(own),
@@ -2073,18 +2073,25 @@ struct Engine<'e, 'a> {
     child_stored: RefCell<FxHashMap<String, Fact>>,
     /// A pass added a value to `child_stored`.
     child_stored_grew: Cell<bool>,
-    /// The argument a call is typed without ([`Engine::typed_without`]).
-    left_out: Cell<Option<VarId>>,
+    /// The calls an identity test with an `object()` sentinel tests the result of, by the
+    /// variable of the result, with the argument naming the sentinel ([`Engine::sentinel_test`]).
+    sentinel_calls: FxHashMap<VarId, VarId>,
+    /// By each of those calls, whether it gives no instance of `object` but the sentinel: typed
+    /// as if it did not pass the sentinel ([`Engine::is_left_out`]), it gives none.
+    only_sentinel: FxHashMap<VarId, bool>,
+    /// The argument the call being typed again is typed without.
+    left_out_arg: Cell<Option<VarId>>,
 }
 
 /// An identity test with an `object()` sentinel ([`Engine::sentinel_test`]).
-struct SentinelTest<'e> {
-    /// The value tested, what `call` gives.
+struct SentinelTest {
+    /// The value tested.
     value: VarId,
     /// The test is `is not`.
     is_not: bool,
-    /// The call handed the sentinel, and the argument naming it.
-    call: &'e Inst,
+    /// The result of the call handed the sentinel, which `value` copies, and the argument naming
+    /// the sentinel.
+    call: VarId,
     arg: VarId,
 }
 
@@ -2271,7 +2278,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             store_read: FxHashMap::default(),
             child_stored: RefCell::default(),
             child_stored_grew: Cell::new(false),
-            left_out: Cell::new(None),
+            sentinel_calls: FxHashMap::default(),
+            only_sentinel: FxHashMap::default(),
+            left_out_arg: Cell::new(None),
         };
         engine.seed_params();
         for (i, t) in seed.params {
@@ -2358,7 +2367,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The identity test `kind` of a value with an `object()` sentinel the code names
     /// ([`Self::named_sentinel`]): `value is MISSING`, `MISSING is not value`, where `value` is
     /// what a call handed that sentinel gives ([`Self::given_sentinel`]).
-    fn sentinel_test(&self, kind: &InstKind) -> Option<SentinelTest<'e>> {
+    fn sentinel_test(&self, kind: &InstKind) -> Option<SentinelTest> {
         let InstKind::Compare {
             op: op @ (CompareOpKind::Is | CompareOpKind::IsNot),
             lhs,
@@ -2382,13 +2391,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         })
     }
 
-    /// The call `value` is the result of, where it is passed the sentinel `sentinel`
+    /// The result of the call `value` copies, where the call is passed the sentinel `sentinel`
     /// (`rows.get(key, MISSING)`, `getattr(obj, name, MISSING)`, `next(items, MISSING)`), and the
     /// argument naming it.
-    fn given_sentinel(&self, value: VarId, sentinel: &str) -> Option<(&'e Inst, VarId)> {
-        let call = self.shape.inst(self.shape.copy_root(value));
+    fn given_sentinel(&self, value: VarId, sentinel: &str) -> Option<(VarId, VarId)> {
+        let call = self.shape.copy_root(value);
         let Some(InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. }) =
-            call.map(|i| &i.kind)
+            self.shape.inst(call).map(|i| &i.kind)
         else {
             return None;
         };
@@ -2396,22 +2405,14 @@ impl<'e, 'a> Engine<'e, 'a> {
         let arg = (args.iter())
             .chain(kwargs.iter().map(|(_, v)| v))
             .find(|v| names(v));
-        call.zip(arg.copied())
+        arg.map(|arg| (call, *arg))
     }
 
-    /// What [`Self::step`] gives the call `call` where it does not pass the argument `arg`: the
-    /// default it adds to the result adds nothing, and the argument cases and the parameters a
-    /// project function hands on read it as left out.
-    fn typed_without(&self, call: &Inst, arg: VarId) -> Step {
-        self.left_out.set(Some(arg));
-        let t = self.step(call);
-        self.left_out.set(None);
-        t
-    }
-
-    /// Whether `var` is the argument a call is typed without ([`Self::typed_without`]).
-    fn left_out(&self, var: VarId) -> bool {
-        self.left_out.get() == Some(var)
+    /// Whether `var` is the argument the call being typed again is typed without (for
+    /// [`Self::only_sentinel`]): the default it adds to the result adds nothing, and the argument
+    /// cases and the parameters a project function hands on read it as left out.
+    fn is_left_out(&self, var: VarId) -> bool {
+        self.left_out_arg.get() == Some(var)
     }
 
     /// The `object()` sentinel ([`ProjectDecls::object_sentinel`]) `var` reads by its name: a
@@ -2493,10 +2494,13 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             self.store_read = own_store_reads(self.shape, &stored, &budget);
         }
-        if !f.class_patterns.is_empty() || insts().any(|i| {
+        self.sentinel_calls = insts()
+            .filter_map(|i| self.sentinel_test(&i.kind))
+            .map(|test| (test.call, test.arg))
+            .collect();
+        if !f.class_patterns.is_empty() || !self.sentinel_calls.is_empty() || insts().any(|i| {
             matches!(&i.kind, InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                 if name == "isinstance")
-                || self.sentinel_test(&i.kind).is_some()
         }) || self.calls_predicate()
         {
             let mut defs = FxHashMap::default();
@@ -2662,6 +2666,16 @@ impl<'e, 'a> Engine<'e, 'a> {
                             Err(Pending) => Fact::Unset,
                         };
                         self.update(dst, fact);
+                        // A call a sentinel test tests the result of, typed again without the
+                        // sentinel, under the checks guarding its block.
+                        if let Some(&arg) = self.sentinel_calls.get(&dst) {
+                            self.left_out_arg.set(Some(arg));
+                            let past = self.step(inst);
+                            self.left_out_arg.set(None);
+                            let only = matches!(past, Ok(Some(t))
+                                if !t.members().iter().any(|o| o.class == "builtins.object"));
+                            self.only_sentinel.insert(dst, only);
+                        }
                     }
                 }
             }
@@ -3040,14 +3054,14 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// What an identity test with an `object()` sentinel gives the value it tests where it fails
     /// (`value is not MISSING`), with the narrowed types at the entry of `from`: the value is
     /// not the sentinel, so the instances of `object` itself it may be leave, where the call
-    /// handing the sentinel gives none past it ([`Self::typed_without`]). A sentinel is typed as
-    /// an instance of `object`, as a value declared `object` is, so a call that may give one
-    /// otherwise (`-> Row | object`, a stored value declared `object`) keeps them. No type
-    /// checker narrows a name so, so the test marks none as tested.
+    /// handing the sentinel gives none but the sentinel ([`Self::only_sentinel`]). A sentinel is
+    /// typed as an instance of `object`, as a value declared `object` is, so a call that may give
+    /// another (`-> Row | object`, a stored value declared `object`) keeps them. No type checker
+    /// narrows a name so, so the test marks none as tested.
     fn narrow_past_sentinel(
         &self,
         n: &Narrowing<'_>,
-        test: &SentinelTest<'_>,
+        test: &SentinelTest,
         from: BlockId,
         out: &mut Narrowed,
     ) {
@@ -3058,10 +3072,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .filter(|o| !is_object(o))
             .cloned()
             .collect();
-        if kept.len() < members.len()
-            && matches!(self.typed_without(test.call, test.arg),
-                Ok(Some(past)) if !past.members().iter().any(is_object))
-        {
+        if kept.len() < members.len() && self.only_sentinel.get(&test.call) == Some(&true) {
             out.insert(x, Ty::of_part(kept, members));
         }
     }
@@ -3348,7 +3359,7 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a call passes at position `index` or by `keyword`, for the catalog's argument cases
     /// (`resolver::passed_arg`): the argument's constant and its class. Nothing for the argument
-    /// the call is typed without ([`Self::typed_without`]).
+    /// the call is typed without ([`Self::is_left_out`]).
     fn passed(
         &self,
         call: Passed<'_>,
@@ -3358,7 +3369,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if call.unknown {
             return Some(ArgFact::default());
         }
-        if let Some(out) = self.left_out.get()
+        if let Some(out) = self.left_out_arg.get()
             && resolver::bound_arg(call.args, call.kwargs, call.star_from, (index, keyword))
                 == BoundArg::Var(out)
         {
@@ -4467,7 +4478,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if runs_code {
             return Ok(None);
         }
-        let Some(default) = default.filter(|d| !self.left_out(*d)) else {
+        let Some(default) = default.filter(|d| !self.is_left_out(*d)) else {
             return self.cx.attribute_step(recv, name);
         };
         let default = self.need(default);
@@ -4637,7 +4648,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// returns: none when the call passes none, unknown when `*` unpacking may pass it.
     fn passed_default(&self, call: Passed<'_>, at: u8, keyword: Option<&str>) -> Elem {
         match call.bound(at, keyword) {
-            BoundArg::Var(d) if self.left_out(d) => Elem::Empty,
+            BoundArg::Var(d) if self.is_left_out(d) => Elem::Empty,
             bound => bound_elem(bound, |d| self.fact(d).elem()),
         }
     }

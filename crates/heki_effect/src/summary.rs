@@ -2755,9 +2755,9 @@ impl<'a> Extractor<'a> {
         self.val_in(self.pos.0, var)
     }
 
-    /// [`Self::val`] in block `bb` ([`crate::infer::NarrowedVals::val_in`]).
+    /// [`Self::val`] in block `bb` ([`crate::infer::NarrowedVals::val_at`]).
     fn val_in(&self, bb: BlockId, var: VarId) -> Option<&Val> {
-        self.narrowed.val_in(bb, var, self.types.get(&var))
+        self.narrowed.val_at(bb, var, self.types.get(&var))
     }
 
     /// The class of `var` when it is an instance of one class.

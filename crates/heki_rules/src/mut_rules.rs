@@ -5914,7 +5914,7 @@ impl<'a> Mut202Fn<'a> {
             .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
-        let val = |v| self.narrowed.val_in(bb, v, self.types.get(&v));
+        let val = |v| self.narrowed.val_at(bb, v, self.types.get(&v));
         let complete = callees.is_empty()
             || (self.tcx).inst_targets_complete(&inst.kind, (shape, &self.types), val);
         match callees {

@@ -2689,6 +2689,10 @@ class Holder:
         self.header = header
 
 
+class Bare:
+    header: object
+
+
 class Other:
     def fields(self, sep: str) -> list[str]:
         return [sep]
@@ -2750,6 +2754,18 @@ def chained(headers: ChainMap[str, Header]) -> None:
     value.fields(",").append("x")
 
 
+def chained_apart(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", default=MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def chained_positional(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
 def mutable(headers: MutableMapping[str, Header]) -> None:
     value = headers.pop("content", default=MISSING)
     if value is MISSING:
@@ -2779,6 +2795,20 @@ def iterated(headers: list[Header]) -> None:
 
 
 def attribute(holder: Holder) -> None:
+    value = getattr(holder, "header", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def narrowed_holder(holder: Holder | Bare) -> None:
+    if not isinstance(holder, Holder):
+        return
+    value = getattr(holder, "header", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def any_holder(holder: Holder | Bare) -> None:
     value = getattr(holder, "header", MISSING)
     if value is not MISSING:
         value.fields(",").append("x")
@@ -2867,10 +2897,11 @@ def copied(headers: dict[str, Header]) -> None:
 /// `if value is MISSING: return` or `raise`, under `is not` with the operands either way and
 /// joined by `and`, through `ChainMap` and `MutableMapping` with `default=`, for a sentinel
 /// another module binds, imported by name or read as a member of its module, for `next` and
-/// `getattr` given the sentinel, and for a helper handing it on to `get`. Nothing where the
-/// default is a parameter declared `object`, which a caller may pass anything, where the call
-/// may give another instance of `object` (a helper declared `-> Header | object`, a stored
-/// value declared `object`), for a parameter defaulting to the sentinel, of no known
+/// `getattr` given the sentinel (also on a receiver an `isinstance` test narrowed), and for a
+/// helper handing it on to `get`. Nothing where the default is a parameter declared `object`,
+/// which a caller may pass anything, where the call may give another instance of `object` (a
+/// helper declared `-> Header | object`, a stored value or an attribute declared `object`), for
+/// a parameter defaulting to the sentinel, of no known
 /// class, for a sentinel a class body binds, for a name bound twice, which is no sentinel, for `==`,
 /// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
 /// sentinel, and for a change of a copy. The call on the narrowed value runs every
@@ -2901,11 +2932,14 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
             ("swapped", "exact"),
             ("combined", "exact"),
             ("chained", "exact"),
+            ("chained_apart", "exact"),
+            ("chained_positional", "exact"),
             ("mutable", "exact"),
             ("imported", "exact"),
             ("module_member", "exact"),
             ("iterated", "exact"),
             ("attribute", "exact"),
+            ("narrowed_holder", "exact"),
             ("handed_on", "exact"),
         ],
         "{diags:#?}"
