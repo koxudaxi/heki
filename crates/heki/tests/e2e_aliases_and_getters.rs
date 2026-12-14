@@ -706,7 +706,7 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
     let p = Project::new("getters_entry");
     let config = |targets: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = [{targets}]\nunresolved = \"report\"\n"
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = [{targets}]\nallowed-writers = [\"pkg.model\"]\n"
         )
     };
     p.write("pyproject.toml", &config(r#""pkg.model.Order.data""#))
