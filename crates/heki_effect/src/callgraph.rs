@@ -1353,10 +1353,11 @@ fn removes_at_call(t: &EffectSummary, bc: &BoundCallee, name: Option<&str>) -> b
 /// handed by `facts` ([`EffectSummary::returns_holding_cached`] or
 /// [`EffectSummary::raises_holding_cached`]): under each name it removes by a parameter the
 /// call passes `name` for, joined, and beside a value it may store under `name` where it does
-/// not remove `name` by name too. Where it does, or where it also removes an entry under a name
-/// heki cannot read (that name may be `name`), a value may remain there unless every walk says
-/// the entry is absent, with no exact claim on it ([`ReturnsHolding::may_remain`]): no walk sees
-/// the removals under the other spellings.
+/// not remove `name` by name too. Where it removes `name` under more than one spelling (its own
+/// and a parameter's, or two parameters'), or also removes an entry under a name heki cannot
+/// read (that name may be `name`), a value may remain there unless every walk says the entry is
+/// absent, with no exact claim on it ([`ReturnsHolding::may_remain`]): no walk sees the removals
+/// under the other spellings.
 fn holding_at_call(
     t: &EffectSummary,
     bc: &BoundCallee,
@@ -1364,18 +1365,24 @@ fn holding_at_call(
     facts: impl Fn(&EffectSummary, &str) -> ReturnsHolding,
 ) -> ReturnsHolding {
     let own = facts(t, name);
+    let by_name = t.invalidates_cached.contains(name);
+    let mut spellings = usize::from(by_name);
     let mut unread = false;
     let mut by_param: Option<ReturnsHolding> = None;
     for (k, p) in crate::entries_named_by_params(&t.invalidates_cached) {
         match bc.passed_key(p).0 {
-            Some(n) if n == name => by_param = Some(by_param.unwrap_or_default().join(facts(t, k))),
+            Some(n) if n == name => {
+                spellings += 1;
+                by_param = Some(by_param.unwrap_or_default().join(facts(t, k)));
+            }
             Some(_) => {}
             None => unread = true,
         }
     }
     // A value one walk leaves may be one another removes after it (`pop(name)`,
-    // `getattr(obj, name)`, then `pop("summary")` passed "summary"): only an entry every walk
-    // leaves absent is known.
+    // `getattr(obj, name)`, then `pop("summary")` passed "summary"), or on a path the other
+    // spelling's removal already took (`if dependent != name:`): only an entry every walk leaves
+    // absent is known.
     let unsure = |held: ReturnsHolding| {
         if held.kept || held.computed || held.changed || held.open || held.may_remain {
             ReturnsHolding {
@@ -1389,14 +1396,17 @@ fn holding_at_call(
     };
     let held = match by_param {
         None => own,
-        Some(held) if t.invalidates_cached.contains(name) => unsure(held.join(own)),
-        Some(held) if t.invalidates_cached.contains("*") => held.join(own),
+        Some(held) if by_name || t.invalidates_cached.contains("*") => held.join(own),
         Some(held) => ReturnsHolding {
             stored: held.stored || own.stored,
             ..held
         },
     };
-    if unread { unsure(held) } else { held }
+    if unread || spellings > 1 {
+        unsure(held)
+    } else {
+        held
+    }
 }
 
 /// What the `self` call `site` leaves of the entry of the cached property `name` in the caller's
