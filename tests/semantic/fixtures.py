@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
@@ -1035,13 +1035,22 @@ class _Line(str):
         return super().split(sep, maxsplit)
 
 
-class _Lines(list[str]):
+class _LineRows(Sequence[str]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.lines)
+
     def __getitem__(self, index: int) -> _Line:
-        return _Line(super().__getitem__(index))
+        return _Line(self.lines[index])
 
 
-def pattern_iterated_item_tn(lines: _Lines) -> str:
-    # MUST NOT report MUT114: `case [first]` iterates the list, which yields the stored `str`
+def pattern_iterated_item_tn(lines: _LineRows) -> str:
+    # MUST NOT report MUT114: `case [first]` runs `__iter__`, which yields the stored `str`
     match lines:
         case [first]:
             return first.split(",").pop(0)
