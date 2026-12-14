@@ -3,8 +3,8 @@
 //! its function or its target in the same file, and keeps its group; two candidates, another
 //! file, or a report with more sites never pair. The other reports the release adds are recorded
 //! in the group `heki-<version>`, and the entries that match nothing go. A plain `heki check`
-//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 6 upgrade to
-//! version 7, which names its writer and the contracts of the entries.
+//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 7 upgrade to
+//! version 8, which names its writer and the contracts of the entries.
 
 mod common;
 

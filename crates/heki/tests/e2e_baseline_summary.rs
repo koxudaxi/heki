@@ -1,5 +1,5 @@
 //! `heki baseline summary` and the contracts of baseline entries end to end through the real
-//! binary: `--update-baseline` and `heki baseline upgrade` write version 7, whose entries of
+//! binary: `--update-baseline` and `heki baseline upgrade` write version 8, whose entries of
 //! contract rules name their contracts (a contract without `name` by its first target); the
 //! summary counts the entries per rule and per contract, exact and heuristic sites apart, from
 //! the file alone, and the contracts an older file names by position.

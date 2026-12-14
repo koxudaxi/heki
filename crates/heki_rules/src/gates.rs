@@ -151,13 +151,8 @@ pub(crate) fn fold_reports(diags: &mut Vec<Diagnostic>) {
 /// Whether two reports of one place and rule stand for the same: the same target, or for
 /// contract reports the same members, effect, or modules ([`Diagnostic::reached`]).
 fn same_of(a: &Diagnostic, b: &Diagnostic) -> bool {
-    let names = |d: &Diagnostic| {
-        d.reached
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>()
-    };
-    a.target == b.target || (!a.reached.is_empty() && names(a) == names(b))
+    let same_names = || (a.reached.iter().map(|r| &r.name)).eq(b.reached.iter().map(|r| &r.name));
+    a.target == b.target || (!a.reached.is_empty() && same_names())
 }
 
 /// Let `kept` stand for the contracts of `other` too, which it replaces: the entry of a contract
