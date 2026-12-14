@@ -161,9 +161,10 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a contract names calling `symbol`, a function or class outside the project (a
     /// `call-owners` target or a boundary's `forbid-calls` entry names it, or a boundary forbids
-    /// `reads-environment`, `writes-environment` or `nondeterminism` with the ecosystem
-    /// catalog), or reading it (a call of a name a read target names is no read of it, which the
-    /// unmatched-entries check tells): its calls are kept (`FileSummary::external_accesses`).
+    /// `reads-environment`, `reads-environment-variables`, `writes-environment-variables` or
+    /// `nondeterminism` with the ecosystem catalog), or reading it (a call of a name a read
+    /// target names is no read of it, which the unmatched-entries check tells): its calls are
+    /// kept (`FileSummary::external_accesses`).
     fn external_call(&self, symbol: &str) -> bool;
 
     /// Whether some contract names reads of module attributes outside the project: without
@@ -177,11 +178,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// Whether a contract names writing `fqn`, an attribute of a module or class outside the
     /// project (`sys.stdin`, `pathlib.Path.home`) or a value there whose entries it writes
     /// (`sys.modules`): a `write-owners` target names it, or a boundary forbids
-    /// `writes-environment` and the ecosystem catalog tags it (`os.environ`).
+    /// `writes-environment-variables` and the ecosystem catalog tags it (`os.environ`).
     fn external_write(&self, fqn: &str) -> bool;
 
-    /// Whether some `write-owners` target or `writes-environment` boundary names a name outside
-    /// the project: without one, no write is looked at for it.
+    /// Whether some `write-owners` target or `writes-environment-variables` boundary names a
+    /// name outside the project: without one, no write is looked at for it.
     fn writes_external(&self) -> bool;
 
     /// Whether a `read-owners` or `write-owners` target, or an effect boundary's read or write

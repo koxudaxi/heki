@@ -7,7 +7,9 @@
 //! `heki check` and the LSP engine hand them to the analysis, so a wrapper of a producer and an
 //! invalidator reached through calls are known across files without IR.
 
-use crate::eff_rules::{BoundaryScopes, forbidden_effects, names_function, scope_entries};
+use crate::eff_rules::{
+    BoundaryScopes, CatalogToken, forbidden_effects, names_function, scope_entries,
+};
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
@@ -194,9 +196,10 @@ struct ExternalNames {
     /// The `write-owners` targets, an entry target by the name holding its entries (`None`:
     /// too many globs).
     writes: Option<FunctionMatchers>,
-    /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`.
+    /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`,
+    /// or those of the environment variables, when one forbids `reads-environment-variables`.
     environment: FxHashMap<String, EnvironmentAccess>,
-    /// The catalog's environment writes, when a boundary forbids `writes-environment`.
+    /// The catalog's environment writes, when a boundary forbids `writes-environment-variables`.
     environment_writes: FxHashMap<String, EnvironmentWrite>,
     /// The catalog's calls giving a value that changes from run to run, when a boundary forbids
     /// `nondeterminism`.
@@ -210,11 +213,8 @@ impl ExternalNames {
     /// A bad pattern is left out: it is a configuration error of the rule of its contract,
     /// which parses every entry before it reports, and only when it runs.
     fn new(config: &HekiConfig, kb: &EffectiveEcosystemKb) -> Self {
-        let forbidding = |token: &'static str| {
-            config
-                .effect_boundaries
-                .iter()
-                .filter(move |b| b.forbid.iter().any(|t| t == token))
+        let forbidding = |token: CatalogToken| {
+            (config.effect_boundaries.iter()).any(|b| b.forbid.iter().any(|t| t == token.name()))
         };
         let matchers = |texts: Vec<&str>, context: &'static str| {
             let named = texts
@@ -223,15 +223,16 @@ impl ExternalNames {
                 .collect();
             FunctionMatchers::new(named, context).ok()
         };
-        let environment = if forbidding("reads-environment").next().is_some() {
-            kb.entries
-                .values()
+        let reads = forbidding(CatalogToken::ReadsEnvironment);
+        let environment = if reads || forbidding(CatalogToken::ReadsEnvironmentVariables) {
+            (kb.entries.values())
+                .filter(|e| reads || e.reads_environment_variables())
                 .filter_map(|e| Some((e.symbol.clone(), e.environment_access()?)))
                 .collect()
         } else {
             FxHashMap::default()
         };
-        let environment_writes = if forbidding("writes-environment").next().is_some() {
+        let environment_writes = if forbidding(CatalogToken::WritesEnvironmentVariables) {
             kb.entries
                 .values()
                 .filter_map(|e| Some((e.symbol.clone(), e.environment_write()?)))
@@ -239,7 +240,7 @@ impl ExternalNames {
         } else {
             FxHashMap::default()
         };
-        let nondeterminism = if forbidding("nondeterminism").next().is_some() {
+        let nondeterminism = if forbidding(CatalogToken::Nondeterminism) {
             (kb.entries.values())
                 .filter(|e| e.nondeterminism().is_some())
                 .map(|e| e.symbol.clone())
@@ -287,7 +288,7 @@ impl ExternalNames {
             environment,
             environment_writes,
             nondeterminism,
-            probes: forbidding("import-probes").next().is_some(),
+            probes: forbidding(CatalogToken::ImportProbes),
             module_reads: (config.import_boundaries.iter())
                 .any(|b| b.module_reads.as_deref() == Some("report")),
         }

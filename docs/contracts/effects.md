@@ -57,10 +57,15 @@ forbid = ["reads-environment", "import-probes"]
 | `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect |
 | `blocking` | all six blocking effects |
 | `mutates-params` | changing a parameter in place (for a method, `self` is a parameter) |
-| `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below) |
-| `import-probes` | an import probe: an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`, which finds out what is installed. With `reads-environment`, a function's probes and its other reads of the environment are one report under `reads-environment` |
-| `writes-environment` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
+| `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), such as the environment variables, the platform, the interpreter, and the installed packages. It does not include import probes (`import-probes`) |
+| `reads-environment-variables` | reading the environment variables of the process, a part of `reads-environment`. That is a call of `os.getenv` or `os.getenvb` and a read of `os.environ` or `os.environb` (an item, `get`, a loop over it, `in`, `copy`, `items`). Listed with `reads-environment`, these reads are reported once, under `reads-environment` |
+| `import-probes` | an import probe: an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`, which finds out what is installed. A function's probes are one report under `import-probes`, apart from its other reads of the environment |
+| `writes-environment-variables` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
 | `nondeterminism` | calling what gives a value that changes from run to run: the time of the call (`time.time`, `datetime.datetime.now`) or a random value (`random.random`, `uuid.uuid4`), as the ecosystem catalog tags them (below) |
+
+A scope that must not use environment variables forbids `reads-environment-variables` and
+`writes-environment-variables`. `reads-environment` also forbids reading the platform, the
+interpreter, and the installed packages.
 
 ### Names of a project module in read entries
 
@@ -129,8 +134,10 @@ origin is not reported.
 reads: `os.environ`, `os.environb`, `os.name`, `sys.platform`, `sys.version`,
 `sys.version_info`, `sys.hexversion`, `sys.implementation`, and `sys.flags`. An entry set
 `excluded = true` (`[[tool.heki.ecosystem]]`, below) is never reported. A call on
-`os.environ` (`os.environ.get("X")`) is a read of `os.environ`. One report per scope function
-names the first read it reaches and counts every one.
+`os.environ` (`os.environ.get("X")`) is a read of `os.environ`. `reads-environment-variables`
+forbids the four of them that read the environment variables, `os.getenv`, `os.getenvb`,
+`os.environ`, and `os.environb`. One report per scope function and token names the first read
+it reaches and counts every one, and its baseline target is the token (`env:reads-environment`).
 
 `importlib.import_module(name, package)` and `importlib.util.find_spec(name, package)` read the
 environment unless the module they import is established to be the project's own:
@@ -174,7 +181,7 @@ A name heki cannot tell (a parameter, `"pkg" + name`, a namespace package withou
 `__init__.py`) stays a read of the environment, and so does an import of a module the project
 does not have. A `forbid-calls` entry naming `importlib.import_module` matches every call of it.
 
-`writes-environment` needs no targets either. A variable the process sets for itself is
+`writes-environment-variables` needs no targets either. A variable the process sets for itself is
 inherited by every child process it starts later, and a change through `os.environ` is also
 what every later `os.getenv` reads (`os.putenv` changes the process environment only, not
 `os.environ`), so a library function that sets one changes what code far from it does,
@@ -194,7 +201,7 @@ scope function names the first write it reaches and counts every one.
 [[tool.heki.effect-boundaries]]
 name = "library-sets-no-env"
 scopes = ["app.core.*"]
-forbid = ["writes-environment"]
+forbid = ["writes-environment-variables"]
 allow-calls = ["app.proc.run_child"]
 ```
 

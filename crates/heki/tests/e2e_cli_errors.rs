@@ -430,6 +430,14 @@ fn contract_errors_point_at_the_value() {
             "configuration/#effect-boundaries",
         ),
         (
+            format!("{boundary}forbid = [\"reads-environment\", \"writes-environment\"]\n"),
+            vec![
+                "error: pyproject.toml:7:32: unknown `forbid` token `writes-environment` in effect-boundaries `b`",
+                "  = help: `writes-environment` is now `writes-environment-variables`: rename the token, it forbids the same changes",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
             format!("{boundary}forbid = [\"import-probe\"]\n"),
             vec![
                 "error: pyproject.toml:7:11: unknown `forbid` token `import-probe` in effect-boundaries `b`",

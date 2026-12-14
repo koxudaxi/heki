@@ -1,5 +1,5 @@
 //! Writes of the process environment, end to end through the real binary: the
-//! `writes-environment` token of effect boundaries with the ecosystem catalog's list
+//! `writes-environment-variables` token of effect boundaries with the ecosystem catalog's list
 //! (`os.putenv`, `os.unsetenv`, and the entries of `os.environ` and `os.environb`), and
 //! `write-owners` contracts on `os.environ`, which count every change of its entries: item
 //! stores and deletions, the mapping's in-place methods, and the patch calls of tests
@@ -129,7 +129,7 @@ fn reports(
     found
 }
 
-const BOUNDARY: &str = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.generate.*\"]\nforbid = [\"writes-environment\"]\n";
+const BOUNDARY: &str = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.generate.*\"]\nforbid = [\"writes-environment-variables\"]\n";
 
 #[test]
 fn writes_environment_reports_each_write_and_no_read() {
@@ -165,7 +165,7 @@ fn writes_environment_reports_each_write_and_no_read() {
     assert!(
         found
             .iter()
-            .all(|(_, _, target, _)| target == "env:writes-environment")
+            .all(|(_, _, target, _)| target == "env:writes-environment-variables")
     );
 }
 
@@ -206,7 +206,7 @@ def run_nothing() -> int:
 
 #[test]
 fn writes_environment_follows_callees_in_other_modules_and_allows_named_callees() {
-    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.scope.*\"]\nforbid = [\"writes-environment\"]\n";
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.scope.*\"]\nforbid = [\"writes-environment-variables\"]\n";
     let tree = [
         ("pkg/scope.py", SCOPE),
         ("pkg/helpers.py", HELPERS),
@@ -261,7 +261,7 @@ fn reads_environment_does_not_forbid_writes_by_calls() {
 
 #[test]
 fn both_environment_tokens_report_reads_and_writes_apart() {
-    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.generate.reads_only\", \"pkg.generate.by_putenv\", \"pkg.generate.by_item\"]\nforbid = [\"reads-environment\", \"writes-environment\"]\n";
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"pkg.generate.reads_only\", \"pkg.generate.by_putenv\", \"pkg.generate.by_item\"]\nforbid = [\"reads-environment\", \"writes-environment-variables\"]\n";
     let found = reports(
         "env_reads_and_writes",
         "\"EFF201\"",
@@ -273,8 +273,8 @@ fn both_environment_tokens_report_reads_and_writes_apart() {
         targets,
         [
             (6, "env:reads-environment"),
-            (6, "env:writes-environment"),
-            (46, "env:writes-environment"),
+            (6, "env:writes-environment-variables"),
+            (46, "env:writes-environment-variables"),
             (67, "env:reads-environment"),
         ]
     );
@@ -415,7 +415,7 @@ fn a_keyed_os_environ_target_counts_the_writes_of_its_key() {
 
 #[test]
 fn writes_environment_in_test_scopes_sees_monkeypatch() {
-    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"tests.*\"]\nforbid = [\"writes-environment\"]\n";
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"env\"\nscopes = [\"tests.*\"]\nforbid = [\"writes-environment-variables\"]\n";
     let tree = [("tests/__init__.py", ""), ("tests/test_env.py", TESTS)];
     let found = reports("env_writes_tests", "\"EFF201\"", boundary, &tree);
     let messages: Vec<(u64, &str)> = found.iter().map(|(_, l, _, m)| (*l, m.as_str())).collect();

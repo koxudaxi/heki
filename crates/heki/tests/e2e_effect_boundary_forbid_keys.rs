@@ -24,7 +24,7 @@ const ENV: &str = "import os\nimport sys\n\n\ndef home():\n    return os.getenv(
 
 const PATHS: &str = "import os.path\n\n\ndef sep():\n    return os.path.sep\n";
 
-const PROBE: &str = "import os\n\n\ndef loader():\n    try:\n        import yaml\n    except ImportError:\n        return None\n    return yaml\n\n\ndef debug():\n    return os.environ.get(\"DEBUG\")\n";
+const PROBE: &str = "import os\n\n\ndef loader():\n    try:\n        import yaml\n    except ImportError:\n        return None\n    return yaml\n\n\ndef debug():\n    return os.environ.get(\"DEBUG\")\n\n\ndef settings():\n    try:\n        import tomli\n    except ImportError:\n        tomli = None\n    return os.environ.get(\"CONFIG\"), tomli\n";
 
 /// The toy shop of the worked examples, with `config` after its `[project]` table.
 fn shop(name: &str, config: &str) -> Project {
@@ -228,8 +228,9 @@ fn forbid_calls_reports_the_calls_allow_calls_does_not_stop() {
     assert!(reports("forbid_keys_calls_allowed", &boundary("b", &allowed)).is_empty());
 }
 
-/// The `forbid` token `import-probes` forbids the import probes alone, under its own name. With
-/// `reads-environment`, a function's probes are among its reads of the environment.
+/// The `forbid` token `import-probes` forbids the import probes alone, under its own name, also
+/// beside `reads-environment`: a function probing an import and reading a variable has one report
+/// under each token, so adding either token leaves the reports of the other as they were.
 #[test]
 fn import_probes_is_a_token_of_its_own() {
     let probes = boundary(
@@ -239,12 +240,27 @@ fn import_probes_is_a_token_of_its_own() {
     assert_eq!(
         reports("forbid_keys_probes", &probes),
         [
-            "shop/probe.py:6:16: EFF201 [error, heuristic] `loader` reads the environment (probes the import of `yaml`), which effect boundary `portable-build` forbids"
+            "shop/probe.py:18:16: EFF201 [error, heuristic] `settings` reads the environment (probes the import of `tomli`), which effect boundary `portable-build` forbids",
+            "shop/probe.py:6:16: EFF201 [error, heuristic] `loader` reads the environment (probes the import of `yaml`), which effect boundary `portable-build` forbids",
         ]
     );
     assert_eq!(
         targets("forbid_keys_probes_target", &probes),
-        ["portable-build:import-probes"]
+        [
+            "portable-build:import-probes",
+            "portable-build:import-probes"
+        ]
+    );
+    let reads = boundary(
+        "portable-build",
+        "scopes = [\"shop.probe\"]\nforbid = [\"reads-environment\"]\n",
+    );
+    assert_eq!(
+        reports("forbid_keys_probes_reads", &reads),
+        [
+            "shop/probe.py:13:12: EFF201 [error, heuristic] `debug` reads the environment (reads `os.environ`), which effect boundary `portable-build` forbids",
+            "shop/probe.py:21:12: EFF201 [error, heuristic] `settings` reads the environment (reads `os.environ`), which effect boundary `portable-build` forbids",
+        ]
     );
     let both = boundary(
         "portable-build",
@@ -254,14 +270,18 @@ fn import_probes_is_a_token_of_its_own() {
         reports("forbid_keys_probes_environment", &both),
         [
             "shop/probe.py:13:12: EFF201 [error, heuristic] `debug` reads the environment (reads `os.environ`), which effect boundary `portable-build` forbids",
+            "shop/probe.py:18:16: EFF201 [error, heuristic] `settings` reads the environment (probes the import of `tomli`), which effect boundary `portable-build` forbids",
+            "shop/probe.py:21:12: EFF201 [error, heuristic] `settings` reads the environment (reads `os.environ`), which effect boundary `portable-build` forbids",
             "shop/probe.py:6:16: EFF201 [error, heuristic] `loader` reads the environment (probes the import of `yaml`), which effect boundary `portable-build` forbids",
         ]
     );
     assert_eq!(
         targets("forbid_keys_probes_environment_targets", &both),
         [
+            "portable-build:import-probes",
+            "portable-build:import-probes",
             "portable-build:reads-environment",
-            "portable-build:reads-environment"
+            "portable-build:reads-environment",
         ]
     );
 }

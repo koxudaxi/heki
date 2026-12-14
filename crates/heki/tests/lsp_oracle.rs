@@ -151,7 +151,12 @@ invalidators = ["pkg.dials.recalibrate"]
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot.<module>"]
-forbid = ["reads-environment", "writes-environment", "nondeterminism"]
+forbid = ["reads-environment", "writes-environment-variables", "nondeterminism"]
+
+[[tool.heki.effect-boundaries]]
+name = "portable-variables"
+scopes = ["pkg.portable_vars"]
+forbid = ["reads-environment-variables"]
 
 [[tool.heki.effect-boundaries]]
 name = "rack-view"
@@ -307,8 +312,8 @@ const ACCT_OPS: &str =
     "from pkg.ledger import Ledger, Receipt\n\n\ndef _record(l: Ledger):\n    return None\n";
 const ACCOUNTS: &str = "from pkg.acct_ops import _record\nfrom pkg.ledger import Ledger\n\n\ndef settle(l: Ledger):\n    return _record(l)\n";
 const PURE_OPS: &str = "from pkg.ledger import Ledger, Receipt\nfrom pkg.model import Vault\n\n\ndef helper(v: Vault, l: Ledger):\n    return None\n\n\ndef grow(l: Ledger):\n    l.rows.append(1)\n";
-// A scope function of `reads-environment`, a module body the boundary names, and the helper
-// below both, in another module.
+// A scope function of `reads-environment`, one of `reads-environment-variables`, a module body
+// the first boundary names, and the helper below them, in another module.
 const PORTABLE_OPS: &str = "import os\nimport sys\n\n\ndef choose():\n    return \"posix\"\n";
 const PORTABLE: &str =
     "from pkg.portable_ops import choose\n\n\ndef build():\n    return choose()\n";
@@ -1894,6 +1899,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/pure.py", PURE),
         ("pkg/portable_ops.py", PORTABLE_OPS),
         ("pkg/portable.py", PORTABLE),
+        ("pkg/portable_vars.py", PORTABLE),
         ("pkg/portable_boot.py", PORTABLE_BOOT),
         ("pkg/layer_ops.py", LAYER_OPS),
         ("pkg/layer/__init__.py", ""),
@@ -8551,7 +8557,8 @@ forbid-writes = ['pkg.model.Extras.values["init"]']
 /// (whose call site the report's chain shows), the call moving down a line, an import of a module
 /// that is the project's only while its file exists, an `os.environ.update`, a call of
 /// `os.putenv`, a call of `time.time`, and none. A class body calling the helper is in the
-/// boundary where a scope names its module, not where a scope names the module body alone.
+/// boundary where a scope names its module, not where a scope names the module body alone. The
+/// boundary on the environment variables reports the call of `os.getenv` only.
 fn steps_environment() -> Vec<Step> {
     let choose = |body: &str| PORTABLE_OPS.replace("    return \"posix\"\n", body);
     vec![
@@ -8562,7 +8569,8 @@ fn steps_environment() -> Vec<Step> {
                 choose("    return sys.platform\n"),
             )],
         )
-        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")])
+        .absent(&[("pkg/portable_vars.py", "EFF201")]),
         Step::new(
             "the helper calls `os.getenv` instead",
             vec![Action::Save(
@@ -8570,7 +8578,11 @@ fn steps_environment() -> Vec<Step> {
                 choose("    return os.getenv(\"OS\")\n"),
             )],
         )
-        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        .present(&[
+            ("pkg/portable.py", "EFF201"),
+            ("pkg/portable_vars.py", "EFF201"),
+            ("pkg/portable_boot.py", "EFF201"),
+        ]),
         Step::new(
             "the call moves down a line",
             vec![Action::Save(

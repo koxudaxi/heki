@@ -1515,8 +1515,9 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
-                match eff_rules::forbidding_list(token) {
-                    Some(list) => problem.help(format!("`{token}` is removed: `{list}` forbids what it lists by itself")),
+                match eff_rules::old_forbid(token) {
+                    Some(eff_rules::OldForbid::List(list)) => problem.help(format!("`{token}` is removed: `{list}` forbids what it lists by itself")),
+                    Some(eff_rules::OldForbid::Renamed(now)) => problem.help(format!("`{token}` is now `{now}`: rename the token, it forbids the same changes")),
                     None => problem.did_you_mean(near(token, values)),
                 },
                 boundary(name, "forbid", Some(token)),

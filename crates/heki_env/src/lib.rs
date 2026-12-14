@@ -676,7 +676,8 @@ pub struct EffectBoundaryRule {
     pub exclude: Vec<FunctionEntry>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
-    /// `import-probes`, `writes-environment`, `nondeterminism`.
+    /// `reads-environment-variables` (a part of `reads-environment`), `import-probes`,
+    /// `writes-environment-variables`, `nondeterminism`.
     pub forbid: Vec<String>,
     /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,
     /// and names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names

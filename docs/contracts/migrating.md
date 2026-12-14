@@ -70,6 +70,7 @@ how it differs after the form.
 | `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
 | `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
 | `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
+| `writes-environment` | `forbid` | `writes-environment-variables`, which forbids the same changes. Its reports name the new token |
 | `allowed-callees` | `effect-boundaries`, `effect-boundaries-defaults` | `allow-calls`, with the same meaning, its entries in the forms heki reads now (`module:name` is written `module.name`, as the rows above show) |
 | `import-probes` | `effect-boundaries` | `"import-probes"` in `forbid` for `"report"`, and nothing for `"allow"`, the default |
 | `exempt-methods` | `write-owners`, `read-owners`, `call-owners` | the methods in `allowed-writers`, `allowed-readers` or `allowed-callers`, by name as a function table (`{ methods = "__deepcopy__" }`) |
