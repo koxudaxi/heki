@@ -2198,7 +2198,7 @@ fn the_former_code_of_the_invalidation_rule_names_no_rule() {
     assert_eq!(code, 1, "{stderr}");
     assert!(
         stderr.contains("Found 1 Ratchet regression(s)")
-            && stderr.contains("MUT109 `index:Model.fields` can shrink 1 -> 0"),
+            && stderr.contains("MUT109 `m.Model.fields` can shrink 1 -> 0"),
         "{stderr}"
     );
 }

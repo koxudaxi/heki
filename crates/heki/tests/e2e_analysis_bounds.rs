@@ -11864,8 +11864,10 @@ fn respelled_baseline(functions: usize) -> Project {
         .map(|line| {
             if line.starts_with("written-by = ") {
                 "written-by = \"0.0.1\"\n".to_owned()
+            } else if line == "version = 8" {
+                "version = 7\n".to_owned()
             } else {
-                line.replace("target = \"views:reads:", "target = \"views:") + "\n"
+                line.replace("target = \"reads:", "target = \"views:") + "\n"
             }
         })
         .collect();

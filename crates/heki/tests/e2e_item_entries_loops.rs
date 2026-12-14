@@ -343,18 +343,17 @@ fn the_constant_keys_a_helper_stores_are_the_entries_the_caller_writes() {
         "pkg.kinds.Imports[\"os\"]",
         "pkg.kinds.Imports[*]",
     );
+    // A write of one entry that `typing` and `all` both report is one report, standing for both.
     assert_eq!(
         reported(&p, "pkg/callers.py"),
         vec![
             r(6, "hand", typing),
-            r(6, "hand", all),
             r(10, "hand_two", os),
             r(10, "hand_two", typing),
             r(10, "hand_two", all),
             r(14, "hand_and_clear", typing),
             r(14, "hand_and_clear", all),
             r(18, "hand_on", typing),
-            r(18, "hand_on", all),
             r(22, "hand_field", "pkg.kinds.Model.cells[\"typing\"]"),
             r(26, "hand_computed", all),
         ]

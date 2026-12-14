@@ -4193,10 +4193,9 @@ impl<'u, K: Ord> MergedReports<'u, K> {
 
     /// What the reports `reports` reach together: the members of each site, joined by `|` where
     /// one site may reach several (a write through a receiver of a union type), with the number
-    /// of distinct sites reaching them. A member no site reaches counts one: a group of no site
-    /// still stands for the access reported. Groups are named by `canonical`, and `known` holds
-    /// what reports of the same members, sites, and groups reached (the calls of one function
-    /// each stand for its groups), so a group's sites are walked once.
+    /// of distinct sites reaching them. Groups are named by `canonical`, and `known` holds what
+    /// reports of the same members, sites, and groups reached (the calls of one function each
+    /// stand for its groups), so a group's sites are walked once.
     fn reached<'r>(
         &'r self,
         reports: &[&'r MergedReport<'_>],
@@ -4218,18 +4217,13 @@ impl<'u, K: Ord> MergedReports<'u, K> {
             return reached.clone();
         }
         let mut members_at: BTreeMap<&SiteId, BTreeSet<&str>> = BTreeMap::new();
-        let mut sites: BTreeMap<String, u32> = BTreeMap::new();
         for (member, own, groups) in &of {
             let grouped = groups.iter().flat_map(|&g| &self.groups[g]);
-            let mut none = true;
             for site in own.iter().copied().chain(grouped) {
                 members_at.entry(site).or_default().insert(member);
-                none = false;
-            }
-            if none {
-                sites.insert((*member).to_owned(), 1);
             }
         }
+        let mut sites: BTreeMap<String, u32> = BTreeMap::new();
         for members in members_at.values() {
             let name = members.iter().copied().collect::<Vec<_>>().join("|");
             *sites.entry(name).or_default() += 1;

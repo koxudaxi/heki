@@ -3480,12 +3480,12 @@ mod tests {
                 .to_string(),
             "baseline b.toml lists a.py::f MUT201 `M.f` more than once; keep one entry"
         );
-        let err = RatchetBaseline::from_toml_str(&format!("version = 8\n{entry}"), path, |_| false)
+        let err = RatchetBaseline::from_toml_str(&format!("version = 9\n{entry}"), path, |_| false)
             .unwrap_err()
             .to_string();
         assert_eq!(
             err,
-            "baseline b.toml has version 8; this heki reads versions 1 to 7"
+            "baseline b.toml has version 9; this heki reads versions 1 to 8"
         );
     }
 

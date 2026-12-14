@@ -1332,12 +1332,12 @@ fn baselines_without_a_version_keep_counting_diagnostics() {
     assert_eq!(p.check(&update).0, 0);
     assert!(p.read("heki-baseline.toml").contains("\nversion = 3\n"));
     // A version this heki does not know is an error.
-    p.write("heki-baseline.toml", &format!("version = 8\n{old}"));
+    p.write("heki-baseline.toml", &format!("version = 9\n{old}"));
     let (code, _, stderr) = p.check(&args);
     assert_eq!(code, 2);
     assert!(
         stderr.contains(
-            "error: heki-baseline.toml: the baseline has version 8; this heki reads versions 1 to 7"
+            "error: heki-baseline.toml: the baseline has version 9; this heki reads versions 1 to 8"
         ),
         "{stderr}"
     );

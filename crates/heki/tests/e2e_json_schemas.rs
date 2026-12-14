@@ -625,7 +625,7 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
             "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
         )],
     );
-    let schemas: Vec<Value> = (1..=7).map(|v| schema(&format!("baseline-{v}"))).collect();
+    let schemas: Vec<Value> = (1..=8).map(|v| schema(&format!("baseline-{v}"))).collect();
     for (v, schema) in schemas.iter().enumerate() {
         assert_closed_and_described(&format!("baseline-{}", v + 1), schema);
     }
@@ -636,9 +636,10 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
         0
     );
     let written = baseline_json(&p.read("b.toml"));
-    assert_eq!(written["version"], json!(7));
-    assert_valid(&schemas[6], &written);
-    // Version 7 names the contracts of an entry, by name or by position; version 6 does not.
+    assert_eq!(written["version"], json!(8));
+    assert_valid(&schemas[7], &written);
+    // Versions 7 and 8 name the contracts of an entry, by name or by position; version 6 does
+    // not.
     let mut named = baseline_json(V4);
     named["version"] = json!(7);
     named["written-by"] = json!("0.15.0");
@@ -646,6 +647,11 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
     assert_valid(&schemas[6], &named);
     for def in ["BaselineEntry", "BaselineGroup"] {
         assert_all_used(&schemas[6], std::slice::from_ref(&named), def, &[]);
+    }
+    named["version"] = json!(8);
+    assert_valid(&schemas[7], &named);
+    for def in ["BaselineEntry", "BaselineGroup"] {
+        assert_all_used(&schemas[7], std::slice::from_ref(&named), def, &[]);
     }
     named["version"] = json!(6);
     assert!(!errors(&schemas[5], &named).is_empty());

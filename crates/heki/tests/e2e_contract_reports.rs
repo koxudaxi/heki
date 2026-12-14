@@ -87,8 +87,24 @@ fn a_boundary_forbidding_reads_and_writes_of_one_field_reports_both() {
     );
 }
 
+/// The contracts of `kind` the `rule` reports of `p` stand for, report by report.
+fn standing_for(p: &Project, rule: &str, kind: &str) -> Vec<Vec<String>> {
+    let (_, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
+    (diags.iter())
+        .map(|d| {
+            (d["contract_locations"].as_array().unwrap().iter())
+                .filter_map(|l| l["message"].as_str())
+                .filter(|m| m.starts_with(&format!("{kind} contract")))
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// Two contracts reporting one write are one report standing for both.
 #[test]
-fn two_invalidation_contracts_on_one_write_are_two_reports() {
+fn two_invalidation_contracts_on_one_write_are_one_report_of_both() {
     let p = project(
         "two_invalidations",
         "[[tool.heki.invalidation]]\nname = \"one\"\ntargets = [\"Model.value\"]\ninvalidators = [\"app.notify_a\"]\n\n[[tool.heki.invalidation]]\nname = \"two\"\ntargets = [\"Model.value\"]\ninvalidators = [\"app.notify_b\"]\n",
@@ -99,10 +115,11 @@ fn two_invalidation_contracts_on_one_write_are_two_reports() {
     p.write("app.py", &src);
     assert_eq!(
         reports(&p, "MUT208"),
-        vec![
-            (13, "one:Model.value".to_owned(), 1),
-            (13, "two:Model.value".to_owned(), 1),
-        ]
+        vec![(13, "one:Model.value".to_owned(), 1)]
+    );
+    assert_eq!(
+        standing_for(&p, "MUT208", "invalidation"),
+        [["invalidation contract `one`", "invalidation contract `two`"]]
     );
     // Announcing the change to one contract leaves the other's report.
     p.write(
@@ -112,6 +129,10 @@ fn two_invalidation_contracts_on_one_write_are_two_reports() {
     assert_eq!(
         reports(&p, "MUT208"),
         vec![(13, "one:Model.value".to_owned(), 1)]
+    );
+    assert_eq!(
+        standing_for(&p, "MUT208", "invalidation"),
+        [["invalidation contract `one`"]]
     );
 }
 
@@ -545,8 +566,8 @@ def call(a: A) -> None:
 
 /// An access matching several targets of one contract is one report of the contract, under the
 /// target configured first (not the first by name), naming the others; another contract
-/// matching it reports it too, and the accesses of different targets behind one call stay one
-/// report each.
+/// matching it is the same report, standing for both, and the accesses of different targets
+/// behind one call stay one report each.
 #[test]
 fn an_access_matching_several_targets_of_one_contract_is_reported_once() {
     let p = project(
@@ -557,20 +578,21 @@ fn an_access_matching_several_targets_of_one_contract_is_reported_once() {
     let at = |line: u64, target: &str| (line, target.to_owned(), 1);
     assert_eq!(
         reports(&p, "MUT201"),
-        vec![
-            at(20, "E.items"),
-            at(20, "app.A.items"),
-            at(24, "A.items"),
-            at(24, "A.name"),
-            at(24, "app.A.items"),
-        ]
+        vec![at(20, "E.items"), at(24, "A.items"), at(24, "A.name")]
+    );
+    let both = [
+        "write-owners contract `store`",
+        "write-owners contract `audit`",
+    ];
+    assert_eq!(
+        standing_for(&p, "MUT201", "write-owners"),
+        [&both[..], &both[..], &both[..1]]
     );
     assert_eq!(reports(&p, "MUT203"), vec![at(28, "E.items")]);
     assert_eq!(reports(&p, "MUT204"), vec![at(32, "A.reset")]);
     let (_, stdout, _) = p.check(&["--output-format", "concise"]);
     for message in [
         "`write` writes `E.items` (by attribute) outside the write owners of `store` (also `A.items`)",
-        "`write` writes `app.A.items` (by attribute) outside the write owners of `audit`",
         "`read` reads `E.items` (by attribute) outside the read owners of `reads` (also `A.items`)",
         "`call` calls `A.reset` outside the call owners of `calls` (also `reset`)",
     ] {

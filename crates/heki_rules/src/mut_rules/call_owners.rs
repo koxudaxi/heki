@@ -680,17 +680,15 @@ pub(crate) fn parse_call_targets(
 }
 
 /// What `site` reaches of the targets of `group`, as a Ratchet baseline keys its report: each
-/// function or class the targets name that it may call, in name order and joined by `|` (a
-/// method of either class of a union-typed receiver), or the callee a call chain shows.
+/// function or class the targets name that it may call ([`CallTargets::called_at`], which the
+/// report's message names too), in name order and joined by `|` (a method of either class of a
+/// union-typed receiver).
 fn called_members(targets: &CallTargets, group: &[usize], site: &CallSite) -> String {
     let mut names: Vec<String> = (group.iter())
         .flat_map(|&i| targets.called_at(i, site))
         .collect();
     names.sort_unstable();
     names.dedup();
-    if names.is_empty() {
-        return site_callee(site);
-    }
     names.join("|")
 }
 

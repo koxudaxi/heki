@@ -219,12 +219,8 @@ fn reports_with(p: &Project, args: &[&str]) -> Vec<(u64, u64, String)> {
 
 #[test]
 fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
+    // A call of `decide`, which both contracts name, is one report standing for both.
     let calls_only = [
-        (
-            28,
-            12,
-            "`as_key` calls `pkg.core.decide` outside the call owners of `home`",
-        ),
         (
             28,
             12,
@@ -233,17 +229,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
         (
             44,
             12,
-            "`as_starmap` calls `pkg.core.decide` outside the call owners of `home`",
-        ),
-        (
-            44,
-            12,
             "`as_starmap` calls `decide` outside the call owners of `plain`",
-        ),
-        (
-            97,
-            12,
-            "`called` calls `pkg.core.decide` outside the call owners of `home`",
         ),
         (
             97,
@@ -257,11 +243,6 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
             "`raised` constructs `pkg.core.Error` outside the call owners of `home`",
         ),
         // The partial object is the callable `sorted` calls: one call, no reference.
-        (
-            107,
-            12,
-            "`partial_key` calls `pkg.core.decide` outside the call owners of `home`",
-        ),
         (
             107,
             12,
