@@ -4065,6 +4065,11 @@ class Engine:
         if notify:
             self._notify(url)
 
+    @transaction.atomic(using="replica") if os.getenv("DEBUG") else atomic
+    def upsert_both_atomic(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
     @transaction.atomic(using="replica") if os.getenv("DEBUG") else always_notify
     def upsert_either_atomic(self, url, notify=True):
         if notify:
@@ -4079,6 +4084,7 @@ def backfill(engine: Engine, urls: list[str]) -> None:
         engine.upsert_traced(url, notify=False)
         engine.upsert_audited(url, notify=False)  # EFF102
         engine.upsert_notified(url, notify=False)  # EFF102
+        engine.upsert_both_atomic(url, notify=False)
         engine.upsert_either(url, notify=False)  # EFF102
         engine.upsert_either_atomic(url, notify=False)  # EFF102
 

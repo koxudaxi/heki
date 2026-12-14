@@ -701,22 +701,31 @@ fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
 /// What a decorator expression decorates with, as `(dotted name, called)` pairs: a dotted name
 /// is itself (`@a.b`), a call of one is what calling it returns (`@a.b(x)`), and a conditional
 /// expression is either branch's (`@a() if c else b`), so it holds both. `None` for any other
-/// expression, or one with a branch of another kind.
-pub fn decorator_uses(text: &str) -> Option<Vec<(String, bool)>> {
-    fn uses(expr: &ruff_python_ast::Expr, out: &mut Vec<(String, bool)>) -> Option<()> {
+/// expression, or one with a branch of another kind. Each comes with its own source text.
+pub fn decorator_uses(text: &str) -> Option<Vec<(String, bool, String)>> {
+    fn uses(
+        source: &str,
+        expr: &ruff_python_ast::Expr,
+        out: &mut Vec<(String, bool, String)>,
+    ) -> Option<()> {
+        let written = || {
+            source
+                .get(usize::from(Ranged::start(expr))..usize::from(Ranged::end(expr)))
+                .map(str::to_owned)
+        };
         match expr {
-            ruff_python_ast::Expr::Call(c) => out.push((dotted_name(&c.func)?, true)),
+            ruff_python_ast::Expr::Call(c) => out.push((dotted_name(&c.func)?, true, written()?)),
             ruff_python_ast::Expr::If(i) => {
-                uses(&i.body, out)?;
-                uses(&i.orelse, out)?;
+                uses(source, &i.body, out)?;
+                uses(source, &i.orelse, out)?;
             }
-            other => out.push((dotted_name(other)?, false)),
+            other => out.push((dotted_name(other)?, false, written()?)),
         }
         Some(())
     }
     let expr = parse_expression(text)?;
     let mut out = Vec::new();
-    uses(&expr, &mut out)?;
+    uses(text, &expr, &mut out)?;
     Some(out)
 }
 

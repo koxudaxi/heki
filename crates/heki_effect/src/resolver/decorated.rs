@@ -70,7 +70,11 @@ impl CallArguments {
             let Some(written) = heki_ast::decorator_uses(d) else {
                 return Self::Unknown;
             };
-            for (head, called) in written {
+            for (head, called, branch) in written {
+                // A branch the table keeps the arguments of binds them itself.
+                if decorators::keeps_arguments(&branch, decls) {
+                    continue;
+                }
                 let first = head.split('.').next().unwrap_or(&head);
                 let named = (decls.resolve_dotted(&head, false))
                     .filter(|_| scopes.reads_global(f, ir, at, first));
