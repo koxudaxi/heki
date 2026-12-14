@@ -1480,12 +1480,105 @@ def gate_locked(p: Parser) -> None:
     assert_eq!(actual, expected, "{out}");
 }
 
-/// A helper's entry write on objects several calls pass with several keys: heki does not pair
-/// each object with its key, so the write is under one of the keys. Known keys none of which
-/// the boundary forbids report nothing, as a new object alone does, and a forbidden key or one
-/// heki cannot tell among them leaves a key heki cannot tell, under either setting.
+/// Helpers storing entries, and attributes through `setattr`, on the objects several calls pass
+/// beside several keys. `: X` and `: K` stand for the types of the object and the key parameters.
+const KEYED_HELPERS: &str = r#"class Extras:
+    def __init__(self):
+        self.values = {}
+        self.init = 0
+
+
+class Cache:
+    def __init__(self):
+        self.values = {}
+
+
+def set_value(x: X, key: K, value):
+    x.values[key] = value
+
+
+def set_attr(x: X, name: K, value):
+    setattr(x, name, value)
+
+
+def init_extras(x):
+    set_value(x, "init", 1)
+
+
+def relay_value(x, key, value):
+    set_value(x, key, value)
+
+
+def store_new(key):
+    set_value(Extras(), key, 1)
+
+
+def store_new_for(key):
+    store_new(key)
+
+
+def put_both(e: Extras):
+    set_value(Extras(), "init", 1)
+    set_value(e, "bar", 2)
+
+
+def put_own(e: Extras):
+    set_value(Extras(), "bar", 1)
+    set_value(e, "init", 2)
+
+
+def put_open(e: Extras, k1: str, k2: str):
+    set_value(Extras(), k1, 1)
+    set_value(e, k2, 2)
+
+
+def put_relayed(e: Extras):
+    relay_value(Extras(), "init", 1)
+    relay_value(e, "bar", 2)
+
+
+def put_inner_key(e: Extras):
+    init_extras(Extras())
+    set_value(e, "bar", 2)
+
+
+def put_inner_key_own(e: Extras):
+    init_extras(e)
+    set_value(Extras(), "bar", 2)
+
+
+def put_inner_object(e: Extras):
+    store_new("init")
+    set_value(e, "bar", 2)
+
+
+def put_inner_object_relayed(e: Extras):
+    store_new_for("init")
+    set_value(e, "bar", 2)
+
+
+def put_cache(e: Extras):
+    relay_value(Cache(), "init", 1)
+    relay_value(e, "bar", 2)
+
+
+def put_attrs(e: Extras):
+    set_attr(Extras(), "init", 1)
+    set_attr(e, "bar", 2)
+
+
+def put_attrs_own(e: Extras):
+    set_attr(Extras(), "bar", 1)
+    set_attr(e, "init", 2)
+"#;
+
+/// A helper's store on the objects several calls pass beside several keys is judged under each
+/// key with the object the same calls pass beside it, also when one call fixes the key and its
+/// caller the object, or the other way round. A key passed only beside a new object is part of
+/// constructing it, whether the helper types its parameters or not, under either setting, also
+/// when an untyped relay passes it an object of a class the boundary does not name.
 #[test]
-fn a_helpers_entry_write_under_several_passed_keys() {
+fn a_helpers_store_takes_each_key_with_the_object_passed_beside_it() {
     let p = Project::new("unattributed_entry_keys");
     let boundary = |name: &str, setting: &str| {
         format!(
@@ -1493,7 +1586,7 @@ fn a_helpers_entry_write_under_several_passed_keys() {
 [[tool.heki.effect-boundaries]]
 name = "{name}"
 scopes = ["m.put_*"]
-forbid-writes = ['m.Extras.values["init"]']
+forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
 {setting}"#
         )
     };
@@ -1504,6 +1597,76 @@ forbid-writes = ['m.Extras.values["init"]']
             boundary("told", "unresolved = \"report\"\n"),
             boundary("quiet", "")
         ),
+    );
+    // The line `k` lines below the definition of `scope`.
+    let line = |scope: &str, k: u64| {
+        let def = format!("def {scope}(");
+        KEYED_HELPERS
+            .lines()
+            .position(|l| l.starts_with(&def))
+            .unwrap() as u64
+            + 1
+            + k
+    };
+    for typed in [false, true] {
+        let (x, k) = if typed {
+            (": Extras | Cache", ": str")
+        } else {
+            ("", "")
+        };
+        p.write("m.py", &KEYED_HELPERS.replace(": X", x).replace(": K", k));
+        let (rc, out, err) = p.check(&["--output-format", "json", "--no-cache"]);
+        assert_eq!(rc, 1, "{out}{err}");
+        let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+        let mut actual: Vec<_> = (ds.iter())
+            .map(|d| {
+                let message = d["message"].as_str().unwrap();
+                let unknown = message.contains("under a key heki cannot tell");
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["target"].as_str().unwrap().to_owned(),
+                    unknown,
+                )
+            })
+            .collect();
+        actual.sort();
+        let both = |at: (&str, u64), target: &str, unknown: bool| {
+            ["quiet", "told"].map(|name| (line(at.0, at.1), format!("{name}:{target}"), unknown))
+        };
+        let init = r#"m.Extras.values["init"]"#;
+        let mut expected: Vec<_> = [
+            both(("put_own", 2), init, false),
+            both(("put_open", 2), "m.Extras.values[?]", true),
+            both(("put_inner_key_own", 1), init, false),
+        ]
+        .concat();
+        // Through an untyped parameter heki ties the attribute's write to no class.
+        if typed {
+            expected.extend(both(("put_attrs_own", 2), "m.Extras.init", false));
+        } else {
+            let attr = (
+                line("put_attrs_own", 2),
+                "told:unresolved-writes:init".to_owned(),
+            );
+            expected.push((attr.0, attr.1, false));
+        }
+        expected.sort();
+        assert_eq!(actual, expected, "typed {typed}: {out}");
+    }
+
+    // An allowance naming only a key passed beside the new object allows nothing.
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "listed"
+scopes = ["m.put_two"]
+forbid-writes = ["m.Extras.values"]
+allow-writes = ['m.Extras.values["foo"]', 'm.Extras.values["bar"]']
+unused-allowances = "error"
+"#,
     );
     p.write(
         "m.py",
@@ -1516,73 +1679,18 @@ def set_value(x, key, value):
     x.values[key] = value
 
 
-def put_both(e: Extras):
+def put_two(e: Extras):
     set_value(Extras(), "foo", 1)
     set_value(e, "bar", 2)
-
-
-def put_init(e: Extras):
-    set_value(e, "foo", 1)
-    set_value(e, "init", 2)
-
-
-def put_new() -> None:
-    set_value(Extras(), "init", 1)
-
-
-def put_new_foo(e: Extras):
-    set_value(Extras(), "foo", 1)
-    set_value(e, "init", 2)
-
-
-def put_param(e: Extras, k: str):
-    set_value(Extras(), "foo", 1)
-    set_value(e, k, 2)
-"#,
-    );
-    let (rc, out, err) = p.check(&["--output-format", "json"]);
-    assert_eq!(rc, 1, "{out}{err}");
-    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
-    let mut actual: Vec<_> = (ds.iter())
-        .map(|d| {
-            let message = d["message"].as_str().unwrap();
-            let unknown = message.contains("under a key heki cannot tell");
-            (
-                d["line"].as_u64().unwrap(),
-                d["target"].as_str().unwrap(),
-                unknown,
-            )
-        })
-        .collect();
-    actual.sort();
-    let expected = [
-        (17, r#"quiet:m.Extras.values["init"]"#, false),
-        (17, r#"told:m.Extras.values["init"]"#, false),
-        (26, "quiet:m.Extras.values[?]", true),
-        (26, "told:m.Extras.values[?]", true),
-        (31, "quiet:m.Extras.values[?]", true),
-        (31, "told:m.Extras.values[?]", true),
-    ];
-    assert_eq!(actual, expected, "{out}");
-
-    // Keys the allowances name are no report either. Which object each allowance allowed is not
-    // known, so both count as used, although only the new object is passed "foo".
-    p.write(
-        "pyproject.toml",
-        r#"[tool.heki.lint]
-select = ["EFF201"]
-
-[[tool.heki.effect-boundaries]]
-name = "listed"
-scopes = ["m.put_both"]
-forbid-writes = ["m.Extras.values"]
-allow-writes = ['m.Extras.values["foo"]', 'm.Extras.values["bar"]']
-unused-allowances = "error"
 "#,
     );
     let (rc, out, err) = p.check(&[]);
-    assert_eq!(rc, 0, "{out}{err}");
-    assert!(!err.contains("allowed no access"), "{err}");
+    assert_eq!(rc, 1, "{out}{err}");
+    let unused: Vec<_> = (err.lines().chain(out.lines()))
+        .filter(|l| l.contains("allowed no access"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{out}{err}");
+    assert!(unused[0].contains(r#"values["foo"]"#), "{out}{err}");
 }
 
 const DECORATED_MODEL: &str = r#"class Parser:
@@ -2261,18 +2369,13 @@ def gate_typed(p: Parser):
 "#,
     );
     let locked = r#"gate:m.Parser.results["locked"]"#;
+    // `gate_mixed` passes the `Parser` only beside "other".
     let ds = check_helper_entries(
         &p,
         r#"forbid-writes = ['m.Parser.results["locked"]']"#,
-        &[
-            (29, locked),
-            (33, locked),
-            (36, "gate:m.Parser.results[?]"),
-            (40, locked),
-            (51, locked),
-        ],
+        &[(29, locked), (33, locked), (40, locked), (51, locked)],
     );
-    for d in &ds[3..] {
+    for d in &ds[2..] {
         assert_eq!(d["sites"], json!(2), "{d}");
         assert!(d["message"].as_str().unwrap().contains("via `m.update`"));
     }

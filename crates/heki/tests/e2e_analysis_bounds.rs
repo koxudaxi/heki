@@ -13520,7 +13520,7 @@ fn classes_passed_into_a_chain_share_one_graph_budget() {
 /// must still report the store, with its key open.
 #[test]
 fn keys_passed_into_a_chain_share_one_graph_budget() {
-    let shape = |n, target: &str| {
+    let shape = |n, target: &str, params: &str| {
         let p = Project::new(&format!("bounds_helper_keys_{n}"));
         p.write(
             "pyproject.toml",
@@ -13536,8 +13536,9 @@ unresolved = "report"
 "#
             ),
         );
-        let mut source =
-            "class Parser:\n    results: dict[str, int]\n\ndef h0(x, k):\n    x.results[k] = 1\n    setattr(x, k, 1)\n".to_owned();
+        let mut source = format!(
+            "class Parser:\n    results: dict[str, int]\n\ndef h0({params}):\n    x.results[k] = 1\n    setattr(x, k, 1)\n"
+        );
         for i in 1..n {
             source.push_str(&format!("\ndef h{i}(x, k):\n    h{}(x, k)\n", i - 1));
         }
@@ -13555,15 +13556,72 @@ unresolved = "report"
             .map(|d| d["target"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let reads = check_linear(600, |n| shape(n, r#"forbid-reads = ["m.Parser.results"]"#));
-    assert_eq!(targets(reads), ["gate:reads:m.Parser.results"]);
-    let writes = check_past_budgets(600, &["eff_rules::Reach::passed_keys"], |n| {
-        shape(n, r#"forbid-writes = ['m.Parser.results["locked"]']"#)
+    let reads = check_linear(600, |n| {
+        shape(n, r#"forbid-reads = ["m.Parser.results"]"#, "x, k")
     });
-    assert_eq!(
-        targets(writes),
-        ["gate:m.Parser.results[?]", "gate:unresolved-writes:*"]
-    );
+    assert_eq!(targets(reads), ["gate:reads:m.Parser.results"]);
+    // A typed helper's store past the budget is under a key heki cannot tell as well.
+    for params in ["x, k", "x: Parser, k: str"] {
+        let writes = check_past_budgets(600, &["eff_rules::Reach::passed_keys"], |n| {
+            shape(
+                n,
+                r#"forbid-writes = ['m.Parser.results["locked"]']"#,
+                params,
+            )
+        });
+        assert_eq!(
+            targets(writes),
+            ["gate:m.Parser.results[?]", "gate:unresolved-writes:*"],
+            "{params}"
+        );
+    }
+}
+
+/// Each relay fixes one key and passes its own parameter on as the object, which the scope
+/// passes as its own object and as a new one: the walk of the keys carries both objects
+/// through every relay, one pair per key and object.
+#[test]
+fn keys_fixed_below_the_objects_pair_with_each_object() {
+    let reports = check_linear(600, |n| {
+        let p = Project::new(&format!("bounds_helper_key_pairs_{n}"));
+        p.write(
+            "pyproject.toml",
+            r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "gate"
+scopes = ["m.gate"]
+forbid-writes = ['m.Parser.results["locked"]']
+"#,
+        );
+        let mut source =
+            "class Parser:\n    results: dict[str, int]\n\ndef store(x, k):\n    x.results[k] = 1\n"
+                .to_owned();
+        for i in 0..n {
+            let key = if i == 0 {
+                "locked".to_owned()
+            } else {
+                i.to_string()
+            };
+            source.push_str(&format!("\ndef f{i}(x):\n    store(x, '{key}')\n"));
+        }
+        source.push_str("\ndef relay(x):\n");
+        for i in 0..n {
+            source.push_str(&format!("    f{i}(x)\n"));
+        }
+        source.push_str("\ndef gate(p: Parser):\n    relay(p)\n    relay(Parser())\n");
+        p.write("m.py", &source);
+        p
+    });
+    let targets: Vec<_> = reports
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| (d["line"].as_u64().unwrap(), d["target"].as_str().unwrap()))
+        .collect();
+    // `relay(p)`, below the store, the relays and the calls of `relay`.
+    let line = 5 + 3 * 600 + 2 + 600 + 3;
+    assert_eq!(targets, [(line, r#"gate:m.Parser.results["locked"]"#)]);
 }
 
 /// A shallow helper can have as many stores as it has caller classes. Each use of
