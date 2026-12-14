@@ -7,7 +7,7 @@ use crate::blind_spots::{self, Blind, BlindCall, UnresolvedReason};
 use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
-use crate::cli_boundary::{self, ErrorReport};
+use crate::cli_boundary;
 use crate::construction::{Escape, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
@@ -4522,11 +4522,7 @@ impl<'a> Extractor<'a> {
             self.task_scope_facts();
         }
         if self.opt_in.call_cycles {
-            let blocks: Vec<BlockId> = self.f.blocks.iter().map(|b| b.id).collect();
-            self.summary.error_report =
-                cli_boundary::error_report(self.shape, self.cx, &self.types, &blocks, None, |_| {
-                    ErrorReport::Silent
-                });
+            self.summary.error_report = cli_boundary::of_function(self.shape, self.cx, &self.types);
         }
         if self.opt_in.raises {
             self.raise_facts();

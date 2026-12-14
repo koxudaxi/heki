@@ -93,6 +93,17 @@ pub fn error_report(
     }
 }
 
+/// What the function of `shape` does with the exception being handled, by its own code
+/// ([`crate::EffectSummary::error_report`]).
+pub(crate) fn of_function(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    types: &FxHashMap<VarId, Val>,
+) -> ErrorReport {
+    let blocks: Vec<BlockId> = shape.f.blocks.iter().map(|b| b.id).collect();
+    error_report(shape, tcx, types, &blocks, None, |_| ErrorReport::Silent)
+}
+
 /// Whether `v` holds an exit status of its own: an integer constant, or a member of an
 /// enumeration whose values are integers read on its class.
 fn exit_status(
