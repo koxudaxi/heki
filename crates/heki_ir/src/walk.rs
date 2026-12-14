@@ -1020,7 +1020,7 @@ impl<K: Eq + Hash, A: Clone, R> SharedMemo<K, A, R> {
     /// records, to record what it reads). Each answer counts as an entry of a table
     /// ([`SharedAnswers`]).
     pub fn ask<L: ReadLog<Reads = R>>(&self, log: &L, key: K, decide: impl FnOnce() -> A) -> A {
-        <SharedAnswers as Tallied>::tally().add(1);
+        <SharedAnswers as Tallied>::tally().count(1);
         let recording = log.recording();
         let kept = self
             .slots

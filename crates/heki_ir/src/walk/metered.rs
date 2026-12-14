@@ -13,8 +13,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map, hash_map};
-use std::fmt;
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map, hash_map};
 use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 use std::ops::{Index, RangeBounds};
@@ -61,13 +60,13 @@ impl Tally {
     /// Count `n` entries. Without [`record_steps`](super::record_steps) this is one relaxed
     /// load of a flag no thread writes during a run.
     #[inline]
-    pub fn add(&'static self, n: usize) {
+    pub fn count(&'static self, n: usize) {
         if super::RECORDING.load(Ordering::Relaxed) {
-            self.add_recorded(n);
+            self.count_recorded(n);
         }
     }
 
-    fn add_recorded(&'static self, n: usize) {
+    fn count_recorded(&'static self, n: usize) {
         let slot = self.slot();
         COUNTS.with(|counts| {
             let count = &counts[slot];
@@ -128,6 +127,7 @@ pub trait Tallied {
 macro_rules! tally {
     ($($(#[$attr:meta])* $vis:vis $marker:ident = $name:literal;)+) => {$(
         $(#[$attr])*
+        #[derive(Debug)]
         $vis struct $marker;
         impl $crate::walk::Tallied for $marker {
             fn tally() -> &'static $crate::walk::Tally {
@@ -142,6 +142,7 @@ macro_rules! tally {
 /// an insert, or a removal one entry, an iteration one per entry it yields, a whole-table
 /// operation (a comparison, `retain`, serializing) one per entry it holds. `len` and
 /// `is_empty` count nothing.
+#[derive(Debug)]
 pub struct Metered<C, T> {
     table: C,
     tally: PhantomData<fn() -> T>,
@@ -171,12 +172,6 @@ impl<K, V> Entries for BTreeMap<K, V> {
     }
 }
 
-impl<K> Entries for BTreeSet<K> {
-    fn entries(&self) -> usize {
-        self.len()
-    }
-}
-
 impl<V> Entries for Vec<V> {
     fn entries(&self) -> usize {
         self.len()
@@ -186,7 +181,7 @@ impl<V> Entries for Vec<V> {
 impl<C: Entries, T: Tallied> Metered<C, T> {
     /// The table holding the entries of `table`, which count as touched.
     pub fn new(table: C) -> Self {
-        T::tally().add(table.entries());
+        T::tally().count(table.entries());
         Self {
             table,
             tally: PhantomData,
@@ -195,10 +190,6 @@ impl<C: Entries, T: Tallied> Metered<C, T> {
 
     pub fn len(&self) -> usize {
         self.table.entries()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.table.entries() == 0
     }
 
     /// Drop every entry: a table of the default collection.
@@ -211,16 +202,16 @@ impl<C: Entries, T: Tallied> Metered<C, T> {
     }
 
     fn touch_all(&self) {
-        T::tally().add(self.table.entries());
+        T::tally().count(self.table.entries());
     }
 
     fn read(&self) -> &C {
-        T::tally().add(1);
+        T::tally().count(1);
         &self.table
     }
 
     fn write(&mut self) -> &mut C {
-        T::tally().add(1);
+        T::tally().count(1);
         &mut self.table
     }
 }
@@ -241,12 +232,6 @@ impl<C: Clone + Entries, T: Tallied> Clone for Metered<C, T> {
             table: self.table.clone(),
             tally: PhantomData,
         }
-    }
-}
-
-impl<C: fmt::Debug, T> fmt::Debug for Metered<C, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.table.fmt(f)
     }
 }
 
@@ -281,7 +266,7 @@ impl<C: Entries + FromIterator<A>, A, T: Tallied> FromIterator<A> for Metered<C,
 impl<C: Entries + Extend<A>, A, T: Tallied> Extend<A> for Metered<C, T> {
     fn extend<I: IntoIterator<Item = A>>(&mut self, items: I) {
         self.table
-            .extend(items.into_iter().inspect(|_| T::tally().add(1)));
+            .extend(items.into_iter().inspect(|_| T::tally().count(1)));
     }
 }
 
@@ -311,7 +296,7 @@ impl<I: Iterator, T: Tallied> Iterator for Counted<I, T> {
 
     fn next(&mut self) -> Option<I::Item> {
         let item = self.inner.next()?;
-        T::tally().add(1);
+        T::tally().count(1);
         Some(item)
     }
 
@@ -319,16 +304,6 @@ impl<I: Iterator, T: Tallied> Iterator for Counted<I, T> {
         self.inner.size_hint()
     }
 }
-
-impl<I: DoubleEndedIterator, T: Tallied> DoubleEndedIterator for Counted<I, T> {
-    fn next_back(&mut self) -> Option<I::Item> {
-        let item = self.inner.next_back()?;
-        T::tally().add(1);
-        Some(item)
-    }
-}
-
-impl<I: ExactSizeIterator, T: Tallied> ExactSizeIterator for Counted<I, T> {}
 
 // ------------------------------------------------------------------------------- hash maps
 
@@ -395,11 +370,6 @@ impl<K: Eq + Hash, V, S: BuildHasher, T: Tallied> Metered<HashMap<K, V, S>, T> {
     pub fn into_values(self) -> Counted<hash_map::IntoValues<K, V>, T> {
         Counted::new(self.table.into_values())
     }
-
-    pub fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
-        self.touch_all();
-        self.table.retain(keep);
-    }
 }
 
 impl<K: Eq + Hash, V, S: BuildHasher, T: Tallied> Metered<HashMap<K, Vec<V>, S>, T> {
@@ -410,7 +380,7 @@ impl<K: Eq + Hash, V, S: BuildHasher, T: Tallied> Metered<HashMap<K, Vec<V>, S>,
         K: Borrow<Q>,
     {
         let list = self.read().get(key)?;
-        T::tally().add(list.len());
+        T::tally().count(list.len());
         Some(list)
     }
 }
@@ -431,15 +401,6 @@ impl<'m, K, V, S, T: Tallied> IntoIterator for &'m Metered<HashMap<K, V, S>, T> 
 
     fn into_iter(self) -> Self::IntoIter {
         Counted::new(self.table.iter())
-    }
-}
-
-impl<K, V, S, T: Tallied> IntoIterator for Metered<HashMap<K, V, S>, T> {
-    type Item = (K, V);
-    type IntoIter = Counted<hash_map::IntoIter<K, V>, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        Counted::new(self.table.into_iter())
     }
 }
 
@@ -481,31 +442,8 @@ impl<K: Ord, V, T: Tallied> Metered<BTreeMap<K, V>, T> {
         self.read().get(key)
     }
 
-    pub fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
-    where
-        K: Borrow<Q>,
-    {
-        self.read().contains_key(key)
-    }
-
-    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        self.write().insert(key, value)
-    }
-
-    pub fn entry(&mut self, key: K) -> btree_map::Entry<'_, K, V> {
-        self.write().entry(key)
-    }
-
-    pub fn iter(&self) -> Counted<btree_map::Iter<'_, K, V>, T> {
-        Counted::new(self.table.iter())
-    }
-
     pub fn keys(&self) -> Counted<btree_map::Keys<'_, K, V>, T> {
         Counted::new(self.table.keys())
-    }
-
-    pub fn values(&self) -> Counted<btree_map::Values<'_, K, V>, T> {
-        Counted::new(self.table.values())
     }
 
     pub fn range<Q: Ord + ?Sized, R: RangeBounds<Q>>(
@@ -515,59 +453,14 @@ impl<K: Ord, V, T: Tallied> Metered<BTreeMap<K, V>, T> {
     where
         K: Borrow<Q>,
     {
-        T::tally().add(1);
+        T::tally().count(1);
         Counted::new(self.table.range(range))
-    }
-}
-
-impl<'m, K, V, T: Tallied> IntoIterator for &'m Metered<BTreeMap<K, V>, T> {
-    type Item = (&'m K, &'m V);
-    type IntoIter = Counted<btree_map::Iter<'m, K, V>, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        Counted::new(self.table.iter())
-    }
-}
-
-// ------------------------------------------------------------------------------ tree sets
-
-impl<K: Ord, T: Tallied> Metered<BTreeSet<K>, T> {
-    pub fn contains<Q: Ord + ?Sized>(&self, key: &Q) -> bool
-    where
-        K: Borrow<Q>,
-    {
-        self.read().contains(key)
-    }
-
-    pub fn insert(&mut self, key: K) -> bool {
-        self.write().insert(key)
-    }
-
-    pub fn iter(&self) -> Counted<std::collections::btree_set::Iter<'_, K>, T> {
-        Counted::new(self.table.iter())
-    }
-}
-
-impl<'m, K, T: Tallied> IntoIterator for &'m Metered<BTreeSet<K>, T> {
-    type Item = &'m K;
-    type IntoIter = Counted<std::collections::btree_set::Iter<'m, K>, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        Counted::new(self.table.iter())
     }
 }
 
 // ---------------------------------------------------------------------------------- vectors
 
 impl<V, T: Tallied> Metered<Vec<V>, T> {
-    pub fn get(&self, i: usize) -> Option<&V> {
-        self.read().get(i)
-    }
-
-    pub fn push(&mut self, value: V) {
-        self.write().push(value);
-    }
-
     pub fn iter(&self) -> Counted<std::slice::Iter<'_, V>, T> {
         Counted::new(self.table.iter())
     }
@@ -578,14 +471,5 @@ impl<V, T: Tallied> Index<usize> for Metered<Vec<V>, T> {
 
     fn index(&self, i: usize) -> &V {
         &self.read()[i]
-    }
-}
-
-impl<'m, V, T: Tallied> IntoIterator for &'m Metered<Vec<V>, T> {
-    type Item = &'m V;
-    type IntoIter = Counted<std::slice::Iter<'m, V>, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        Counted::new(self.table.iter())
     }
 }

@@ -98,7 +98,7 @@ pub(crate) mod tables {
         pub(crate) CopyRegistered = "index ProjectDecls::copy_registered";
         pub(crate) Families = "index ProjectDecls::families";
         pub(crate) Lines = "index ProjectDecls::lines";
-        pub(crate) KeptAnswers = "index ProjectDecls kept answers";
+        pub(crate) KeptAnswerReads = "index ProjectDecls kept answers";
         pub(crate) ElsewhereGlobals = "index ProjectDecls::elsewhere.globals";
         pub(crate) ElsewhereAttrs = "index ProjectDecls::elsewhere.attrs";
         pub(crate) ElsewhereOnInstances = "index ProjectDecls::elsewhere.on_instances";
@@ -4865,9 +4865,9 @@ impl<K, T> Default for KeptAnswers<K, T> {
 
 impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
     /// The shard keeping the answer for `key`. Each answer looked up counts as an entry of the
-    /// project's tables ([`tables::KeptAnswers`]).
+    /// project's tables ([`tables::KeptAnswerReads`]).
     fn shard(&self, key: &K) -> &KeptShard<K, T> {
-        tables::KeptAnswers::tally().add(1);
+        tables::KeptAnswerReads::tally().count(1);
         let hash = FxBuildHasher.hash_one(key);
         &self.shards[(hash >> 32) as usize % KEPT_SHARDS]
     }

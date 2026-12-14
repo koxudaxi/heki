@@ -1266,8 +1266,64 @@ fn project_wide_indexes_hold_only_metered_tables() {
     );
 }
 
+/// The written form of `ty` by the names of its types, without paths and lifetimes:
+/// `Option<&[V]>`, `HashMap<K,V,S>`.
+fn type_text(ty: &Type) -> String {
+    match ty {
+        Type::Reference(r) => format!("&{}", type_text(&r.elem)),
+        Type::Slice(s) => format!("[{}]", type_text(&s.elem)),
+        Type::Tuple(t) => {
+            let elems: Vec<String> = t.elems.iter().map(type_text).collect();
+            format!("({})", elems.join(","))
+        }
+        Type::Path(p) => {
+            let Some(last) = p.path.segments.last() else {
+                return String::new();
+            };
+            let args: Vec<String> = match &last.arguments {
+                syn::PathArguments::AngleBracketed(args) => (args.args.iter())
+                    .filter_map(|arg| match arg {
+                        syn::GenericArgument::Type(inner) => Some(type_text(inner)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if args.is_empty() {
+                last.ident.to_string()
+            } else {
+                format!("{}<{}>", last.ident, args.join(","))
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// The types `ty` is written with: itself and the types inside it.
+fn types_in(ty: &Type, out: &mut Vec<String>) {
+    out.push(type_text(ty));
+    match ty {
+        Type::Reference(r) => types_in(&r.elem, out),
+        Type::Slice(s) => types_in(&s.elem, out),
+        Type::Tuple(t) => t.elems.iter().for_each(|e| types_in(e, out)),
+        Type::Path(p) => {
+            for segment in &p.path.segments {
+                if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+                    for arg in &args.args {
+                        if let syn::GenericArgument::Type(inner) = arg {
+                            types_in(inner, out);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A `Metered` table hands out no way to its collection, so no code reads a table past its
-/// tally: no `Deref`, `AsRef`, or `Borrow` of it, and no public method returning the collection.
+/// tally: no `Deref`, `AsRef`, or `Borrow` of it, and no public method whose result holds the
+/// collection of its impl (the `C` of `Metered<C, T>`).
 #[test]
 fn metered_tables_hand_out_no_collection() {
     let file = "crates/heki_ir/src/walk/metered.rs";
@@ -1279,9 +1335,11 @@ fn metered_tables_hand_out_no_collection() {
         let Item::Impl(i) = item else {
             continue;
         };
-        if type_name(&i.self_ty) != "Metered" {
+        let mut held = Vec::new();
+        types_in(&i.self_ty, &mut held);
+        let Some(collection) = held.get(1).filter(|_| held[0].starts_with("Metered<")) else {
             continue;
-        }
+        };
         if let Some((path, _)) = &i.trait_ {
             let name = path.segments.last().unwrap().ident.to_string();
             if ["Deref", "DerefMut", "AsRef", "AsMut", "Borrow", "BorrowMut"]
@@ -1299,10 +1357,12 @@ fn metered_tables_hand_out_no_collection() {
                 continue;
             }
             methods += 1;
-            if let syn::ReturnType::Type(_, ty) = &m.sig.output
-                && (raw_table(ty).is_some() || type_name(ty) == "C")
-            {
-                found.push(format!("fn {}", m.sig.ident));
+            let mut returned = Vec::new();
+            if let syn::ReturnType::Type(_, ty) = &m.sig.output {
+                types_in(ty, &mut returned);
+            }
+            if returned.contains(collection) {
+                found.push(format!("fn {} of Metered<{collection}, _>", m.sig.ident));
             }
         }
     }
