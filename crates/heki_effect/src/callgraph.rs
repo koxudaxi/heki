@@ -1198,7 +1198,7 @@ fn returns_keeping_through_self_calls(
             (site.project_callees().iter())
                 .filter_map(|bc| Some((bc, instance_facts_at(index, site, bc, in_scc)?)))
         })
-        .flat_map(|(bc, t)| (t.invalidates_cached.iter()).filter_map(|k| caller_entry_name(k, bc)))
+        .flat_map(|(bc, t)| caller_entry_names(&t.invalidates_cached, bc))
         .collect();
     s.invalidates_cached.extend(handed);
     let mut holding: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
@@ -1300,13 +1300,34 @@ fn caller_entry_name(name: &str, bc: &BoundCallee) -> Option<String> {
     }
 }
 
+/// The names the call binding `bc` makes the caller's [`EffectSummary::invalidates_cached`]
+/// gain from the callee's `names` ([`caller_entry_name`]): an entry under a name heki cannot
+/// read may be any entry, `*`.
+fn caller_entry_names<'n>(
+    names: &'n BTreeSet<String>,
+    bc: &'n BoundCallee,
+) -> impl Iterator<Item = String> + 'n {
+    (names.iter()).map(|k| caller_entry_name(k, bc).unwrap_or_else(|| "*".to_owned()))
+}
+
+/// Whether the callee `t`, called binding `bc`, removes an entry under a name of its parameter
+/// that the call passes in a form heki cannot read ([`caller_entry_name`]).
+fn removes_unread(t: &EffectSummary, bc: &BoundCallee) -> bool {
+    (t.invalidates_cached.iter())
+        .any(|k| crate::param_naming_entry(k).is_some() && caller_entry_name(k, bc).is_none())
+}
+
 /// Whether the callee `t`, called binding `bc`, may remove the entry `name` of the instance it
 /// is handed by its facts ([`EffectSummary::invalidates_cached`], each name as the call makes
 /// it, [`caller_entry_name`]): a name heki cannot read may be `name`. `None` asks for some entry
-/// it names itself: one it removes under the name a call passes is walked by that name.
+/// it names itself or under a name heki cannot read: one it removes under the name a call passes
+/// is walked by that name.
 fn removes_at_call(t: &EffectSummary, bc: &BoundCallee, name: Option<&str>) -> bool {
     match name {
-        None => (t.invalidates_cached.iter()).any(|k| crate::param_naming_entry(k).is_none()),
+        None => {
+            (t.invalidates_cached.iter()).any(|k| crate::param_naming_entry(k).is_none())
+                || removes_unread(t, bc)
+        }
         Some(name) => (t.invalidates_cached.iter())
             .any(|k| k == "*" || caller_entry_name(k, bc).is_none_or(|n| n == name)),
     }
@@ -1407,24 +1428,41 @@ fn leaves_of_targets(
     removes: bool,
     reads: bool,
 ) -> CallLeaves {
+    // Every entry at once: what the target's walk over every name says where it removes every
+    // entry or one by a name of its own, and the value from before as it may remain where it
+    // removes one under a name heki cannot read. An entry it removes under the name the call
+    // passes is walked by that name.
     let every =
-        |t: &EffectSummary, facts: fn(&crate::KeptFacts) -> &BTreeMap<String, ReturnsHolding>| {
-            if t.invalidates_cached.is_empty() {
-                ReturnsHolding::KEPT
-            } else {
+        |bc: &BoundCallee,
+         t: &EffectSummary,
+         facts: fn(&crate::KeptFacts) -> &BTreeMap<String, ReturnsHolding>| {
+            let star = || {
                 (t.kept.as_deref())
                     .and_then(|k| facts(k).get("*"))
                     .copied()
                     .unwrap_or_default()
+            };
+            if t.invalidates_cached.contains("*") {
+                star()
+            } else if removes_unread(t, bc) {
+                ReturnsHolding {
+                    may_remain: true,
+                    ..ReturnsHolding::default()
+                }
+            } else if (t.invalidates_cached.iter()).any(|k| crate::param_naming_entry(k).is_none())
+            {
+                star()
+            } else {
+                ReturnsHolding::KEPT
             }
         };
     let holding = |(bc, t): &(&BoundCallee, &EffectSummary)| match name {
         Some(name) => holding_at_call(t, bc, name, EffectSummary::returns_holding_cached),
-        None => every(t, |k| &k.returns_holding_cached),
+        None => every(bc, t, |k| &k.returns_holding_cached),
     };
     let raised = |(bc, t): &(&BoundCallee, &EffectSummary)| match name {
         Some(name) => holding_at_call(t, bc, name, EffectSummary::raises_holding_cached),
-        None => every(t, |k| &k.raises_holding_cached),
+        None => every(bc, t, |k| &k.raises_holding_cached),
     };
     CallLeaves {
         holding: targets
@@ -1514,20 +1552,22 @@ fn handed_call_leaves(
         && site.role == SiteRole::Call
         && site.runner == Runner::Caller
         && !callees.is_empty();
+    // Every entry at once: a removal under a name the function or the call names is one of a
+    // name the caller walks on its own, and keeps every other entry.
     let removes = |t: &EffectSummary, bc: &BoundCallee| match name {
         Some(_) => removes_at_call(t, bc, name),
-        None => t.invalidates_cached.contains("*"),
+        None => t.invalidates_cached.contains("*") || removes_unread(t, bc),
     };
     let by_facts: Option<Vec<(&BoundCallee, &EffectSummary)>> = (callees.iter())
         .map(|bc| {
             let t = instance_facts_at(index, site, bc, in_scc)?;
-            (removes(t, bc) || !may_remove(bc)).then_some((bc, t))
+            (removes(t, bc) || name.is_none() || !may_remove(bc)).then_some((bc, t))
         })
         .collect();
-    if calls
-        && let Some(targets) = by_facts
-        && targets.iter().any(|(bc, t)| removes(t, bc))
-    {
+    if calls && let Some(targets) = by_facts {
+        if !targets.iter().any(|(bc, t)| removes(t, bc)) {
+            return CallLeaves::KEEPS;
+        }
         let known = ReturnsHolding::default();
         let leaves = leaves_of_targets(&targets, name, (known, known), true, false);
         // A function that keeps the entry on some path may still remove it at this call, as
@@ -3032,7 +3072,7 @@ fn transfer(
         t.mutates_self_attrs
             .extend(facts.mutates_self_attrs.iter().cloned());
         t.invalidates_cached
-            .extend((facts.invalidates_cached.iter()).filter_map(|k| caller_entry_name(k, bc)));
+            .extend(caller_entry_names(&facts.invalidates_cached, bc));
     }
     let changes = iterations::call_changes(site, bc, callee, facts);
     if !changes.is_empty() {
