@@ -361,6 +361,112 @@ fn an_own_get_handing_on_its_default_gives_the_stored_value() {
     );
 }
 
+/// Iterating a class that takes `__iter__` from `Sequence` runs its `__getitem__` for each item:
+/// an unpacking, also with a star, a sequence pattern, a `for` loop, and a comprehension reach the
+/// blocking call there. A class with its own `__iter__`, and a `list` subclass, whose `__iter__`
+/// yields the stored items, run no `__getitem__` there.
+#[test]
+fn iterating_a_sequence_subclass_runs_its_getitem() {
+    let src = r#"import time
+from collections.abc import Iterator, Sequence
+
+
+class Pages(Sequence[str]):
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def __getitem__(self, i: int) -> str:
+        time.sleep(0.1)
+        return self.names[i]
+
+
+class Listed(Sequence[str]):
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def __getitem__(self, i: int) -> str:
+        time.sleep(0.1)
+        return self.names[i]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.names)
+
+
+class Kept(list[str]):
+    def __getitem__(self, i: int) -> str:
+        time.sleep(0.1)
+        return super().__getitem__(i)
+
+
+async def unpacked(pages: Pages) -> str:
+    first, second = pages
+    return first
+
+
+async def starred(pages: Pages) -> str:
+    first, *rest = pages
+    return first
+
+
+async def matched(pages: Pages) -> str:
+    match pages:
+        case [first, second]:
+            return first
+    return ""
+
+
+async def looped(pages: Pages) -> str:
+    for page in pages:
+        return page
+    return ""
+
+
+async def comprehension(pages: Pages) -> list[str]:
+    return [page for page in pages]
+
+
+async def own_iter(pages: Listed) -> str:
+    first, second = pages
+    return first
+
+
+async def own_iter_matched(pages: Listed) -> str:
+    match pages:
+        case [first, second]:
+            return first
+    return ""
+
+
+async def stored(pages: Kept) -> str:
+    for page in pages:
+        return page
+    return ""
+
+
+async def stored_unpacked(pages: Kept) -> str:
+    first, second = pages
+    return first
+"#;
+    assert_eq!(
+        reports("ir_sequence_iteration", src, "EFF101"),
+        pairs(&[
+            ("unpacked", "EFF101 [heuristic]"),
+            ("unpacked", "EFF101 [heuristic]"),
+            ("starred", "EFF101 [heuristic]"),
+            ("matched", "EFF101 [heuristic]"),
+            ("matched", "EFF101 [heuristic]"),
+            ("looped", "EFF101 [heuristic]"),
+            ("comprehension", "EFF101 [heuristic]"),
+        ])
+    );
+}
+
 #[test]
 fn patterns_bind_the_matched_items() {
     let src = "def items(subject):\n    match subject:\n        case [first, *middle, last]:\n            return first, middle, last\n        case {\"k\": value, **rest}:\n            return value, rest\n        case [only] | (only, 0):\n            return only\n";

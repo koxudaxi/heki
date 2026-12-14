@@ -5556,6 +5556,48 @@ fn steps_subscript_cached_getitem() -> Vec<Step> {
     ]
 }
 
+/// `MUT114` through an unpacking and a `for` loop over a class in another module that takes
+/// `__iter__` from `Sequence`, which runs its cached `__getitem__` for each item: exact while no
+/// subclass defines its own `__iter__`, heuristic once a third module adds one, exact again when
+/// it is gone, and silent while the class itself defines `__iter__`.
+fn steps_iterated_cached_getitem() -> Vec<Step> {
+    const ROWS: &str = "from collections.abc import Sequence\nfrom functools import cache\n\n\nclass Rows(Sequence):\n    def __init__(self, lines):\n        self.lines = lines\n\n    def __len__(self):\n        return len(self.lines)\n\n    @cache\n    def __getitem__(self, i) -> list[str]:\n        return self.lines[i].split(\",\")\n";
+    const OWN: &str = "from collections.abc import Sequence\nfrom functools import cache\n\n\nclass Rows(Sequence):\n    def __init__(self, lines):\n        self.lines = lines\n\n    def __len__(self):\n        return len(self.lines)\n\n    def __iter__(self):\n        return (line.split(\",\") for line in self.lines)\n\n    @cache\n    def __getitem__(self, i) -> list[str]:\n        return self.lines[i].split(\",\")\n";
+    const USE: &str = "from pkg.iter_rows import Rows\n\n\ndef unpack(rows: Rows):\n    first, second = rows\n    first.append(\"x\")\n\n\ndef loop(rows: Rows):\n    for first in rows:\n        first.append(\"x\")\n";
+    const FAST: &str = "from pkg.iter_rows import Rows\n\n\nclass FastRows(Rows):\n    def __iter__(self):\n        return (line.split(\",\") for line in self.lines)\n";
+    const REPORTED: Reported = &[(6, "MUT114"), (11, "MUT114")];
+    vec![
+        Step::new(
+            "an unpacking and a loop run the cached `__getitem__` of a class in another module",
+            vec![
+                Action::Create("pkg/iter_rows.py", ROWS.to_owned()),
+                Action::Create("pkg/iter_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/iter_use.py", REPORTED),
+        Step::new(
+            "a subclass in a third module defines its own `__iter__`",
+            vec![Action::Create("pkg/iter_fast.py", FAST.to_owned())],
+        )
+        .present(&[("pkg/iter_use.py", "MUT114")]),
+        Step::new(
+            "the subclass is gone",
+            vec![Action::Delete("pkg/iter_fast.py")],
+        )
+        .reported("pkg/iter_use.py", REPORTED),
+        Step::new(
+            "the class defines its own `__iter__`",
+            vec![save("pkg/iter_rows.py", OWN)],
+        )
+        .absent(&[("pkg/iter_use.py", "MUT114")]),
+        Step::new(
+            "the class takes `__iter__` from `Sequence` again",
+            vec![save("pkg/iter_rows.py", ROWS)],
+        )
+        .reported("pkg/iter_use.py", REPORTED),
+    ]
+}
+
 /// `MUT114` through a mapping pattern over a `dict` subclass in another module with its own
 /// `__getitem__`: `dict.get` reads the stored value, of the class the base declares, so the value
 /// is the cached header while the base declares headers, and a `str` once it declares strings.
@@ -16743,6 +16785,7 @@ sessions!(editing, Session::start, {
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
     subscript_cached_getitem: steps_subscript_cached_getitem,
+    iterated_cached_getitem: steps_iterated_cached_getitem,
     pattern_stored_values: steps_pattern_stored_values,
     own_get_forwarding: steps_own_get_forwarding,
     private_names: steps_private_names,

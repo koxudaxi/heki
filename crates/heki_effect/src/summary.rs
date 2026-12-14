@@ -36,8 +36,8 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
-    func_qualname, is_generator_function, is_overload, self_aliases,
+    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, SubscriptRead, TypeCtx,
+    Val, func_qualname, is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::task_scopes;
@@ -644,7 +644,7 @@ fn own_special_methods(f: &IrFunction, kind: &InstKind) -> Option<heki_ir::Speci
 /// runs on its own operand ([`own_special_methods`]; a truth test and `len()` pass none): `a < b`
 /// passes `b` to `a.__lt__`, `k in box` passes `k` to `__contains__`, `x[k] = v` passes `k` and
 /// `v` to `__setitem__`. `None` when they are values the function does not hold: a slice's
-/// bounds, the exception `__exit__` is passed.
+/// bounds, the exception `__exit__` is passed, the index iterating by subscripts passes.
 fn special_method_args(kind: Option<&InstKind>) -> Option<Vec<VarId>> {
     match kind {
         Some(InstKind::Compare {
@@ -670,7 +670,8 @@ fn special_method_args(kind: Option<&InstKind>) -> Option<Vec<VarId>> {
         Some(
             InstKind::SubscriptLoad { .. }
             | InstKind::SubscriptStore { .. }
-            | InstKind::ExitWith { .. },
+            | InstKind::ExitWith { .. }
+            | InstKind::IterNext { .. },
         ) => None,
         _ => Some(Vec::new()),
     }
@@ -4459,7 +4460,9 @@ impl<'a> Extractor<'a> {
                     self.namespace_read(&inst.kind, inst.span);
                 }
                 self.pos = (bb.id, index);
-                let own = own_special_methods(f, &inst.kind).map(ImplicitMethod::Special);
+                let own = (own_special_methods(f, &inst.kind))
+                    .or_else(|| self.item_by_subscript(&inst.kind))
+                    .map(ImplicitMethod::Special);
                 let methods = own
                     .into_iter()
                     .chain(std::mem::take(&mut self.pending_methods));
@@ -8414,6 +8417,29 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// What taking the next item of a `for` loop or a comprehension (`kind`) runs where
+    /// iterating reads subscripts ([`TypeCtx::may_iterate_by_subscript`]): `Sequence.__iter__`
+    /// yields `self[0]`, `self[1]`, ..., each what `__getitem__` of the iterated object gives.
+    fn item_by_subscript(&self, kind: &InstKind) -> Option<heki_ir::SpecialMethods> {
+        if let InstKind::IterNext {
+            iter,
+            is_async: false,
+            ..
+        } = kind
+            && let Some(InstKind::MakeIter { iterable, .. }) =
+                self.shape.inst(*iter).map(|i| &i.kind)
+            && self.cx.may_iterate_by_subscript(self.val(*iterable))
+        {
+            return Some(heki_ir::SpecialMethods {
+                value: *iterable,
+                methods: &["__getitem__"],
+                item_methods: &[],
+                keyed: false,
+            });
+        }
+        None
+    }
+
     /// The methods instruction `kind` (`None` for the block's end) runs on its operands and
     /// the values a getter reads. An iterable's item keeps the iterable's provenance.
     fn implicit_calls_at(
@@ -8423,9 +8449,11 @@ impl<'a> Extractor<'a> {
         methods: impl IntoIterator<Item = ImplicitMethod>,
         span: Span,
     ) -> Vec<ImplicitCall> {
-        // `a, b = x` is lowered to subscripts of `x`, but Python iterates `x` instead.
-        if let Some(InstKind::SubscriptLoad { index, .. }) = kind
-            && crate::consumption::is_unpacking(self.shape, *index, span)
+        // `a, b = x` and `case [a, b]:` are lowered to subscripts of `x`, but Python iterates
+        // `x`, which runs `__getitem__` only where iterating reads subscripts.
+        if let Some(InstKind::SubscriptLoad { obj, index, .. }) = kind
+            && resolver::subscript_read(self.shape, *obj, *index, span) == SubscriptRead::Iterated
+            && !self.cx.may_iterate_by_subscript(self.val(*obj))
         {
             return Vec::new();
         }
@@ -8464,9 +8492,11 @@ impl<'a> Extractor<'a> {
                     let Some(val) = self.val(s.value) else {
                         continue;
                     };
-                    // `obj[k]` is what `obj.__getitem__(k)` returns.
+                    // `obj[k]` is what `obj.__getitem__(k)` returns, and so is the next item
+                    // iterating `obj` by subscripts takes.
                     let gives = matches!(kind, Some(InstKind::SubscriptLoad { obj, .. }) if *obj == s.value)
-                        .then_some(ReturnStep::ITSELF);
+                        || matches!(kind, Some(InstKind::IterNext { .. }));
+                    let gives = gives.then_some(ReturnStep::ITSELF);
                     for callee in self.cx.special_method_targets(val, s.methods) {
                         calls.push(ImplicitCall {
                             getter: None,

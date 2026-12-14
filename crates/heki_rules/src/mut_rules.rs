@@ -5552,6 +5552,20 @@ fn site_calls<'s, 'i: 's>(
                     },
                     kwargs: &[],
                 },
+                // The next item iterating by subscripts takes is what `iterable.__getitem__(i)`
+                // gives.
+                InstKind::IterNext { iter, .. }
+                    if site.gives.is_some()
+                        && let Some(InstKind::MakeIter { iterable, .. }) =
+                            def(*iter).map(|i| &i.kind) =>
+                {
+                    CallInst {
+                        callee_var: None,
+                        recv: Some((*iterable, "__getitem__")),
+                        args: &[],
+                        kwargs: &[],
+                    }
+                }
                 kind => CallInst::of(kind)?,
             };
             if wraps_call_at_own_span(def, inst, &call) {
@@ -6461,6 +6475,11 @@ impl<'a> Mut202Fn<'a> {
                 self.producer(&getter, inst.span)
             }
             InstKind::MakeIter { iterable, .. } => self.ro.get(iterable).cloned(),
+            // An iterable of no known origin gives what a project `__getitem__` returns where
+            // iterating reads subscripts.
+            InstKind::IterNext { iter, .. } if !self.ro.contains_key(iter) => {
+                self.implicit_result(inst)
+            }
             InstKind::IterNext { iter, .. } => self.ro.get(iter)?.derive(ReturnStep::ELEMENT),
             InstKind::DictLiteral { .. } | InstKind::AllocBuiltin { .. } => {
                 readonly::display_copies(self.f, &inst.kind)
