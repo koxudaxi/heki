@@ -375,7 +375,7 @@ heuristic = true   # also the heuristic reports of the default rules
 
 Contracts have their own pages, starting with [Contracts](contracts/index.md). A configuration
 that writes a contract form or key heki no longer reads fails with exit code 2, and
-[Moving to the dotted notation](contracts/migrating.md) says what to write instead of each. Older
+[Migrating contracts](contracts/migrating.md) says what to write instead of each. Older
 links to the sections of this page that moved there arrive at this table, which links to each
 section's new place.
 

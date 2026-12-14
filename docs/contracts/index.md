@@ -17,11 +17,12 @@ own:
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too. The
 page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
-[Import contracts](imports.md)) gives all of its keys. [Advanced keys](advanced.md) lists the keys
-that change how a contract matches, and [Project checks over heki facts](project-checks.md) shows
-how to write a check that no contract kind covers as a test. For a configuration that heki
-0.28.0 reads, [Moving to the dotted notation](migrating.md) says what to write in place of each
-form and key heki no longer reads.
+[Import contracts](imports.md)) gives all of its keys and says what the kind reports and what
+it does not see. [Advanced keys](advanced.md) lists the keys that change how a contract matches,
+and [Project checks over heki facts](project-checks.md) shows how to write a check that no
+contract kind covers as a test. For a configuration that an earlier heki reads,
+[Migrating contracts](migrating.md) says what to write in place of each form and key heki no
+longer reads.
 
 ## An example project
 
@@ -158,9 +159,9 @@ message = "Change an order's status through Store (pay, ...)."
 Only the methods of `Store` may change `Order.status`. heki reports `cancel`, which sets
 `order.status` in `shop/web/views.py`, and shows the message as the help of the report.
 `Store.pay` is allowed. So is `Order.__init__`, which sets the status of the order it constructs.
-A function that calls `Store.pay` is not reported, since the write is made in `pay`. [How
-contracts report](ownership.md#how-contracts-report) says how a write in a helper function is
-judged.
+A function that calls `Store.pay` is not reported, since the write is made in `pay`. [Where an
+access is judged](ownership.md#where-an-access-is-judged) says how a write in a helper function
+is judged.
 
 ### `read-owners`
 

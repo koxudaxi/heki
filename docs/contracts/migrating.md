@@ -1,15 +1,107 @@
-# Moving to the dotted notation
+# Migrating contracts
 
-This page says what to write in place of each contract form and key that heki no longer reads,
-for a configuration that heki 0.28.0 reads.
+A configuration that writes a contract form or key heki no longer reads fails every command that
+reads it with exit code 2, and the help of the error says what to write instead. This page lists
+these changes for each release, in the order to apply them.
 
-Contract names are written in one dotted notation, read as Python reads a dotted name, and
-`pkg.*` names a package with everything below it. An effect boundary lists what it forbids in
-`forbid-writes`, `forbid-reads` and `forbid-calls`, with the exceptions beside them. The forms
-with a module part (`pkg.mod:name`) and the keys that a project test checks better are removed,
-and a configuration that still writes one fails every command that reads it with exit code 2.
+- For a configuration that heki 0.29 reads, follow [From heki 0.29](#from-heki-029).
+- For one that heki 0.28 reads, rewrite it as [From heki 0.28](#from-heki-028) says, then as
+  [From heki 0.29](#from-heki-029) says. Run `heki baseline upgrade` once, after both.
 
-## Steps
+## From heki 0.29
+
+In heki 0.30.0 each contract key has one spelling, a contract without `name` is named by its
+subject, a token forbids the reads of environment variables, and an import contract whose walks
+stop early says so. For a configuration that heki 0.29 reads, in this order:
+
+1. Write each entry of the [table below](#renamed-keys-values-and-forms) in its new spelling.
+   `heki check` names what is left. A renamed key or value is an error that names its new
+   spelling, one at a time. The forms with a colon come out together in one error, with the new
+   spelling of each entry.
+2. A boundary that lists the reads of environment variables by hand can forbid the new token
+   `reads-environment-variables` in their place. The token forbids the four entries below. Where
+   the lists held all four, it reports the same functions, one report for each function, where
+   the lists gave one for each name read. Where they held some of them, it also reports the reads
+   of the others. Make this change before step 5, which moves the baseline entries of these
+   reports to the token.
+
+   ```toml
+   # 0.29
+   forbid-calls = ["os.getenv", "os.getenvb"]
+   forbid-reads = ["os.environ", "os.environb"]
+
+   # 0.30
+   forbid = ["reads-environment-variables"]
+   ```
+
+3. A contract without `name` is named by its subject now, as
+   [Contracts without a name](#contracts-without-a-name) says. Where two contracts of one kind get
+   the same name, `heki check` stops with an error that asks to give one of them a `name`.
+4. Run `heki check`. An `import-boundaries` contract with `reach` whose walks stop at their budget
+   before every importer is judged gives a warning now. It names the contract, the number of
+   importers judged, and the first of those left, which get no report. heki 0.29 gave them no
+   report and no warning. The warning does not fail the run
+   ([`import-boundaries`](imports.md#import-boundaries)).
+5. Run `heki baseline upgrade` once on unchanged code, as after every release
+   ([After upgrading heki](../adoption.md#after-upgrading-heki)). It moves these entries to their
+   new keys and keeps their group and reason (`re-keyed, target changed`).
+   - The entry of a target written `pkg.*:NAME` moves to the key of
+     `{ modules = ["pkg.*"], names = ["NAME"] }`.
+   - The `EFF201` entries of an effect boundary without a name move to its new name.
+   - An `EFF201` entry of `writes-environment` moves to `writes-environment-variables`.
+   - A boundary that forbids both `reads-environment` and `import-probes` reports an import probe
+     under `import-probes` now. Its entry moves there. A function that probes and also reads the
+     environment has a report under each token, and the upgrade records the new one in the group
+     `heki-<version>` for review.
+   - The entries of the reports of step 2 move to `reads-environment-variables`. A function that
+     calls `os.getenv` and reads `os.environ` had two entries and has one report now, which the
+     upgrade records in `heki-<version>`.
+
+### Renamed keys, values, and forms
+
+| Written before | Where | Write now |
+| -------------- | ----- | --------- |
+| `exempt-importers` | `import-boundaries` | `exclude`, with the same module patterns |
+| `ignored-imports` | `import-boundaries` | `exclude`, its import pair tables beside the module patterns of the importers the contract leaves out |
+| `exempt-writers` | `invalidation` | `allowed-writers`, with the same entries |
+| `classes` | a [function table](advanced.md#function-tables), `{ ... }` | the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = ["pkg.Base"], methods = "run" }`, which takes in their subclasses as the old key did, or the methods by their qualified name in `names`, `{ names = ["*Host.run"] }` |
+| `"reads"` | `references`, of a call contract or an effect boundary | `"all"`, which counts the same uses |
+| `writes-environment` | `forbid` | `writes-environment-variables`, which forbids the same changes. Its reports name the new token |
+| `pkg.*:NAME` | a key that names attributes, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `{ modules = ["pkg.*"], names = ["NAME"] }`, a [table of module names](advanced.md#tables-of-module-names) with the same glob and name, one table for each name |
+| `module:[!<]*` | the scopes of `lint.inline-suppressions` | `{ modules = ["module"], exclude = ["module.<module>"] }`, a [function table](advanced.md#function-tables) of every function and class of the module without its body |
+| `pkg.*:[!<]*` | the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` |
+
+A contract's `exclude` replaces the `exclude` of `[tool.heki.import-boundaries-defaults]`, as
+`exempt-importers` and `ignored-imports` each replaced the same key of the defaults table. Where
+the defaults table set one of the two keys and a contract the other, the contract's `exclude`
+lists the entries of both.
+
+### Contracts without a name
+
+A contract without `name` is named by the first entry of its subject and the count of the others,
+as `pkg.models.Order.status +2` ([Naming a contract](index.md#naming-a-contract)). Reports,
+`contract_locations`, and the `contracts` of baseline entries name it so. heki 0.29 named it by
+its position, as in "the `write-owners` contract at position 2".
+
+The `EFF201` target of an effect boundary starts with its name, so the `EFF201` entries of a
+boundary without a name have new keys. `heki baseline upgrade` finds the boundary of each entry
+by the position the entry names in `contracts`, and in a file before version 7, whose entries
+name no contract, it takes the one boundary without a name. Two boundaries without a name that
+forbid the same call shared one entry, which named both positions. Each boundary has its own
+report now, and the entry moves to the key of each. A boundary given a `name` since, as one of
+two boundaries with the same derived name must be, takes its entries by its position in the same
+way. No other rule's key holds a contract name, so the entries of the other rules keep their
+keys, and the upgrade writes the new names into their `contracts`.
+
+## From heki 0.28
+
+In heki 0.29.0 contract names are written in one dotted notation, read as Python reads a dotted
+name, and `pkg.*` names a package with everything below it. An effect boundary lists what it
+forbids in `forbid-writes`, `forbid-reads` and `forbid-calls`, with the exceptions beside them.
+The forms with a module part (`pkg.mod:name`) and the keys that a project test checks better are
+removed.
+
+### Steps
 
 1. Rewrite the configuration with the [table below](#removed-forms-and-keys), and read the
    [names that still parse but read differently](#names-that-read-differently), and
@@ -19,16 +111,19 @@ and a configuration that still writes one fails every command that reads it with
    error. It counts the entries of each form and names the first three of each with how each is
    written now. `heki check --output-format json` lists every entry in the `entries` of the
    error object, with its key, its place, and the new spelling in `instead`.
-3. When `heki check` runs again, run `heki baseline upgrade` once on unchanged code, as after
-   every release ([After upgrading heki](../adoption.md#after-upgrading-heki)). An entry whose
+3. When `heki check` runs again, go on with [From heki 0.29](#from-heki-029). Its
+   `heki baseline upgrade` moves the baseline entries of these changes too. An entry whose
    contract now names its target another way is re-keyed and keeps its group and reason
    (`re-keyed, target changed`) when one new report takes its place. When several do, as
    `Order.status` and `Order.total` for an entry of `Order.*`, the entry is removed and the new
    reports are recorded in the group `heki-<version>` for review. The entries of `EFF202` are
-   removed. The `EFF201` entries of an effect boundary without a name move to its new name
-   ([Contracts without a name](#contracts-without-a-name)).
+   removed.
 
-## Removed forms and keys
+### Removed forms and keys
+
+This table lists what 0.29.0 removed. What 0.30.0 removed, `pkg.*:NAME` and the colon forms of
+inline-suppression scopes among it, is in
+[Renamed keys, values, and forms](#renamed-keys-values-and-forms).
 
 The help of each error writes the old forms with the names below, `module` for a module, `pkg`
 for a package, `name` for a name in it, `F` for a callable and `param` for its parameter. The
@@ -54,11 +149,10 @@ how it differs after the form.
 | `pkg.*:*`, `pkg{,.*}:*` | a key that names attributes and names of modules, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `pkg.*`, every name of the package and of the modules below it. It names the names the package binds too, which `pkg.*:*` left out. |
 | `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `invalidators`, `allowed-protocols`, `call-owners.targets` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], names = ["name"] }` |
 | `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls` and `forbidden-imports` | `pkg.*.name` |
-| `pkg.*:NAME` | a key that names attributes, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `{ modules = ["pkg.*"], names = ["NAME"] }`, a [table of module names](advanced.md#tables-of-module-names) with the same glob and name |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
-| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `invalidators`, `allow-calls` and the scopes of `lint.inline-suppressions` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators`, `allow-calls` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
+| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
@@ -70,7 +164,6 @@ how it differs after the form.
 | `writes-targets` | `forbid` | nothing, as `forbid-writes` forbids what it lists by itself |
 | `reads-targets` | `forbid` | nothing, as `forbid-reads` forbids what it lists by itself |
 | `calls` | `forbid` | nothing, as `forbid-calls` forbids what it lists by itself |
-| `writes-environment` | `forbid` | `writes-environment-variables`, which forbids the same changes. Its reports name the new token |
 | `allowed-callees` | `effect-boundaries`, `effect-boundaries-defaults` | `allow-calls`, with the same meaning, its entries in the forms heki reads now (`module:name` is written `module.name`, as the rows above show) |
 | `import-probes` | `effect-boundaries` | `"import-probes"` in `forbid` for `"report"`, and nothing for `"allow"`, the default |
 | `exempt-methods` | `write-owners`, `read-owners`, `call-owners` | the methods in `allowed-writers`, `allowed-readers` or `allowed-callers`, by name as a function table (`{ methods = "__deepcopy__" }`) |
@@ -90,20 +183,10 @@ how it differs after the form.
 | `source`, `entry-sources` | every contract table, such as `read-owners` and `import-boundaries` | the contract and its entries written in the configuration, where their reports point |
 | `[sources]` | `[tool.heki]`, and the top level of an included file | the entries listed in the contract, or a [project test](project-checks.md#a-test-over-the-records) over `heki inspect --project` that checks the rows of the code's table |
 | `source`, `where` | a [selector table](advanced.md#selector-tables), `{ ... }` | the entries the rows named, or a project test over `heki inspect --project` that checks the rows |
-| `classes` | a [function table](advanced.md#function-tables), `{ ... }` | the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = ["pkg.Base"], methods = "run" }`, which takes in their subclasses, or the methods by their qualified name in `names`, `{ names = ["*Host.run"] }` |
 | `{ field = "NAME" }` | `classes` and `methods` of a selector table | the names written in the table, or a project test over `heki inspect --project` that checks the rows |
 | `{ attr = "MODULE.NAME" }` | `key` and `attributes` of an [attribute table](advanced.md#attribute-tables) | the text of the constant, `key = "..."` or `attributes = "..."`. `unmatched-contract-entries` names an entry that matches nothing. |
 | `importer -> imported` | `import-boundaries.exclude` | a pair table, `{ importer = "importer", imported = "imported" }` |
-| `exempt-importers` | `import-boundaries` | `exclude`, with the same module patterns |
-| `ignored-imports` | `import-boundaries` | `exclude`, its import pair tables beside the module patterns of the importers the contract leaves out |
-| `exempt-writers` | `invalidation` | `allowed-writers`, with the same entries |
-| `"reads"` | `references`, of a call contract or an effect boundary | `"all"`, which counts the same uses |
 | `inherited-contract-entries` | `[tool.heki.lint]` | a [project test](#checks-that-move-to-a-project-test) over the configuration that requires a `Class.attr` entry to name the class that declares `attr` |
-
-`exempt-importers` and `ignored-imports` are one key now. A contract that sets `exclude` replaces
-the `exclude` of `[tool.heki.import-boundaries-defaults]`, as it replaced each of the two keys
-before. Where the defaults table set one of the two keys and a contract the other, the contract's
-`exclude` lists the entries of both.
 
 The help of `lambda-parameters` writes out each table from the configuration as heki reads it,
 the included files and the defaults table taken in. Where two boundaries type one passed-to
@@ -113,17 +196,10 @@ it. A boundary whose scopes hold no passed-to table typed nothing and needs no t
 A lambda that no call receives is a scope nested in the code that holds it. The name of that
 code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
 
-The scopes of an inline-suppression allow table take function tables now, and a name of the
-namespaces of the modules a glob names is a
-[table of module names](advanced.md#tables-of-module-names). A contract target written so is the
-target of its reports, so their baseline entries have new keys. `heki baseline upgrade` moves
-each entry of `pkg.*:NAME` to the key of `{ modules = ["pkg.*"], names = ["NAME"] }` and keeps
-its group and reason (`re-keyed, target changed`).
-
 `heki rule --removed` lists `EFF202` with the other rule codes heki no longer has. A
 `# heki: ignore[EFF202]` comment suppresses nothing now.
 
-## Names that read differently
+### Names that read differently
 
 These names still parse, so no error points at them.
 
@@ -150,25 +226,7 @@ These names still parse, so no error points at them.
   entry, so the baseline entries of such a boundary change their keys in `heki baseline upgrade`
   ([Steps](#steps)).
 
-## Contracts without a name
-
-A contract without `name` is named by the first entry of its subject and the count of the others,
-as `pkg.models.Order.status +2` ([Naming a contract](index.md#naming-a-contract)). Reports,
-`contract_locations`, and the `contracts` of baseline entries name it so. heki named it by its
-position before, as in "the `write-owners` contract at position 2". Two contracts of one kind
-with the same name, one of them named this way, are a configuration error that asks for a `name`.
-
-The `EFF201` target of an effect boundary starts with its name, so the `EFF201` entries of a
-boundary without a name have new keys. `heki baseline upgrade` moves each to the new name and
-keeps its group and reason (`re-keyed, target changed`). It finds the boundary by the position
-the entry names in `contracts`, and in a file before version 7, where entries name no contract,
-it takes the one boundary without a name. Two boundaries without a name that forbid the same
-call shared one entry, which named both positions. Each boundary has its own report now, and the
-entry moves to the key of each. A boundary given a `name` since, as one of two boundaries with
-the same derived name must be, takes its entries by its position in the same way. No other rule's key holds a contract name, so the entries of the
-other rules keep their keys, and the upgrade writes the new names into their `contracts`.
-
-## Class names and `exclude`
+### Class names and `exclude`
 
 These change what a name selects, or add a form. No error points at them.
 
@@ -207,7 +265,7 @@ These change what a name selects, or add a form. No error points at them.
   takes them out of that table only. `scopes = ["pkg.*"]` with `exclude = ["pkg.settings"]`
   leaves out what `scopes = [{ modules = ["pkg.*"], exclude = ["pkg.settings"] }]` left out.
 
-## Checks that move to a project test
+### Checks that move to a project test
 
 The removed keys with no new spelling are checked by a test of the project. The test imports the
 classes, reads the configuration with `tomllib`, or reads the facts of every function that

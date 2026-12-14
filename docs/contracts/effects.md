@@ -67,6 +67,35 @@ A scope that must not use environment variables forbids `reads-environment-varia
 `writes-environment-variables`. `reads-environment` also forbids reading the platform, the
 interpreter, and the installed packages.
 
+### What `effect-boundaries` reports
+
+A boundary judges each function of its scopes, private ones included, and the bodies of the
+modules and classes its scopes name. A function is reported when it reaches what the boundary
+forbids, in its own body or through any number of calls of project code outside the scopes, once
+for each kind. The report is at the forbidden call, read, or write in the function's body, or at
+its call that starts the shortest chain to one, with the chain
+(`` `retry` reaches sleep (`time.sleep` via `shop.util.pause`) ``). What it reaches through a
+call of another scope function is reported in that function only. Boundaries take no `attribution`
+([Where an access is judged](ownership.md#where-an-access-is-judged)). What a function reaches is:
+
+- a call of what a `forbid` token names, as the ecosystem catalog tags the functions outside the
+  project (`time.sleep`, `os.getenv`, `random.random`, a library's network call).
+- a write of what `forbid-writes` names, a read of what `forbid-reads` names, and a call of what
+  `forbid-calls` names, as `write-owners`, `read-owners` and `call-owners` see them.
+- an import probe, only when `forbid` holds `import-probes`.
+
+These are not seen by default:
+
+- what runs inside a function `allow-calls` names, as heki does not follow the calls into it.
+- a function handed on to be called later (`run_later(sleep_a_while)`). A scope function handed
+  on so is judged by itself.
+- a write to an object the same call chain has just constructed. `fresh-objects = "report"`
+  counts it.
+- a call heki resolves to no function (`fn()` of a parameter, `client.fetch()` on an object of
+  unknown class) and a function it does not model (`eval`). `unresolved = "report"` reports them.
+- a call of a function outside the project that the ecosystem catalog does not tag, as in a
+  library heki does not know. No setting reports it.
+
 ### Names of a project module in read entries
 
 A `forbid-reads` or `allow-reads` entry can name a name a project module binds,

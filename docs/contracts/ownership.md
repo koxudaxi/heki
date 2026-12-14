@@ -29,7 +29,7 @@ unresolved = "report"
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, and `allowed-protocols` that allowed no write. See [Unused allowances](governance.md#unused-allowances). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](../rules/unresolved-guarded-write.md). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
-| `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](#how-contracts-report). |
+| `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [Where an access is judged](#where-an-access-is-judged). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](advanced.md#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](#how-contracts-report). |
 
@@ -43,10 +43,46 @@ A container entry (`Class.attr["key"]`):
 - in an effect boundary, makes a write of the container under a key heki cannot tell a report of
   its own ("under a key heki cannot tell"), unless the boundary allows the whole container.
 
+### What `write-owners` reports
+
+A write of a target is reported when the function it is judged in
+([Where an access is judged](#where-an-access-is-judged)) is outside the allowed code. These
+count as writes:
+
+- an assignment, an augmented assignment, or a `del` of the attribute, and `setattr` or `delattr`
+  with a constant name.
+- a change in place of what the attribute holds (`order.tags.append(t)`,
+  `order.meta["k"] = v`, `order.meta |= other`), also through a local alias.
+- a change that a helper with an unannotated parameter makes to the typed object its caller
+  hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
+- a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,
+  `mock.patch.object(Order, "status")`, [Patch calls](#patch-calls)).
+- a write through a value typed with a project protocol, which writes the attribute of the
+  classes implementing it, and a write of a module's name (`pkg.api.run = f`,
+  [below](#names-of-a-modules-namespace)).
+
+These are allowed without an entry:
+
+- the class's own initialization through `self` (`__init__`, `__post_init__`, `__new__`,
+  [How contracts report](#how-contracts-report)).
+- a write to an object the same call chain has just constructed
+  (`order = Order(1); order.status = "paid"`). `fresh-objects = "report"` reports it.
+- a write in a helper that only allowed code calls, private or not
+  ([Where an access is judged](#where-an-access-is-judged)).
+
+These are not seen by default:
+
+- a write on an object of unknown class, such as an unannotated parameter no caller types, and a
+  write of a name computed at run time (`setattr(order, name, v)`). `unresolved = "report"`
+  reports them under `MUT205`.
+- a change in place of an item of a target that a property returns (`order.opts.append(1)` with
+  `opts` returning `self.data["options"]`), which no setting reports. A property returning the
+  target itself (`return self.data`) is followed.
+
 ### Removed keys
 
 A configuration that sets one of these keys is an error (exit code 2), and the error says what
-to write instead. [Moving to the dotted notation](migrating.md) lists them with every other
+to write instead. [Migrating contracts](migrating.md) lists them with every other
 removed form and key.
 
 - In place of `exempt-methods` (also of `read-owners` and `call-owners`), list the methods in
@@ -345,12 +381,8 @@ message = "read children through GenerationIndex instead"
 unresolved = "report"
 ```
 
-The read side of `write-owners`. A read is `ref.children`, a read through a local alias,
-`getattr(ref, "children")`, `hasattr(ref, "children")`, `ref.__dict__["children"]`, or a call
-of an `operator.attrgetter` object made with constant names (`attrgetter("children")(ref)`, a
-module constant holding one, `sorted(refs, key=attrgetter("children"))`), also
-through a class object, which reads the class attribute (`Reference.children`, `cls.children`, a value typed
-`type[Reference]`).
+The read side of `write-owners`. [What `read-owners` reports](#what-read-owners-reports) lists
+the reads it counts.
 
 A read, or a call (`call-owners`, and an effect boundary's `forbid-reads`, `forbid-calls`, and
 `allow-calls`), through a value typed with a project protocol that declares the member is
@@ -389,9 +421,33 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
 
-`MUT203` does not see a read through a parameter without a project-class annotation. With
-`unresolved = "report"`, `MUT206` reports it unless every caller binds the parameter to an
-instance of a project class outside the targets' classes.
+### What `read-owners` reports
+
+A read of a target is reported when the function it is judged in
+([Where an access is judged](#where-an-access-is-judged)) is outside the allowed code. These
+count as reads:
+
+- an attribute load (`ref.children`), a read through a local alias, `getattr` or `hasattr` with a
+  constant name, `ref.__dict__["children"]`, and a call of an `operator.attrgetter` object made
+  with constant names (`attrgetter("children")(ref)`, a module constant holding one,
+  `sorted(refs, key=attrgetter("children"))`).
+- a read through a class object, which reads the class attribute (`Reference.children`,
+  `cls.children`, a value typed `type[Reference]`), and a read through a value typed with a
+  project protocol (above).
+- for a name of a module's namespace, `pkg.api.LIMIT`, `from pkg.api import LIMIT`, and each
+  later load of the name the import binds ([below](#names-of-a-modules-namespace)).
+
+These are allowed without an entry:
+
+- the class's own initialization through `self`, as for `write-owners`.
+- a read in a helper that only allowed code calls, private or not.
+
+These are not seen by default:
+
+- a read through a parameter without a project-class annotation. `unresolved = "report"` reports
+  it under `MUT206`, unless every caller binds the parameter to an instance of a project class
+  outside the targets' classes.
+- a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
 
 ## `call-owners`
 
@@ -424,6 +480,36 @@ The call side of `write-owners`.
 | `targets-call-each-other` | `"allow"` | `"allow"` or `"report"`: whether a target may call the other targets of the contract. `"report"` judges each target like the one target of a contract with the same keys, so one contract listing independent targets reports what one contract per target reports for every call whose candidates all belong to one target. A call that may reach several targets (`obj.reset()` on `obj: Base` with `A.reset` and `B.reset` listed) is judged once for each target it may reach, with only that target guarded, and is reported when any of those judgements reports it. No contract of one target judges that call whole. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
 
+### What `call-owners` reports
+
+A call of a target is reported when the function it is judged in
+([Where an access is judged](#where-an-access-is-judged)) is outside the allowed code. These
+count as calls:
+
+- a call of the function or method, and of an override in a subclass when the target is
+  `Class.method`.
+- constructing a class target or a subclass, also by raising it (`raise Error`), through a
+  `functools.partial` object holding it, and through a pydantic model's `model_validate`.
+- a call through a bound-method alias (`replace = dt.replace_reference`) or `getattr` with a
+  constant name.
+- a call of a function outside the project, named by its full name
+  (`sqlite3.Connection.commit`, [below](#symbols-outside-the-project)).
+
+A call is reported only when every function it may run (each candidate in the class hierarchy)
+is a target, so `text.replace(...)` on a `str` is never a call of `DataType.replace_reference`. A
+call in a helper that only allowed code calls, private or not, is allowed.
+
+These are not seen by default:
+
+- a target handed on to be called later (`[decide]`, `callback=decide`,
+  `field(default_factory=Rule)`). `references = "calls"` counts them.
+- a class statement naming a class target among its bases (`references = "calls-and-bases"`), and
+  any other use of a target's value, such as `isinstance(x, Keys)` (`references = "all"`).
+- a call on an object of unknown class. `unresolved = "report"` reports it under `MUT207`.
+- the values a call passes. A [project test](project-checks.md) checks them.
+
+### Selector tables as targets
+
 A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function and
 class the table selects is a target by itself (a class means constructing it, as a class target
 does), named by its dotted name in reports and baselines. A method does not bring the overrides
@@ -432,11 +518,8 @@ targets only when each method it may run is selected. With
 `unresolved = "report"`, a call on an object of unknown class is reported when its name is one of
 the methods the table selects.
 
-- A call is reported only when every function it may call (each candidate in the class
-  hierarchy) is a target: `text.replace(...)` on a `str` is never a call of
-  `DataType.replace_reference`.
-- Bound-method aliases (`replace = dt.replace_reference`) and `getattr(dt, "replace_reference")`
-  with a constant name are followed.
+### Targets and references
+
 - The targets of a contract may call each other: a call of the guarded operation is checked where
   it is made, so what the operation does inside is part of it. That suits a contract whose targets
   make up one operation. For a contract listing independent targets, set `targets-call-each-other =
@@ -801,7 +884,7 @@ allowed-readers = ["pkg.parser.index.*"]
   helper it hands the access through, or the function making the access is forbidden (with
   `attribution = "lexical"`, the function holding the access).
 - `allowed-*` win wherever they apply on that path, as does the rule for
-  functions that [only run inside allowed functions](#how-contracts-report).
+  functions that [only run inside allowed functions](#where-an-access-is-judged).
 - A whole module is allowed with its name: in `allowed-writers`, `allowed-readers`, and
   `allowed-callers`, `module` names every function of the module and its body (`<module>`). An
   `import-boundaries` contract takes modules out in `exclude`, and
@@ -826,10 +909,23 @@ deep = true
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 
-- Functions decorated with `@lru_cache` / `@cache` are protected without configuration, also
-  through an import alias, but not a `cache` decorator the module defines itself.
-- Every function that returns a protected value, or a part of it, on some path is protected too:
-  wrappers and property getters need no entry of their own.
+### What `readonly-returns` reports
+
+It reports a caller's change in place of the shared result, by an attribute store, an item store,
+a mutating method, or an in-place operator (`|=`). It follows the result through aliases, through
+every function that returns it or a part of it on some path, and through property getters, so
+wrappers need no entry of their own.
+
+These are not seen by default:
+
+- a change of a value below the result, such as `load_box().items.append(x)`. `deep = true`
+  protects them.
+
+A change of the result of a `functools.lru_cache` or `functools.cache` function, also through an
+import alias, is left to [`MUT114`](../rules/cached-result-mutation.md), which checks it without a
+table, also when a table names the function. Its reports are heuristic warnings, shown with
+`--heuristic` or when `MUT114` is selected. A cache decorator the project defines itself needs a
+table that names the function.
 
 ## `invalidation`
 
@@ -853,30 +949,107 @@ message = "tell the store which models changed"
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers` that let no write go unannounced. See [Unused allowances](governance.md#unused-allowances). |
 
-An invalidator call counts when it runs on every path from the write to the function's normal
-return:
+### What `invalidation` reports
+
+It reports a function that changes a target and returns normally on a path that calls no
+invalidator after the write. An invalidator call counts when it runs on every path from the write
+to the function's normal return, in one of these ways:
 
 - directly, or in each branch.
 - behind a boolean flag the path sets after the write.
 - through a helper that calls one on every path of its own.
 
-What needs no announcement:
+These need no announcement:
 
-- a path that ends by raising: only normal returns count.
-- writes to objects that did not exist before the call: an initializer's own `self` (not the
-  objects reached through its attributes), and objects the function constructs or copies.
+- a path that ends by raising. Only normal returns count.
+- writes to objects that did not exist before the call, which are an initializer's own `self`
+  (not the objects reached through its attributes) and objects the function constructs or
+  copies.
 - writes to objects the function gets from a call.
 - a function whose every caller announces the change after calling it.
+
+These are not seen:
+
+- a write on an object of unknown class that no caller types, such as an unannotated parameter,
+  and a write of a name computed at run time (`setattr(product, name, v)`).
 
 A write is followed through local aliases (also in the scopes nested in the function),
 container methods, `setattr` / `__dict__`, and helpers. A helper changing an argument it does
 not type writes the field or instance its caller binds to it. At most 64 `invalidation`
 contracts can be declared.
 
+## Where an access is judged
+
+`write-owners`, `read-owners`, `call-owners`, and `invalidation` judge each access in one
+function, and the report names that function. By default (`attribution = "call-graph"`), heki
+takes the function from the project calls that lead to the access. `invalidation` always does.
+
+- An access in a private helper (`_name`) that project code calls is judged at each call of the
+  helper, up through private callers to the first function that is not private. The report is at
+  that call and names the helper ("via `shop.core.store._set`"). A private function that no
+  project code calls, or only its own recursion, is judged itself.
+- A function is allowed when every path of project calls into it starts in an allowed function or
+  in a class's own initialization. It needs no entry of its own.
+- Any other function outside the allowed code is reported, at the access in its body or at its
+  call of the private helper.
+
+So `allowed-*` names the owners, and the helpers they call need no entry. With
+`allowed-writers = ["shop.core.store.Store.*"]`:
+
+```python
+# shop/core/store.py
+class Store:
+    def pay(self, order: Order) -> None:
+        _set(order, "paid")
+
+    def refund(self, order: Order) -> None:
+        set_status(order, "refunded")
+
+
+def _set(order: Order, status: str) -> None:
+    order.status = status  # judged at the call in Store.pay, which is allowed
+
+
+def set_status(order: Order, status: str) -> None:
+    order.status = status  # allowed while only Store.refund calls it
+
+
+# shop/web/views.py
+def cancel(order: Order) -> None:
+    set_status(order, "cancelled")
+```
+
+Before `cancel` is written, nothing is reported. With `cancel`, code outside the owners calls
+`set_status`, so the write in `set_status` is reported, in `shop/core/store.py`, a file the change
+did not touch. A call of `_set` in `cancel` would be reported at that call. A `forbidden-*` list
+judges the same function, so `forbidden-writers = ["shop.web.*"]` does not report `cancel`, whose
+write is judged in `set_status`. An effect boundary takes no `attribution` and reports each
+scope function that reaches what it forbids through calls of code outside its scopes
+([What `effect-boundaries` reports](effects.md#what-effect-boundaries-reports)), so a boundary
+with `scopes = ["shop.web.*"]` and `forbid-writes = ["shop.core.models.Order.status"]` reports
+`cancel` ("via `shop.core.store.set_status`").
+
+`attribution = "lexical"` judges each access in the function whose code holds it, whoever calls
+that function. Each helper is then reported by itself, and an entry that allows a helper allows
+every call of it. With `_set` and `set_status` in `allowed-writers`, `cancel` is not reported.
+
+Under `"lexical"`, a lambda, comprehension, or generator expression is part of the function it is
+written in, a class body's code (a class attribute's value, a decorator, a default argument) part
+of the function running the class statement, and a nested `def` a function of its own. The code
+of a class statement the module body runs (its bases, keywords, and body outside its methods) is
+the class's, a nested class's included (`Outer.Inner`), so `allowed-callers = ["pkg.m.Cls"]`
+allows it. Its decorators stay with the module body, and a class made in a function stays that
+function's. The parameters of the function a lambda, comprehension, or generator expression reads
+are the function's, wherever it runs. For `write-owners`, a call handing a typed object to a
+helper that changes it without knowing its class is the caller's write. With
+`unresolved = "report"`, the callers binding a parameter only tell its object's class, allowed
+callers included. A class's own initialization stays allowed, a helper it passes `self` to
+included when every path of project callers above the helper starts in such an initialization.
+So do `fresh-objects` and the targets of a call contract calling each other.
+
 ## How contracts report
 
-These hold for `write-owners`, `read-owners`, and `call-owners`, and the reporting at callers
-holds for `invalidation` too:
+These hold for `write-owners`, `read-owners`, and `call-owners`:
 
 - **A class's own initialization is allowed.** An initializer (`__init__`, `__post_init__`,
   `__new__`, `model_post_init`, `__setstate__`) of a target class or a subclass may access its own
@@ -903,27 +1076,6 @@ holds for `invalidation` too:
   boundaries. Not followed: iteration (`for`, comprehensions,
   unpacking, `list(x)`, and `in` on a class without `__contains__`), the reflected method of a
   comparison's right operand, operators, f-strings, and `async with`.
-- **A function that only runs inside allowed functions is allowed.** Every path of project
-  callers above it starts in an allowed function or such an initialization.
-- **A private helper reports at its callers.** An access in a private helper (`_name`) with
-  project callers is reported at the call sites of its first non-private callers. A private
-  function called only by its own recursion reports its accesses itself.
-- **`attribution = "lexical"` judges the code where it is written.** The two rules above do not
-  apply: an access is judged in the function whose code holds it, whoever calls that function.
-  A lambda, comprehension, or generator expression is part of the function it is written in, a
-  class body's code (a class attribute's value, a decorator, a default argument) part of the
-  function running the class statement, and a nested
-  `def` a function of its own. The code of a class statement the module body runs (its bases,
-  keywords, and body outside its methods) is the class's, a nested class's included (`Outer.Inner`),
-  so `allowed-callers = ["pkg.m.Cls"]` allows it. Its decorators stay with the module body, and a
-  class made in a function stays that function's. The parameters of the function a lambda, comprehension, or generator
-  expression reads are the function's, wherever it runs. For `write-owners`, a call handing a
-  typed object to a helper that changes it without knowing its class is the caller's write.
-  With `unresolved = "report"`, the callers binding a parameter only tell its object's class,
-  allowed callers included. A class's own initialization stays allowed, a helper it passes
-  `self` to included when every path of project callers above the helper starts in such an
-  initialization. So do `fresh-objects` and the targets of a call contract calling each other. Effect boundaries have no such key: they judge what their scope functions
-  reach through any number of calls.
 - **`own-receiver = "allow"` allows the accesses through a method's own receiver.** An access is
   allowed when the function it is judged in (the function reported, or with `attribution =
   "lexical"` the function holding the access) is a method that is no static method, and the

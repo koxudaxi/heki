@@ -51,6 +51,11 @@ a module pattern of `exclude`, or the importer of an import pair is a configurat
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exclude` and `allowed-imports` that allowed no import. See [Unused allowances](governance.md#unused-allowances). |
 
+### What `import-boundaries` reports
+
+An import the contract does not allow is reported under `IMP201` in the function, class body, or
+module body of the importer that runs it.
+
 - An import counts wherever it runs: in the module body, a class body, a function, or lazily,
   with or without an `ImportError` handler around it. `importlib.import_module` and
   `__import__` with a constant name count as imports of that module.
@@ -64,6 +69,38 @@ a module pattern of `exclude`, or the importer of an import pair is a configurat
   yet.
 - One report per import and module. A report's target, which a
   [baseline](../adoption.md#ratchet-baselines) counts it by, is the module imported.
+- With `reach = "import-time"` or `"all"`, each module reached is reported once per importer, at
+  the import of the importer that starts a shortest chain to it, with the other steps as related
+  locations. A step through a parent package counts: loading `pkg.models.base` runs
+  `pkg/models/__init__.py` first. The packages holding the importer load before it and are never
+  reached. The importers of one contract share their walks, and the chains of their reports share
+  a budget proportional to the import graph, spent in the order of the modules. A long chain of
+  imports whose every module is an importer can use it up, as each report holds the rest of the
+  chain. Past it, the importers left get no report, and `heki check` gives a warning at the
+  contract with the number of importers judged, the number left, and the first of those left. The
+  language server logs the warning when it loads the project.
+- Definitions are not import targets: who may use a class or a function is a
+  [`call-owners`](ownership.md#call-owners) or [`read-owners`](ownership.md#read-owners) contract.
+
+These are not seen by default:
+
+- the imports under `if TYPE_CHECKING:`. `type-checking = "report"` counts them.
+- a module the importer reaches by value without importing it (`pkg._impl.helper()`).
+  `module-reads = "report"` counts it ([Modules reached by value](#modules-reached-by-value)).
+- the modules an allowed import loads in turn. `reach = "import-time"` or `"all"` follows them.
+- an import whose module heki cannot name (`importlib.import_module(name)`).
+  `unresolved = "report"` reports it under `IMP202`.
+
+A start-up contract: loading `pkg.cli` must not load `torch`, however many modules lie between
+them.
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "startup"
+importers = ["pkg.cli"]
+forbidden-imports = ["torch.*"]
+reach = "import-time"
+```
 
 ### Modules reached by value
 
@@ -88,29 +125,6 @@ it counts only with `type-checking = "report"` (`` reads `pkg._impl` by value un
 `TYPE_CHECKING` ``), and `reach = "import-time"` counts only the reads of the module body. A load
 of a name bound to the module (`impl.helper()` after `impl = pkg._impl`) is no further read. `sys.modules["m"]` is taken to hold the module `m`: a module
 that puts another object there is not modelled.
-- With `reach`, each module reached is reported once per importer, at the import of the importer
-  that starts a shortest chain to it, with the other steps as related locations. A step through
-  a parent package counts: loading `pkg.models.base` runs `pkg/models/__init__.py` first. The
-  packages holding the importer load before it and are never reached. The importers of one
-  contract share their walks, and the chains of their reports share a budget proportional to the
-  import graph, spent in the order of the modules. A long chain of imports whose every module is
-  an importer can use it up, as each report holds the rest of the chain. Past it, the importers
-  left get no report, and `heki check` gives a warning at the contract with the number of
-  importers judged and the number left. The language server logs the warning when it loads the
-  project.
-- Definitions are not import targets: who may use a class or a function is a
-  [`call-owners`](ownership.md#call-owners) or [`read-owners`](ownership.md#read-owners) contract.
-
-A start-up contract: loading `pkg.cli` must not load `torch`, however many modules lie between
-them.
-
-```toml
-[[tool.heki.import-boundaries]]
-name = "startup"
-importers = ["pkg.cli"]
-forbidden-imports = ["torch.*"]
-reach = "import-time"
-```
 
 ### Packages entered through their `__init__`
 
