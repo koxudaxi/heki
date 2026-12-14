@@ -394,7 +394,9 @@ impl JsonKinds {
         }
         let container = matches!(
             generic(&o.class),
-            Some(Generic::Items | Generic::Map | Generic::Pairs | Generic::Counter | Generic::Tuple)
+            Some(
+                Generic::Items | Generic::Map | Generic::Pairs | Generic::Counter | Generic::Tuple
+            )
         );
         if !container {
             return Self::ANY;
