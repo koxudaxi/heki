@@ -5535,6 +5535,35 @@ fn steps_subscript_cached_getitem() -> Vec<Step> {
     ]
 }
 
+/// `MUT114` through a mapping pattern over a `dict` subclass in another module with its own
+/// `__getitem__`: `dict.get` reads the stored value, of the class the base declares, so the value
+/// is the cached header while the base declares headers, and a `str` once it declares strings.
+fn steps_pattern_stored_values() -> Vec<Step> {
+    const HEADERS: &str = "from functools import cache\n\n\nclass Header:\n    def __init__(self, text):\n        self.text = text\n\n    @cache\n    def split(self, sep: str) -> list[str]:\n        return self.text.split(sep)\n\n\nclass Headers(dict[str, Header]):\n    def __getitem__(self, key: str) -> Header:\n        return super().__getitem__(key.lower())\n";
+    const STRINGS: &str = "from functools import cache\n\n\nclass Header:\n    def __init__(self, text):\n        self.text = text\n\n    @cache\n    def split(self, sep: str) -> list[str]:\n        return self.text.split(sep)\n\n\nclass Headers(dict[str, str]):\n    def __getitem__(self, key: str) -> Header:\n        return Header(super().__getitem__(key))\n";
+    const USE: &str = "from pkg.stored_headers import Headers\n\n\ndef edit(headers: Headers):\n    match headers:\n        case {\"accept\": value}:\n            value.split(\",\").append(\"x\")\n";
+    vec![
+        Step::new(
+            "a mapping pattern takes a stored header from a `dict` subclass in another module",
+            vec![
+                Action::Create("pkg/stored_headers.py", HEADERS.to_owned()),
+                Action::Create("pkg/stored_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/stored_use.py", &[(7, "MUT114")]),
+        Step::new(
+            "the base declares strings, which `__getitem__` wraps",
+            vec![save("pkg/stored_headers.py", STRINGS)],
+        )
+        .absent(&[("pkg/stored_use.py", "MUT114")]),
+        Step::new(
+            "the base declares headers again",
+            vec![save("pkg/stored_headers.py", HEADERS)],
+        )
+        .reported("pkg/stored_use.py", &[(7, "MUT114")]),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -16581,6 +16610,7 @@ sessions!(editing, Session::start, {
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
     subscript_cached_getitem: steps_subscript_cached_getitem,
+    pattern_stored_values: steps_pattern_stored_values,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
