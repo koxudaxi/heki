@@ -2720,7 +2720,7 @@ fn lambda_form(entry: &str) -> Option<NewForm> {
     })
 }
 
-/// How a class `name` in the module part `part`, written in a list of code, differs from the
+/// How a class `name` in `module`, written in a list of code, differs from the
 /// colon form: the colon form named its body only, and the dotted name names its methods too.
 /// The table in the note keeps the body only. Only the project says whether `name` is a class.
 /// A module part with a glob has no such table: the exclusion names one module.
