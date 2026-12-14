@@ -11987,7 +11987,8 @@ fn steps_eff115() -> Vec<Step> {
 /// the constructor's write. Whether a claim's unlocked write is reported comes from a subclass
 /// in another module that replaces the writing method or calls it through `super()`. Whether a
 /// lazy initialization of an attribute the constructor binds is reported comes from a subclass
-/// in another module whose constructor skips the base class's or calls it.
+/// in another module whose constructor skips the base class's or calls it, and from a function
+/// there deleting the attribute.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -12062,6 +12063,8 @@ fn steps_eff117() -> Vec<Step> {
         "        self._lock = threading.Lock()\n",
         "        super().__init__()\n",
     );
+    let pending_expired =
+        pending_chained.clone() + "\n\ndef expire(entry: Pending):\n    del entry._pending\n";
     let claim_super = CLAIM_LOCKED.replace(
         "        with self._lock:\n            self.held = False\n",
         "        super().release()\n",
@@ -12426,6 +12429,16 @@ fn steps_eff117() -> Vec<Step> {
         .present(&[("pkg/pending_base.py", "EFF117")]),
         Step::new(
             "its constructor calls the base class's through `super()`",
+            vec![save("pkg/pending_sub.py", &pending_chained)],
+        )
+        .absent(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "a function of that module deletes the attribute of an instance of the base class",
+            vec![save("pkg/pending_sub.py", &pending_expired)],
+        )
+        .present(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "the function is removed again",
             vec![save("pkg/pending_sub.py", &pending_chained)],
         )
         .absent(&[("pkg/pending_base.py", "EFF117")]),

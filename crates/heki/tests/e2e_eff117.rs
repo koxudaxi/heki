@@ -3597,8 +3597,10 @@ class Tracker:
 /// it out of the instance's `__dict__`, a function of another module deletes it, pickle
 /// rebuilds the instance from a state without it, and a dataclass subclass's generated
 /// constructor does not run the base class's, a decorator heki does not know may replace the
-/// constructor, the class derives from a class outside the project, and a method makes an
-/// instance through `__new__`.
+/// constructor, the class derives from a class outside the project, and a class method makes an
+/// instance through `cls.__new__(cls)`. A subclass's constructor that starts a thread before it
+/// runs the base class's takes its own lazy initialization, while the base class's methods
+/// still see the attribute held.
 const MAY_BE_UNSET: &str = r#"import threading
 from dataclasses import dataclass
 
@@ -3897,10 +3899,35 @@ class Cloned:
         with self._lock:
             self._pending["k"] = "done"
 
-    def clone(self) -> "Cloned":
-        other = Cloned.__new__(Cloned)
+    @classmethod
+    def restored(cls) -> "Cloned":
+        other = cls.__new__(cls)
         other._lock = threading.Lock()
         return other
+
+
+class Started:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class EarlyStart(Started):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        threading.Thread(target=self.finish).start()
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+        super().__init__()
 "#;
 
 /// A function of another module deleting the attribute of [`MAY_BE_UNSET`]'s `Expired`.
@@ -3969,6 +3996,7 @@ fn a_lazy_initialization_of_an_attribute_every_built_instance_holds_is_not_repor
         lazy("Registered", "reserve"),
         lazy("Runner", "reserve"),
         lazy("Cloned", "reserve"),
+        lazy("EarlyStart", "__init__"),
     ];
     expected.sort();
     assert_eq!(found(&diags), expected, "{diags:#?}");
