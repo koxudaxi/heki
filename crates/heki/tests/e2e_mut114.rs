@@ -2179,6 +2179,15 @@ class Headers(dict[str, Header]):
     def get(self, key, default=None):
         return super().get(key.lower(), default)
 
+    def each(self) -> None:
+        for header in dict.values(self):
+            header.fields(",").append("x")
+
+
+class Loose(dict):
+    def get(self, key, default=None):
+        return dict.get(self, key.lower(), default)
+
 
 class Spelled(dict[str, Header]):
     def get(self, key, default=None):
@@ -2328,6 +2337,14 @@ def lowered(headers: Lowered) -> None:
 
 def lowered_dict(headers: LoweredDict) -> None:
     headers["content"].fields(",").append("x")
+
+
+def loose(headers: Loose) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def untyped(headers, key: str) -> None:
+    dict.get(headers, key).fields(",").append("x")
 "#;
 
 /// A class's own `get` without a return annotation that hands back what `super().get` or
@@ -2340,7 +2357,9 @@ def lowered_dict(headers: LoweredDict) -> None:
 /// `__getitem__` handing back `super().__getitem__` or `dict.__getitem__`. Nothing where the class
 /// takes `get` from `UserDict` (as without the override) or from `Mapping` (which subscripts the
 /// object), where `get` hands back its default on another path or wraps the value, and where a
-/// subclass's `get` returns something else.
+/// subclass's `get` returns something else, where the base declares no value class, and where
+/// `dict.get` is handed an object of no known class. `dict.values(self)` iterates the stored
+/// values too.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -2361,6 +2380,7 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     assert_eq!(
         reports,
         [
+            ("Headers.each", "exact"),
             ("direct", "exact"),
             ("pattern", "exact"),
             ("given_none", "exact"),
