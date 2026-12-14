@@ -537,11 +537,9 @@ impl NarrowedVals {
     /// ones keeps it (a copy of the value typed `a: A = x`), and one the checks leave of unknown
     /// class has none, as `Engine::need` does.
     pub fn val_at<'v>(&'v self, bb: BlockId, var: VarId, own: Option<&'v Val>) -> Option<&'v Val> {
-        match (self.get(bb, var), own) {
-            (Some(None), _) => None,
-            (Some(Some(narrowed)), Some(own)) if own.within(narrowed) => Some(own),
-            (Some(Some(narrowed)), _) => Some(narrowed),
-            (None, own) => own,
+        match self.get(bb, var) {
+            Some(narrowed) => narrowed.map(|n| own.filter(|own| own.within(n)).unwrap_or(n)),
+            None => own,
         }
     }
 
