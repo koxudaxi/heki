@@ -34,7 +34,7 @@ use crate::partial::Partial;
 use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
-    PatternGet, ProjectDecls, TypeCtx, TypePredicate, Val,
+    PatternGet, ProjectDecls, ReachedMethod, TypeCtx, TypePredicate, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
@@ -1410,8 +1410,9 @@ struct Seed {
     /// The facts of the closure cells its inference reads, by the name it reads each with: every
     /// value the function binding a cell binds to it, a cell read being a phi of them all.
     cells: FxHashMap<String, Fact>,
-    /// The types the context of a lambda gives its parameters, by position.
-    params: Vec<(usize, Ty)>,
+    /// The types the context of a lambda gives its parameters, by position; `None` for no value
+    /// ([`TypeCtx::infer_with_params`]).
+    params: Vec<(usize, Option<Ty>)>,
 }
 
 impl<'a> TypeCtx<'a> {
@@ -1485,6 +1486,21 @@ impl<'a> TypeCtx<'a> {
         inferred
     }
 
+    /// [`Self::infer_types`] of `f` with the parameters at the positions `params` holding what
+    /// each names, or no value (`None`, as when the caller passes `None`), where no annotation
+    /// types them: what the function gives for such arguments. Kept by no one.
+    pub(crate) fn infer_with_params(
+        &self,
+        f: &IrFunction,
+        params: Vec<(usize, Option<Ty>)>,
+    ) -> Inferred {
+        let seed = Seed {
+            params,
+            ..self.seed_of(f)
+        };
+        Engine::new(self, &FnShape::new(f), seed).run()
+    }
+
     /// Whether [`Self::infer_types`] of `f` now runs `f` and its child scopes and nothing else:
     /// `f` reads no enclosing scope's types (no iterable handed to it, no closure cell), and no
     /// earlier inference ran it. Another inference runs `f` only for a scope nested in it, which
@@ -1530,7 +1546,9 @@ impl<'a> TypeCtx<'a> {
                     .entry(creator.id)
                     .or_insert_with(|| Rc::clone(&inferred));
                 let uses = self.lambda_uses(creator, &inferred);
-                crate::lambdas::context_params(f, site, &uses, &inferred)
+                (crate::lambdas::context_params(f, site, &uses, &inferred).into_iter())
+                    .map(|(i, t)| (i, Some(t)))
+                    .collect()
             }
             _ => Vec::new(),
         };
@@ -2213,7 +2231,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         for (i, t) in seed.params {
             let var = f.params[i].var.0 as usize;
             if engine.facts[var] == Fact::Unknown {
-                engine.facts[var] = Fact::Known(t);
+                engine.facts[var] = t.map_or(Fact::Unset, Fact::Known);
             }
         }
         if let Some(seed) = seed.iterated {
@@ -4362,6 +4380,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return Ok(Some(made));
             }
         }
+        if let Some(Ty::Ref(class)) = r
+            && let Some(result) = self.library_method_on(class, method, call)
+        {
+            return Ok(Some(result));
+        }
         if let Some(member) = self.module_member(r, method) {
             return self.call_named(&member, CalledThrough::Name, call);
         }
@@ -4373,6 +4396,33 @@ impl<'e, 'a> Engine<'e, 'a> {
             return item_ty(item);
         }
         Ok(r.and_then(|recv| self.member_call(recv, method, call)))
+    }
+
+    /// What calling the method `method` of the library class `library` through the class gives
+    /// (`dict.get(self, key)`) on an instance of a project class deriving from it, which the call
+    /// passes first: that method, whatever the instance's class binds the name to, on the
+    /// container the instance is ([`ProjectDecls::reached_view`]), the other arguments being the
+    /// method's. `None` for any other call, typed as a call of the library's object.
+    fn library_method_on(&self, library: &str, method: &str, call: Passed<'_>) -> Option<Ty> {
+        let cx = self.cx;
+        let (&first, rest) = call.args.split_first()?;
+        let (Fact::Known(Ty::Inst(o)), None | Some(1..)) = (self.fact(first), call.star_from)
+        else {
+            return None;
+        };
+        let reached = ReachedMethod::OfLibrary(library);
+        let view = (cx.project).reached_view(&o.class, reached, method, cx.asker())?;
+        let passed = Passed::new(rest, call.kwargs, call.star_from.map(|s| s - 1));
+        if let Some(item) = self.container_method(&view, method, passed) {
+            return match item {
+                Elem::Of(t) => Some(t),
+                Elem::Empty | Elem::Unknown => None,
+            };
+        }
+        let symbol = format!("{library}.{method}");
+        let recv = Ty::Inst(o);
+        let overloads = passed.overloads();
+        stub_types::method_result(&cx.library, &symbol, &recv, Some(&view), true, overloads)
     }
 
     /// The instance a library type's `__new__` allocates when the call passes it a project
@@ -4707,7 +4757,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
                 if !skip_self
                     && matches!(recv, Ty::Inst(_))
-                    && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty)
+                    && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty, |i, k| {
+                        self.passed(call, i, k)
+                    })
                 {
                     break 'definition Some(t);
                 }
@@ -4770,10 +4822,17 @@ impl<'e, 'a> Engine<'e, 'a> {
                     };
                     let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
                     // An instance of a project class deriving from a library container: the
-                    // library method gives what it gives on the instance the class is.
-                    let view = (on_instance)
-                        .then(|| cx.project.library_view(class, method, cx.asker()))
-                        .flatten();
+                    // library method gives what it gives on the instance the class is. Through
+                    // `super()` it is the one past the class, whatever the class binds.
+                    let asker = cx.asker();
+                    let view = match recv {
+                        Ty::Inst(_) => cx.project.library_view(class, method, asker),
+                        Ty::Super(_) => {
+                            let reached = ReachedMethod::PastClass;
+                            cx.project.reached_view(class, reached, method, asker)
+                        }
+                        _ => None,
+                    };
                     if let Some(item) = view
                         .as_ref()
                         .and_then(|v| self.container_method(v, method, call))

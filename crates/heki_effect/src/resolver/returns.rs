@@ -22,7 +22,7 @@ use heki_ir::{
     BuiltinKind, FnIndex, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource,
     Terminator, VarId,
 };
-use heki_kb::{EffectiveEcosystemKb, LiteralValue, ResultItems};
+use heki_kb::{ArgFact, EffectiveEcosystemKb, LiteralValue, ResultItems};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -43,6 +43,12 @@ pub struct ReturnFact {
     /// annotated with the class keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ty: Option<Ty>,
+    /// The parameters (bit `i`: parameter `i < 64`, the receiver counted) that default to `None`
+    /// and that a return gives as it is besides `ty` (`super().get(key, default)`): `ty` is what
+    /// the function returns where they hold `None`, and a call gives it joined with what it passes
+    /// them ([`super::FunctionDecl::forwarded_return`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub forwarded: u64,
     /// The module globals the definitions read (fqns), which `ty` is inferred from as their
     /// module binds them: once another module rebinds one, `ty` says nothing
     /// ([`super::FunctionDecl::declared_return`]).
@@ -68,6 +74,10 @@ pub struct ReturnFact {
     /// ([`TypeCtx::none_only_after_a_catch`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none_after_catch: bool,
+}
+
+fn is_zero(bits: &u64) -> bool {
+    *bits == 0
 }
 
 /// Items of a positional parameter that a function returns ([`ReturnFact::passed`]): `return
@@ -523,6 +533,7 @@ impl TypeCtx<'_> {
         method: &str,
         found: &FunctionDecl,
         self_ty: &Ty,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         let fact = found.returns.as_deref()?;
         if fact.self_attr.is_none() && fact.ty.is_none() {
@@ -554,9 +565,11 @@ impl TypeCtx<'_> {
                 return None;
             }
             let attr = d.returns.as_deref().and_then(|r| r.self_attr.as_deref());
-            let returned = match (attr, d.inferred_return(project, self.asker())) {
+            let first = u8::from(!d.is_staticmethod);
+            let inferred = d.forwarded_return(project, self.asker(), first, &mut arg);
+            let returned = match (attr, inferred) {
                 (Some(attr), _) => project.held_attr(class, attr)?,
-                (None, Some(t)) => project.declared_ty(t)?,
+                (None, Some(t)) => project.declared_ty(&t)?,
                 (None, None) => project.declared_ty(d.return_type.as_ref()?)?,
             };
             each.push(d.call_type(returned.bind_self(Some(self_ty))?));
@@ -767,9 +780,12 @@ pub(super) fn record_return_facts(
         decided.entry(qualname).or_default().items = Some(items);
     }
     for (qualname, definitions) in &typed {
-        if let Some(ty) = facts.returned_type(definitions) {
+        let returned = (facts.returned_type(definitions).map(|ty| (ty, 0)))
+            .or_else(|| facts.forwarding_type(definitions));
+        if let Some((ty, forwarded)) = returned {
             let fact = decided.entry(qualname).or_default();
             fact.ty = Some(ty);
+            fact.forwarded = forwarded;
             fact.ty_globals = facts.globals_read(decls, definitions);
         }
     }
@@ -1001,6 +1017,27 @@ fn may_be_named(decls: &ModuleDecls, shape: &FnShape<'_>, v: VarId) -> bool {
     }
 }
 
+/// The positions of the parameters of `f` that default to `None` with no annotation, passed by
+/// position or keyword (not `*args` or `**kwargs`), the first 64: those a call may leave out
+/// or pass anything to, which a return may hand on ([`ReturnFacts::forwarding_type`]).
+fn forwardable_params(f: &IrFunction) -> Vec<usize> {
+    (f.params.iter().take(64).enumerate())
+        .filter(|(_, p)| {
+            !p.is_vararg
+                && !p.is_kwarg
+                && p.annotation.is_none()
+                && matches!(p.default, Some(heki_ir::ConstLiteral::None))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// An instance of a class of its own for the parameter at position `i`, which no code names
+/// ([`ReturnFacts::forwarding_type`]).
+fn own_instance(i: usize) -> Ty {
+    Ty::inst(format!("<parameter {i}>"))
+}
+
 /// [`ReturnFact::class`] of one definition: calling a plain function gives what it returns (an
 /// `async def` gives a coroutine).
 fn definition_class(decls: &ModuleDecls, f: &IrFunction) -> Option<ConstClass> {
@@ -1212,6 +1249,50 @@ impl<'f> ReturnFacts<'_, 'f> {
             return Ty::one_of(named);
         }
         each.all(|t| t.as_ref() == Some(&first)).then_some(first)
+    }
+
+    /// [`Self::returned_type`] of definitions each of whose values is what a call gives
+    /// ([`Returned::Called`]), where a value is of no one class only by what it hands on of the
+    /// parameters that default to `None` and no annotation types ([`forwardable_params`]):
+    /// inferred with those holding `None` (no value), every value is an instance of the one
+    /// class they agree on, and inferred with each holding an instance of a class of its own
+    /// that no code names, every value is that instance joined with the instances of the
+    /// parameters it holds as they are, and of no other class. Those parameters are the
+    /// [`ReturnFact::forwarded`] ones: a call of the function gives the instance joined with
+    /// what it passes them. A parameter the value holds otherwise (an item of a list it makes,
+    /// the result of calling one of its methods) leaves the value open.
+    fn forwarding_type(&self, definitions: &[TypedReturns<'_>]) -> Option<(Ty, u64)> {
+        let mut agreed: Option<Ty> = None;
+        let mut forwarded = 0u64;
+        for d in definitions {
+            let Returned::Called = d.returned else {
+                return None;
+            };
+            let params = forwardable_params(d.f);
+            let seeded = |seed: &dyn Fn(usize) -> Option<Ty>| {
+                let seeds = params.iter().map(|&i| (i, seed(i))).collect();
+                self.cx.infer_with_params(d.f, seeds)
+            };
+            let none = seeded(&|_| None);
+            let own = seeded(&|i| Some(own_instance(i)));
+            for v in &d.values {
+                let ty = none.ty(*v).filter(|t| matches!(t, Ty::Inst(_)))?;
+                let held = own.ty(*v)?;
+                let mut joined = ty.clone();
+                for &i in &params {
+                    let instance = own_instance(i);
+                    let class = instance.obj().map(|o| &o.class);
+                    if held.members().iter().any(|o| Some(&o.class) == class) {
+                        joined = self.cx.join(&joined, &instance)?;
+                        forwarded |= 1 << i;
+                    }
+                }
+                (joined == *held && agreed.as_ref().is_none_or(|a| a == ty)).then_some(())?;
+                agreed = Some(ty.clone());
+            }
+        }
+        (forwarded != 0).then_some(())?;
+        Some((agreed?, forwarded))
     }
 
     /// The module globals `definitions` read, by the fqn each name reads ([`ReturnFact::ty_globals`]):
