@@ -1208,7 +1208,7 @@ fn baselines_count_violation_sites() {
     let (code, _, stderr) = p.check(&update);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("heki-baseline.toml");
-    assert!(text.contains("\nversion = 7\n"), "{text}");
+    assert!(text.contains("\nversion = 8\n"), "{text}");
     assert_eq!(p.check(&args).0, 0);
 
     // Every second violation is a regression, the one inside the private helper too (its report
@@ -1237,7 +1237,7 @@ fn baselines_count_violation_sites() {
     );
     assert!(
         stderr.contains(
-            "note: baseline entry pkg/m.py::public_caller MUT201 `Model.fields` allows 1 site(s), found 2"
+            "note: baseline entry pkg/m.py::public_caller MUT201 `pkg.m.Model.fields` allows 1 site(s), found 2"
         ),
         "{stderr}"
     );
@@ -1270,11 +1270,16 @@ fn baselines_without_a_version_keep_counting_diagnostics() {
     // A baseline written before baselines counted sites: no `version`.
     // The entries of such a file spell out their count.
     let old: String = (p.read("heki-baseline.toml").lines())
-        .filter(|line| *line != "version = 7" && !line.starts_with("written-by = "))
-        // Nor does such a file name the contracts of an entry.
+        .filter(|line| *line != "version = 8" && !line.starts_with("written-by = "))
+        // Nor does such a file name the contracts of an entry, and it keys a contract report by
+        // the target its contract spells.
         .map(|line| match line.split_once(", contracts = ") {
             Some((entry, _)) => format!("{entry} }},"),
             None => line.to_owned(),
+        })
+        .map(|line| {
+            (line.replace("target = \"pkg.m.", "target = \""))
+                .replace("target = \"sleep\"", "target = \"pure:sleep\"")
         })
         .map(|line| {
             if line.starts_with("  {") && !line.contains("count = ") {

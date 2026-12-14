@@ -2902,6 +2902,7 @@ mod tests {
             key_module: None,
             reached: Vec::new(),
             key_qualname: None,
+            folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
         }

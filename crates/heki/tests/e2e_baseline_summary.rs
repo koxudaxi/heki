@@ -151,7 +151,7 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     assert_eq!(code, 0, "{out}{err}");
     let written = p.read("base.toml");
     assert!(
-        written.contains(&format!("\nversion = 7\nwritten-by = \"{RUNNING}\"\n")),
+        written.contains(&format!("\nversion = 8\nwritten-by = \"{RUNNING}\"\n")),
         "{written}"
     );
     // `EFF101` is of no contract.
@@ -191,7 +191,7 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     let (code, out, err) = p.heki(&["baseline", "summary"]);
     assert_eq!((code, err.as_str()), (0, ""));
     let text = format!(
-        "Ratchet baseline base.toml (version 7, written by heki {RUNNING}): 3 entry(ies), 4 site(s), 1 exact, 3 heuristic\n\
+        "Ratchet baseline base.toml (version 8, written by heki {RUNNING}): 3 entry(ies), 4 site(s), 1 exact, 3 heuristic\n\
          \n\
          Rule                                 Entries  Sites  Exact  Heuristic\n\
          EFF101  async-blocking-call                1      1      1          0\n\
@@ -205,7 +205,7 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     assert_eq!(out, text);
     let (_, colored, _) = p.heki(&["baseline", "summary", "--color", "always"]);
     for styled in [
-        "\x1b[1mRatchet baseline base.toml (version 7",
+        "\x1b[1mRatchet baseline base.toml (version 8",
         "\n\x1b[1mRule\x1b[0m  ",
         "\n\x1b[1m\x1b[31mEFF101\x1b[0m  async-blocking-call ",
         "\n\x1b[1mContract\x1b[0m  ",
@@ -362,7 +362,7 @@ fn an_older_baseline_is_summarized_and_its_upgrade_names_the_contracts() {
     let written = p.read("base.toml");
     assert!(
         written.starts_with(&format!(
-            "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 7\nwritten-by = \"{RUNNING}\"\n"
+            "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 8\nwritten-by = \"{RUNNING}\"\n"
         )),
         "{written}"
     );
@@ -378,10 +378,10 @@ fn an_older_baseline_is_summarized_and_its_upgrade_names_the_contracts() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(summary["contracts"].as_array().unwrap().len(), 3);
 
-    // `--update-baseline` rewrites a version 6 file as version 7 too.
+    // `--update-baseline` rewrites a version 6 file as version 8 too.
     p.write("base.toml", &V6.replace("0.0.1", RUNNING));
     assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
-    assert!(p.read("base.toml").contains("\nversion = 7\n"));
+    assert!(p.read("base.toml").contains("\nversion = 8\n"));
     assert_eq!(
         entries(&p)[2],
         call_entry("walk", "load", 2, "[\"pkg.store.Store.load\"]")
@@ -396,7 +396,7 @@ fn an_older_baseline_is_summarized_and_its_upgrade_names_the_contracts() {
     let (code, _, err) = p.heki(&["baseline", "summary"]);
     assert_eq!(code, 0);
     assert!(
-        err.contains("note: 1 entry(ies) of contract rules name no contract: `heki baseline upgrade` rewrites the file as version 7, which names them\n"),
+        err.contains("note: 1 entry(ies) of contract rules name no contract: `heki baseline upgrade` rewrites the file as version 8, which names them\n"),
         "{err}"
     );
 }
@@ -440,7 +440,7 @@ fn the_summary_refuses_what_it_cannot_count() {
         "{err}"
     );
     assert!(
-        err.contains("rewrite it once with `heki baseline upgrade`, which writes version 7"),
+        err.contains("rewrite it once with `heki baseline upgrade`, which writes version 8"),
         "{err}"
     );
     let (code, error, _) = summary_json(&p, &[]);

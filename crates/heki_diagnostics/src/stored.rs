@@ -60,6 +60,7 @@ struct Whole {
     key_module: Option<String>,
     reached: Vec<Reached>,
     key_qualname: Option<String>,
+    folded: Vec<(String, u32)>,
     fails_run_by_config: bool,
     baseline_never: bool,
 }

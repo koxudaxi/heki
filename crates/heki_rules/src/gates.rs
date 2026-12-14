@@ -169,6 +169,8 @@ fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
     kept.reached = (reached.into_iter())
         .map(|(name, sites)| Reached { name, sites })
         .collect();
+    let folded = (other.target != kept.target).then(|| (other.target.to_string(), other.sites));
+    kept.folded.extend(folded.into_iter().chain(other.folded));
     kept.contracts.append(&mut other.contracts);
     kept.contracts.sort_unstable();
     kept.contracts.dedup();

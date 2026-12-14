@@ -66,6 +66,9 @@ pub struct ContractLocation {
     pub message: String,
 }
 
+/// The Ratchet baseline keys of one report, each with the sites the report counts under it.
+pub type KeyedSites = Vec<(BaselineKey, u32)>;
+
 /// A member, effect, or module that the code of a contract report reaches, with the violation
 /// sites of the report that reach it: what a version 8 Ratchet baseline keys the report by
 /// ([`baseline_keys`]).
@@ -491,6 +494,11 @@ pub struct Diagnostic {
     /// entry of its file. Written by no output format.
     #[serde(skip)]
     pub key_qualname: Option<String>,
+    /// The targets and sites of the reports of other contracts at the same place that reach
+    /// the same as this one, which it stands for: a baseline before version 8 keys them apart.
+    /// Written by no output format.
+    #[serde(skip)]
+    pub folded: Vec<(String, u32)>,
     /// A contract of the report has `fail = true`, or `lint.fail` names its rule: the report
     /// fails the run whatever its tier and severity ([`Self::fails_run`]). Set once the contracts
     /// of a report are known (`heki_rules::check_project`); written by no output format.
@@ -2424,7 +2432,7 @@ impl RatchetBaseline {
     /// there: its own keys. For a report of a name an import takes (`Diagnostic::key_module`)
     /// that this baseline has no entry for, it is the entry of the module, as baselines wrote it
     /// before reports named the import.
-    pub fn keys_of(&self, d: &Diagnostic, path: String) -> Vec<(BaselineKey, u32)> {
+    pub fn keys_of(&self, d: &Diagnostic, path: String) -> KeyedSites {
         let mut keys = baseline_keys(d, path, self.version);
         if let Some(module) = &d.key_module {
             for (key, _) in &mut keys {
@@ -2497,28 +2505,29 @@ impl RatchetBaseline {
     }
 
     /// The keys of `d` in this baseline's format ([`Self::keys_of`]), each with a key of `d` in
-    /// a file of `written` that comes from it: a report keyed once in this format gives that
-    /// key to each of its written keys, and one keyed per member gives each member's key to the
-    /// written key of the same member.
+    /// a file of `written` that comes from it. Formats that key reports alike pair their keys in
+    /// order: the report's own, then those of the reports it stands for, or of each member. A
+    /// report keyed by its contracts' spellings gives each of its keys to every key by member.
     fn keys_written(
         &self,
         d: &Diagnostic,
         path: String,
         written: BaselineVersion,
     ) -> Vec<(BaselineKey, BaselineKey)> {
+        let written_by_code = written.keys_by_code();
         let own = self.keys_of(d, path.clone());
         let written = baseline_keys(d, path, written);
-        match &own[..] {
-            [(one, _)] => (written.into_iter())
-                .map(|(key, _)| (one.clone(), key))
-                .collect(),
-            _ => (own.into_iter().zip(written))
+        if self.version.keys_by_code() == written_by_code {
+            return (own.into_iter().zip(written))
                 .map(|((own, _), (key, _))| (own, key))
-                .collect(),
+                .collect();
         }
+        (own.iter())
+            .flat_map(|(own, _)| written.iter().map(|(key, _)| (own.clone(), key.clone())))
+            .collect()
     }
 
-    /// The counts of `diags` per key of this baseline ([`Self::key_of`]), in its unit.
+    /// The counts of `diags` per key of this baseline ([`Self::keys_of`]), in its unit.
     pub fn counts_of(
         &self,
         diags: &[Diagnostic],
@@ -3137,11 +3146,7 @@ impl UpgradeCause {
 /// each with the violation sites it counts there. A contract report is keyed by each member,
 /// effect, or module its code reaches ([`Diagnostic::reached`]) in a file of version 8, and by
 /// its target before.
-pub fn baseline_keys(
-    d: &Diagnostic,
-    path: String,
-    version: BaselineVersion,
-) -> Vec<(BaselineKey, u32)> {
+pub fn baseline_keys(d: &Diagnostic, path: String, version: BaselineVersion) -> KeyedSites {
     // Where a group's report sits is no part of the group.
     let (path, qualname) = if d.group {
         (String::new(), String::new())
@@ -3164,7 +3169,10 @@ pub fn baseline_keys(
     let target = (d.key_target.as_deref())
         .filter(|_| version.keys_by_chain_call())
         .unwrap_or(&d.target);
-    vec![(key(target), d.sites.max(1))]
+    let folded = (d.folded.iter()).map(|(target, sites)| (key(target), (*sites).max(1)));
+    std::iter::once((key(target), d.sites.max(1)))
+        .chain(folded)
+        .collect()
 }
 
 /// The contracts the reports of each key of `diags` are of, by the keys of a file of `version`;
@@ -3204,7 +3212,7 @@ fn counted_by(
     diags: &[Diagnostic],
     key_path: &dyn Fn(&Path) -> String,
     unit: CountUnit,
-    keys: &dyn Fn(&Diagnostic, String) -> Vec<(BaselineKey, u32)>,
+    keys: &dyn Fn(&Diagnostic, String) -> KeyedSites,
 ) -> BTreeMap<BaselineKey, Tally> {
     let mut out: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
     for d in diags.iter().filter(|d| !d.baseline_never) {
@@ -3278,6 +3286,7 @@ mod tests {
             key_module: None,
             reached: Vec::new(),
             key_qualname: None,
+            folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
         }
