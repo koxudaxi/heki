@@ -661,7 +661,9 @@ fn constructions_through_a_helper_are_keyed_by_the_class_each_constructs() {
     p.write("pkg/api.py", &helper("Local"));
     let local = record(&p);
     assert!(
-        local.contains("qualname = \"build\", target = \"pkg.store.Local\", count = 2, heuristic = 2,"),
+        local.contains(
+            "qualname = \"build\", target = \"pkg.store.Local\", count = 2, heuristic = 2,"
+        ),
         "{local}"
     );
     p.write("pkg/api.py", &helper("Remote"));
