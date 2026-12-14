@@ -77,10 +77,12 @@ set that a cached function returned:
   protocol, no base class heki knows nothing of may define the method, every member of a union
   resolves, and the project binds no name the call goes through to another object. A receiver
   that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
-  iterating the subject yields: an item of a builtin container, what `__getitem__` gives where
-  the class takes `__iter__` from `Sequence`, or what the class's own `__iter__` returns. A
-  value a mapping pattern takes from a `dict` subclass with its own `__getitem__` is of the class
-  its base declares (`class Headers(dict[str, Header])`), the value `dict.get` reads.
+  iterating the subject yields: a stored item of a builtin container, also of a subclass that
+  defines `__getitem__`, what `__getitem__` gives where the class takes `__iter__` from
+  `Sequence`, or what the class's own `__iter__` returns. Where a subclass's own `__iter__` may
+  run instead, what it yields is a heuristic guess. A value a mapping pattern takes from a `dict`
+  subclass with its own `__getitem__` is of the class its base declares
+  (`class Headers(dict[str, Header])`), the value `dict.get` reads.
 - the line is an in-place change of a container of that kind: an item store or delete on a list
   or dict, a method that changes it (`append`, `update`, `pop`, `add`, ...), or an augmented
   assignment that changes it in place (`+=` on a list, `|=` on a dict or set), and no project
@@ -115,9 +117,10 @@ A subscript `rows[key]` of an object whose class defines `__getitem__` gives wha
 returns, as `rows.__getitem__(key)` does, with the tier of that call. An item a `match` pattern
 takes (`case [first, _]:`, `case {"key": value}:`) gives it too, heuristic where Python takes it
 without that call: it unpacks the subject of a sequence pattern without `*_` by iterating it,
-and reads a mapping pattern's value by the subject's `get`. Where heki does not follow the
-iteration (a `list` subclass that defines `__getitem__`, an `__iter__` that is a generator), the
-class `__getitem__` gives is a heuristic guess of what an unpacking or such a pattern takes.
+which calls `__getitem__` only where the class takes `__iter__` from `Sequence`, and reads a
+mapping pattern's value by the subject's `get`. Where heki does not follow the iteration (an
+`__iter__` that is a generator), the class `__getitem__` gives is a heuristic guess of what an
+unpacking or such a pattern takes.
 In `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`, a thread calls
 `row.__getitem__("id")`. If this method changes the cached row, heki reports the change
 as heuristic. A process worker changes a copy.
