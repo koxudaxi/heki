@@ -3588,7 +3588,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                     // run, what they give is one candidate of the value.
                     let subject = subject.val();
                     let callee = self.cx.resolve_method(subject.as_ref(), "get");
-                    if self.cx.method_targets_complete(subject.as_ref(), "get", &callee) {
+                    if self
+                        .cx
+                        .method_targets_complete(subject.as_ref(), "get", &callee)
+                    {
                         Ok(value)
                     } else {
                         Ok(value.map(|t| t.opened()))
