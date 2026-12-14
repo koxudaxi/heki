@@ -2036,7 +2036,7 @@ impl JoinPremises<'_, '_, '_> {
 
     /// Whether the function makes `v` itself as a builtin container: a display, a
     /// comprehension's result, or what a builtin that builds one returns (`sorted`, `list`,
-    /// `range`, ...).
+    /// `range`, ...), also through a phi of such values (`[] if xs is None else list(xs)`).
     fn made_here(&self, v: VarId) -> bool {
         const BUILDS: &[&str] = &[
             "sorted",
@@ -2047,9 +2047,9 @@ impl JoinPremises<'_, '_, '_> {
             "dict",
             "range",
         ];
-        let (ix, shape) = (&self.sizes.ix, &self.sizes.ix.shape);
+        let (ix, shape, f) = (&self.sizes.ix, &self.sizes.ix.shape, self.defs.f);
         let kind = |v: VarId| shape.inst(v).map(|i| &i.kind);
-        match kind(shape.copy_root(v)) {
+        let made = |v: VarId| match kind(v) {
             Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. }) => true,
             Some(InstKind::Call {
                 callee_var, callee, ..
@@ -2064,7 +2064,24 @@ impl JoinPremises<'_, '_, '_> {
                 builtin.is_some_and(|b| BUILDS.contains(&b))
             }
             _ => false,
-        }
+        };
+        let found = walk::reach(
+            self.budget,
+            [shape.copy_root(v)],
+            |v, out| {
+                if let Def::Phi(b, i) = shape.def(v) {
+                    let incoming = f.block(b).phis[i as usize].incoming.iter();
+                    out.extend(incoming.map(|(_, x)| shape.copy_root(*x)));
+                }
+            },
+            |v| match shape.def(v) {
+                Def::Phi(..) => walk::Visit::Expand,
+                _ if made(v) => walk::Visit::Prune,
+                _ => walk::Visit::Stop(()),
+            },
+        );
+        // A walk past its budget establishes nothing.
+        matches!(found, Answer::Known(None))
     }
 
     /// Whether running `inst` may run code of the project that reaches a value `hit` accepts: a
