@@ -578,3 +578,117 @@ forbid-writes = [\"pkg.m.Model.items\", \"pkg.m.Model.f*\"]
         ]
     );
 }
+
+/// A project of a `heki.toml` of `main` and the files `files`, with a module `pkg.A`.
+fn toml_project(name: &str, main: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write("heki.toml", main).write(
+        "pkg/__init__.py",
+        "class A:\n    def _m(self):\n        return 1\n",
+    );
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+/// The error line of a `check` that fails to read its configuration: its first line and the
+/// line the source snippet quotes.
+fn configuration_error(p: &Project) -> (String, String) {
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    // Without the keys the table takes, which the message lists after a semicolon.
+    let first = stderr
+        .lines()
+        .next()
+        .unwrap()
+        .split("; it takes")
+        .next()
+        .unwrap()
+        .to_owned();
+    let quoted = (stderr.lines())
+        .find_map(|l| l.split_once("| ").map(|(_, text)| text.to_owned()))
+        .unwrap_or_default();
+    (first, quoted)
+}
+
+const PRIVATE_GROUP: &str =
+    "[groups]\nprivate = [{ classes = { modules = [\"pkg\"] }, attributes = \"_[!_]*\" }]\n";
+
+const PRIVATE_TARGETS: &str =
+    "[[call-owners]]\nname = \"second\"\ntargets = [\"@private\"]\nallowed-callers = [\"pkg.A\"]\n";
+
+const TARGETS_ERROR: &str = "invalid `targets` in [[call-owners]]: a function table does not take `attributes`, a key of attribute tables";
+
+#[test]
+fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
+    let main = "include = [\"contracts/a.toml\", \"contracts/b.toml\"]\n";
+    let a = "[[call-owners]]\nname = \"first\"\ntargets = [\"pkg.A._m\"]\nallowed-callers = [\"pkg.A\"]\n";
+    // The group is defined in one included file and used in the other, below a comment that
+    // the folded text does not have.
+    let b = format!("# one\n# two\n\n{PRIVATE_GROUP}\n{PRIVATE_TARGETS}");
+    let p = toml_project(
+        "locations_group_error_included",
+        main,
+        &[("contracts/a.toml", a), ("contracts/b.toml", &b)],
+    );
+    let (first, quoted) = configuration_error(&p);
+    assert_eq!(
+        first,
+        format!("error: contracts/b.toml:5:12: {TARGETS_ERROR}")
+    );
+    assert!(quoted.starts_with("private = "), "{quoted}");
+    // The group in the main file, used in an included one: the main file's line.
+    let p = toml_project(
+        "locations_group_error_main",
+        &format!("include = [\"contracts/a.toml\"]\n\n\n{PRIVATE_GROUP}"),
+        &[("contracts/a.toml", PRIVATE_TARGETS)],
+    );
+    let (first, _) = configuration_error(&p);
+    assert_eq!(first, format!("error: heki.toml:5:12: {TARGETS_ERROR}"));
+    // The group of an included file, used in the defaults table of the main file.
+    let p = toml_project(
+        "locations_group_error_defaults",
+        "include = [\"contracts/a.toml\"]\n\n[call-owners-defaults]\nallowed-callers = [\"@private\"]\n",
+        &[("contracts/a.toml", &format!("\n{PRIVATE_GROUP}"))],
+    );
+    let (first, _) = configuration_error(&p);
+    assert_eq!(
+        first,
+        "error: contracts/a.toml:3:12: invalid `allowed-callers` in [call-owners-defaults]: a function table does not take `attributes`, a key of attribute tables"
+    );
+}
+
+#[test]
+fn an_error_in_an_included_file_names_that_file_and_line() {
+    let cases = [
+        (
+            "bogus = 1\ntargets = [\"pkg.A._m\"]",
+            "contracts/b.toml:5:1: unknown key `bogus` in [[call-owners]]",
+        ),
+        (
+            "targets = [\"@nogroup\"]",
+            "contracts/b.toml:5:12: `@nogroup` names no group",
+        ),
+        (
+            "targets = [\"pkg.A:_m\"]",
+            "contracts/b.toml:5:1: 1 configuration entry is written in a form heki no longer reads",
+        ),
+        (
+            "targets = 5",
+            "contracts/b.toml:5:11: invalid `targets` in [[call-owners]]",
+        ),
+    ];
+    for (i, (line, said)) in cases.iter().enumerate() {
+        let b = format!(
+            "# one\n\n[[call-owners]]\nname = \"second\"\n{line}\nallowed-callers = [\"pkg.A\"]\n"
+        );
+        let p = toml_project(
+            &format!("locations_included_error_{i}"),
+            "include = [\"contracts/b.toml\"]\n",
+            &[("contracts/b.toml", &b)],
+        );
+        let (first, _) = configuration_error(&p);
+        assert!(first.contains(said), "{first}");
+    }
+}

@@ -140,6 +140,23 @@ pub(crate) fn kind_of(contract: &str, key: &str) -> Option<Kind> {
     }
 }
 
+/// Why the selector table `table`, an entry of the key `key` of a `contract` table (or its
+/// defaults table), is none: what reading the list says of it. `Ok` for a key whose entries are
+/// not selector tables (the fold has refused a table written into such a key before it asks).
+pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Result<(), String> {
+    match kind_of(contract, key) {
+        Some(Kind::Class) => class_table(table).map(drop),
+        Some(Kind::Function) if is_passed_to(table) && key == "scopes" => {
+            passed_to_table(table).map(drop)
+        }
+        Some(Kind::Function) => function_table(table).map(drop),
+        Some(Kind::Attribute) => attribute_table(table).map(drop),
+        None => takes_pairs(contract, key)
+            .then_some(table)
+            .map_or(Ok(()), |t| pair_table(t).map(drop)),
+    }
+}
+
 /// An entry of a list of classes: a class pattern, as the list takes it, or a selector table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
