@@ -388,7 +388,7 @@ The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-n
 
 A value that an annotation declares as a union of up to eight classes is each of them, so a call on it reaches the method of each class; a union that different assignments join keeps three. A loop over a `TypedDict`'s keys or items that calls `setattr(obj, name, value)` writes the keys the class declares only for a closed `TypedDict` (`closed=True` or `extra_items=Never`, or a base that is closed). For an open one the write stays an attribute named at run time (`unresolved-writes`), because a subclass value may carry more keys.
 
-A `forbid-calls` entry may name a class outside the project. With `references = "calls-and-bases"` or `"reads"` in the boundary, a class statement in scope naming it among its bases (`class T(unittest.TestCase)`) reaches it, and so does one naming a project class deriving from it in any module, as for `call-owners` (`EFF201`, heuristic, contract, opt-in through `references`).
+A `forbid-calls` entry may name a class outside the project. With `references = "calls-and-bases"` or `"all"` in the boundary, a class statement in scope naming it among its bases (`class T(unittest.TestCase)`) reaches it, and so does one naming a project class deriving from it in any module, as for `call-owners` (`EFF201`, heuristic, contract, opt-in through `references`).
 
 A `scopes`, `exclude`, or `allow-calls` entry naming a method (`Class.method`) names that method only. A [function table](contracts/advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`), so a subclass written later is in scope, left out, or allowed with no change of the configuration.
 

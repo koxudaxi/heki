@@ -504,7 +504,7 @@ pub struct CallOwnerRule {
     /// `"calls"`: a reference to a target that hands it on to be called later (`[decide]`,
     /// `return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of
     /// it; `"calls-and-bases"` also a class statement naming a class target among its bases;
-    /// `"reads"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,
+    /// `"all"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,
     /// Keys)`); `"ignore"` (default) none of them.
     #[schemars(extend("enum" = modes::REFERENCES))]
     pub references: Option<String>,
@@ -697,7 +697,7 @@ pub struct EffectBoundaryRule {
     /// the object they write count as writes of the boundary.
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]
     pub fresh_objects: Option<String>,
-    /// `"calls"`, `"calls-and-bases"`, `"reads"`, or `"ignore"` (default), as for `call-owners`:
+    /// `"calls"`, `"calls-and-bases"`, `"all"`, or `"ignore"` (default), as for `call-owners`:
     /// whether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a
     /// call of it.
     #[schemars(extend("enum" = modes::REFERENCES))]

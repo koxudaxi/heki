@@ -718,7 +718,7 @@ impl Contracts for ConfigContracts {
     }
 
     fn reference_reads(&self) -> bool {
-        self.references == References::Reads
+        self.references == References::All
     }
 
     fn passed_scopes(&self) -> &[(PassedTo, Option<Vec<String>>)] {

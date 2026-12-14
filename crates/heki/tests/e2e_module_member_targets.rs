@@ -102,7 +102,7 @@ select = ["MUT204"]
 name = "root-name"
 targets = [{targets}]
 forbidden-callers = ["pkg.use", "pkg.calls"]
-references = "reads"
+references = "all"
 attribution = "lexical"
 "#
         ),

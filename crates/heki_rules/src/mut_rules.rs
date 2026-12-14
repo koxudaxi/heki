@@ -4394,7 +4394,7 @@ pub(crate) enum References {
     CallsAndBases,
     /// Any use of its value: a reference handing it on, a class statement naming it among its
     /// bases, or a read using it for anything else.
-    Reads,
+    All,
 }
 
 impl References {
@@ -4404,7 +4404,7 @@ impl References {
         match value {
             "calls" => Self::Calls,
             "calls-and-bases" => Self::CallsAndBases,
-            "reads" => Self::Reads,
+            "all" => Self::All,
             _ => Self::Ignored,
         }
     }
@@ -4415,7 +4415,7 @@ impl References {
             Self::Ignored => false,
             Self::Calls => !site.is_base && !site.is_read,
             Self::CallsAndBases => !site.is_read,
-            Self::Reads => true,
+            Self::All => true,
         }
     }
 }
@@ -4429,7 +4429,7 @@ pub(crate) fn counts_references(
     let value = mode(
         value,
         REFERENCES,
-        "`ignore`, `calls`, `calls-and-bases`, or `reads`",
+        "`ignore`, `calls`, `calls-and-bases`, or `all`",
         section,
         contract,
         "references",
@@ -4556,6 +4556,17 @@ pub(crate) fn mode(
     let Some(value) = value else {
         return Ok(values[0]);
     };
+    let renamed = (heki_env::modes::RENAMED_MODES.iter())
+        .find(|(renamed_key, old, _)| *renamed_key == key && *old == value);
+    if let Some(&(_, old, now)) = renamed {
+        return Err(RuleConfigError::RenamedMode {
+            section,
+            contract: contract.to_owned(),
+            key,
+            value: old,
+            now,
+        });
+    }
     values
         .iter()
         .find(|v| **v == value)

@@ -418,7 +418,7 @@ The call side of `write-owners`.
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, and `allowed-protocols` that allowed no call. See [Unused allowances](governance.md#unused-allowances). |
 | `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](../rules/unresolved-guarded-call.md). `"unique"` reports a call of a name another project class has too only where a caller binds the receiver to an instance of a target's class ([below](#names-other-classes-have)). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](#globs-on-objects-of-unknown-class)). |
-| `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"reads"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
+| `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"all"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `targets-call-each-other` | `"allow"` | `"allow"` or `"report"`: whether a target may call the other targets of the contract. `"report"` judges each target like the one target of a contract with the same keys, so one contract listing independent targets reports what one contract per target reports for every call whose candidates all belong to one target. A call that may reach several targets (`obj.reset()` on `obj: Base` with `A.reset` and `B.reset` listed) is judged once for each target it may reach, with only that target guarded, and is reported when any of those judgements reports it. No contract of one target judges that call whole. |
@@ -463,7 +463,7 @@ the methods the table selects.
 - A target read as a module and a name (`pkg.Kind`, the module `pkg` and its name `Kind`) also
   names what that module binds the name to from other modules (`from pkg.enums import Kind` in
   `pkg`), read or called through the module object, judged at the access, not at the definition
-  the name resolves to: `targets = ["pkg.Kind"]` with `references = "reads"` reports
+  the name resolves to: `targets = ["pkg.Kind"]` with `references = "all"` reports
   `pkg.Kind.A` after `import pkg.fmt` (which binds `pkg`) and `root.Kind(1)` after `import pkg
   as root`, and `pkg.*` every such name of `pkg`. An import of the name (`from pkg import Kind`,
   `from pkg.enums import Kind`) and its uses are judged at the definition, which `pkg.Kind`
@@ -480,7 +480,7 @@ the methods the table selects.
   (`class T(unittest.TestCase)`), or, unless `subclasses = false`, a project class deriving from
   it in any module (`class T(Base)` with `class Base(unittest.TestCase)`). A base heki cannot
   name (a parameter) stays open.
-- With `references = "reads"`, everything `"calls-and-bases"` counts is reported as before, and
+- With `references = "all"`, everything `"calls-and-bases"` counts is reported as before, and
   every other use of a target's value is reported too ("`f` reads `pkg.core.Keys`"), where it is
   named as a hand-on is: the object of an attribute read, store, or deletion and a method's
   receiver (`Keys.of(names)`, `Keys.__annotations__`, `Code.OK`), an argument of a call that only
@@ -663,7 +663,7 @@ forbidden-readers = ["pkg.parser.*"]
   `@mark.skipif(...)` (`from pytest import mark`) read `pytest.mark.skip` and
   `pytest.mark.skipif`, which the hook makes, and the decorator call is a call of them too.
   A reference handing an outside symbol on is no call of it, whatever `references` says. With
-  `"calls-and-bases"` or `"reads"`, a class statement naming a class outside the project among
+  `"calls-and-bases"` or `"all"`, a class statement naming a class outside the project among
   its bases, directly or through a project class, subclasses it, as for project targets.
 - A library name the catalog knows as another name of a class is that class:
   `pytest.fail.Exception` is `_pytest.outcomes.Failed` (also `pytest.skip.Exception`,

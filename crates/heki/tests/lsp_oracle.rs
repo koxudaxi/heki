@@ -6889,7 +6889,7 @@ fn steps_unstarted_workers() -> Vec<Step> {
 /// class, not once the package stops binding it, and again when it binds it back.
 fn steps_module_members() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp.Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"reads\"\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp.Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"all\"\n"
     );
     let reexport = "from pkg.rexp.enums import Kind as Kind\n";
     let using = "import pkg.rexp\n\n\ndef first():\n    return pkg.rexp.Kind.A\n";
@@ -20665,7 +20665,7 @@ select = ["MUT204"]
 name = "home"
 targets = ["pkg.core.Rule"]
 allowed-callers = ["pkg.core.*"]
-references = "reads"
+references = "all"
 "#;
 
 const READS_CORE: &str = "class Rule:\n    pass\n";
@@ -20674,7 +20674,7 @@ const READS_OPS: &str =
 const READS_SITE: &str =
     "from pkg.ops import _matches\n\n\ndef check(value):\n    return _matches(value)\n";
 
-/// `references = "reads"`: a private helper of another module reads the guarded class, which is
+/// `references = "all"`: a private helper of another module reads the guarded class, which is
 /// reported at its caller; the read turns into a class pattern, goes away, comes back, the class
 /// is renamed and restored in its own module, and the key stops counting reads.
 #[test]

@@ -593,12 +593,12 @@
           },
           "references": {
             "default": "ignore",
-            "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"reads\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
+            "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"all\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
             "enum": [
               "ignore",
               "calls",
               "calls-and-bases",
-              "reads"
+              "all"
             ],
             "type": "string"
           },
@@ -1019,12 +1019,12 @@
         },
         "references": {
           "default": "ignore",
-          "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"reads\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
+          "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"all\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
           "enum": [
             "ignore",
             "calls",
             "calls-and-bases",
-            "reads"
+            "all"
           ],
           "type": "string"
         },
@@ -1482,12 +1482,12 @@
           },
           "references": {
             "default": "ignore",
-            "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
+            "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"all\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
             "enum": [
               "ignore",
               "calls",
               "calls-and-bases",
-              "reads"
+              "all"
             ],
             "type": "string"
           },
@@ -1875,12 +1875,12 @@
         },
         "references": {
           "default": "ignore",
-          "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
+          "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"all\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
           "enum": [
             "ignore",
             "calls",
             "calls-and-bases",
-            "reads"
+            "all"
           ],
           "type": "string"
         },

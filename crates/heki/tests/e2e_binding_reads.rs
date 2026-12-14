@@ -1,6 +1,6 @@
 //! What counts as a read of a contract's target, end to end through the real binary:
 //! `hasattr(obj, "NAME")` with a constant name reads `NAME` as `getattr` does, and with
-//! `references = "reads"` a class-body or module-level binding of a target is a read of it (the
+//! `references = "all"` a class-body or module-level binding of a target is a read of it (the
 //! uses of a class attribute or a global are not all followed back to the target), while a
 //! local, an import, and an annotation are not.
 
@@ -190,7 +190,7 @@ fn a_class_body_or_module_level_binding_of_a_target_is_a_read() {
             ),
         )
     };
-    let p = config_project("binding_reads_on", "references = \"reads\"\n");
+    let p = config_project("binding_reads_on", "references = \"all\"\n");
     assert_eq!(
         lines(&p),
         [
@@ -231,7 +231,7 @@ DEFAULT = backend.Model
 
 #[test]
 fn a_discarded_expression_is_no_binding() {
-    let p = config_project("binding_reads_discarded", "references = \"reads\"\n");
+    let p = config_project("binding_reads_discarded", "references = \"all\"\n");
     p.write("pkg/config.py", DISCARDED);
     let read = |line: u64, function: &str| {
         (

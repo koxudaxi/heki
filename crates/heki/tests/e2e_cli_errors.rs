@@ -470,6 +470,22 @@ fn contract_errors_point_at_the_value() {
             "configuration/#write-owners",
         ),
         (
+            "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"M.f\"]\nreferences = \"reads\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:7:14: `references` value `reads` in call-owners `c` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            format!("{boundary}forbid-calls = [\"M.f\"]\nreferences = \"reads\"\n"),
+            vec![
+                "error: pyproject.toml:8:14: `references` value `reads` in effect-boundaries `b` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\"Store.[*\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:7:20: invalid glob `Store.[*` in write-owners.allowed-writers: error parsing glob 'Store.[*': unclosed character class; missing ']'",

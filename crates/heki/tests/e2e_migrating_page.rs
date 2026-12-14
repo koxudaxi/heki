@@ -155,6 +155,7 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
         "forbid-reads" | "forbid-calls" | "forbid" => (Entry, format!("{boundary}{place} = [@]\n")),
         "forbidden-imports" => (Entry, format!("{imports}{place} = [@]\n")),
         "import-boundaries.exclude" => (Entry, format!("{imports}exclude = [@]\n")),
+        "references" => (Bare, owners("call-owners", "pkg.mod.run") + "references = @\n"),
         "import-boundaries" => (Key, format!("{imports}@\n")),
         "invalidation" => (Key, invalidation() + "invalidators = [\"pkg.mod.reset\"]\n@\n"),
         // A key of a selector table, and the values of its keys.

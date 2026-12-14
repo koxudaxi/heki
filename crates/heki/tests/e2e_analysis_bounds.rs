@@ -6477,7 +6477,7 @@ fn reference_phi_chain(name: &str, rebindings: usize, references: &str, last: &s
 fn references_carried_by_a_long_phi_chain_are_found_in_one_walk() {
     for (references, last, verb) in [
         ("calls", "    return chosen", "hands on"),
-        ("reads", "    return chosen.__name__", "reads"),
+        ("all", "    return chosen.__name__", "reads"),
     ] {
         let found = check_linear(2000, |rebindings| {
             reference_phi_chain(
@@ -6500,7 +6500,7 @@ fn references_carried_by_a_long_phi_chain_are_found_in_one_walk() {
 }
 
 /// Thousands of `raise` statements in one function, each constructing a `call-owners` target by
-/// raising it or naming it as the cause (with `references = "reads"`): each statement and each
+/// raising it or naming it as the cause (with `references = "all"`): each statement and each
 /// cause finds the classes it constructs in one lookup, not by scanning every other `raise`.
 #[test]
 fn raised_classes_are_looked_up_once_per_statement() {
@@ -6525,7 +6525,7 @@ fn raised_classes_are_looked_up_once_per_statement() {
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n\
              [[tool.heki.call-owners]]\nname = \"failures\"\ntargets = [\"m.Failed\"]\n\
-             allowed-callers = [\"m.Failed\"]\nreferences = \"reads\"\n",
+             allowed-callers = [\"m.Failed\"]\nreferences = \"all\"\n",
         )
         .write("m.py", &(lines.join("\n") + "\n"));
         p

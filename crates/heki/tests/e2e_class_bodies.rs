@@ -80,7 +80,7 @@ fn final_facts(name: &str, allowed: &str, body: &str) -> Project {
 name = "final-facts"
 targets = ["pkg.facts.FinalFacts"]
 allowed-callers = {allowed}
-references = "reads"
+references = "all"
 attribution = "lexical"
 "#
             ),

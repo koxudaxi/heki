@@ -94,6 +94,7 @@ how it differs after the form.
 | `exempt-importers` | `import-boundaries` | `exclude`, with the same module patterns |
 | `ignored-imports` | `import-boundaries` | `exclude`, its import pair tables beside the module patterns of the importers the contract leaves out |
 | `exempt-writers` | `invalidation` | `allowed-writers`, with the same entries |
+| `"reads"` | `references`, of a call contract or an effect boundary | `"all"`, which counts the same uses |
 | `inherited-contract-entries` | `[tool.heki.lint]` | a [project test](#checks-that-move-to-a-project-test) over the configuration that requires a `Class.attr` entry to name the class that declares `attr` |
 
 The help of `lambda-parameters` writes out each table from the configuration as heki reads it,

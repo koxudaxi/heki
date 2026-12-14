@@ -16,7 +16,10 @@ pub const UNRESOLVED_OWNERS: &[&str] = &["ignore", "report", "unique"];
 pub const FRESH_OBJECTS: &[&str] = &["allow", "report"];
 
 /// `references`: what a call contract counts as a call of a target besides calling it.
-pub const REFERENCES: &[&str] = &["ignore", "calls", "calls-and-bases", "reads"];
+pub const REFERENCES: &[&str] = &["ignore", "calls", "calls-and-bases", "all"];
+
+/// The mode values renamed, by key: each old value with the one that means the same now.
+pub const RENAMED_MODES: &[(&str, &str, &str)] = &[("references", "reads", "all")];
 
 /// `attribution`: which function an access is judged in.
 pub const ATTRIBUTION: &[&str] = &["call-graph", "lexical"];

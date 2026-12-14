@@ -144,7 +144,7 @@ pub trait Contracts: Debug + Send + Sync {
     fn reference_bases(&self) -> bool;
 
     /// Whether such a contract counts every other use of a target's value too (`references =
-    /// "reads"`): the reference sites then include the reads that hand nothing on
+    /// "all"`): the reference sites then include the reads that hand nothing on
     /// (`CallSite::is_read`).
     fn reference_reads(&self) -> bool;
 

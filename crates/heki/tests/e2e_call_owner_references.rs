@@ -379,7 +379,7 @@ fn references_handing_a_target_on_count_as_calls_only_with_the_key() {
     assert_eq!(
         reports(&project(
             "references_counted_with_reads",
-            "references = \"reads\"\n"
+            "references = \"all\"\n"
         )),
         with
     );
@@ -1080,7 +1080,7 @@ fn every_other_use_of_a_target_counts_with_reads() {
     let p = Project::new("references_reads");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.Keys\", \"pkg.core.Code\", \"pkg.core.Error\", \"pkg.core.decide\"]\nallowed-callers = [\"pkg.core.*\"]\nreferences = \"reads\"\n",
+        "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"home\"\ntargets = [\"pkg.core.Keys\", \"pkg.core.Code\", \"pkg.core.Error\", \"pkg.core.decide\"]\nallowed-callers = [\"pkg.core.*\"]\nreferences = \"all\"\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/core.py", READ_CORE)
@@ -1320,7 +1320,7 @@ fn a_class_outside_the_project_counts_as_a_base_with_calls_and_bases() {
         outside_base_reports("references = \"calls-and-bases\"\n"),
         every
     );
-    assert_eq!(outside_base_reports("references = \"reads\"\n"), every);
+    assert_eq!(outside_base_reports("references = \"all\"\n"), every);
     assert_eq!(
         outside_base_reports("references = \"calls-and-bases\"\nsubclasses = false\n"),
         vec![at(7, 10, "T1"), at(13, 1, "<module>")]
@@ -1353,7 +1353,7 @@ fn an_effect_boundary_counts_a_class_outside_the_project_as_a_base() {
 }
 
 #[test]
-fn an_effect_boundary_counts_reads_with_reads() {
+fn an_effect_boundary_counts_reads_with_all() {
     let boundary = |references: &str| {
         let p = Project::new(&format!("references_boundary_reads_{}", references.len()));
         p.write(
@@ -1376,7 +1376,7 @@ fn an_effect_boundary_counts_reads_with_reads() {
     };
     let (code, stdout, stderr) = boundary("calls-and-bases");
     assert_eq!(code, 0, "{stdout}{stderr}");
-    let (code, stdout, stderr) = boundary("reads");
+    let (code, stdout, stderr) = boundary("all");
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains(

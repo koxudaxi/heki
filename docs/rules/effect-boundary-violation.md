@@ -81,7 +81,7 @@ count for a read.
     later (passed, stored, returned, yielded, raised, or held by such a display) counts too, as
     for `MUT204` ("`render` hands on `pkg.core.decide`"), with `"calls-and-bases"` a class
     statement naming a class target among its bases ("`render` subclasses `pkg.core.Rule`"), and
-    with `"reads"` every other use of a target's value ("`render` reads `pkg.core.Keys`").
+    with `"all"` every other use of a target's value ("`render` reads `pkg.core.Keys`").
   - `reads-environment`: reading the environment the program runs in: a call or a module
     attribute read the ecosystem catalog tags `environment` (`os.getenv`, `platform.system`,
     `importlib.util.find_spec`, `os.environ`, `sys.platform`, `sys.version_info`, ...). A call of `importlib.import_module` or
@@ -317,7 +317,7 @@ Its premises:
   part of the claim. With `"calls-and-bases"`, so is a class statement passing a class target
   as a base, typed where the statement runs (for a class outside the project, also a project
   class deriving from it, as for `MUT204`). Whether the subclass is constructed is not part of
-  the claim. With `"reads"`, so is any other use of the target's value, as for `MUT204`. What the
+  the claim. With `"all"`, so is any other use of the target's value, as for `MUT204`. What the
   use does with it is not part of the claim. For an item write, the entry is the one the key
   names: a constant in the function, or the constant a call on the chain passes for the key.
   Established. A write under a key heki cannot tell may change another entry. Open.
@@ -397,9 +397,9 @@ No automatic fix.
     the reach is reported (diagnostic targets `checks:unresolved-calls`,
     `checks:unresolved-writes:required`, `checks:unresolved-reads:debug`, and
     `checks:unresolved-reads:*` for a name heki cannot read).
-  - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a
+  - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"all"`: whether a
     reference handing a `forbid-calls` entry on, with `"calls-and-bases"` a class statement
-    naming one among its bases, and with `"reads"` any other use of its value, counts as a call
+    naming one among its bases, and with `"all"` any other use of its value, counts as a call
     of it, as for `[[tool.heki.call-owners]]`.
   - `allow-calls`: functions, classes, modules, or ecosystem symbols whose effects are
     allowed.

@@ -785,7 +785,7 @@ fn a_function_table_selects_a_class_body_as_the_module_string_does() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.call-owners]]\nname = \"base\"\ntargets = [\"pkg.model.Base\"]\nforbidden-callers = [{callers}]\nreferences = \"reads\"\n"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.call-owners]]\nname = \"base\"\ntargets = [\"pkg.model.Base\"]\nforbidden-callers = [{callers}]\nreferences = \"all\"\n"
             ),
         )
         .write("pkg/__init__.py", "")
