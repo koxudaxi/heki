@@ -18,8 +18,10 @@ sets. Two paths build such an instance:
   `cls.__new__(cls)` and hands it the state of `__getstate__` (or `__dict__`) through
   `__setstate__` (or a `__dict__` update). An attribute `__getstate__` leaves out, or one a
   `__setstate__` neither restores nor sets, is missing on the copy.
-- an alternate constructor makes the object with `cls.__new__(cls)`, `C.__new__(C)` or
-  `object.__new__(C)` and stores some attributes into it before it returns it.
+- an alternate constructor or a copy method makes the object with `cls.__new__(cls)`,
+  `C.__new__(C)`, `type(self).__new__(type(self))`, `self.__class__.__new__(self.__class__)` or
+  `object.__new__(C)` in a function of the class's module, and stores some attributes into it
+  before it returns it.
 
 The rule reports the first read of such an attribute through `self` in a method of the class,
 when nothing sets the attribute later: the read raises `AttributeError` once the method runs on

@@ -3374,9 +3374,10 @@ impl ModuleDecls {
     }
 
     /// The class the annotation of the parameter `p` of `f` names, when it names one class and
-    /// does not allow `None` ([`Self::admits_none`]: also through a nullable type alias or an
-    /// `Optional` imported under another name): under R2 the parameter's object is an instance of it or of a
-    /// subclass. `None` for `*args` and `**kwargs`, whose annotation types their items.
+    /// does not allow `None` ([`Self::admits_none`]: also through a nullable type alias, one an
+    /// import names too ([`ProjectDecls::nullable_type_name`]), or an `Optional` imported under
+    /// another name): under R2 the parameter's object is an instance of it or of a subclass.
+    /// `None` for `*args` and `**kwargs`, whose annotation types their items.
     pub fn param_class(
         &self,
         project: &ProjectDecls,
@@ -3385,7 +3386,14 @@ impl ModuleDecls {
     ) -> Option<String> {
         let text = (p.annotation.as_deref())
             .filter(|t| !p.is_vararg && !p.is_kwarg && !self.admits_none(t))?;
-        match project.declared_ty(&self.resolve_signature_ty(f, text)?)? {
+        let ty = self.resolve_signature_ty(f, text)?;
+        if ty
+            .obj()
+            .is_some_and(|o| project.nullable_type_name(&o.class))
+        {
+            return None;
+        }
+        match project.declared_ty(&ty)? {
             Ty::Inst(o) => Some(o.class),
             _ => None,
         }
@@ -4931,7 +4939,8 @@ impl ReadOnlyAttr {
 
 /// The bases outside the project that define no attribute of their subclasses' instances: a
 /// read-only view may have them ([`ProjectDecls::is_readonly_view`]), and reading an attribute
-/// every object has finds it past them ([`ProjectDecls::object_attr_read_runs_no_code`]).
+/// every object has finds it past them ([`ProjectDecls::object_attr_read_runs_no_code`]), as
+/// does the lookup of a class-level binding ([`ProjectDecls::class_binding`]).
 const NO_ATTRIBUTE_BASES: &[&str] = &[
     "object",
     "builtins.object",
@@ -11021,9 +11030,11 @@ impl ProjectDecls {
     /// to a `staticmethod` of a name (an instance reads either as it is), and
     /// [`ClassBinding::Unknown`] for any other binding (a function, which an instance reads as
     /// a bound method; a constant; a call), past a base outside the project or a metaclass heki
-    /// does not know, and for a `__dunder__` name, which `object` may hold. A store on a class
-    /// object (`C.attr = v`, `cls.attr = v`) goes through a receiver of no class heki knows,
-    /// which leaves the attribute open wherever it is read ([`Self::attr_stored_untyped`]).
+    /// does not know, and for a `__dunder__` name, which `object` may hold. A base defining no
+    /// attribute of its instances ([`NO_ATTRIBUTE_BASES`]: `abc.ABC`, `Generic`, `Protocol`)
+    /// binds no other name, so the lookup passes over it. A store on a class object
+    /// (`C.attr = v`, `cls.attr = v`) goes through a receiver of no class heki knows, which
+    /// leaves the attribute open wherever it is read ([`Self::attr_stored_untyped`]).
     pub(crate) fn class_binding(&self, class: &str, attr: &str) -> ClassBinding {
         let class = self.canonical(class);
         let dunder = attr.starts_with("__") && attr.ends_with("__");
@@ -11032,8 +11043,11 @@ impl ProjectDecls {
         }
         for c in self.mro(&class).iter().filter(|c| *c != "builtins.object") {
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            let Some(decl) = self.class(c).filter(|d| !d.custom_metaclass) else {
-                return ClassBinding::Unknown;
+            let decl = match self.class(c) {
+                Some(decl) if !decl.custom_metaclass => decl,
+                // A base defining no attribute of its instances binds no name but dunder ones.
+                None if NO_ATTRIBUTE_BASES.contains(&c.as_str()) => continue,
+                _ => return ClassBinding::Unknown,
             };
             if !decl.body_binds(attr) {
                 continue;
@@ -16815,6 +16829,16 @@ pub(crate) fn of_any_class(class: &str) -> bool {
         class,
         "typing.Any" | "typing_extensions.Any" | "builtins.object"
     )
+}
+
+/// Whether `None` is a value of `class`: one of any class ([`of_any_class`]), or `Hashable`,
+/// which `None` implements.
+pub(crate) fn none_is_instance(class: &str) -> bool {
+    of_any_class(class)
+        || matches!(
+            class,
+            "collections.abc.Hashable" | "typing.Hashable" | "typing_extensions.Hashable"
+        )
 }
 
 /// Whether a value of `class` may be any module: `types.ModuleType` says nothing of the names

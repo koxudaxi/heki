@@ -13099,8 +13099,8 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`guarded::GuardFacts::self_stores`] of a method.
-    fn self_stores(&self) -> BTreeMap<String, bool> {
-        let mut out: BTreeMap<String, bool> = BTreeMap::new();
+    fn self_stores(&self) -> BTreeMap<String, guarded::SelfBinding> {
+        let mut out: BTreeMap<String, guarded::SelfBinding> = BTreeMap::new();
         if self.self_vars.is_empty() {
             return out;
         }
@@ -13109,11 +13109,65 @@ impl<'a> Extractor<'a> {
             if let InstKind::AttrStore { obj, attr, value } = &inst.kind
                 && self.self_vars.contains(obj)
             {
-                let made = self.made_here(*value, &callees);
-                *out.entry(attr.clone()).or_insert(true) &= made;
+                let binding = self.self_binding(*value, &callees);
+                let weakest = out.entry(attr.clone()).or_insert(binding);
+                *weakest = (*weakest).min(binding);
             }
         }
         out
+    }
+
+    /// What a binding of `var` through `self` holds ([`guarded::SelfBinding`]). A join is read
+    /// one level deep: each value it takes is an object the method makes, a parameter
+    /// [`Self::typed_set`] vouches for, or one a test found set on the way in
+    /// ([`guards::tested_set_on`]).
+    fn self_binding(
+        &self,
+        var: VarId,
+        callees: &FxHashMap<VarId, &Callee>,
+    ) -> guarded::SelfBinding {
+        if self.made_here(var, callees) {
+            return guarded::SelfBinding::Made;
+        }
+        let root = self.shape.copy_root(var);
+        let set = match self.shape.def(root) {
+            Def::Phi(b, i) => {
+                (self.f.block(b).phis[i as usize].incoming.iter()).all(|&(pred, v)| {
+                    self.made_here(v, callees)
+                        || self.typed_set(v)
+                        || guards::tested_set_on(self.shape, pred, b, v)
+                })
+            }
+            _ => self.typed_set(root),
+        };
+        if set {
+            guarded::SelfBinding::Set
+        } else {
+            guarded::SelfBinding::Any
+        }
+    }
+
+    /// Whether `var` holds a parameter whose annotation names one class, which leaves `None`
+    /// out ([`resolver::ModuleDecls::param_class`]), and that `None` is no instance of
+    /// ([`resolver::none_is_instance`]: not `object`, `Any` or `Hashable`, and no protocol of
+    /// the project, which `None` may satisfy). Its default, if it has one, is a literal other
+    /// than `None` or a display: a `None` default makes the annotation an implicit `Optional`
+    /// (PEP 484 before 2018), and a name or a call may give `None` (`DEFAULT_CACHE = None`).
+    fn typed_set(&self, var: VarId) -> bool {
+        let root = self.shape.copy_root(var);
+        let project = self.cx.project;
+        let set_default = |p: &&heki_ir::ParamInfo| {
+            !p.has_default
+                || p.container_default
+                || p.default.as_ref().is_some_and(|d| *d != ConstLiteral::None)
+        };
+        (self.f.params.iter())
+            .find(|p| p.var == root)
+            .filter(set_default)
+            .and_then(|p| self.cx.module.param_class(project, self.f, p))
+            .is_some_and(|class| {
+                !resolver::none_is_instance(&class) && project.protocol(&class).is_none()
+            })
     }
 
     /// The function's thread starts ([`guarded::GuardFacts::thread_starts`]), and
