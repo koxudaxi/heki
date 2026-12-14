@@ -8800,13 +8800,15 @@ impl ProjectDecls {
     /// the project class `class` past the class's own bindings ([`ReachedMethod`]): `super()`
     /// in a method of the class finds the method past it, and a library class called with the
     /// instance first (`dict.get(self, key)`) runs its own. The method the class or a subclass
-    /// binds is then not the one that runs, so only the special methods the library method
-    /// reads through the instance (`__getitem__`, `__missing__`, `__iter__`) count, and none
-    /// where it reads the items the instance stores itself ([`STORED_READS`] of a builtin
-    /// container or a standard-library class deriving from one). Past the class, a class the
-    /// lookup may find the method in first binds it ([`Self::binds_beyond`]). A class that does
-    /// not derive from the library class it is handed to gets none (the call raises), and so does
-    /// a project class called the same way (`Base.get(self, key)`), whose own `get` runs.
+    /// binds is then not the one that runs. Only a method that reads the items the instance
+    /// stores without calling a method of the instance ([`STORED_READS`] of a builtin container
+    /// or a standard-library class deriving from one) gets the container: one that runs a
+    /// special method (`ChainMap.get` runs `self[key]`, `dict.__getitem__` runs `__missing__`)
+    /// may run what a subclass in another module binds, which a module's return facts do not
+    /// see. Past the class, a class the lookup may find the method in first binds it
+    /// ([`Self::binds_beyond`]). A class that does not derive from the library class it is
+    /// handed to gets none (the call raises), and so does a project class called the same way
+    /// (`Base.get(self, key)`), whose own `get` runs.
     pub(crate) fn reached_view(
         &self,
         class: &str,
@@ -8830,13 +8832,11 @@ impl ProjectDecls {
             matches!(f.role, FamilyRole::Builtin | FamilyRole::Derived)
                 && STORED_READS.contains(&method)
         });
-        let through: Vec<&str> = (["__getitem__", "__missing__", "__iter__"].into_iter())
-            .filter(|n| !reads_stored && *n != method)
-            .collect();
-        if matches!(reached, ReachedMethod::PastClass) && self.binds_beyond(&class, method, asker) {
+        let past = matches!(reached, ReachedMethod::PastClass);
+        if !reads_stored || past && self.binds_beyond(&class, method, asker) {
             return None;
         }
-        self.container_view(&class, &through, asker)
+        self.container_view(&class, &[], asker)
     }
 
     /// The container base [`Self::library_view`] reads, `None` when a class an instance of

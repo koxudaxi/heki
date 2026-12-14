@@ -2161,7 +2161,7 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
 
 const OWN_GETS: &str = r#"import sys
 from collections import ChainMap, OrderedDict, UserDict
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping
 from functools import cache
 
 
@@ -2388,12 +2388,14 @@ def chained_other(headers: Chained, fallback: Other) -> None:
     headers.get("content", fallback).fields(",").append("x")
 
 
-def chain_keyword(headers: ChainMap[str, Header], fallback: Other) -> None:
-    headers.get("content", default=fallback).fields(",").append("x")
+MISSING = object()
 
 
-def pop_keyword(headers: MutableMapping[str, Header], fallback: Other) -> None:
-    headers.pop("content", default=fallback).fields(",").append("x")
+def sentinel_keyword(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", default=MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
 
 
 def versioned_keyword(headers: Versioned, fallback: Other) -> None:
@@ -2422,16 +2424,16 @@ def untyped(headers, key: str) -> None:
 /// module: the method the class defines is not the one its `super()` call runs. The default the
 /// call passes joins the value: nothing for none or `None`, the same class exact, another class
 /// heuristic, and a parameter of no known class leaves it open. So for a local holding the value,
-/// a `get` without a default, and an `OrderedDict` base, which keeps `dict.get`; and an own
-/// `__getitem__` handing back `super().__getitem__` or `dict.__getitem__`. Nothing where the class
-/// takes `get` from `UserDict` (as without the override) or from `Mapping` (which subscripts the
-/// object), where `get` hands back its default on another path or wraps the value, and where a
-/// subclass's `get` returns something else, where the base declares no value class, where
-/// `dict.get` is handed an object of no known class, and where `get` is defined twice with
-/// parameters taken otherwise. `dict.values(self)` iterates the stored values too. A project
-/// base's `get` called through its class (`Viewed.get(self, key)`) gives what that `get`
-/// declares, and `ChainMap.get` and `MutableMapping.pop`, which take `default` by keyword too,
-/// join a keyword default.
+/// a `get` without a default, and an `OrderedDict` base, which keeps `dict.get`. Nothing where the
+/// class takes `get` from `UserDict` (as without the override), from `Mapping` or `ChainMap`
+/// (which run `self[key]`, which a subclass in another module may bind), where `get` hands back
+/// its default on another path or wraps the value, where a subclass's `get` returns something
+/// else, where the base declares no value class, where `dict.get` is handed an object of no known
+/// class, and where `get` is defined twice with parameters taken otherwise. Nor for an own
+/// `__getitem__` handing back `super().__getitem__` or `dict.__getitem__`, which runs a
+/// `__missing__` a subclass may define, nor for `dict.values(self)`. A project base's `get`
+/// called through its class (`Viewed.get(self, key)`) gives what that `get` declares, and a value
+/// read with a sentinel default the code returns on keeps its report.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -2452,7 +2454,6 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     assert_eq!(
         reports,
         [
-            ("Headers.each", "exact"),
             ("direct", "exact"),
             ("pattern", "exact"),
             ("given_none", "exact"),
@@ -2464,12 +2465,7 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
             ("no_default", "exact"),
             ("ordered", "exact"),
             ("through_base", "exact"),
-            ("chained", "exact"),
-            ("chained_other", "heuristic"),
-            ("chain_keyword", "heuristic"),
-            ("pop_keyword", "heuristic"),
-            ("lowered", "exact"),
-            ("lowered_dict", "exact"),
+            ("sentinel_keyword", "exact"),
             ("elsewhere", "exact"),
             ("elsewhere_pattern", "exact"),
         ],
