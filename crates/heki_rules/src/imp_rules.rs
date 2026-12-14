@@ -27,7 +27,7 @@ use crate::patterns::PartIndex;
 use crate::{
     CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, has_glob_syntax,
 };
-use heki_diagnostics::{ContractEntry, Diagnostic, RelatedLocation};
+use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
     ChainStep, ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, ReadTime,
@@ -1630,6 +1630,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             ) {
                 d.contracts = contract_places([c]);
                 d.contract_entries = entries;
+                d.reached = reached_modules([read.name.clone()]);
             }
         }
     }
@@ -2272,7 +2273,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         // The entry of the first module the report names that an entry breaks the contract by.
         let mut entry = None;
         let mut help = contract.note.map(str::to_owned);
-        let (code, target, message) = match verdict {
+        let (code, (target, reached), message) = match verdict {
             Verdict::Fine => return,
             Verdict::Breaks(mut broken) => {
                 entry = broken.iter().find_map(|(_, breach)| breach.entry);
@@ -2297,7 +2298,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     ),
                 };
                 help = contract.help(&broken, importer);
-                ("IMP201", names.join("|"), message)
+                ("IMP201", (names.join("|"), reached_modules(names)), message)
             }
             Verdict::Open(import, whys) => {
                 if !contract.report_unresolved {
@@ -2312,7 +2313,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     ),
                     None => format!("`{}` imports {}{when}, {why}", site.qualname, import.text()),
                 };
-                ("IMP202", import.target(), message)
+                let target = import.target();
+                (
+                    "IMP202",
+                    (target.clone(), reached_modules([target])),
+                    message,
+                )
             }
         };
         let related: Vec<RelatedLocation> = chain.iter().map(|step| self.related(step)).collect();
@@ -2337,6 +2343,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             d.contracts = contract_places([c]);
             d.contract_entries = entries;
             d.key_module = module_key;
+            d.reached = reached;
         }
     }
 
@@ -2494,6 +2501,12 @@ fn cut_help(
         _ => "make it `lazy`".to_owned(),
     };
     format!("every {what} goes through {subject}: {change}")
+}
+
+/// The modules an import report names ([`Diagnostic::reached`]), each one site: the import.
+fn reached_modules(names: impl IntoIterator<Item = String>) -> Vec<Reached> {
+    let reached = names.into_iter().map(|name| Reached { name, sites: 1 });
+    reached.collect()
 }
 
 /// Whether `IMP201` or `IMP202` judges the `import-boundaries` contracts of `config`: one is

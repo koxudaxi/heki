@@ -389,7 +389,7 @@ fn a_run_over_part_of_the_project_keeps_the_entries_of_the_other_files() {
     ]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
-        stderr.contains("baseline `b.toml` not updated: it was written before version 3, which keys some reports by another call, and this run covers part of the project"),
+        stderr.contains("baseline `b.toml` not updated: it was written before version 3, which keys some reports another way, and this run covers part of the project"),
         "{stderr}"
     );
     assert_eq!(p.read("b.toml"), legacy);

@@ -18,7 +18,7 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{
-    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, ReadAccess,
+    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, Reached, ReadAccess,
     UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::ProjectDecls;
@@ -6525,6 +6525,12 @@ impl<'a> Reach<'a> {
                 .map(|(list, position)| ContractEntry::new(b.index, list, position))
                 .collect();
         };
+        // What the code reaches is the target without the boundary's name, which a baseline of
+        // version 8 keys the report by.
+        let reaching = |d: &mut Diagnostic, name: String| {
+            let sites = d.sites.max(1);
+            d.reached = vec![Reached { name, sites }];
+        };
         let mut emit = |found: &Found, target: String, message: String, entry| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
             if let Some(d) = cx.emit(
@@ -6541,6 +6547,7 @@ impl<'a> Reach<'a> {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
                 d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
+                reaching(d, target);
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
@@ -6752,6 +6759,7 @@ impl<'a> Reach<'a> {
                 ) {
                     d.sites = u32::try_from(sites.len().max(1)).unwrap_or(u32::MAX);
                     of_boundary(d, forbid(Some(position)));
+                    reaching(d, "mutates-params".to_owned());
                 }
             }
         }

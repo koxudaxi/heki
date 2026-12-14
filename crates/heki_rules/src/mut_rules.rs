@@ -9,7 +9,7 @@ use crate::{
     def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
-use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
+use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord, Reached};
 use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
@@ -601,6 +601,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     &[],
                 ) {
                         d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
+                        d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
                     }
                 }
                 if read {
@@ -4120,6 +4121,9 @@ struct MergedReport<'u> {
     groups: BTreeSet<SiteGroup>,
     /// The contracts reporting the accesses ([`Named::contract`]).
     contracts: BTreeSet<usize>,
+    /// The sites and groups of sites behind the report, by the member each reaches as the code
+    /// names it ([`Diagnostic::reached`]).
+    reached: BTreeMap<String, (BTreeSet<SiteId>, BTreeSet<SiteGroup>)>,
 }
 
 impl<'u, K: Ord> MergedReports<'u, K> {
@@ -4135,15 +4139,16 @@ impl<'u, K: Ord> MergedReports<'u, K> {
     }
 
     /// Add a report of `func` at `span` under `key` for `name` (the target and the member it
-    /// matched), standing for `sites`, with the contract's `message` as its help (`note`);
-    /// `message` and `chain` are only built for the first report of the key and target.
+    /// matched), standing for `sites` of `member` (what they reach, as the code names it), with
+    /// the contract's `message` as its help (`note`); `message` and `chain` are only built for
+    /// the first report of the key and target.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
         file: &'u Path,
         func: &FuncKey,
         span: Span,
-        (key, name): (K, Named<'_>),
+        (key, name, member): (K, Named<'_>, &str),
         sites: impl Into<Sites>,
         note: Option<&str>,
         message: impl FnOnce() -> String,
@@ -4163,19 +4168,42 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 sites: BTreeSet::new(),
                 groups: BTreeSet::new(),
                 contracts: BTreeSet::new(),
+                reached: BTreeMap::new(),
             });
         if report.named != name.named {
             report.also.insert(name.named.to_owned());
         }
         report.contracts.insert(name.contract);
+        let reached = report.reached.entry(member.to_owned()).or_default();
         match sites.into() {
             Sites::One(site) => {
+                reached.0.insert(site.clone());
                 report.sites.insert(site);
             }
             Sites::Group(group) => {
+                reached.1.insert(group);
                 report.groups.insert(group);
             }
         }
+    }
+
+    /// What the reports `members` reach together, each member with its distinct sites, at
+    /// least one: a group of no site still stands for the access reported.
+    fn reached(&self, reports: &[&MergedReport<'_>]) -> Vec<Reached> {
+        let mut sites: BTreeMap<&str, BTreeSet<&SiteId>> = BTreeMap::new();
+        for r in reports {
+            for (member, (own, groups)) in &r.reached {
+                let of = sites.entry(member.as_str()).or_default();
+                of.extend(own);
+                of.extend(groups.iter().flat_map(|g| &self.groups[g.0]));
+            }
+        }
+        (sites.into_iter())
+            .map(|(name, sites)| Reached {
+                name: name.to_owned(),
+                sites: u32::try_from(sites.len()).unwrap_or(u32::MAX).max(1),
+            })
+            .collect()
     }
 
     /// Emit the reports under `code`. The help of each names the functions doing what it shows
@@ -4279,6 +4307,8 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 .flat_map(|&i| &reports[i].1.contracts)
                 .copied()
                 .collect();
+            let merged: Vec<&MergedReport<'_>> = members.iter().map(|&i| reports[i].1).collect();
+            let reached = self.reached(&merged);
             let found = examples.found_for(key, target, &r.named);
             let (help, allowed) = contract_help(r.note.as_deref(), (who, &r.named), &found);
             if let Some(d) = cx.emit_in(
@@ -4295,6 +4325,7 @@ impl<'u, K: Ord> MergedReports<'u, K> {
                 d.sites = sites;
                 d.contracts = contract_places(contracts);
                 d.allowed_examples = allowed;
+                d.reached = reached;
             }
         }
     }
@@ -4556,6 +4587,7 @@ fn named_writes<'c>(
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
                 let named = matched_name(&t.text, || a.shown());
+                let member = a.shown();
                 let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
                     let family = (&rule.allowance, &t.classes);
@@ -4603,7 +4635,7 @@ fn named_writes<'c>(
                     let chain = || r.chain.clone();
                     let hold = lock.map(|l| format!("hold `{}`", l.text));
                     let note = rule.note.as_deref().or(hold.as_deref());
-                    let n = (contract, name);
+                    let n = (contract, name, member.as_str());
                     reports.add(
                         &unit.input.path,
                         &r.func,
@@ -5046,6 +5078,11 @@ pub(crate) fn mut201(
                             .last()
                             .map_or_else(|| key.fqn(), |h| h.callee.clone());
                         let named = written_member(t, &charged);
+                        let member = member_text(
+                            &charged.class_qualname,
+                            &charged.attr,
+                            charged.key.as_deref(),
+                        );
                         let quoted = format!("`{named}`");
                         let name = Named {
                             target: &t.text,
@@ -5060,7 +5097,7 @@ pub(crate) fn mut201(
                             &unit.input.path,
                             &judged,
                             span,
-                            (r, name),
+                            (r, name, &member),
                             (writer, site.place.span),
                             rule.note.as_deref().or(hold.as_deref()),
                             || {
@@ -7653,6 +7690,7 @@ pub(crate) fn mut203<'c>(
                     continue;
                 }
                 let named = read_member(t, read);
+                let member = format!("{}.{}", read.class_qualname, read.attr);
                 let owner = cx.index.owner_at(key, read.span);
                 let walk = || {
                     delegated_reports(
@@ -7675,6 +7713,7 @@ pub(crate) fn mut203<'c>(
                         kind: read.kind.describe(),
                         target: (contract, k, &t.text),
                         named: &named,
+                        member: &member,
                     };
                     add_read_report(cx, reports, rule, &made, r, sites);
                 };
@@ -7693,6 +7732,7 @@ pub(crate) fn mut203<'c>(
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
                     let named = matched_name(&t.text, || a.shown());
+                    let member = a.shown();
                     let owner = cx.index.owner_at(key, a.span);
                     let walk = || {
                         delegated_reports(
@@ -7716,6 +7756,7 @@ pub(crate) fn mut203<'c>(
                                 kind: a.kind.describe(),
                                 target: (contract, k, &t.text),
                                 named: &named,
+                                member: &member,
                             };
                             add_read_report(cx, reports, rule, &read, r, sites);
                         };
@@ -7782,6 +7823,8 @@ struct ReadMade<'s> {
     target: (usize, usize, &'s str),
     /// The name the report gives the target ([`matched_name`]).
     named: &'s str,
+    /// The member read, as the code names it ([`Diagnostic::reached`]).
+    member: &'s str,
 }
 
 /// Add the report `r` of `read` of a target of `rule`, standing for `sites`.
@@ -7824,7 +7867,7 @@ fn add_read_report<'c>(
         file,
         &r.func,
         r.span(read.span),
-        (contract, name),
+        (contract, name, read.member),
         sites,
         rule.note.or(hold.as_deref()),
         message,

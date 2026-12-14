@@ -894,7 +894,8 @@ impl Touched {
             keys: diags
                 .iter()
                 .filter(|d| self.touches(d))
-                .map(|d| baseline.key_of(d, key_path(&d.path)))
+                .flat_map(|d| baseline.keys_of(d, key_path(&d.path)))
+                .map(|(key, _)| key)
                 .collect(),
         }
     }
@@ -1664,7 +1665,8 @@ fn outdated_baseline_note(path: &Path, version: BaselineVersion, fmt: OutputForm
         | BaselineVersion::V4
         | BaselineVersion::V5
         | BaselineVersion::V6
-        | BaselineVersion::V7 => {}
+        | BaselineVersion::V7
+        | BaselineVersion::V8 => {}
     }
 }
 
@@ -1921,12 +1923,15 @@ fn report(
     }
     let touched = Touched::selecting(analyzed.touched.as_ref());
     let fail_on = fail_on(args, &project.env.cfg.lint);
-    let current = baseline_counts(&diags, &key_path, BaselineVersion::V3);
+    // A rewrite keys the reports as the format it writes does.
+    let written =
+        (recorded.as_ref()).map_or_else(BaselineVersion::default, |b| b.version.rewritten_keys());
+    let current = baseline_counts(&diags, &key_path, written);
     let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
     // The contracts each recorded entry names, of the reports before the check keeps only
     // regressions.
     let contracts = if args.update_baseline {
-        baseline_contracts(&diags, &key_path, &contracts_of)
+        baseline_contracts(&diags, &key_path, &contracts_of, written)
     } else {
         BTreeMap::new()
     };
@@ -2022,12 +2027,14 @@ fn report(
             .collect();
         // A file of an earlier version is rewritten only whole: a version 1 file counts
         // diagnostics, and site counts beside its entries would mix units; a version 2 file keys
-        // some exact EFF101 and EFF103 reports by another call than version 3 does, and its kept
-        // entries cannot be keyed again without the reports of the files the run does not cover.
+        // some exact EFF101 and EFF103 reports by another call than version 3 does, and a file
+        // of versions 5 to 7 keys contract reports by their contracts' entries, which version 8
+        // keys by what the code reaches. Its kept entries cannot be keyed again without the
+        // reports of the files the run does not cover.
         let legacy_kept = recorded
             .as_ref()
             .map(|b| b.version)
-            .filter(|version| !kept.is_empty() && *version < BaselineVersion::V3);
+            .filter(|version| !kept.is_empty() && version.rewrite_rekeys());
         if regressions > 0 {
             let refused = Problem::new(format!(
                 "baseline `{}` not updated: {regressions} entry(ies) grew",
@@ -2047,8 +2054,8 @@ fn report(
                 ),
                 CountUnit::Sites => (
                     format!(
-                        "it was written before version {}, which keys some reports by another call",
-                        BaselineVersion::V3.number()
+                        "it was written before version {}, which keys some reports another way",
+                        version.rewritten_keys().number()
                     ),
                     "use the current keys",
                 ),
@@ -2893,6 +2900,8 @@ mod tests {
             group: false,
             key_target: None,
             key_module: None,
+            reached: Vec::new(),
+            key_qualname: None,
             fails_run_by_config: false,
             baseline_never: false,
         }

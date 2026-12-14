@@ -119,6 +119,10 @@ enum JsonSchemaTarget {
     /// A Ratchet baseline file, version 7 (version 6 that names the contracts of entries).
     #[value(name = "baseline-7")]
     Baseline7,
+    /// A Ratchet baseline file, version 8 (version 7 keyed by what the code of a contract report
+    /// reaches, and by the cached property of a stale-cache report).
+    #[value(name = "baseline-8")]
+    Baseline8,
     /// The output of `heki baseline upgrade --output-format json`.
     #[value(name = "baseline-upgrade-1")]
     BaselineUpgrade1,

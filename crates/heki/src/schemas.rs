@@ -63,6 +63,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
         T::Baseline5 => heki_diagnostics::baseline_schema(BaselineVersion::V5),
         T::Baseline6 => heki_diagnostics::baseline_schema(BaselineVersion::V6),
         T::Baseline7 => heki_diagnostics::baseline_schema(BaselineVersion::V7),
+        T::Baseline8 => heki_diagnostics::baseline_schema(BaselineVersion::V8),
         T::BaselineUpgrade1 => published_schema::<heki_diagnostics::BaselineUpgrade>(
             "baseline-upgrade-1",
             "heki baseline upgrade --output-format json",

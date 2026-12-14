@@ -18,7 +18,8 @@ and coding agents can check what they read. The schemas are in
 | Ratchet baseline, version 4 | `heki check --baseline FILE --update-baseline`, for a version 4 file with [groups](adoption.md#reasons-for-entries) | [baseline-4](schemas/baseline-4.json) |
 | Ratchet baseline, version 5 | files written with one inline table per entry | [baseline-5](schemas/baseline-5.json) |
 | Ratchet baseline, version 6 | files that name their writer | [baseline-6](schemas/baseline-6.json) |
-| Ratchet baseline, version 7 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5, 6, or 7 file | [baseline-7](schemas/baseline-7.json) |
+| Ratchet baseline, version 7 | files whose entries name their contracts | [baseline-7](schemas/baseline-7.json) |
+| Ratchet baseline, version 8 | `heki check --baseline FILE --update-baseline` and `heki baseline upgrade`, for a new file and a version 5, 6, 7, or 8 file | [baseline-8](schemas/baseline-8.json) |
 | Baseline upgrade changes | `heki baseline upgrade --output-format json` | [baseline-upgrade-1](schemas/baseline-upgrade-1.json) |
 | Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-2](schemas/baseline-summary-2.json), and [version 1](schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
@@ -126,5 +127,5 @@ metadata, the assumptions, the failure object) have no field and are known by th
   release notes list it. The schemas forbid properties they do not list, because they describe
   what this release writes. A reader should ignore fields it does not know.
 - A baseline is read in every version. `heki check --update-baseline` writes a new file, and a
-  version 5 or 6 file, as version 7, and a file before version 5 as version 3 or 4, in its table
+  version 5, 6, or 7 file, as version 8, and a file before version 5 as version 3 or 4, in its table
   layout. A file keeps the meaning of its version until then.

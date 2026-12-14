@@ -1477,6 +1477,8 @@ impl FileError {
             group: false,
             key_target: None,
             key_module: None,
+            reached: Vec::new(),
+            key_qualname: None,
             fails_run_by_config: false,
             baseline_never: false,
         })
@@ -2676,6 +2678,8 @@ impl SuppressionReport {
             group: false,
             key_target: None,
             key_module: None,
+            reached: Vec::new(),
+            key_qualname: None,
             fails_run_by_config: false,
             baseline_never: false,
         }

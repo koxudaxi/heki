@@ -1028,9 +1028,10 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
     let path = root.join(BASELINE_FILE);
     let (diags, project) = (&analysis.diags, &analysis.project);
     let key_path = project.baseline_key();
-    let counts = baseline_counts(diags, &key_path, BaselineVersion::V3);
+    let written = BaselineVersion::default();
+    let counts = baseline_counts(diags, &key_path, written);
     let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
-    let contracts = baseline_contracts(diags, &key_path, &contracts_of);
+    let contracts = baseline_contracts(diags, &key_path, &contracts_of, written);
     let baseline = RatchetBaseline::from_counts(counts, contracts);
     let mut listed: Vec<&Diagnostic> = diags.iter().collect();
     listed.sort_by_key(|d| !d.fails_run(Severity::Error));

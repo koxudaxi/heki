@@ -6,7 +6,7 @@
 
 use super::{
     AllowedExample, Certainty, Consequence, ContractEntry, ContractLocation, Diagnostic, FoldKey,
-    OpenRecord, ReadAccess, RelatedLocation, Severity, Span, TextEdit, UnresolvedCall,
+    OpenRecord, Reached, ReadAccess, RelatedLocation, Severity, Span, TextEdit, UnresolvedCall,
     UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_ast::text::{KeyText, Text, stored as text};
@@ -58,6 +58,8 @@ struct Whole {
     group: bool,
     key_target: Option<String>,
     key_module: Option<String>,
+    reached: Vec<Reached>,
+    key_qualname: Option<String>,
     fails_run_by_config: bool,
     baseline_never: bool,
 }

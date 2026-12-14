@@ -594,7 +594,7 @@ fn add<'u>(
         file,
         key,
         span,
-        (target.to_owned(), name),
+        (target.to_owned(), name, target),
         (key.fqn(), span),
         note,
         message,

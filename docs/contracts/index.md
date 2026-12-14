@@ -292,9 +292,10 @@ three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.s
 contract with an empty subject is named by its kind. Two contracts of one kind with the same name,
 one of them named this way, are a configuration error that asks for a `name`.
 
-The name changes with the first entry and with the number of entries. An `EFF201` baseline entry
-keys its report by the name of its effect boundary, so a boundary whose reports a baseline holds
-keeps them under a `name` written for it.
+The name changes with the first entry and with the number of entries. A baseline keys a report
+by what its code reaches, not by the name of its contract, so the change moves no entry
+([Ratchet baselines](../adoption.md#ratchet-baselines)). A file before version 8 keys an
+`EFF201` report by the name of its effect boundary: `heki baseline upgrade` rewrites it.
 
 ## Failing on a contract
 

@@ -38,6 +38,7 @@ JSON_SCHEMAS = (
     "baseline-5",
     "baseline-6",
     "baseline-7",
+    "baseline-8",
     "baseline-upgrade-1",
     "baseline-summary-2",
     "inspect-1",

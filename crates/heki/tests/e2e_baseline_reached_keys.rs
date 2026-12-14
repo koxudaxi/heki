@@ -1,0 +1,347 @@
+//! Ratchet baseline keys of contract reports, end to end through the real binary. A version 8
+//! baseline keys a contract report by what its code reaches, so splitting, merging, reordering,
+//! spelling another way, or renaming contracts keeps every entry, and a site that contracts of
+//! one kind both report is one report. A version 7 file keeps matching its own keys until
+//! `heki baseline upgrade` or a whole `--update-baseline` rewrites it, and a run over part of the
+//! project does not rewrite it. `MUT101` and `MUT111` entries name the cached property.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+/// This heki: the workspace shares one version.
+const RUNNING: &str = env!("CARGO_PKG_VERSION");
+
+const STORE: &str = "\
+class Store:
+    def __init__(self) -> None:
+        self._items: list[str] = []
+        self._count = 0
+
+    def add(self, item: str) -> None:
+        self._items.append(item)
+        self._count += 1
+";
+
+/// `reset` writes `Store._items` and `Store._count` from outside the class.
+const APP: &str = "\
+from pkg.core.store import Store
+
+
+def reset(store: Store) -> None:
+    store._items = []
+    store._count = 0
+";
+
+const ALLOWED: &str = "allowed-writers = [\"pkg.core.store.Store.*\"]\n";
+
+/// The same two private members of `Store`, as contracts of several shapes write them.
+const MERGED: &str = "\
+[[write-owners]]
+name = \"store-private\"
+targets = [\"pkg.core.store.Store._items\", \"pkg.core.store.Store._count\"]
+";
+
+const REORDERED: &str = "\
+[[write-owners]]
+name = \"store-private\"
+targets = [\"pkg.core.store.Store._count\", \"pkg.core.store.Store._items\"]
+";
+
+const GLOB: &str = "\
+[[write-owners]]
+name = \"store-state\"
+targets = [\"pkg.core.store.Store._*\"]
+";
+
+const TABLE: &str = "\
+[[write-owners]]
+name = \"store-private\"
+targets = [{ classes = \"pkg.core.store.Store\", attributes = \"_[!_]*\" }]
+";
+
+/// Two contracts, both of which name `Store._items`.
+const SPLIT: &str = "\
+[[write-owners]]
+name = \"store-items\"
+targets = [\"pkg.core.store.Store._items\"]
+
+[[write-owners]]
+name = \"store-private\"
+targets = [{ classes = \"pkg.core.store.Store\", attributes = \"_[!_]*\" }]
+";
+
+/// A project with `pkg/core/store.py` and `pkg/app.py`, and one configuration file per
+/// contract shape in `cfg/`, each with `allowed-writers` and the baseline `base.toml`.
+fn store_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/core/__init__.py", "")
+        .write("pkg/core/store.py", STORE)
+        .write("pkg/app.py", APP);
+    for (file, contracts) in [
+        ("merged", MERGED),
+        ("reordered", REORDERED),
+        ("glob", GLOB),
+        ("table", TABLE),
+        ("split", SPLIT),
+    ] {
+        let tables = contracts.replace("]\n", &format!("]\n{ALLOWED}"));
+        p.write(
+            &format!("cfg/{file}.toml"),
+            &format!("baseline = \"base.toml\"\n\n[lint]\nselect = [\"MUT201\"]\n\n{tables}"),
+        );
+    }
+    p
+}
+
+/// `heki check --config cfg/<config>.toml <args>`.
+fn check(p: &Project, config: &str, args: &[&str]) -> (i32, String, String) {
+    let file = format!("cfg/{config}.toml");
+    let mut all = vec!["check", "--config", file.as_str()];
+    all.extend_from_slice(args);
+    p.heki(&all)
+}
+
+/// The two `MUT201` entries of `reset`, which the contracts of `contracts` report.
+fn store_entries(contracts: &str) -> String {
+    ["_count", "_items"]
+        .map(|attr| {
+            format!(
+                "  {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", \
+                 target = \"pkg.core.store.Store.{attr}\", heuristic = 1, contracts = [{contracts}] }},\n"
+            )
+        })
+        .concat()
+}
+
+#[test]
+fn contract_changes_keep_the_entries_of_what_the_code_writes() {
+    let p = store_project("reached_split_merge");
+    let (code, _, stderr) = check(&p, "merged", &["--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    let expected = format!(
+        "version = 8\nwritten-by = \"{RUNNING}\"\nentries = [\n{}]\n",
+        store_entries("\"store-private\"")
+    );
+    assert!(written.ends_with(&expected), "{written}");
+    for config in ["merged", "reordered", "glob", "table", "split"] {
+        let (code, stdout, stderr) = check(&p, config, &["--output-format", "concise"]);
+        assert_eq!(code, 0, "`{config}` keeps the entries:\n{stdout}{stderr}");
+        assert!(
+            stdout.contains("no reports besides the 2 recorded in base.toml."),
+            "{config}: {stdout}"
+        );
+    }
+    // A rewrite names the contracts of the configuration it runs with.
+    let (code, _, stderr) = check(&p, "split", &["--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    let items = "contracts = [\"store-items\", \"store-private\"]";
+    assert!(written.contains(items), "{written}");
+    assert_eq!(written.matches("rule_code").count(), 2, "{written}");
+}
+
+#[test]
+fn a_site_two_contracts_of_one_kind_report_is_one_report() {
+    let p = store_project("reached_fold");
+    let (code, stdout, stderr) = check(&p, "split", &["--no-baseline", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let lines: Vec<u64> = (reports.iter())
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [5, 6], "one report per write:\n{stdout}");
+    let contracts: Vec<&str> = (reports[0]["contract_locations"].as_array().unwrap().iter())
+        .map(|l| l["message"].as_str().unwrap())
+        .filter(|m| m.starts_with("write-owners contract"))
+        .collect();
+    assert_eq!(
+        contracts,
+        [
+            "write-owners contract `store-items`",
+            "write-owners contract `store-private`"
+        ],
+        "the report stands for both contracts:\n{stdout}"
+    );
+}
+
+#[test]
+fn a_report_suppressed_inline_names_the_member_it_writes() {
+    let p = store_project("reached_suppressed");
+    p.write(
+        "pkg/app.py",
+        &APP.replace(
+            "store._items = []",
+            "store._items = []  # heki: ignore[MUT201]",
+        ),
+    );
+    let (code, _, stderr) = check(
+        &p,
+        "table",
+        &["--no-baseline", "--report-suppressed", "suppressed.json"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let suppressed: Value = serde_json::from_str(&p.read("suppressed.json")).unwrap();
+    let targets: Vec<&str> = (suppressed["suppressed"].as_array().unwrap().iter())
+        .map(|e| e["target"].as_str().unwrap())
+        .collect();
+    assert_eq!(targets, ["pkg.core.store.Store._items"], "{suppressed}");
+}
+
+/// A version 7 file with the `MUT201` entries of `reset` keyed by the contract's spellings, as
+/// heki 0.30.0 wrote it for [`TABLE`] and [`SPLIT`].
+fn version_7() -> String {
+    let table = "{ classes = \\\"pkg.core.store.Store\\\", attributes = \\\"_[!_]*\\\" }";
+    format!(
+        "version = 7\nwritten-by = \"0.29.0\"\nentries = [\n\
+         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._items\", heuristic = 1, contracts = [\"store-items\"] }},\n\
+         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"{table}\", heuristic = 1, contracts = [\"store-private\"] }},\n]\n"
+    )
+}
+
+#[test]
+fn a_version_7_file_matches_its_own_keys_until_it_is_rewritten() {
+    let p = store_project("reached_version_7");
+    p.write("base.toml", &version_7());
+    let (code, stdout, stderr) = check(&p, "split", &["--output-format", "concise"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+
+    // A run over part of the project would keep entries it cannot key again.
+    let (code, _, stderr) = check(&p, "split", &["--update-baseline", "pkg/core"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline `base.toml` not updated: it was written before version 8, which keys some reports another way, and this run covers part of the project"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(p.read("base.toml"), version_7());
+
+    let (code, stdout, stderr) = p.heki(&["baseline", "upgrade", "--config", "cfg/split.toml"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let flat: String = (stderr.lines())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ") + "\n")
+        .collect();
+    assert!(
+        flat.contains("re-keyed, target changed: MUT201 1\n"),
+        "{stderr}"
+    );
+    assert!(!flat.contains("recorded"), "nothing is recorded:\n{stderr}");
+    let written = p.read("base.toml");
+    let expected = format!(
+        "version = 8\nwritten-by = \"{RUNNING}\"\nentries = [\n\
+         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._count\", heuristic = 1, contracts = [\"store-private\"] }},\n\
+         {{ rule_code = \"MUT201\", path = \"pkg/app.py\", qualname = \"reset\", target = \"pkg.core.store.Store._items\", heuristic = 1, contracts = [\"store-items\", \"store-private\"] }},\n]\n"
+    );
+    assert!(written.ends_with(&expected), "{written}");
+    for config in ["merged", "glob"] {
+        let (code, stdout, stderr) = check(&p, config, &["--output-format", "concise"]);
+        assert_eq!(code, 0, "{config}:\n{stdout}{stderr}");
+    }
+
+    // A whole `--update-baseline` rewrites a version 7 file as version 8 too.
+    p.write("base.toml", &version_7());
+    let (code, _, stderr) = check(&p, "split", &["--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    assert!(written.contains("version = 8\n"), "{written}");
+    assert!(
+        written.contains("target = \"pkg.core.store.Store._count\""),
+        "{written}"
+    );
+}
+
+const ENVIRONMENT: &str = "\
+import os
+
+
+def home() -> str:
+    return os.environ.get(\"HOME\", \"\")
+";
+
+#[test]
+fn renaming_or_splitting_an_effect_boundary_keeps_its_entries() {
+    let p = Project::new("reached_boundaries");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/app.py", ENVIRONMENT);
+    let boundary = |name: &str, scope: &str| {
+        format!(
+            "[[effect-boundaries]]\nname = \"{name}\"\nscopes = [\"{scope}\"]\nforbid = [\"reads-environment\"]\n\n"
+        )
+    };
+    let one = boundary("no-environment-reads", "pkg.*");
+    let configs = [
+        ("one", one.clone()),
+        ("renamed", boundary("pkg-pure", "pkg.*")),
+        ("two", boundary("app-pure", "pkg.app.*") + &one),
+    ];
+    for (file, tables) in &configs {
+        p.write(
+            &format!("cfg/{file}.toml"),
+            &format!("baseline = \"base.toml\"\n\n[lint]\nselect = [\"EFF201\"]\n\n{tables}"),
+        );
+    }
+    let (code, _, stderr) = check(&p, "one", &["--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    assert!(
+        written.contains(
+            "{ rule_code = \"EFF201\", path = \"pkg/app.py\", qualname = \"home\", target = \"reads-environment\", heuristic = 1, contracts = [\"no-environment-reads\"] }"
+        ),
+        "{written}"
+    );
+    for config in ["renamed", "two"] {
+        let (code, stdout, stderr) = check(&p, config, &["--output-format", "concise"]);
+        assert_eq!(code, 0, "{config}:\n{stdout}{stderr}");
+    }
+    let (code, stdout, _) = check(&p, "two", &["--no-baseline", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(stdout.matches("EFF201").count(), 1, "one report:\n{stdout}");
+}
+
+const PARSER: &str = "\
+from functools import cached_property
+from typing import Any
+
+
+class Parser:
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.raw_obj = raw
+
+    @cached_property
+    def features(self) -> frozenset[str]:
+        return frozenset(self.raw_obj.get(\"features\", ()))
+
+    def parse_document(self, raw: dict[str, Any]) -> list[str]:
+        self.raw_obj = raw
+        return sorted(self.features)
+
+    def parse_ref(self, raw: dict[str, Any]) -> bool:
+        self.raw_obj = raw
+        return \"x\" in self.features
+";
+
+#[test]
+fn stale_cache_entries_name_the_cached_property() {
+    let p = Project::new("reached_cached_property");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/parser.py", PARSER);
+    let (code, _, stderr) = p.heki(&[
+        "check",
+        "--select",
+        "MUT101,MUT111",
+        "--heuristic",
+        "--baseline",
+        "base.toml",
+        "--update-baseline",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    let expected = "entries = [\n\
+         \x20 { rule_code = \"MUT101\", path = \"pkg/parser.py\", qualname = \"Parser.features\", target = \"Parser.raw_obj->features\", count = 2, heuristic = 2 },\n\
+         \x20 { rule_code = \"MUT111\", path = \"pkg/parser.py\", qualname = \"Parser.features\", target = \"Parser.features\", count = 2, heuristic = 2 },\n]\n";
+    assert!(written.ends_with(expected), "{written}");
+}

@@ -83,15 +83,16 @@ as `pkg.models.Order.status +2` ([Naming a contract](index.md#naming-a-contract)
 `contract_locations`, and the `contracts` of baseline entries name it so. heki 0.29 named it by
 its position, as in "the `write-owners` contract at position 2".
 
-The `EFF201` target of an effect boundary starts with its name, so the `EFF201` entries of a
-boundary without a name have new keys. `heki baseline upgrade` finds the boundary of each entry
+In a file before version 8, the `EFF201` target of an effect boundary starts with its name, so the
+`EFF201` entries of a boundary without a name have new keys. `heki baseline upgrade` finds the boundary of each entry
 by the position the entry names in `contracts`, and in a file before version 7, whose entries
 name no contract, it takes the one boundary without a name. Two boundaries without a name that
 forbid the same call shared one entry, which named both positions. Each boundary has its own
 report now, and the entry moves to the key of each. A boundary given a `name` since, as one of
 two boundaries with the same derived name must be, takes its entries by its position in the same
-way. No other rule's key holds a contract name, so the entries of the other rules keep their
-keys, and the upgrade writes the new names into their `contracts`.
+way. No other rule's key holds a contract name, and the upgrade writes the new names into the
+`contracts` of their entries. It writes version 8, whose keys hold no contract name at all
+([Ratchet baselines](../adoption.md#ratchet-baselines)).
 
 ## From heki 0.28
 

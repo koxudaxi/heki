@@ -66,6 +66,19 @@ pub struct ContractLocation {
     pub message: String,
 }
 
+/// A member, effect, or module that the code of a contract report reaches, with the violation
+/// sites of the report that reach it: what a version 8 Ratchet baseline keys the report by
+/// ([`baseline_keys`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Reached {
+    /// What the code reaches, named by the code, never by the configuration: the member written,
+    /// read, or called, the effect, or the module imported.
+    pub name: String,
+    /// The sites of the report that reach it. A site counts under one report of its rule at
+    /// its place: 0 where another report there counts it.
+    pub sites: u32,
+}
+
 /// The entry of a contract that the access of a report matched: the key of the contract's table
 /// whose list holds it and its place in that list, in configuration order (an `@group` entry
 /// stands for the entries the group writes out there).
@@ -467,6 +480,17 @@ pub struct Diagnostic {
     /// `--update-baseline` rewrites it per name. Written by no output format.
     #[serde(skip)]
     pub key_module: Option<String>,
+    /// What the code of a contract report reaches ([`Reached`]): a version 8 baseline keys the
+    /// report by each of them instead of `target`, which names the contract's entry as the
+    /// configuration spells it. Empty for the other reports. Written by no output format.
+    #[serde(skip)]
+    pub reached: Vec<Reached>,
+    /// The function a version 8 baseline keys the report by, when it is not `qualname`: the
+    /// cached property a `MUT101` or `MUT111` report is of (`Class.prop`), so that every write
+    /// that can leave it stale, and every read that can see a stale value, counts under one
+    /// entry of its file. Written by no output format.
+    #[serde(skip)]
+    pub key_qualname: Option<String>,
     /// A contract of the report has `fail = true`, or `lint.fail` names its rule: the report
     /// fails the run whatever its tier and severity ([`Self::fails_run`]). Set once the contracts
     /// of a report are known (`heki_rules::check_project`); written by no output format.
@@ -1507,9 +1531,13 @@ pub enum BaselineVersion {
     /// Version 5 that names the heki release that wrote it (`written-by`).
     V6,
     /// Version 6 whose entries of contract rules name the contracts their reports are of
-    /// ([`EntryContract`]): what every write of this heki gives.
-    #[default]
+    /// ([`EntryContract`]).
     V7,
+    /// Version 7 whose entries of contract rules are keyed by what the code reaches
+    /// ([`Diagnostic::reached`]), and whose `MUT101` and `MUT111` entries are of the cached
+    /// property ([`Diagnostic::key_qualname`]): what every write of this heki gives.
+    #[default]
+    V8,
 }
 
 impl BaselineVersion {
@@ -1522,7 +1550,8 @@ impl BaselineVersion {
             Some(4) => Some(Self::V4),
             Some(5) => Some(Self::V5),
             Some(6) => Some(Self::V6),
-            Some(BASELINE_VERSION) => Some(Self::V7),
+            Some(7) => Some(Self::V7),
+            Some(BASELINE_VERSION) => Some(Self::V8),
             Some(_) => None,
         }
     }
@@ -1536,7 +1565,8 @@ impl BaselineVersion {
             Self::V4 => 4,
             Self::V5 => 5,
             Self::V6 => 6,
-            Self::V7 => BASELINE_VERSION,
+            Self::V7 => 7,
+            Self::V8 => BASELINE_VERSION,
         }
     }
 
@@ -1544,7 +1574,9 @@ impl BaselineVersion {
     pub fn unit(self) -> CountUnit {
         match self {
             Self::V1 => CountUnit::Diagnostics,
-            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => CountUnit::Sites,
+            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 | Self::V8 => {
+                CountUnit::Sites
+            }
         }
     }
 
@@ -1558,6 +1590,30 @@ impl BaselineVersion {
     /// call it names.
     fn keys_by_chain_call(self) -> bool {
         self >= Self::V3
+    }
+
+    /// Whether a report is keyed by what its code reaches ([`Diagnostic::reached`]) and by the
+    /// cached property it is of ([`Diagnostic::key_qualname`]). Earlier files keyed a contract
+    /// report by its contract's entry as the configuration spells it, and every report by its
+    /// function.
+    fn keys_by_code(self) -> bool {
+        self >= Self::V8
+    }
+
+    /// The format whose keys a rewrite of a file of this format writes: a file of one inline
+    /// table per entry becomes version 8, another keeps its layout and the keys of version 3
+    /// ([`RatchetBaseline::rewritten`]).
+    pub fn rewritten_keys(self) -> Self {
+        if self.is_inline() { Self::V8 } else { Self::V3 }
+    }
+
+    /// Whether a rewrite of a file of this format keys some reports another way
+    /// ([`Self::rewritten_keys`]): its entries cannot be keyed again without the reports they
+    /// matched, so a run that keeps entries it does not decide cannot rewrite it.
+    pub fn rewrite_rekeys(self) -> bool {
+        let rewritten = self.rewritten_keys();
+        self.keys_by_chain_call() != rewritten.keys_by_chain_call()
+            || self.keys_by_code() != rewritten.keys_by_code()
     }
 
     /// Whether entries can be in groups.
@@ -1585,8 +1641,8 @@ impl BaselineVersion {
 const BASELINE_HEADER: &str =
     "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\n";
 
-/// The newest baseline format this heki reads and writes ([`BaselineVersion::V7`]).
-pub const BASELINE_VERSION: u32 = 7;
+/// The newest baseline format this heki reads and writes ([`BaselineVersion::V8`]).
+pub const BASELINE_VERSION: u32 = 8;
 
 /// A heki release, `MAJOR.MINOR.PATCH`, as a baseline's `written-by` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1978,6 +2034,8 @@ struct BaselineEntry {
 /// were written with: version 1 counts diagnostics and has no `version`, or 1; version 2 counts
 /// sites; version 3 also counts the heuristic ones; version 4 adds groups; version 5 writes one
 /// inline table per entry; version 6 names its writer; version 7 names the contracts of entries.
+/// Version 8 keys the entries of contract rules by what the code reaches, and those of cached
+/// properties by the property.
 pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     let number = version.number();
     let mut schema = heki_env::published_schema::<BaselineFile>(
@@ -2013,6 +2071,10 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
             "7: version 6, with `contracts`, the contracts the reports of an entry of a contract rule are of.",
             "How many violation sites the entry allows; 1 when left out.",
         ),
+        BaselineVersion::V8 => (
+            "8: version 7, whose entries of contract rules name what the code reaches (the member, the effect, or the module) as `target`, and whose MUT101 and MUT111 entries name the cached property as `qualname`.",
+            "How many violation sites the entry allows; 1 when left out.",
+        ),
     };
     schema["properties"]["version"] = serde_json::json!({
         "description": version_note,
@@ -2036,6 +2098,10 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     let entry = &mut schema["$defs"]["BaselineEntry"]["properties"];
     entry["count"]["description"] = count_note.into();
     entry["count"]["type"] = "integer".into();
+    if version.keys_by_code() {
+        entry["qualname"]["description"] = "The qualified name of the function the report is in, and for MUT101 and MUT111 the cached property (`Class.prop`). Left out at module level and for a group of modules.".into();
+        entry["target"]["description"] = "What the report is about, as the report names it. For a contract rule, what its code reaches as heki names it (the member, the effect, or the module), whatever the contract's spelling.".into();
+    }
     let entry = entry.as_object_mut().expect("an entry has properties");
     if !version.records_heuristic() {
         entry.remove("heuristic");
@@ -2071,7 +2137,7 @@ fn is_zero(n: &u32) -> bool {
 }
 
 impl RatchetBaseline {
-    /// A baseline of site counts ([`baseline_counts`] of [`BaselineVersion::V3`]), each entry
+    /// A baseline of site counts ([`baseline_counts`] of [`BaselineVersion::V8`]), each entry
     /// naming the contracts `contracts` gives its key ([`baseline_contracts`]), in the format
     /// this heki writes, written by this heki.
     pub fn from_counts(
@@ -2083,7 +2149,7 @@ impl RatchetBaseline {
         contracts.retain(|key, _| counts.contains_key(key));
         Self {
             counts,
-            version: BaselineVersion::V7,
+            version: BaselineVersion::V8,
             written_by: Some(Release::RUNNING),
             groups: BaselineGroups::default(),
             contracts,
@@ -2103,9 +2169,10 @@ impl RatchetBaseline {
     /// [`Self::entries_of`]): a new report is in no group. An entry names the contracts of its
     /// reports (`contracts`), or, without reports in the run, those of the entry it comes from. A
     /// group left without entries is dropped. A file of one inline table per entry becomes
-    /// version 7, which names this heki as its writer (an upgrade compares with it) and the
+    /// version 8, which names this heki as its writer (an upgrade compares with it) and the
     /// contracts of entries; another keeps its layout: a file before version 3 becomes version 3,
-    /// and a version 4 file has version 4 only while it has a group.
+    /// and a version 4 file has version 4 only while it has a group. `counts` and `contracts`
+    /// are keyed as the format written keys them ([`BaselineVersion::rewritten_keys`]).
     pub fn rewritten(
         &self,
         counts: BTreeMap<BaselineKey, Tally>,
@@ -2135,7 +2202,10 @@ impl RatchetBaseline {
             BaselineVersion::V1 | BaselineVersion::V2 | BaselineVersion::V3 => BaselineVersion::V3,
             BaselineVersion::V4 if out.groups.reasons.is_empty() => BaselineVersion::V3,
             BaselineVersion::V4 => BaselineVersion::V4,
-            BaselineVersion::V5 | BaselineVersion::V6 | BaselineVersion::V7 => BaselineVersion::V7,
+            BaselineVersion::V5
+            | BaselineVersion::V6
+            | BaselineVersion::V7
+            | BaselineVersion::V8 => BaselineVersion::V8,
         };
         out.written_by = out.version.names_writer().then_some(Release::RUNNING);
         out
@@ -2350,39 +2420,40 @@ impl RatchetBaseline {
         out
     }
 
-    /// The entry of this baseline the report `d` comes from: its own; for a report of a name an
-    /// import takes (`Diagnostic::key_module`) that this baseline has no entry for, the entry of
-    /// the module, as baselines wrote it before reports named the import.
-    pub fn key_of(&self, d: &Diagnostic, path: String) -> BaselineKey {
-        let key = baseline_key(d, path, self.version);
-        match &d.key_module {
-            Some(module) if !self.counts.contains_key(&key) => {
+    /// The entries of this baseline the report `d` comes from, each with the sites it counts
+    /// there: its own keys. For a report of a name an import takes (`Diagnostic::key_module`)
+    /// that this baseline has no entry for, it is the entry of the module, as baselines wrote it
+    /// before reports named the import.
+    pub fn keys_of(&self, d: &Diagnostic, path: String) -> Vec<(BaselineKey, u32)> {
+        let mut keys = baseline_keys(d, path, self.version);
+        if let Some(module) = &d.key_module {
+            for (key, _) in &mut keys {
                 let of_module = BaselineKey {
                     target: module.clone(),
                     ..key.clone()
                 };
-                if self.counts.contains_key(&of_module) {
-                    of_module
-                } else {
-                    key
+                if !self.counts.contains_key(key) && self.counts.contains_key(&of_module) {
+                    *key = of_module;
                 }
             }
-            _ => key,
         }
+        keys
     }
 
     /// The entries of this baseline that each key of `diags` in the written
     /// format comes from, where the two differ: the entry of a module, for the reports of the
-    /// names it covers, which `--update-baseline` writes per name, and the entry of the other
+    /// names it covers, which `--update-baseline` writes per name, the entry of the other
     /// code of a report's family that supplies its allowance in the comparison
-    /// ([`Self::family_moves`]), which it writes under the report's code.
+    /// ([`Self::family_moves`]), which it writes under the report's code, and the entry of a
+    /// report's key in this file's format, which a rewrite keys again
+    /// ([`BaselineVersion::rewritten_keys`]).
     pub fn entries_of(
         &self,
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
     ) -> BTreeMap<BaselineKey, BaselineKey> {
         let supplier = self.suppliers(&self.counts_of(diags, key_path));
-        self.entries_supplied(diags, key_path, &supplier)
+        self.entries_supplied(diags, key_path, &supplier, self.version.rewritten_keys())
     }
 
     /// The entry of the other code of its family that supplies each report key of `current`
@@ -2398,26 +2469,53 @@ impl RatchetBaseline {
         supplier
     }
 
-    /// [`Self::entries_of`], with the entry that supplies each report key of this baseline's
-    /// format that has no entry of its own given by `supplier`.
+    /// [`Self::entries_of`] for the keys of a file of `written`, with the entry that supplies
+    /// each report key of this baseline's format that has no entry of its own given by
+    /// `supplier`. Each written key of a report comes from the key of the report in this
+    /// format that names the same, or from its one key. The first report of a written key gives
+    /// it.
     fn entries_supplied(
         &self,
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
         supplier: &BTreeMap<BaselineKey, BaselineKey>,
+        written: BaselineVersion,
     ) -> BTreeMap<BaselineKey, BaselineKey> {
-        (diags.iter())
-            .filter_map(|d| {
-                let path = key_path(&d.path);
-                let written = baseline_key(d, path.clone(), BaselineVersion::V3);
-                let own = self.key_of(d, path);
+        let mut out = BTreeMap::new();
+        for d in diags {
+            for (own, key) in self.keys_written(d, key_path(&d.path), written) {
                 let entry = match supplier.get(&own) {
                     Some(entry) if !self.counts.contains_key(&own) => entry.clone(),
                     _ => own,
                 };
-                (entry != written).then_some((written, entry))
-            })
-            .collect()
+                if key != entry {
+                    out.entry(key).or_insert(entry);
+                }
+            }
+        }
+        out
+    }
+
+    /// The keys of `d` in this baseline's format ([`Self::keys_of`]), each with a key of `d` in
+    /// a file of `written` that comes from it: a report keyed once in this format gives that
+    /// key to each of its written keys, and one keyed per member gives each member's key to the
+    /// written key of the same member.
+    fn keys_written(
+        &self,
+        d: &Diagnostic,
+        path: String,
+        written: BaselineVersion,
+    ) -> Vec<(BaselineKey, BaselineKey)> {
+        let own = self.keys_of(d, path.clone());
+        let written = baseline_keys(d, path, written);
+        match &own[..] {
+            [(one, _)] => (written.into_iter())
+                .map(|(key, _)| (one.clone(), key))
+                .collect(),
+            _ => (own.into_iter().zip(written))
+                .map(|((own, _), (key, _))| (own, key))
+                .collect(),
+        }
     }
 
     /// The counts of `diags` per key of this baseline ([`Self::key_of`]), in its unit.
@@ -2427,7 +2525,7 @@ impl RatchetBaseline {
         key_path: &dyn Fn(&Path) -> String,
     ) -> BTreeMap<BaselineKey, Tally> {
         counted_by(diags, key_path, self.version.unit(), &|d, path| {
-            self.key_of(d, path)
+            self.keys_of(d, path)
         })
     }
 
@@ -2465,8 +2563,10 @@ impl RatchetBaseline {
         regressions: &[Regression],
     ) {
         let regressed: BTreeSet<&BaselineKey> = regressions.iter().map(|r| &r.key).collect();
-        diags
-            .retain(|d| d.baseline_never || regressed.contains(&self.key_of(d, key_path(&d.path))));
+        diags.retain(|d| {
+            let keys = self.keys_of(d, key_path(&d.path));
+            d.baseline_never || keys.iter().any(|(key, _)| regressed.contains(key))
+        });
     }
 
     /// The entries of this baseline that hold reports of `diags` that a baseline never holds
@@ -2480,7 +2580,8 @@ impl RatchetBaseline {
         let keys_of = |never: bool| -> BTreeSet<BaselineKey> {
             (diags.iter())
                 .filter(|d| d.baseline_never == never)
-                .map(|d| self.key_of(d, key_path(&d.path)))
+                .flat_map(|d| self.keys_of(d, key_path(&d.path)))
+                .map(|(key, _)| key)
                 .collect()
         };
         let (never, ordinary) = (keys_of(true), keys_of(false));
@@ -2728,14 +2829,15 @@ impl RatchetBaseline {
                 .iter()
                 .map(|(report, entry)| (report.clone(), entry.clone())),
         );
-        let entries = self.entries_supplied(diags, key_path, &supplier);
+        let written = BaselineVersion::default();
+        let entries = self.entries_supplied(diags, key_path, &supplier, written);
         let mut out = self.rewritten(
-            baseline_counts(diags, key_path, BaselineVersion::V3),
-            &baseline_contracts(diags, key_path, contracts_of),
+            baseline_counts(diags, key_path, written),
+            &baseline_contracts(diags, key_path, contracts_of, written),
             &entries,
         );
         // Whatever its layout was, the upgraded file names its writer and the contracts.
-        out.version = BaselineVersion::V7;
+        out.version = written;
         out.written_by = Some(Release::RUNNING);
         let past: BTreeMap<&BaselineKey, UpgradeCause> = (cmp.regressions.iter())
             .filter(|r| !pairs.contains_key(&r.key))
@@ -2744,11 +2846,8 @@ impl RatchetBaseline {
         // The written keys of the reports past their allowance.
         let added: BTreeMap<BaselineKey, UpgradeCause> = (diags.iter())
             .filter(|d| !d.baseline_never)
-            .filter_map(|d| {
-                let path = key_path(&d.path);
-                let cause = *past.get(&self.key_of(d, path.clone()))?;
-                Some((baseline_key(d, path, BaselineVersion::V3), cause))
-            })
+            .flat_map(|d| self.keys_written(d, key_path(&d.path), written))
+            .filter_map(|(own, key)| Some((key, *past.get(&own)?)))
             .collect();
         let group = format!("heki-{}", Release::RUNNING);
         let reason = match self.written_by {
@@ -3034,39 +3133,56 @@ impl UpgradeCause {
     }
 }
 
-/// Baseline key of one diagnostic (`path` = project-relative POSIX path) in a file of `version`.
-pub fn baseline_key(d: &Diagnostic, path: String, version: BaselineVersion) -> BaselineKey {
+/// The keys of one diagnostic (`path` = project-relative POSIX path) in a file of `version`,
+/// each with the violation sites it counts there. A contract report is keyed by each member,
+/// effect, or module its code reaches ([`Diagnostic::reached`]) in a file of version 8, and by
+/// its target before.
+pub fn baseline_keys(
+    d: &Diagnostic,
+    path: String,
+    version: BaselineVersion,
+) -> Vec<(BaselineKey, u32)> {
     // Where a group's report sits is no part of the group.
     let (path, qualname) = if d.group {
         (String::new(), String::new())
+    } else if let Some(of) = d.key_qualname.as_ref().filter(|_| version.keys_by_code()) {
+        (path, of.clone())
     } else {
         (path, d.qualname.clone())
     };
-    BaselineKey {
-        path,
-        qualname,
+    let key = |target: &str| BaselineKey {
+        path: path.clone(),
+        qualname: qualname.clone(),
         rule_code: d.rule_code.clone(),
-        target: (d.key_target.as_deref())
-            .filter(|_| version.keys_by_chain_call())
-            .unwrap_or(&d.target)
-            .to_owned(),
+        target: target.to_owned(),
+    };
+    if version.keys_by_code() && !d.reached.is_empty() {
+        return (d.reached.iter())
+            .map(|r| (key(&r.name), r.sites))
+            .collect();
     }
+    let target = (d.key_target.as_deref())
+        .filter(|_| version.keys_by_chain_call())
+        .unwrap_or(&d.target);
+    vec![(key(target), d.sites.max(1))]
 }
 
-/// The contracts the reports of each key of `diags` are of, by the keys this heki writes
-/// ([`BaselineVersion::V3`]); `contracts_of` names those of one report. A key of no contract
-/// report has none, and neither has a report a baseline never holds nor a key of any contract
+/// The contracts the reports of each key of `diags` are of, by the keys of a file of `version`;
+/// `contracts_of` names those of one report. A key of no contract report has none, and neither
+/// has a report a baseline never holds nor a key of any contract
 /// ([`BaselineKey::of_any_contract`]).
 pub fn baseline_contracts(
     diags: &[Diagnostic],
     key_path: &dyn Fn(&Path) -> String,
     contracts_of: &dyn Fn(&Diagnostic) -> Vec<EntryContract>,
+    version: BaselineVersion,
 ) -> BTreeMap<BaselineKey, BTreeSet<EntryContract>> {
     let mut out: BTreeMap<BaselineKey, BTreeSet<EntryContract>> = BTreeMap::new();
     for d in (diags.iter()).filter(|d| !d.baseline_never && !d.contracts.is_empty()) {
-        let key = baseline_key(d, key_path(&d.path), BaselineVersion::V3);
-        if !key.of_any_contract() {
-            out.entry(key).or_default().extend(contracts_of(d));
+        for (key, _) in baseline_keys(d, key_path(&d.path), version) {
+            if !key.of_any_contract() {
+                out.entry(key).or_default().extend(contracts_of(d));
+            }
         }
     }
     out
@@ -3080,7 +3196,7 @@ pub fn baseline_counts(
     version: BaselineVersion,
 ) -> BTreeMap<BaselineKey, Tally> {
     counted_by(diags, key_path, version.unit(), &|d, path| {
-        baseline_key(d, path, version)
+        baseline_keys(d, path, version)
     })
 }
 
@@ -3088,21 +3204,23 @@ fn counted_by(
     diags: &[Diagnostic],
     key_path: &dyn Fn(&Path) -> String,
     unit: CountUnit,
-    key: &dyn Fn(&Diagnostic, String) -> BaselineKey,
+    keys: &dyn Fn(&Diagnostic, String) -> Vec<(BaselineKey, u32)>,
 ) -> BTreeMap<BaselineKey, Tally> {
     let mut out: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
     for d in diags.iter().filter(|d| !d.baseline_never) {
-        let count = match unit {
-            CountUnit::Sites => d.sites.max(1),
-            CountUnit::Diagnostics => 1,
-        };
-        let heuristic = if d.certainty == Certainty::Heuristic {
-            count
-        } else {
-            0
-        };
-        let tally = out.entry(key(d, key_path(&d.path))).or_default();
-        *tally = *tally + Tally { count, heuristic };
+        for (key, sites) in keys(d, key_path(&d.path)) {
+            let count = match unit {
+                CountUnit::Sites => sites,
+                CountUnit::Diagnostics => 1,
+            };
+            let heuristic = if d.certainty == Certainty::Heuristic {
+                count
+            } else {
+                0
+            };
+            let tally = out.entry(key).or_default();
+            *tally = *tally + Tally { count, heuristic };
+        }
     }
     out
 }
@@ -3158,6 +3276,8 @@ mod tests {
             group: false,
             key_target: None,
             key_module: None,
+            reached: Vec::new(),
+            key_qualname: None,
             fails_run_by_config: false,
             baseline_never: false,
         }

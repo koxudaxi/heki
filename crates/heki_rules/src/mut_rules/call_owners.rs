@@ -800,11 +800,12 @@ fn add_call_report<'c>(
         }
         chain
     };
+    let member = (call.callee)();
     reports.add(
         file,
         &r.func,
         r.span(span),
-        (contract, name),
+        (contract, name, &member),
         sites,
         rule.note,
         message,
