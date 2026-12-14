@@ -17028,6 +17028,14 @@ fn constructor(project: &ProjectDecls, class: &str, init: Callee) -> Callee {
     }
 }
 
+/// Whether the subscript at `span` with index `index` is one the builder emits for a value of a
+/// mapping pattern (`case {"k": v}:` reads `subject["k"]`): its key is lowered at the key's
+/// own location, before the value's. A subscript written in the source lowers its index inside
+/// its own span, and a target unpacking at the item's ([`crate::consumption::is_unpacking`]).
+fn is_mapping_pattern_value(shape: &FnShape<'_>, index: VarId, span: Span) -> bool {
+    (shape.inst(index)).is_some_and(|key| key.span.end <= span.start)
+}
+
 /// Resolution of a call target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Callee {
@@ -18114,14 +18122,19 @@ impl<'a> TypeCtx<'a> {
             InstKind::MakeGenExpr {
                 func_id: Some(_), ..
             } => true,
-            // An unpacking (`a, b = obj`, lowered to subscripts) runs `__iter__` when the class of
-            // `obj` has one, which the targets of a subscript leave out.
+            // An unpacking (`a, b = obj`, also in a sequence pattern without `*_`, lowered to
+            // subscripts) runs `__iter__` when the class of `obj` has one, which the targets of a
+            // subscript leave out. A mapping pattern (`case {"k": v}:`) reads a value by
+            // `obj.get(key, default)`, which runs `__getitem__` only when the class takes `get`
+            // from `Mapping`: its own `get`, or `dict.get`, which reads the stored value, does not.
             InstKind::SubscriptLoad {
                 dst, obj, index, ..
             } => {
-                let unpacks = (shape.inst(*dst))
-                    .is_some_and(|i| crate::consumption::is_unpacking(shape, *index, i.span));
-                !unpacks && self.subscript_targets_complete(val(*obj))
+                let taken = (shape.inst(*dst)).is_some_and(|i| {
+                    crate::consumption::is_unpacking(shape, *index, i.span)
+                        || is_mapping_pattern_value(shape, *index, i.span)
+                });
+                !taken && self.subscript_targets_complete(val(*obj))
             }
             _ => false,
         }

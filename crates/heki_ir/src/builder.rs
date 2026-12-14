@@ -2453,23 +2453,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     Some(s) if i > s => -((elts.len() - i) as i64),
                     _ => i as i64,
                 };
-                // Index and item share the target's span: the unpacking of an assignment
-                // (`heki_effect::consumption::is_unpacking`).
-                let index_var = self.emit_const(ConstLiteral::Int(index), span);
-                let item = self.fresh_var(None);
-                self.emit(
-                    InstKind::SubscriptLoad {
-                        dst: item,
-                        obj: value,
-                        index: index_var,
-                        key_const: None,
-                        is_slice: false,
-                        slice_lower_const: None,
-                        slice_upper_const: None,
-                    },
-                    span,
-                );
-                item
+                self.sequence_item(value, index, span, span)
             })
             .collect();
         for (elt, item) in elts.iter().zip(items) {
@@ -3140,6 +3124,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     .iter()
                     .position(|p| matches!(p, Pattern::MatchStar(_)));
                 let len = ms.patterns.len();
+                // CPython reads the items by subscripts (`subject[i]`) when the star is a
+                // wildcard (`*_`), and otherwise unpacks the subject as a target unpacking does,
+                // which iterates it.
+                let by_subscript = star.is_some_and(
+                    |s| matches!(&ms.patterns[s], Pattern::MatchStar(st) if st.name.is_none()),
+                );
                 for (i, sub) in ms.patterns.iter().enumerate() {
                     if let Pattern::MatchStar(st) = sub {
                         // `*rest` is a new list of the items between the fixed positions.
@@ -3152,13 +3142,17 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                         Some(s) if i > s => -((len - i) as i64),
                         _ => i as i64,
                     };
-                    let item = self.pattern_item(subject, index, span, Span::from(sub.range()));
+                    let item_span = Span::from(sub.range());
+                    let index_span = if by_subscript { span } else { item_span };
+                    let item = self.sequence_item(subject, index, index_span, item_span);
                     self.lower_pattern(sub, item, fail, captures);
                 }
             }
             Pattern::MatchMapping(mm) => {
                 self.structural_test(subject, crate::PatternShape::Mapping, fail, span);
                 for (key, sub) in mm.keys.iter().zip(&mm.patterns) {
+                    // The key keeps its own location, before the value's
+                    // (`heki_effect::resolver::is_mapping_pattern_value`).
                     let index = self.lower_expr(key);
                     let value = self.fresh_var(None);
                     self.emit(
@@ -3282,16 +3276,18 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         }
     }
 
-    /// Item `index` of a sequence pattern's subject (negative: counted from the end).
-    fn pattern_item(&mut self, subject: VarId, index: i64, pattern: Span, item: Span) -> VarId {
-        // The index belongs to the pattern, not to the item: not the target unpacking of an
-        // assignment (`heki_effect::consumption::is_unpacking`), which consumes an iterator.
-        let index_var = self.emit_const(ConstLiteral::Int(index), pattern);
+    /// Item `index` of `value` (negative: counted from the end) that a target unpacking or a
+    /// sequence pattern reads, with the index lowered at `index_span`. A target unpacking, which
+    /// iterates the value, lowers it at the item's own location
+    /// (`heki_effect::consumption::is_unpacking`), and a pattern that reads the item by a
+    /// subscript at the pattern.
+    fn sequence_item(&mut self, value: VarId, index: i64, index_span: Span, item: Span) -> VarId {
+        let index_var = self.emit_const(ConstLiteral::Int(index), index_span);
         let dst = self.fresh_var(None);
         self.emit(
             InstKind::SubscriptLoad {
                 dst,
-                obj: subject,
+                obj: value,
                 index: index_var,
                 key_const: None,
                 is_slice: false,

@@ -1733,3 +1733,116 @@ fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
         "{diags:#?}"
     );
 }
+
+const PATTERN_ITEMS: &str = r#"from collections.abc import Mapping, Sequence
+from functools import cache
+
+
+class Rows(Sequence):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __iter__(self):
+        return (line.split(",") for line in self.lines)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.lines[i].split(",")
+
+
+class Lazy(Mapping):
+    def __init__(self, raw: dict[str, str]) -> None:
+        self._raw = raw
+        self._memo: dict[str, list[str]] = {}
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __iter__(self):
+        return iter(self._raw)
+
+    def __getitem__(self, key: str) -> list[str]:
+        if key not in self._memo:
+            self._memo[key] = self._raw[key].split(",")
+        return self._memo[key]
+
+
+def fixed(rows: Rows) -> None:
+    match rows:
+        case [first, _]:
+            first.append("total")
+
+
+def named_star(rows: Rows) -> None:
+    match rows:
+        case [first, *rest]:
+            first.append("total")
+
+
+def star_capture(rows: Rows) -> None:
+    match rows:
+        case [_, *rest]:
+            rest[0].append("total")
+
+
+def nested(table: list[Rows]) -> None:
+    match table:
+        case [[first, _]]:
+            first.append("total")
+
+
+def wildcard_star(rows: Rows) -> None:
+    match rows:
+        case [*_, last]:
+            last.append("total")
+
+
+def subscript(rows: Rows) -> None:
+    rows[0].append("total")
+
+
+def mapping(conf: Lazy) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
+
+
+def mapping_subscript(conf: Lazy) -> None:
+    conf["names"].append("x")
+"#;
+
+/// A sequence pattern takes its items as CPython does: without a star, or with a named one, it
+/// unpacks the subject, which runs `__iter__` (here a new list per row), as `first, _ = rows`
+/// does, so a change of an item is no change of what the cached `__getitem__` keeps, also in a
+/// nested pattern and for the items of a star capture. With `*_` it reads each item it tests by a
+/// subscript, which runs the cached `__getitem__` as `rows[0]` does: exact. A mapping pattern
+/// reads a value by the subject's `get`, which runs `__getitem__` only as `Mapping.get` does, so
+/// the change of what the memo keeps is heuristic there and exact through the subscript.
+#[test]
+fn mut114_reads_a_pattern_item_as_the_pattern_takes_it() {
+    let p = Project::new("mut114_pattern_items");
+    p.write("patterns.py", PATTERN_ITEMS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("wildcard_star", "exact"),
+            ("subscript", "exact"),
+            ("mapping", "heuristic"),
+            ("mapping_subscript", "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
