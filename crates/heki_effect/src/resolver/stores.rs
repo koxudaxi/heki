@@ -5487,11 +5487,12 @@ pub(super) struct Elsewhere {
     /// The canonical project classes handed to each parameter a hook is stored through: as a
     /// class decorator's first parameter, or by a call, each with the code that sees the hook
     /// bound on it (as in [`Self::hooked_classes`], for this parameter's stores alone).
-    hook_param_classes: Metered<
-        FxHashMap<(String, u8), FxHashMap<String, Asker>>,
-        tables::ElsewhereHookParamClasses,
-    >,
+    hook_param_classes:
+        Metered<FxHashMap<(String, u8), SeenBy<String>>, tables::ElsewhereHookParamClasses>,
 }
+
+/// The keys some module stores under, each with the code that sees the store ([`seen_by`]).
+type SeenBy<K> = FxHashMap<K, Asker>;
 
 /// Note that a module whose code `by` names stores under `key`. A test module's store runs only
 /// under the test runner: the code of test modules alone sees it, unless a module that is no
