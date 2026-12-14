@@ -665,6 +665,36 @@ fn lsp_reports_an_invalid_configuration() {
     lsp.stop(true);
 }
 
+/// A value of a defaults table that every contract sets the key over is a configuration error
+/// of the server's load too, as `heki check` says it, whatever rules the folder selects.
+#[test]
+fn lsp_reports_a_defaults_value_no_contract_takes() {
+    let p = Project::new("lsp_defaults_value");
+    p.write(
+        "heki.toml",
+        "[lint]\nselect = [\"OPT101\"]\n\n[call-owners-defaults]\nreferences = \"bogus\"\n\n[[call-owners]]\ntargets = [\"a.f\"]\nreferences = \"calls\"\n",
+    )
+    .write("a.py", UTIL);
+    let mut lsp = Lsp::start(&p.dir, &["lsp"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    let log = lsp.log("unknown `references` value `bogus` in call-owners-defaults");
+    let (code, _, cli) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{cli}");
+    let message = log["params"]["message"].as_str().unwrap();
+    let after_path = |text: &str| text.split_once(".toml").map(|(_, rest)| rest.to_owned());
+    assert_eq!(
+        after_path(message),
+        after_path(cli.trim_end()),
+        "{message}\n{cli}"
+    );
+    assert!(message.contains(".toml:5:14: "), "{message}");
+    lsp.stop(true);
+}
+
 #[test]
 fn lsp_applies_document_changes_in_message_order() {
     let p = Project::new("lsp_order");

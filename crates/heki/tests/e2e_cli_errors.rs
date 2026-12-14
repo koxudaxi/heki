@@ -720,6 +720,153 @@ fn contract_errors_point_at_the_value() {
     }
 }
 
+/// A key that takes one of a few words, and an entry in a removed form, is an error wherever the
+/// configuration writes it: in a contract of a rule the run does not select, and in a defaults
+/// table whose key every contract sets itself, of the main file or an included one. A value a
+/// contract takes from its defaults table is said in the contract, at the defaults table.
+#[test]
+fn every_contract_and_defaults_table_is_checked_whatever_rules_run() {
+    let every_rule: &[&str] = &["check"];
+    let deselected: &[&str] = &["check", "--select", "OPT101"];
+    let include = "[tool.heki]\ninclude = [\"contracts.toml\"]\n";
+    let cases: Vec<(String, Option<&str>, &[&str], Vec<&str>, &str)> = vec![
+        (
+            "[tool.heki.call-owners-defaults]\nreferences = \"bogus\"\n\n[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"calls\"\n".to_owned(),
+            None,
+            every_rule,
+            vec![
+                "error: pyproject.toml:5:14: unknown `references` value `bogus` in call-owners-defaults (expected `ignore`, `calls`, `calls-and-bases`, or `all`)",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            "[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"bogus\"\n".to_owned(),
+            None,
+            deselected,
+            vec![
+                "error: pyproject.toml:6:14: unknown `references` value `bogus` in call-owners `a.handler` (expected `ignore`, `calls`, `calls-and-bases`, or `all`)",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            "[tool.heki.call-owners-defaults]\nallowed-callers = [\"a:handler\"]\n\n[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nallowed-callers = [\"a.handler\"]\n".to_owned(),
+            None,
+            every_rule,
+            vec![
+                "error: pyproject.toml:5:1: 1 configuration entry is written in a form heki no longer reads",
+                "  = help: `module:name` is written `module.name` (1): pyproject.toml:5 `a:handler` -> `a.handler`",
+            ],
+            "contracts/migrating/#removed-forms-and-keys",
+        ),
+        // Every contract sets the key over the default.
+        (
+            "[tool.heki.write-owners-defaults]\nunresolved = \"reprot\"\n\n[[tool.heki.write-owners]]\ntargets = [\"a.C.x\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\ntargets = [\"a.C.y\"]\nunresolved = \"ignore\"\n".to_owned(),
+            None,
+            every_rule,
+            vec![
+                "error: pyproject.toml:5:14: unknown `unresolved` value `reprot` in write-owners-defaults (expected `ignore`, `report`, or `unique`)",
+                "  = help: did you mean `report`?",
+            ],
+            "configuration/#write-owners",
+        ),
+        (
+            "[[tool.heki.import-boundaries]]\nimporters = [\"a\"]\nforbidden-imports = [\"os\"]\nreach = \"far\"\n".to_owned(),
+            None,
+            &["check", "--select", "MUT201"],
+            vec![
+                "error: pyproject.toml:7:9: unknown `reach` value `far` in import-boundaries `a` (expected `statement`, `import-time`, or `all`)",
+            ],
+            "configuration/#import-boundaries",
+        ),
+        // A contract that takes the value from its defaults table.
+        (
+            "[tool.heki.write-owners-defaults]\nfresh-objects = \"maybe\"\n\n[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"a.C.x\"]\n".to_owned(),
+            None,
+            deselected,
+            vec![
+                "error: pyproject.toml:5:17: unknown `fresh-objects` value `maybe` in write-owners `s` (expected `allow` or `report`)",
+            ],
+            "configuration/#write-owners",
+        ),
+        // An included file: its contracts and its defaults table, at its own lines.
+        (
+            include.to_owned(),
+            Some("[call-owners-defaults]\nreferences = \"calls\"\n\n[[call-owners]]\nname = \"c\"\ntargets = [\"a.handler\"]\nattribution = \"lexicl\"\n"),
+            deselected,
+            vec![
+                "error: contracts.toml:7:15: unknown `attribution` value `lexicl` in call-owners `c` (expected `call-graph` or `lexical`)",
+                "  = help: did you mean `lexical`?",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            include.to_owned(),
+            Some("[call-owners-defaults]\nown-receiver = \"alow\"\n\n[[call-owners]]\ntargets = [\"a.handler\"]\nown-receiver = \"allow\"\n"),
+            every_rule,
+            vec![
+                "error: contracts.toml:2:16: unknown `own-receiver` value `alow` in call-owners-defaults (expected `report` or `allow`)",
+                "  = help: did you mean `allow`?",
+            ],
+            "configuration/#call-owners",
+        ),
+        // A removed spelling, in a contract of a rule the run does not select and in a defaults
+        // table every contract sets the key over.
+        (
+            "[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"reads\"\n".to_owned(),
+            None,
+            deselected,
+            vec![
+                "error: pyproject.toml:6:14: `references` value `reads` in call-owners `a.handler` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            "[tool.heki.effect-boundaries-defaults]\nreferences = \"reads\"\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"a\"]\nforbid-calls = [\"a.handler\"]\nreferences = \"calls\"\n".to_owned(),
+            None,
+            every_rule,
+            vec![
+                "error: pyproject.toml:5:14: `references` value `reads` in effect-boundaries-defaults is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            "[tool.heki.effect-boundaries-defaults]\nforbid-writes = [\"a.*:REGISTRY\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"a\"]\nforbid-writes = [\"a.REGISTRY\"]\n".to_owned(),
+            None,
+            deselected,
+            vec![
+                "error: pyproject.toml:5:1: 1 configuration entry is written in a form heki no longer reads",
+                "  = help: a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name (1): pyproject.toml:5 `a.*:REGISTRY` -> `{ modules = [\"a.*\"], names = [\"REGISTRY\"] }`",
+            ],
+            "contracts/migrating/#removed-forms-and-keys",
+        ),
+    ];
+    for (i, (config, included, args, mut lines, anchor)) in cases.into_iter().enumerate() {
+        let p = project(&format!("every_table_{i}"), &config);
+        if let Some(included) = included {
+            p.write("contracts.toml", included);
+        }
+        let section = docs(anchor);
+        lines.push(&section);
+        fails_with(&p, args, &lines);
+    }
+    // The same tables with words the keys take are no error, whatever rules run.
+    let p = project(
+        "every_table_correct",
+        "[tool.heki]\ninclude = [\"contracts.toml\"]\n\n[tool.heki.call-owners-defaults]\nreferences = \"all\"\nunresolved = \"unique\"\n\n[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"calls\"\nattribution = \"lexical\"\n\n[[tool.heki.import-boundaries]]\nimporters = [\"a\"]\nforbidden-imports = [\"os\"]\nreach = \"import-time\"\n",
+    );
+    p.write(
+        "contracts.toml",
+        "[effect-boundaries-defaults]\nfresh-objects = \"report\"\n\n[[effect-boundaries]]\nscopes = [\"a\"]\nforbid = [\"sleep\"]\nfresh-objects = \"allow\"\nunresolved = \"report\"\n",
+    );
+    for args in [every_rule, deselected] {
+        let (code, stdout, stderr) = p.heki(args);
+        assert_ne!(code, 2, "{args:?}: {stdout}{stderr}");
+        assert!(!stderr.contains("error"), "{args:?}: {stderr}");
+    }
+}
+
 /// The effect-boundary keys the `forbid-*` lists replaced, and `allowed-callees`, now
 /// `allow-calls`, are unknown keys whose help says what to write. A `*-targets` list forbade
 /// what it listed only with its `forbid` token, so its help moves it on that condition. A near

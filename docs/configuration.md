@@ -84,7 +84,9 @@ error (exit code 2) in that case too. These are configuration errors (exit code 
 - a `[tool.heki]` table in a file that is not named `pyproject.toml`;
 - a heki setting at the top level of a `pyproject.toml` (`[[ecosystem]]` instead of
   `[[tool.heki.ecosystem]]`);
-- a value of the wrong type, or one the key does not take.
+- a value of the wrong type, or one the key does not take. Every contract and every defaults
+  table is checked, also a contract of a rule the run does not select and a defaults table whose
+  key every contract sets itself.
 
 The error shows the line, says what to write instead, and links the section of this page about
 the key: the key a misspelled one looks like, the table a key belongs in, or the type a value

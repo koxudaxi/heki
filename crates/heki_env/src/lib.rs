@@ -2116,8 +2116,8 @@ impl HekiConfig {
         let Some((text, sources)) = self.sources.defaults() else {
             return Self::default();
         };
-        // A table whose groups write entries its keys do not take is the error of a contract
-        // that takes them, and checks nothing here.
+        // The text holds the tables the reader read and checked, groups written out, so it
+        // reads back.
         Self {
             sources: sources.clone(),
             ..toml::from_str(text).unwrap_or_default()

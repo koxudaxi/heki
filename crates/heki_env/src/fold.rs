@@ -1164,8 +1164,8 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
 }
 
 impl ConfigSources {
-    /// Record `places`, where the table `table` at `at` (its kind and position) and its entries
-    /// are written, and the places of the entries it takes from an included file or a group.
+    /// Record `places`, where `table`, the table of that kind and position, and its entries are
+    /// written, and the places of the entries it takes from an included file or a group.
     fn place_contract(
         &mut self,
         (kind, position): (&str, usize),
