@@ -40,9 +40,14 @@ pub enum SelectionError {
         pattern: String,
         cause: heki_env::glob::Error,
     },
-    /// A `scopes` entry of an allow table of `lint.inline-suppressions` that does not compile.
+    /// A `scopes` entry of an allow table of `lint.inline-suppressions` that does not compile:
+    /// a pattern, or a function table (`table`), which the error points at by its key.
     #[error("{message}")]
-    InlineScope { pattern: String, message: String },
+    InlineScope {
+        pattern: String,
+        message: String,
+        table: bool,
+    },
 }
 
 impl Explain for SelectionError {
@@ -79,13 +84,13 @@ impl Explain for SelectionError {
                     key: Some(pattern.clone()),
                     ..Setting::default()
                 }),
-            Self::InlineScope { pattern, .. } => problem
-                .help("write a scope as a contract's `allowed-*` entries name places: a module (`\"app.legacy\"`), a class or a function (`\"app.io.load_untyped\"`)")
+            Self::InlineScope { pattern, table, .. } => problem
+                .help("write a scope as a contract's `allowed-*` entries name places: a module (`\"app.legacy\"`), a class or a function (`\"app.io.load_untyped\"`), or a function table of `modules`, `names`, and `exclude`")
                 .docs(Docs::InlineSuppressions)
                 .setting(Setting {
                     table: "lint.inline-suppressions.allow".to_owned(),
                     key: Some("scopes".to_owned()),
-                    value: Some(pattern.clone()),
+                    value: (!table).then(|| pattern.clone()),
                     ..Setting::default()
                 }),
         }

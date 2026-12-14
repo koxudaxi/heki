@@ -1,16 +1,5 @@
 {
   "$defs": {
-    "AttributeEntry": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "$ref": "#/$defs/AttributeTable"
-        }
-      ],
-      "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), or a selector table naming members of classes."
-    },
     "AttributeTable": {
       "additionalProperties": false,
       "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
@@ -112,7 +101,7 @@
         "exclude": {
           "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
           "items": {
-            "$ref": "#/$defs/AttributeEntry"
+            "$ref": "#/$defs/ExcludedAttributes"
           },
           "minItems": 1,
           "type": "array"
@@ -207,6 +196,16 @@
         }
       },
       "type": "object"
+    },
+    "ExcludedAttributes": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/AttributeTable"
+        }
+      ]
     },
     "FunctionEntry": {
       "anyOf": [
@@ -1317,17 +1316,85 @@
           },
           "allow-reads": {
             "default": [],
-            "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names.",
+            "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names, and names of modules\nas `forbid-reads` writes them.",
             "items": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "properties": {
+                    "modules": {
+                      "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules",
+                    "names"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
             },
             "type": "array"
           },
           "allow-writes": {
             "default": [],
-            "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names.",
+            "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names, and names of\nmodules as `forbid-writes` writes them.",
             "items": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "properties": {
+                    "modules": {
+                      "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules",
+                    "names"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
             },
             "type": "array"
           },
@@ -1449,17 +1516,85 @@
           },
           "forbid-reads": {
             "default": [],
-            "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or\nattributes of modules outside the project by their full name (`sys.platform`).",
+            "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them,\nnames of modules as for `forbid-writes`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
             "items": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "properties": {
+                    "modules": {
+                      "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules",
+                    "names"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
             },
             "type": "array"
           },
           "forbid-writes": {
             "default": [],
-            "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.",
+            "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,\nand names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names\n(`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`).",
             "items": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "properties": {
+                    "modules": {
+                      "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules",
+                    "names"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
             },
             "type": "array"
           },
@@ -1714,17 +1849,85 @@
         },
         "allow-reads": {
           "default": [],
-          "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names.",
+          "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names, and names of modules\nas `forbid-reads` writes them.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "properties": {
+                  "modules": {
+                    "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "names": {
+                    "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "modules",
+                  "names"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
           },
           "type": "array"
         },
         "allow-writes": {
           "default": [],
-          "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names.",
+          "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names, and names of\nmodules as `forbid-writes` writes them.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "properties": {
+                  "modules": {
+                    "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "names": {
+                    "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "modules",
+                  "names"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
           },
           "type": "array"
         },
@@ -1846,17 +2049,85 @@
         },
         "forbid-reads": {
           "default": [],
-          "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or\nattributes of modules outside the project by their full name (`sys.platform`).",
+          "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them,\nnames of modules as for `forbid-writes`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "properties": {
+                  "modules": {
+                    "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "names": {
+                    "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "modules",
+                  "names"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
           },
           "type": "array"
         },
         "forbid-writes": {
           "default": [],
-          "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.",
+          "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,\nand names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names\n(`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`).",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "properties": {
+                  "modules": {
+                    "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "names": {
+                    "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "modules",
+                  "names"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
           },
           "type": "array"
         },
@@ -2301,8 +2572,7 @@
                           {
                             "$ref": "#/$defs/AttributeTable"
                           }
-                        ],
-                        "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), or a selector table naming members of classes."
+                        ]
                       },
                       "minItems": 1,
                       "type": "array"
@@ -2612,8 +2882,7 @@
                               {
                                 "$ref": "#/$defs/AttributeTable"
                               }
-                            ],
-                            "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), or a selector table naming members of classes."
+                            ]
                           },
                           "minItems": 1,
                           "type": "array"
@@ -3631,9 +3900,80 @@
                         "type": "array"
                       },
                       "scopes": {
-                        "description": "Where the comments are allowed, written as the `allowed-*` entries of a contract name\nplaces: a module (with its body), a class, or a function, with what is nested in it.\nWithout it, everywhere.",
+                        "description": "Where the comments are allowed, written as the `allowed-*` entries of a contract name\nplaces: a module (with its body), a class, or a function, with what is nested in it, or a\nfunction table of `modules`, `names`, and `exclude`\n(`{ modules = [\"pkg.legacy\"], exclude = [\"pkg.legacy.<module>\"] }`). Without it,\neverywhere.",
                         "items": {
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "anyOf": [
+                                {
+                                  "required": [
+                                    "modules"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "names"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "subclasses-of"
+                                  ]
+                                },
+                                {
+                                  "required": [
+                                    "methods"
+                                  ]
+                                }
+                              ],
+                              "description": "A selector table of a list of functions: the project functions and methods every key of it\nselects, apart from those its `exclude` entries select.",
+                              "properties": {
+                                "exclude": {
+                                  "description": "Entries of the list (patterns or tables) whose functions the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                                  "items": {
+                                    "$ref": "#/$defs/FunctionEntry"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array"
+                                },
+                                "methods": {
+                                  "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "modules": {
+                                  "description": "Module globs (`*` spans dots): the code of these modules, their functions, class bodies,\nand module bodies. An `@name` entry stands for the entries of a group.",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array"
+                                },
+                                "names": {
+                                  "description": "Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside\ntheir module matches one.",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array"
+                                },
+                                "subclasses-of": {
+                                  "description": "Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes\nwith one of them in their MRO, directly or not, as `issubclass` tells.",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "minItems": 1,
+                                  "type": "array"
+                                }
+                              },
+                              "type": "object"
+                            }
+                          ],
+                          "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
                         },
                         "minItems": 1,
                         "type": "array"
@@ -4221,7 +4561,14 @@
                     "exclude": {
                       "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
                       "items": {
-                        "$ref": "#/$defs/AttributeEntry"
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/AttributeTable"
+                          }
+                        ]
                       },
                       "minItems": 1,
                       "type": "array"
@@ -4236,9 +4583,38 @@
                     "attributes"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "properties": {
+                    "modules": {
+                      "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules",
+                    "names"
+                  ],
+                  "type": "object"
                 }
               ],
-              "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), or a selector table naming members of classes."
+              "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), a selector table naming members of classes, or a table\nof module names."
             },
             "type": "array"
           },
@@ -5118,7 +5494,14 @@
                     "exclude": {
                       "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
                       "items": {
-                        "$ref": "#/$defs/AttributeEntry"
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/AttributeTable"
+                          }
+                        ]
                       },
                       "minItems": 1,
                       "type": "array"
@@ -5133,9 +5516,38 @@
                     "attributes"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "properties": {
+                    "modules": {
+                      "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "names": {
+                      "description": "One glob of a name in the namespace of the modules (`REGISTRY`, `_*`), without a dot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 1,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules",
+                    "names"
+                  ],
+                  "type": "object"
                 }
               ],
-              "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), or a selector table naming members of classes."
+              "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), a selector table naming members of classes, or a table\nof module names."
             },
             "type": "array"
           },

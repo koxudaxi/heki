@@ -353,7 +353,7 @@ fn a_class_body_read_before_its_own_binding_reads_the_module_global() {
             r#"[[effect-boundaries]]
 name = "gate"
 scopes = ["pkg.before.Before", "pkg.inner.make", "pkg.deleted.Deleted"]
-forbid-reads = ["pkg.*:SECRET"]
+forbid-reads = [{ modules = ["pkg.*"], names = ["SECRET"] }]
 "#,
         );
     assert_eq!(

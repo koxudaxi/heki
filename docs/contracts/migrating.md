@@ -47,16 +47,17 @@ how it differs after the form.
 | `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*`. In scopes they check the class bodies too, which `module:*` left out ([one class body out](#class-names-and-exclude)). |
 | `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
 | `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*`. In scopes they check the class bodies too, which `pkg.*:*` left out ([one class body out](#class-names-and-exclude)). |
-| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
+| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `invalidators`, `allowed-protocols`, `call-owners.targets` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"] }` |
 | `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
-| `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
+| `pkg.*:*` | `forbid-calls` | `pkg.*` |
 | `pkg.*:*`, `pkg{,.*}:*` | a key that names attributes and names of modules, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `pkg.*`, every name of the package and of the modules below it. It names the names the package binds too, which `pkg.*:*` left out. |
-| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
-| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
+| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `invalidators`, `allowed-protocols`, `call-owners.targets` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], names = ["name"] }` |
+| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls` and `forbidden-imports` | `pkg.*.name` |
+| `pkg.*:NAME` | a key that names attributes, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `{ modules = ["pkg.*"], names = ["NAME"] }`, a [table of module names](advanced.md#tables-of-module-names) with the same glob and name |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
-| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
+| `module:[!<]*` | a key that takes [function tables](advanced.md#function-tables), such as `scopes`, `allowed-writers`, `invalidators`, `allow-calls` and the scopes of `lint.inline-suppressions` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators`, `allow-calls` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](#class-names-and-exclude)). |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](effects.md#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](project-checks.md#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
@@ -105,11 +106,9 @@ it. A boundary whose scopes hold no passed-to table typed nothing and needs no t
 A lambda that no call receives is a scope nested in the code that holds it. The name of that
 code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
 
-Two colon forms stay. `pkg.*:NAME` in a key that names attributes (`targets`, `forbid-writes`,
-`forbid-reads`) names `NAME` in the namespace of each module the glob names, and `module:[!<]*`
-names every function of a module but its body in the `scopes` of an inline-suppression allow
-table, which takes no function tables. Where `NAME` is `*` and the glob is a package and the
-modules below it, the dotted `pkg.*` names the same, and the colon form is removed.
+The scopes of an inline-suppression allow table take function tables now, and a name of the
+namespaces of the modules a glob names is a
+[table of module names](advanced.md#tables-of-module-names).
 
 `heki rule --removed` lists `EFF202` with the other rule codes heki no longer has. A
 `# heki: ignore[EFF202]` comment suppresses nothing now.

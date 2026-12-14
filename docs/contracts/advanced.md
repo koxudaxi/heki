@@ -30,8 +30,9 @@ gives every key with its default and the cases it covers.
 "Owners" are `write-owners`, `read-owners`, and `call-owners`. Lists of code (`allowed-writers`,
 `scopes`, and the others) also take [function tables](#function-tables), class keys take
 [selector tables](#selector-tables), and the `targets` of `write-owners` and `read-owners` take
-[attribute tables](#attribute-tables). A [defaults table](#defaults-for-the-tables-of-a-kind)
-sets keys once for every table of a kind.
+[attribute tables](#attribute-tables). Those targets and the read and write lists of
+`effect-boundaries` take [tables of module names](#tables-of-module-names). A
+[defaults table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of a kind.
 
 ## Settings to check first
 
@@ -84,10 +85,11 @@ These three settings change what a contract reports more than their names sugges
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
 - A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
-  in every key and inside the tables, except a name of the namespaces of the modules a glob names
-  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet
-  (`pkg.*:*` has one, `pkg.*`: every name of `pkg` and of the modules below it). The
-  error names each entry with what selects the same code now, reading the module part and the name
+  in every key and inside the tables. A name of the namespaces of the modules a glob names
+  (`pkg.*:REGISTRY` in a target or a read or write list) is a
+  [table of module names](#tables-of-module-names) now,
+  `{ modules = ["pkg.*"], names = ["REGISTRY"] }`, and `pkg.*:*` is `pkg.*`, every name of `pkg`
+  and of the modules below it. The error names each entry with what selects the same code now, reading the module part and the name
   apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
   name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
   `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
@@ -97,7 +99,8 @@ These three settings change what a contract reports more than their names sugges
   names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
   functions and classes) beside it in call targets, and a table in the lists of classes.
   `pkg.mod:[!<]*` (every function of a module but its body) is
-  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`. A glob in the module part or the
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`, in the scopes of an
+  inline-suppression allow table too. A glob in the module part or the
   name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
   (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
   `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
@@ -299,6 +302,32 @@ An unknown key, a key an attribute table does not take, a table without `classes
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
 selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
 [a function table](ownership.md#call-owners).
+
+## Tables of module names
+
+A table of `modules` and `names` names one name in the namespace of each module a glob names.
+The `targets` of `write-owners` and `read-owners` take it, and so do the read and write lists of
+`effect-boundaries` (`forbid-writes`, `forbid-reads`, `allow-writes`, `allow-reads`):
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "plugins"
+scopes = ["pkg.plugins.*"]
+forbid-reads = [{ modules = ["pkg.*"], names = ["REGISTRY"] }]
+```
+
+- `modules`: one module glob, read as in a [function table](#function-tables). `pkg.*` names
+  `pkg` and every module below it.
+- `names`: one glob of a name in the namespace of those modules (`REGISTRY`, `_*`), without a
+  dot.
+
+The table above names `REGISTRY` in `pkg`, in `pkg.api`, and in every other module below `pkg`
+that binds it, as `pkg.api.REGISTRY` names it in one module
+([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)). A report of an
+owner contract and a baseline name the table by its inline form, and a report of a boundary names
+the name read (`plugins:reads:pkg.api.REGISTRY`). A key other than `modules` and `names`, more
+than one glob in either, and a name with a dot are configuration errors at the line of the table.
+For every name of a package and of the modules below it, `pkg.*` needs no table.
 
 ## Defaults for the tables of a kind
 

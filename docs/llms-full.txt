@@ -4738,7 +4738,8 @@ A `read-owners` or `write-owners` target whose part before the last dot is a pro
 (`pkg.api.LIMIT`, read as Python reads it: the longest prefix that is a module, then one name)
 names a name the module's namespace binds: a global, a function, a class, an imported name, or
 a submodule bound on its package. `pkg.api.*` names every name of `pkg.api` and of the modules
-below it.
+below it, and a [table of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names),
+`{ modules = ["pkg.*"], names = ["REGISTRY"] }`, names one name in each module of a glob.
 
 ```toml
 [[tool.heki.read-owners]]
@@ -5268,7 +5269,9 @@ A `forbid-reads` or `allow-reads` entry can name a name a project module binds,
 such as a registry or a `ContextVar` that holds run state, as a `read-owners` target does
 ([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)): `pkg.tables.REGISTRY`
 when `pkg.tables` is a project module, and `pkg.tables.*` for every name of `pkg.tables` and of
-the modules below it. Otherwise the entry is a `Class.attr` entry, and one naming no class is an
+the modules below it. A [table of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names) names one
+name in each module of a glob, `{ modules = ["pkg.*"], names = ["REGISTRY"] }`. Otherwise the
+entry is a `Class.attr` entry, and one naming no class is an
 [entry that matches nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) as before.
 
 ```toml
@@ -6437,8 +6440,9 @@ gives every key with its default and the cases it covers.
 "Owners" are `write-owners`, `read-owners`, and `call-owners`. Lists of code (`allowed-writers`,
 `scopes`, and the others) also take [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), class keys take
 [selector tables](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables), and the `targets` of `write-owners` and `read-owners` take
-[attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables). A [defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind)
-sets keys once for every table of a kind.
+[attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables). Those targets and the read and write lists of
+`effect-boundaries` take [tables of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names). A
+[defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind) sets keys once for every table of a kind.
 
 ## Settings to check first
 
@@ -6491,10 +6495,11 @@ These three settings change what a contract reports more than their names sugges
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
 - A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
-  in every key and inside the tables, except a name of the namespaces of the modules a glob names
-  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet
-  (`pkg.*:*` has one, `pkg.*`: every name of `pkg` and of the modules below it). The
-  error names each entry with what selects the same code now, reading the module part and the name
+  in every key and inside the tables. A name of the namespaces of the modules a glob names
+  (`pkg.*:REGISTRY` in a target or a read or write list) is a
+  [table of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names) now,
+  `{ modules = ["pkg.*"], names = ["REGISTRY"] }`, and `pkg.*:*` is `pkg.*`, every name of `pkg`
+  and of the modules below it. The error names each entry with what selects the same code now, reading the module part and the name
   apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
   name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
   `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
@@ -6504,7 +6509,8 @@ These three settings change what a contract reports more than their names sugges
   names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
   functions and classes) beside it in call targets, and a table in the lists of classes.
   `pkg.mod:[!<]*` (every function of a module but its body) is
-  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`. A glob in the module part or the
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`, in the scopes of an
+  inline-suppression allow table too. A glob in the module part or the
   name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
   (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
   `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
@@ -6706,6 +6712,32 @@ An unknown key, a key an attribute table does not take, a table without `classes
 [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
 selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
 [a function table](https://heki.koxudaxi.dev/contracts/ownership/#call-owners).
+
+## Tables of module names
+
+A table of `modules` and `names` names one name in the namespace of each module a glob names.
+The `targets` of `write-owners` and `read-owners` take it, and so do the read and write lists of
+`effect-boundaries` (`forbid-writes`, `forbid-reads`, `allow-writes`, `allow-reads`):
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "plugins"
+scopes = ["pkg.plugins.*"]
+forbid-reads = [{ modules = ["pkg.*"], names = ["REGISTRY"] }]
+```
+
+- `modules`: one module glob, read as in a [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables). `pkg.*` names
+  `pkg` and every module below it.
+- `names`: one glob of a name in the namespace of those modules (`REGISTRY`, `_*`), without a
+  dot.
+
+The table above names `REGISTRY` in `pkg`, in `pkg.api`, and in every other module below `pkg`
+that binds it, as `pkg.api.REGISTRY` names it in one module
+([Names of a module's namespace](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)). A report of an
+owner contract and a baseline name the table by its inline form, and a report of a boundary names
+the name read (`plugins:reads:pkg.api.REGISTRY`). A key other than `modules` and `names`, more
+than one glob in either, and a name with a dot are configuration errors at the line of the table.
+For every name of a package and of the modules below it, `pkg.*` needs no table.
 
 ## Defaults for the tables of a kind
 
@@ -7063,16 +7095,17 @@ how it differs after the form.
 | `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*`. In scopes they check the class bodies too, which `module:*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
 | `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
 | `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*`. In scopes they check the class bodies too, which `pkg.*:*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
-| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"] }` |
+| `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `invalidators`, `allowed-protocols`, `call-owners.targets` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"] }` |
 | `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
-| `pkg.*:*` | `forbid-calls` and the scopes of `lint.inline-suppressions` | `pkg.*` |
+| `pkg.*:*` | `forbid-calls` | `pkg.*` |
 | `pkg.*:*`, `pkg{,.*}:*` | a key that names attributes and names of modules, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `pkg.*`, every name of the package and of the modules below it. It names the names the package binds too, which `pkg.*:*` left out. |
-| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `invalidators`, `allowed-protocols` and `call-owners.targets` | `{ modules = ["pkg.?*"], names = ["name"] }` |
-| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `pkg.*.name` |
+| `pkg.*:name` | a key that takes function or class tables, such as `scopes`, `allow-calls`, `allowed-writers`, `invalidators`, `allowed-protocols`, `call-owners.targets` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], names = ["name"] }` |
+| `pkg.*:name` | another key naming code or modules, such as `producers`, `forbid-calls` and `forbidden-imports` | `pkg.*.name` |
+| `pkg.*:NAME` | a key that names attributes, such as `targets` and `forbid-reads`, and the other read and write lists of a boundary | `{ modules = ["pkg.*"], names = ["NAME"] }`, a [table of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names) with the same glob and name |
 | `name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `name.*` |
 | `module:name{,.*}` | every key, such as `targets`, `scopes` and `allowed-writers` | `module.name.*` |
-| `module:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
-| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
+| `module:[!<]*` | a key that takes [function tables](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), such as `scopes`, `allowed-writers`, `invalidators`, `allow-calls` and the scopes of `lint.inline-suppressions` | `{ modules = ["module"], exclude = ["module.<module>"] }`. In scopes it checks the class bodies too, which `module:[!<]*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
+| `pkg.*:[!<]*` | a key that takes function tables, such as `scopes`, `allowed-writers`, `invalidators`, `allow-calls` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`. In scopes it checks the class bodies too, which `pkg.*:[!<]*` left out ([one class body out](https://heki.koxudaxi.dev/contracts/migrating/#class-names-and-exclude)). |
 | `module:F(param)`, `module:F(param)<lambda>`, `module:F(param, KEY="GLOB")` | `scopes` | `{ passed-to = "module.F", parameter = "param" }`, a [passed-to table](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes) that names the callable where it is defined. It selects the functions and lambdas its calls pass in every module, with no argument filter. |
 | `module:<lambda>`, `module:VALUE:<lambda>` | `scopes` | a passed-to table for the call the lambdas are passed to, `{ passed-to = "module.F", parameter = "param" }` |
 | `F(key="v")`, `*(stacklevel>2)`, `<any>.split("#")` | `call-owners.targets`, `forbid-calls` | a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) that checks the arguments with `ast` at the calls `heki inspect --project` lists (`calls`), or over every call for `*(...)` and `<any>`. The callee alone stays in the key only when every call of it is forbidden. |
@@ -7121,11 +7154,9 @@ it. A boundary whose scopes hold no passed-to table typed nothing and needs no t
 A lambda that no call receives is a scope nested in the code that holds it. The name of that
 code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the body of a module.
 
-Two colon forms stay. `pkg.*:NAME` in a key that names attributes (`targets`, `forbid-writes`,
-`forbid-reads`) names `NAME` in the namespace of each module the glob names, and `module:[!<]*`
-names every function of a module but its body in the `scopes` of an inline-suppression allow
-table, which takes no function tables. Where `NAME` is `*` and the glob is a package and the
-modules below it, the dotted `pkg.*` names the same, and the colon form is removed.
+The scopes of an inline-suppression allow table take function tables now, and a name of the
+namespaces of the modules a glob names is a
+[table of module names](https://heki.koxudaxi.dev/contracts/advanced/#tables-of-module-names).
 
 `heki rule --removed` lists `EFF202` with the other rule codes heki no longer has. A
 `# heki: ignore[EFF202]` comment suppresses nothing now.
@@ -9051,6 +9082,11 @@ places as a contract's `allowed-*` entries do:
 - A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
   in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
   error that names the dotted spelling of each.
+- A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) of `modules`, `names`, and `exclude`
+  selects as in contracts, with what is nested in what it selects:
+  `{ modules = ["app.legacy"], exclude = ["app.legacy.<module>"] }` is every function and class of
+  `app.legacy` without its body. `subclasses-of` and `methods` are a configuration error here, as
+  a comment is judged without the classes of the project.
 
 The reports, with the table above, for this `app/io.py`:
 

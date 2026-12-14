@@ -68,7 +68,9 @@ A `forbid-reads` or `allow-reads` entry can name a name a project module binds,
 such as a registry or a `ContextVar` that holds run state, as a `read-owners` target does
 ([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)): `pkg.tables.REGISTRY`
 when `pkg.tables` is a project module, and `pkg.tables.*` for every name of `pkg.tables` and of
-the modules below it. Otherwise the entry is a `Class.attr` entry, and one naming no class is an
+the modules below it. A [table of module names](advanced.md#tables-of-module-names) names one
+name in each module of a glob, `{ modules = ["pkg.*"], names = ["REGISTRY"] }`. Otherwise the
+entry is a `Class.attr` entry, and one naming no class is an
 [entry that matches nothing](governance.md#entries-that-match-nothing) as before.
 
 ```toml

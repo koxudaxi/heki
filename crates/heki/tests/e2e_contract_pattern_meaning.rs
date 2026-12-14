@@ -446,10 +446,10 @@ fn json_lists_every_removed_entry() {
 }
 
 /// `module:*` with a glob in its module part, in the scopes of an inline-suppression allow table
-/// (a list of code that takes no function tables), is written as the dotted modules with
-/// everything below them, and the entry says what that adds.
+/// (a list of code that takes function tables), is written as a function table of the modules
+/// the glob names, with nothing below them.
 #[test]
-fn a_glob_module_in_inline_scopes_says_what_its_dotted_form_adds() {
+fn a_glob_module_in_inline_scopes_is_written_as_a_table_of_its_modules() {
     let p = shop("pattern_meaning_inline_glob_module");
     let config = "[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.co?:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
@@ -460,8 +460,7 @@ fn a_glob_module_in_inline_scopes_says_what_its_dotted_form_adds() {
         serde_json::json!([{
             "key": "lint.inline-suppressions.allow.scopes",
             "entry": "shop.co?:*",
-            "instead": ["shop.co?.*"],
-            "differs": "also names the code of the modules below the modules `shop.co?` names",
+            "instead": ["{ modules = [\"shop.co?\"] }"],
             "place": {"file": "heki.toml", "line": 6},
         }])
     );
@@ -666,14 +665,19 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         )),
         "{stderr}"
     );
-    // Where no function table is taken (the scopes of an inline-suppression allow table), the
-    // form stays as written.
-    let kept = format!(
+    // The scopes of an inline-suppression allow table take function tables too.
+    let inline = format!(
         "{}\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
         boundary("\"shop.*\"")
     );
-    let (code, stderr, _) = check_config(&p, &kept, "concise");
-    assert_eq!(code, 1, "{stderr}");
+    let (code, stderr, _) = check_config(&p, &inline, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.lines().any(|l| l.ends_with(
+            "heki.toml:10 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`"
+        )),
+        "{stderr}"
+    );
 }
 
 /// Where no function table is taken, the forms with a module part heki keeps for now stay as
@@ -1355,26 +1359,35 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
     }
 }
 
-/// A name of the namespaces of the modules a glob names stays as written where no dotted name
-/// names the same: one name in each module below a package (`app.*:LOAD`), and every name of the
-/// modules a glob of their own name matches (`app.su*:*`: `app.sub` and the modules below it,
-/// not `app`).
+/// A table of module names names a name of the namespaces of the modules its glob names: one
+/// name in each module below a package, and every name of the modules a glob of their own name
+/// matches (`app.su*`: `app.sub` and the modules below it, not `app`). The colon form it
+/// replaces is an error whose help writes the table.
 #[test]
-fn a_glob_module_name_with_no_dotted_spelling_stays() {
+fn a_table_of_module_names_names_a_name_in_each_module_its_glob_names() {
     let p = migration_project("pattern_meaning_glob_module_names");
     let reads = |entry: &str| {
         format!(
-            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [\"{entry}\"]\n"
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [{entry}]\n"
         )
     };
+    let one = "{ modules = [\"app.*\"], names = [\"LOAD\"] }";
+    let every = "{ modules = [\"app.su*\"], names = [\"*\"] }";
+    assert_eq!(rows_of(&p, &reads(one)), ["app/reader.py:11 reads_load"]);
     assert_eq!(
-        rows_of(&p, &reads("app.*:LOAD")),
-        ["app/reader.py:11 reads_load"]
-    );
-    assert_eq!(
-        rows_of(&p, &reads("app.su*:*")),
+        rows_of(&p, &reads(every)),
         ["app/reader.py:11 reads_load", "app/reader.py:11 reads_load"]
     );
+    for (old, table) in [("app.*:LOAD", one), ("app.su*:*", every)] {
+        let (code, stderr, _) = check_config(&p, &reads(&format!("\"{old}\"")), "concise");
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.lines().any(|l| l.starts_with(
+                "  = help: a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name (1): "
+            ) && l.ends_with(&format!("heki.toml:7 `{old}` -> `{table}`"))),
+            "{stderr}"
+        );
+    }
 }
 
 /// The table the help of `module:*` and `module:[!<]*` in `scopes` names leaves the body of one

@@ -34,7 +34,7 @@ use heki_effect::{
     initializes_own_self,
 };
 use heki_env::{
-    AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
+    AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, NameEntry, PassedTo, ScopeEntry,
 };
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
@@ -2334,11 +2334,12 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let external_reads = b
             .forbid_reads
             .iter()
-            .map(|t| FunctionMatcher::named(t, "effect-boundaries.forbid-reads"))
+            .map(|t| FunctionMatcher::named(t.pattern(), "effect-boundaries.forbid-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let external_reads =
             FunctionMatchers::new(external_reads, "effect-boundaries.forbid-reads")?;
         let read_holders = (b.forbid_reads.iter())
+            .map(NameEntry::pattern)
             .map(|t| {
                 let holder = t.strip_suffix(".*");
                 holder
@@ -2346,8 +2347,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let targets = |texts: &[String], context: &'static str| {
-            let entries: Vec<AttributeEntry> = texts.iter().map(|t| t.as_str().into()).collect();
+        let targets = |listed: &[NameEntry], context: &'static str| {
+            let entries: Vec<AttributeEntry> = listed.iter().map(AttributeEntry::from).collect();
             parse_targets(cx, &all_classes, &entries, context, context)
         };
         let overrides = Overrides::Project(cx);
@@ -2362,16 +2363,14 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         };
         let forbid_writes = targets(&b.forbid_writes, "effect-boundaries.forbid-writes")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
-        let read_targets = |texts: &[String], context: &'static str| {
-            let entries: Vec<AttributeEntry> = (texts.iter().cloned())
-                .map(AttributeEntry::Pattern)
-                .collect();
+        let read_targets = |listed: &[NameEntry], context: &'static str| {
+            let entries: Vec<AttributeEntry> = listed.iter().map(AttributeEntry::from).collect();
             parse_read_targets(cx, &all_classes, &entries, context, context)
         };
         let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
         let external_allow_reads = (b.allow_reads.iter())
-            .map(|t| FunctionMatcher::named(t, "effect-boundaries.allow-reads"))
+            .map(|t| FunctionMatcher::named(t.pattern(), "effect-boundaries.allow-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let call_texts: Vec<CallTargetText> = (b.forbid_calls.iter())
             .map(|t| CallTargetText::pattern(t))

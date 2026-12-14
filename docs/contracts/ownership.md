@@ -507,7 +507,8 @@ A `read-owners` or `write-owners` target whose part before the last dot is a pro
 (`pkg.api.LIMIT`, read as Python reads it: the longest prefix that is a module, then one name)
 names a name the module's namespace binds: a global, a function, a class, an imported name, or
 a submodule bound on its package. `pkg.api.*` names every name of `pkg.api` and of the modules
-below it.
+below it, and a [table of module names](advanced.md#tables-of-module-names),
+`{ modules = ["pkg.*"], names = ["REGISTRY"] }`, names one name in each module of a glob.
 
 ```toml
 [[tool.heki.read-owners]]

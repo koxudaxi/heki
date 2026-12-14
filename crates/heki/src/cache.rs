@@ -1717,6 +1717,10 @@ mod tests {
             if props.get("modules").is_some() {
                 table.insert("modules".to_owned(), json!(["m"]));
             }
+            // A table of module names (its two keys) names a name of theirs, without a dot.
+            if props.as_object().is_some_and(|p| p.len() == 2) && props.get("names").is_some() {
+                table.insert("names".to_owned(), json!(["a"]));
+            }
             return Value::Object(table);
         }
         if let Some(branch) = branches(schema).first() {

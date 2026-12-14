@@ -24,7 +24,9 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry};
+use heki_env::{
+    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, NameEntry, PassedTo, ScopeEntry,
+};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -273,7 +275,7 @@ impl ExternalNames {
                     .effect_boundaries
                     .iter()
                     .flat_map(|b| &b.forbid_reads))
-                .map(String::as_str)
+                .map(NameEntry::pattern)
                 .chain(read_owners.iter().map(String::as_str))
                 .collect(),
                 "effect-boundaries.forbid-reads",
@@ -416,7 +418,7 @@ impl ConfigContracts {
         let boundary_reads = |reporting: bool| -> Vec<MemberPattern> {
             (config.effect_boundaries.iter())
                 .filter(|b| !reporting || b.unresolved.as_deref() == Some("report"))
-                .flat_map(|b| &b.forbid_reads)
+                .flat_map(|b| b.forbid_reads.iter().map(NameEntry::pattern))
                 .filter_map(|t| {
                     last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok()
                 })
@@ -463,12 +465,12 @@ impl ConfigContracts {
                 .collect(),
             boundary_reads: (config.effect_boundaries.iter())
                 .flat_map(|b| b.forbid_reads.iter().chain(&b.allow_reads))
-                .filter_map(|t| namespace_form(t, |_| true))
+                .filter_map(|t| namespace_form(t.pattern(), |_| true))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-reads").ok())
                 .collect(),
             boundary_writes: (config.effect_boundaries.iter())
                 .flat_map(|b| b.forbid_writes.iter().chain(&b.allow_writes))
-                .filter_map(|t| namespace_form(t, |_| true))
+                .filter_map(|t| namespace_form(t.pattern(), |_| true))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-writes").ok())
                 .collect(),
             external: ExternalNames::new(config, kb),
@@ -1096,16 +1098,19 @@ pub(crate) struct ConfiguredName<'c> {
 /// Every name the contracts of `config` give project functions, classes, attributes, or modules
 /// by (effects and messages are no names).
 pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
+    /// An entry as written, with the pattern it reads as: a table of module names reads as
+    /// its module glob and its name ([`NameEntry::pattern`]).
+    type Named<'c> = (&'c str, &'c str);
     fn add<'c>(
         out: &mut Vec<ConfiguredName<'c>>,
         kind: &'static str,
         contract: &'c str,
-        lists: &[(&'static str, Vec<&'c str>)],
+        lists: &[(&'static str, Vec<Named<'c>>)],
     ) {
-        for (key, texts) in lists {
+        for (key, entries) in lists {
             let key = *key;
-            for &text in texts {
-                let base = split_item(text).map_or(text, |(base, _)| base);
+            for &(text, pattern) in entries {
+                let base = split_item(pattern).map_or(pattern, |(base, _)| base);
                 let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
                 let patterns = std::iter::once(base)
@@ -1122,25 +1127,34 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             }
         }
     }
-    fn texts(entries: &[String]) -> Vec<&str> {
-        entries.iter().map(String::as_str).collect()
+    fn texts(entries: &[String]) -> Vec<Named<'_>> {
+        entries.iter().map(|t| (t.as_str(), t.as_str())).collect()
     }
-    fn scopes(entries: &[ScopeEntry]) -> Vec<&str> {
+    fn names(entries: &[NameEntry]) -> Vec<Named<'_>> {
+        entries.iter().map(|e| (e.text(), e.pattern())).collect()
+    }
+    fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
         (entries.iter())
             .filter_map(|e| e.code()?.pattern())
+            .map(|p| (p, p))
             .collect()
     }
-    fn targets(entries: &[AttributeEntry]) -> Vec<&str> {
-        entries.iter().filter_map(AttributeEntry::pattern).collect()
+    fn targets(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
+        (entries.iter())
+            .filter_map(|e| Some((e.text(), e.pattern()?)))
+            .collect()
     }
-    fn functions(entries: &[FunctionEntry]) -> Vec<&str> {
-        entries.iter().filter_map(FunctionEntry::pattern).collect()
+    fn functions(entries: &[FunctionEntry]) -> Vec<Named<'_>> {
+        (entries.iter())
+            .filter_map(FunctionEntry::pattern)
+            .map(|p| (p, p))
+            .collect()
     }
     // A selector table gives no single name.
-    fn patterns(entries: &[ClassEntry]) -> Vec<&str> {
+    fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
             .filter(|e| matches!(e, ClassEntry::Pattern(_)))
-            .map(ClassEntry::text)
+            .map(|e| (e.text(), e.text()))
             .collect()
     }
     let mut out = Vec::new();
@@ -1175,11 +1189,11 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         let lists = [
             ("scopes", scopes(&r.scopes)),
             ("exclude", functions(&r.exclude)),
-            ("forbid-writes", texts(&r.forbid_writes)),
-            ("forbid-reads", texts(&r.forbid_reads)),
+            ("forbid-writes", names(&r.forbid_writes)),
+            ("forbid-reads", names(&r.forbid_reads)),
             ("forbid-calls", texts(&r.forbid_calls)),
-            ("allow-writes", texts(&r.allow_writes)),
-            ("allow-reads", texts(&r.allow_reads)),
+            ("allow-writes", names(&r.allow_writes)),
+            ("allow-reads", names(&r.allow_reads)),
             ("allow-calls", functions(&r.allow_calls)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);

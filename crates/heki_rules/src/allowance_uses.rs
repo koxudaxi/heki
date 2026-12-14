@@ -6,7 +6,9 @@
 //! else it names.
 
 use crate::selection::RuleSelection;
-use heki_env::{EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnusedAllowances};
+use heki_env::{
+    EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, NameEntry, UnusedAllowances,
+};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -310,8 +312,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     for (i, r) in config.effect_boundaries.iter().enumerate() {
         let lists = vec![
             functions(&r.allow_calls),
-            texts(&r.allow_writes),
-            texts(&r.allow_reads),
+            r.allow_writes.iter().map(NameEntry::text).collect(),
+            r.allow_reads.iter().map(NameEntry::text).collect(),
         ];
         add(effect, i, &r.name, r.unused_allowances, lists);
     }

@@ -1226,12 +1226,12 @@ pub(crate) enum MemberHolder<'s> {
 /// one, as the rest is one name) and it names no item: `pkg.api.LIMIT` is `pkg.api:LIMIT`. A
 /// glob covers the module and the modules below it: `pkg.api.*` is `pkg.api.*:*`. Where both a
 /// module and a name of its package are named so, the configuration is refused
-/// ([`crate::unmatched::ambiguous_entry`]).
+/// ([`crate::unmatched::ambiguous_entry`]). A table of module names comes as its pattern, its
+/// module glob and its name apart (`pkg.*:REGISTRY`, [`heki_env::NamesTable::pattern`]).
 pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Option<String> {
     if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
         return None;
     }
-    // A glob module part has no dotted spelling yet (`pkg.*:REGISTRY`): it stays as written.
     if let Some((_, name)) = text.split_once(':') {
         return (!name.contains('.')).then(|| text.to_owned());
     }
@@ -2160,6 +2160,19 @@ pub(crate) fn parse_targets(
             AttributeEntry::Table(table) => {
                 let target = attribute_target(cx, all, (entry.text(), table), (section, context));
                 out.push(target?);
+                continue;
+            }
+            // The names of the namespaces of the modules its glob names.
+            AttributeEntry::Names(table) => {
+                let t = table.pattern();
+                out.push(ContractTarget {
+                    text: table.text().to_owned(),
+                    attr: Some(MemberPattern::new(last_name(t), None, all, context)?),
+                    key: None,
+                    classes: FxHashSet::default(),
+                    namespace: Some(DottedPattern::new(t, context)?),
+                    exclude: Vec::new(),
+                });
                 continue;
             }
         };

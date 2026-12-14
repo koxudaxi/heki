@@ -35,8 +35,8 @@ use heki_effect::{
 };
 use heki_env::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, Docs, EntryPlace, FunctionEntry,
-    FunctionTable, HekiConfig, ImportExclusion, PairTable, PassedTo, Problem, RemovedEntry,
-    ScopeEntry, Setting, UnmatchedEntries,
+    FunctionTable, HekiConfig, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo,
+    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -275,6 +275,8 @@ enum Listed<'c> {
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
     Attributes(&'c [AttributeEntry]),
+    /// A read or write list of an effect boundary: patterns and tables of module names.
+    Names(&'c [NameEntry]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     ImportExclusions(&'c [ImportExclusion]),
     Scopes(&'c [ScopeEntry]),
@@ -290,6 +292,8 @@ enum TableOf<'c> {
     Attribute(&'c AttributeEntry, &'c AttributeTable),
     Pair(&'c PairTable),
     PassedTo(&'c PassedTo),
+    /// A table of module names, judged as its pattern ([`heki_env::NamesTable::pattern`]).
+    Names(&'c NamesTable),
 }
 
 impl<'c> TableOf<'c> {
@@ -321,7 +325,7 @@ impl<'c> TableOf<'c> {
             Self::Attribute(_, table) => (with(Listed::Attributes(&table.exclude).iter()))
                 .chain(classes(&table.classes))
                 .collect(),
-            Self::Pair(_) | Self::PassedTo(_) => Vec::new(),
+            Self::Pair(_) | Self::PassedTo(_) | Self::Names(_) => Vec::new(),
         }
     }
 }
@@ -363,6 +367,13 @@ impl<'c> Listed<'c> {
                 .map(|e| match e {
                     AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
                     AttributeEntry::Table(table) => (e.text(), Some(TableOf::Attribute(e, table))),
+                    AttributeEntry::Names(table) => (e.text(), Some(TableOf::Names(table))),
+                })
+                .collect(),
+            Self::Names(entries) => (entries.iter())
+                .map(|e| match e {
+                    NameEntry::Pattern(pattern) => (pattern.as_str(), None),
+                    NameEntry::Names(table) => (e.text(), Some(TableOf::Names(table))),
                 })
                 .collect(),
             Self::ImportExclusions(entries) => (entries.iter())
@@ -585,22 +596,22 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             ),
             (
                 "effect-boundaries.forbid-writes",
-                Listed::Texts(&r.forbid_writes),
+                Listed::Names(&r.forbid_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-writes",
-                Listed::Texts(&r.allow_writes),
+                Listed::Names(&r.allow_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.forbid-reads",
-                Listed::Texts(&r.forbid_reads),
+                Listed::Names(&r.forbid_reads),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-reads",
-                Listed::Texts(&r.allow_reads),
+                Listed::Names(&r.allow_reads),
                 Attribute,
             ),
             (
@@ -1251,6 +1262,13 @@ pub(crate) fn unmatched_entries(
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
                         Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to, Selects::Passed),
+                        Some(TableOf::Names(table)) => unmatched_names(
+                            cx,
+                            &mut names,
+                            key.shape,
+                            (kind, key.context),
+                            table.pattern(),
+                        )?,
                         // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
@@ -2189,6 +2207,9 @@ pub enum OldFormKind {
     ModuleDefinitions,
     /// A module part with a glob: `pkg.*:name`, which left `pkg` out, `pkg{,.*}:name`.
     GlobModule,
+    /// A name in the namespaces of the modules a glob names, in a key that names attributes:
+    /// `pkg.*:REGISTRY`.
+    NamespaceName,
     /// `name{,.*}`.
     NestedAlternative,
     /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
@@ -2221,6 +2242,9 @@ impl OldFormKind {
             }
             Self::GlobModule => {
                 "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
+            }
+            Self::NamespaceName => {
+                "a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name"
             }
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
             Self::PassedToMethod => {
@@ -2457,16 +2481,16 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     let tables = config.lint.inline_suppression_table();
-    for scope in tables
-        .iter()
-        .flat_map(|t| &t.allow)
-        .flat_map(|a| a.scopes.iter().flatten())
-    {
-        // The scopes are read as a list of code that takes no table: `module:[!<]*` stays.
-        if let Some(form) = dotted_form(scope, Reading::Code { tables: false }) {
+    let mut scopes: Vec<&str> = Vec::new();
+    for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
+        function_patterns(entry, &mut scopes);
+    }
+    for scope in scopes {
+        // The scopes are read as a list of code, which takes function tables.
+        if let Some(form) = dotted_form(scope, Reading::Code { tables: true }) {
             let entry = RemovedEntry {
                 key: INLINE_SCOPES.to_owned(),
-                entry: scope.clone(),
+                entry: scope.to_owned(),
                 instead: form.instead,
                 differs: form.differs,
                 place: None,
@@ -2480,17 +2504,44 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     out
 }
 
+/// The patterns of `entry`, an entry of a list of code, onto `out`: the pattern, or those of the
+/// `exclude` of its table, at any depth.
+fn function_patterns<'e>(entry: &'e FunctionEntry, out: &mut Vec<&'e str>) {
+    match entry {
+        FunctionEntry::Pattern(pattern) => out.push(pattern),
+        FunctionEntry::Table(table) => {
+            for excluded in &table.exclude {
+                function_patterns(excluded, out);
+            }
+        }
+    }
+}
+
 /// How `entry`, a name of `shape` written in the key `context`, is written now, when it is in
 /// a removed form.
 fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewForm> {
-    // An `entry-packages` entry names packages: one with a colon is its rule's error. A name of
-    // the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted spelling yet,
-    // but every name of a package and the modules below it has one, `pkg.*`.
-    let names_in_module = matches!(shape, Shape::Package)
-        || matches!(shape, Shape::Attribute)
-            && (entry.split_once(':')).is_some_and(|(m, name)| {
-                has_glob_syntax(m) && !name.contains('.') && !names_a_package(m, name)
-            });
+    // An `entry-packages` entry names packages: one with a colon is its rule's error.
+    let in_packages = matches!(shape, Shape::Package);
+    // A name of the namespaces of the modules a glob names (`pkg.*:REGISTRY`) is a table of
+    // module names, with the same glob, but every name of a package and the modules below it
+    // is `pkg.*`. A key that takes no such table (`guarded-by`) leaves the entry to its rule,
+    // and so do the items of a name (`pkg.*:REGISTRY["a"]`, `pkg.*:REGISTRY[*]`), which no table
+    // names.
+    if matches!(shape, Shape::Attribute)
+        && let Some((module, name)) = entry.split_once(':')
+        && has_glob_syntax(module)
+        && !name.contains('.')
+        && !names_a_package(module, name)
+    {
+        let (kind, key) = context.split_once('.').unwrap_or((context, ""));
+        let table = heki_env::takes_names_tables(kind, key)
+            && crate::mut_rules::split_item(entry).is_none()
+            && !entry.ends_with(heki_effect::ITEMS_ATTR)
+            && !name.is_empty()
+            && !name.contains(':');
+        let written = format!("{{ modules = [\"{module}\"], names = [\"{name}\"] }}");
+        return table.then(|| NewForm::same(OldFormKind::NamespaceName, vec![written]));
+    }
     let reading = Reading::of(shape, context);
     match shape {
         // A call target with an argument list or on any receiver: removed, with no new form.
@@ -2502,7 +2553,7 @@ fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewF
         Shape::Definition(Definition::Scope) if context == SCOPES => {
             lambda_form(entry).or_else(|| dotted_form(entry, reading))
         }
-        _ => dotted_form(entry, reading).filter(|_| !names_in_module || !entry.contains(':')),
+        _ => dotted_form(entry, reading).filter(|_| !in_packages || !entry.contains(':')),
     }
 }
 

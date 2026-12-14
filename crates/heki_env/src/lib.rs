@@ -37,7 +37,8 @@ pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_ope
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, ImportExclusion, PairTable, PassedTo, ScopeEntry, takes_function_tables,
+    GroupEntry, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo, ScopeEntry,
+    takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -677,19 +678,24 @@ pub struct EffectBoundaryRule {
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
     /// `import-probes`, `writes-environment`, `nondeterminism`.
     pub forbid: Vec<String>,
-    /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.
-    pub forbid_writes: Vec<String>,
-    /// `Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or
-    /// attributes of modules outside the project by their full name (`sys.platform`).
-    pub forbid_reads: Vec<String>,
+    /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,
+    /// and names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names
+    /// (`{ modules = ["pkg.*"], names = ["REGISTRY"] }`).
+    pub forbid_writes: Vec<NameEntry>,
+    /// `Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them,
+    /// names of modules as for `forbid-writes`, or attributes of modules outside the project by
+    /// their full name (`sys.platform`).
+    pub forbid_reads: Vec<NameEntry>,
     /// Functions, methods, or classes (construction) the boundary forbids calling, as for
     /// `call-owners` targets without an argument list, or functions and classes outside the
     /// project by their full name (`os.getenv`).
     pub forbid_calls: Vec<String>,
-    /// `Class.attr` writes the boundary allows of those `forbid-writes` names.
-    pub allow_writes: Vec<String>,
-    /// `Class.attr` reads the boundary allows of those `forbid-reads` names.
-    pub allow_reads: Vec<String>,
+    /// `Class.attr` writes the boundary allows of those `forbid-writes` names, and names of
+    /// modules as `forbid-writes` writes them.
+    pub allow_writes: Vec<NameEntry>,
+    /// `Class.attr` reads the boundary allows of those `forbid-reads` names, and names of modules
+    /// as `forbid-reads` writes them.
+    pub allow_reads: Vec<NameEntry>,
     /// Callees (dotted patterns, or function tables) whose effects are allowed: calls of them are
     /// no `forbid-calls` violation, and paths through them are not followed.
     pub allow_calls: Vec<FunctionEntry>,
