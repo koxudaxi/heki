@@ -86,6 +86,7 @@ impl<T> VarMap<T> {
         T: 'm,
     {
         let mut done = FxHashMap::default();
+        let f = |key, value: &T| f(VarId(key), value);
         (maps.into_iter())
             .map(|m| {
                 VarMap(
@@ -288,13 +289,13 @@ fn meet<T>(
 fn filter_map<T, U>(
     node: &Rc<Node<T>>,
     done: &mut FxHashMap<*const Node<T>, Option<Rc<Node<U>>>>,
-    f: &impl Fn(VarId, &T) -> Option<U>,
+    f: &impl Fn(u32, &T) -> Option<U>,
 ) -> Option<Rc<Node<U>>> {
     if let Some(converted) = done.get(&Rc::as_ptr(node)) {
         return converted.clone();
     }
     let converted = match &**node {
-        Node::Leaf(key, value) => f(VarId(*key), value).map(|v| Rc::new(Node::Leaf(*key, v))),
+        Node::Leaf(key, value) => f(*key, value).map(|v| Rc::new(Node::Leaf(*key, v))),
         Node::Branch {
             prefix,
             bit,
