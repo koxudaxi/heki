@@ -27,7 +27,9 @@ use crate::types::{
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
-use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
+use heki_ir::walk::{
+    Answer, Budget, FnShape, Metered, ReadLog, SharedMemo, Tallied, Use, Visit, reach,
+};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
     FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, Must,
@@ -68,6 +70,56 @@ pub(crate) mod stores;
 mod type_names;
 mod workspace;
 
+/// The tallies of the tables of [`ProjectDecls`] ([`Metered`]).
+pub(crate) mod tables {
+    heki_ir::tally! {
+        pub(crate) Modules = "index ProjectDecls::modules";
+        pub(crate) PytestModules = "index ProjectDecls::pytest_modules";
+        pub(crate) Subclasses = "index ProjectDecls::subclasses";
+        pub(crate) ProductionSubclasses = "index ProjectDecls::production_subclasses";
+        pub(crate) PropertyNames = "index ProjectDecls::property_names";
+        pub(crate) ReturningNames = "index ProjectDecls::returning_names";
+        pub(crate) BindingNames = "index ProjectDecls::binding_names";
+        pub(crate) AliasNames = "index ProjectDecls::alias_names";
+        pub(crate) TypedDicts = "index ProjectDecls::typed_dicts";
+        pub(crate) Frozen = "index ProjectDecls::frozen";
+        pub(crate) Built = "index ProjectDecls::built";
+        pub(crate) ProtocolClasses = "index ProjectDecls::protocol_classes";
+        pub(crate) Protocols = "index ProjectDecls::protocols";
+        pub(crate) GrownElsewhere = "index ProjectDecls::grown_elsewhere";
+        pub(crate) ReboundElsewhere = "index ProjectDecls::rebound_elsewhere";
+        pub(crate) ReboundInTests = "index ProjectDecls::rebound_in_tests";
+        pub(crate) GetattrCalled = "index ProjectDecls::getattr_called";
+        pub(crate) GetattrOpen = "index ProjectDecls::getattr_open";
+        pub(crate) ReboundOwners = "index ProjectDecls::rebound_owners";
+        pub(crate) FieldValues = "index ProjectDecls::field_values";
+        pub(crate) HeldValues = "index ProjectDecls::held_values";
+        pub(crate) ChangedPaths = "index ProjectDecls::changed_paths";
+        pub(crate) CopyRegistered = "index ProjectDecls::copy_registered";
+        pub(crate) Families = "index ProjectDecls::families";
+        pub(crate) Lines = "index ProjectDecls::lines";
+        pub(crate) KeptAnswers = "index ProjectDecls kept answers";
+        pub(crate) ElsewhereGlobals = "index ProjectDecls::elsewhere.globals";
+        pub(crate) ElsewhereAttrs = "index ProjectDecls::elsewhere.attrs";
+        pub(crate) ElsewhereOnInstances = "index ProjectDecls::elsewhere.on_instances";
+        pub(crate) ElsewhereUnnamed = "index ProjectDecls::elsewhere.unnamed";
+        pub(crate) ElsewhereGlobalsInTests = "index ProjectDecls::elsewhere.globals_in_tests";
+        pub(crate) ElsewhereUnnamedInTests = "index ProjectDecls::elsewhere.unnamed_in_tests";
+        pub(crate) ElsewhereHandedOn = "index ProjectDecls::elsewhere.handed_on";
+        pub(crate) ElsewhereHeld = "index ProjectDecls::elsewhere.held";
+        pub(crate) ElsewhereUntypedAttrs = "index ProjectDecls::elsewhere.untyped_attrs";
+        pub(crate) ElsewhereUntypedPastGuard = "index ProjectDecls::elsewhere.untyped_past_guard";
+        pub(crate) ElsewhereUntypedDeleted = "index ProjectDecls::elsewhere.untyped_deleted";
+        pub(crate) ElsewhereDeletedAttrs = "index ProjectDecls::elsewhere.deleted_attrs";
+        pub(crate) ElsewhereAnyModuleGlobals = "index ProjectDecls::elsewhere.any_module_globals";
+        pub(crate) ElsewhereOnClasses = "index ProjectDecls::elsewhere.on_classes";
+        pub(crate) ElsewhereOnClassesBuilt = "index ProjectDecls::elsewhere.on_classes_built";
+        pub(crate) ElsewhereUnnamedOnClasses = "index ProjectDecls::elsewhere.unnamed_on_classes";
+        pub(crate) ElsewhereHookedClasses = "index ProjectDecls::elsewhere.hooked_classes";
+        pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
+    }
+}
+
 use decorated::DecoratorScopes;
 pub use decorated::{CallArguments, DecoratorUse, HandsCallOn};
 pub use fields::{
@@ -83,28 +135,29 @@ pub(crate) use type_names::type_expression_text;
 /// The derived indexes of a [`ProjectDecls`] version (`ProjectDecls::index_changes`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Indexes {
-    subclasses: FxHashMap<String, Vec<String>>,
-    production_subclasses: FxHashMap<String, Vec<String>>,
-    property_names: FxHashSet<String>,
-    returning_names: FxHashSet<String>,
-    binding_names: FxHashSet<String>,
-    alias_names: FxHashSet<String>,
-    frozen: FxHashSet<String>,
-    built: FxHashMap<String, Built>,
-    typed_dicts: FxHashSet<String>,
-    protocol_classes: FxHashSet<String>,
-    protocols: FxHashMap<String, ImplementedBy>,
-    grown_elsewhere: FxHashSet<String>,
-    rebound_elsewhere: FxHashSet<String>,
-    rebound_in_tests: FxHashSet<String>,
-    getattr_called: FxHashSet<String>,
-    getattr_open: FxHashSet<String>,
-    changed_paths: BTreeMap<String, PathChange>,
-    copy_registered: FxHashSet<String>,
-    families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
+    subclasses: Metered<FxHashMap<String, Vec<String>>, tables::Subclasses>,
+    production_subclasses: Metered<FxHashMap<String, Vec<String>>, tables::ProductionSubclasses>,
+    property_names: Metered<FxHashSet<String>, tables::PropertyNames>,
+    returning_names: Metered<FxHashSet<String>, tables::ReturningNames>,
+    binding_names: Metered<FxHashSet<String>, tables::BindingNames>,
+    alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
+    frozen: Metered<FxHashSet<String>, tables::Frozen>,
+    built: Metered<FxHashMap<String, Built>, tables::Built>,
+    typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
+    protocol_classes: Metered<FxHashSet<String>, tables::ProtocolClasses>,
+    protocols: Metered<FxHashMap<String, ImplementedBy>, tables::Protocols>,
+    grown_elsewhere: Metered<FxHashSet<String>, tables::GrownElsewhere>,
+    rebound_elsewhere: Metered<FxHashSet<String>, tables::ReboundElsewhere>,
+    rebound_in_tests: Metered<FxHashSet<String>, tables::ReboundInTests>,
+    getattr_called: Metered<FxHashSet<String>, tables::GetattrCalled>,
+    getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
+    changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
+    copy_registered: Metered<FxHashSet<String>, tables::CopyRegistered>,
+    families:
+        Metered<FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>, tables::Families>,
     setstate_called: bool,
-    pytest_modules: FxHashMap<String, Vec<String>>,
-    rebound_owners: FxHashSet<String>,
+    pytest_modules: Metered<FxHashMap<String, Vec<String>>, tables::PytestModules>,
+    rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
 }
 
 /// The project classes a value of a container family's class may be at one level (R2 over the
@@ -4811,8 +4864,10 @@ impl<K, T> Default for KeptAnswers<K, T> {
 }
 
 impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
-    /// The shard keeping the answer for `key`.
+    /// The shard keeping the answer for `key`. Each answer looked up counts as an entry of the
+    /// project's tables ([`tables::KeptAnswers`]).
     fn shard(&self, key: &K) -> &KeptShard<K, T> {
+        tables::KeptAnswers::tally().add(1);
         let hash = FxBuildHasher.hash_one(key);
         &self.shards[(hash >> 32) as usize % KEPT_SHARDS]
     }
@@ -4834,8 +4889,20 @@ impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
 pub struct DerivedDecls {
     indexes: Indexes,
     elsewhere: stores::Elsewhere,
-    field_values: FxHashMap<(String, String), Changeable>,
-    held_values: FxHashMap<(String, String), BoundObjects>,
+    field_values: Metered<FxHashMap<(String, String), Changeable>, tables::FieldValues>,
+    held_values: Metered<FxHashMap<(String, String), BoundObjects>, tables::HeldValues>,
+}
+
+/// A set of names among the derived indexes of [`ProjectDecls`].
+type NameSet<T> = Metered<FxHashSet<String>, T>;
+
+/// The names in one of `a` and `b` only.
+fn names_in_one<'n, T: Tallied>(
+    a: &'n NameSet<T>,
+    b: &'n NameSet<T>,
+) -> impl Iterator<Item = &'n String> {
+    let only_a = a.iter().filter(|name| !b.contains(*name));
+    only_a.chain(b.iter().filter(|name| !a.contains(*name)))
 }
 
 /// The indexes both passes of a [`DeclPasses`] derive from their modules.
@@ -4850,98 +4917,99 @@ pub struct DerivedPasses {
 pub struct ProjectDecls {
     /// Shared with the index's file summaries and the other passes: one copy of each module's
     /// declarations.
-    modules: FxHashMap<String, Arc<ModuleDecls>>,
+    modules: Metered<FxHashMap<String, Arc<ModuleDecls>>, tables::Modules>,
     /// Each name the modules' pytest declarations mention, with those modules, sorted
     /// ([`fixtures::PytestDecls::names`]), the modules whose calls of a name bound to
     /// `parametrize` in another module name a parameter ([`fixtures::aliased_parametrize`]),
     /// and the modules registering a fixture of another module they bind
     /// ([`ProjectDecls::fixture_binders`]).
-    pytest_modules: FxHashMap<String, Vec<String>>,
+    pytest_modules: Metered<FxHashMap<String, Vec<String>>, tables::PytestModules>,
     /// Class fqn -> direct project subclasses.
-    subclasses: FxHashMap<String, Vec<String>>,
+    subclasses: Metered<FxHashMap<String, Vec<String>>, tables::Subclasses>,
     /// Class fqn -> its direct project subclasses of modules that are no test modules
     /// ([`ModuleDecls::test_module`]), for each class a test module derives from directly. A
     /// class without such an entry has no test subclass: [`Self::subclasses`] is its list.
-    production_subclasses: FxHashMap<String, Vec<String>>,
+    production_subclasses: Metered<FxHashMap<String, Vec<String>>, tables::ProductionSubclasses>,
     /// Names of the property getters (`FunctionDecl::is_property`) of every class: an
     /// attribute read with another name runs no getter, without walking any class hierarchy.
-    property_names: FxHashSet<String>,
+    property_names: Metered<FxHashSet<String>, tables::PropertyNames>,
     /// Names of the functions, methods, and getters returning a parameter or an attribute of
     /// one (`FunctionDecl::returns_param`), or what calls return (`FunctionDecl::forwards`): a
     /// call or a read with another name hands out no such object, without resolving it.
-    returning_names: FxHashSet<String>,
+    returning_names: Metered<FxHashSet<String>, tables::ReturningNames>,
     /// Names of the functions and methods whose calls the private-class join reads
     /// ([`Self::bound_params`]): a call, a reference, or a `getattr` with another name passes
     /// such a function nothing, without resolving it.
-    binding_names: FxHashSet<String>,
+    binding_names: Metered<FxHashSet<String>, tables::BindingNames>,
     /// Names class bodies bind to a module-level name outside a field
     /// (`ClassDecl::named_attrs`): an attribute with another name is no class alias
     /// ([`Self::class_alias`]), without walking any class hierarchy.
-    alias_names: FxHashSet<String>,
+    alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
     /// Every project class deriving (transitively) from `TypedDict`.
-    typed_dicts: FxHashSet<String>,
+    typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
     /// Every frozen project class (`Self::transform_builds`).
-    frozen: FxHashSet<String>,
+    frozen: Metered<FxHashSet<String>, tables::Frozen>,
     /// Every project class a PEP 681 `dataclass_transform` builds (`Self::transform_builds`),
     /// with the settings it builds the class's own fields with.
-    built: FxHashMap<String, Built>,
+    built: Metered<FxHashMap<String, Built>, tables::Built>,
     /// Every project protocol ([`Self::is_protocol`]).
-    protocol_classes: FxHashSet<String>,
+    protocol_classes: Metered<FxHashSet<String>, tables::ProtocolClasses>,
     /// Every project protocol with the project classes implementing it structurally
     /// (`Self::protocol_implementations`).
-    protocols: FxHashMap<String, ImplementedBy>,
+    protocols: Metered<FxHashMap<String, ImplementedBy>, tables::Protocols>,
     /// Canonical fqns of module globals another project module may grow or rebinds
     /// (`ModuleDecls::grown_globals`).
-    grown_elsewhere: FxHashSet<String>,
+    grown_elsewhere: Metered<FxHashSet<String>, tables::GrownElsewhere>,
     /// Those a project module rebinds or deletes through the module object or a dotted name
     /// (`ModuleDecls::rebound_globals`; their own module's patch of its name included), a test
     /// module excluded.
-    rebound_elsewhere: FxHashSet<String>,
+    rebound_elsewhere: Metered<FxHashSet<String>, tables::ReboundElsewhere>,
     /// Those a test module rebinds, deletes, or patches ([`ModuleDecls::test_module`]): bound
     /// again for the code of test modules alone ([`Asker::Tests`]).
-    rebound_in_tests: FxHashSet<String>,
+    rebound_in_tests: Metered<FxHashSet<String>, tables::ReboundInTests>,
     /// The modules whose `__getattr__` binds the global its argument names
     /// (`ModuleDecls::getattr_rebinds`) and another project module loads
     /// (`ModuleDecls::getattr_loads`).
-    getattr_called: FxHashSet<String>,
+    getattr_called: Metered<FxHashSet<String>, tables::GetattrCalled>,
     /// The modules whose `__getattr__` another project module may make serve other objects
     /// than [`ModuleDecls::getattr_exports`] says: it stores into the module under a name heki
     /// cannot read, or rebinds or stores into a global the hook reads
     /// ([`GetattrExports::globals`]).
-    getattr_open: FxHashSet<String>,
+    getattr_open: Metered<FxHashSet<String>, tables::GetattrOpen>,
     /// The dotted prefixes of the names in `rebound_elsewhere` and `rebound_in_tests` (`pkg.mod.C` of
     /// `pkg.mod.C.run.__code__`): another module rebinds no attribute of a class not among them.
-    rebound_owners: FxHashSet<String>,
+    rebound_owners: Metered<FxHashSet<String>, tables::ReboundOwners>,
     /// What project modules store into the globals of other modules and into the instances of
     /// their classes, joined (`ModuleDecls::stores_elsewhere`), and the modules whose own types
     /// then hold no longer.
     elsewhere: stores::Elsewhere,
     /// What every project module binds to each read-only container field of a class, by class
     /// and field (`ModuleDecls::field_values`, [`Self::field_rejects_changes`]).
-    field_values: FxHashMap<(String, String), Changeable>,
+    field_values: Metered<FxHashMap<(String, String), Changeable>, tables::FieldValues>,
     /// What every project module's constructions and other stores bind to the attributes of
     /// the instances of private classes, by class and attribute (`FieldValues::held`,
     /// [`Self::constructed_value`]).
-    held_values: FxHashMap<(String, String), BoundObjects>,
+    held_values: Metered<FxHashMap<(String, String), BoundObjects>, tables::HeldValues>,
     /// Some project module calls `__setstate__` itself (`ModuleDecls::calls_setstate`).
     setstate_called: bool,
     /// The packages whose `__path__` a project module changes (`ModuleDecls::path_changes`, the
     /// changes joined), and the packages heki could not read, as `PathChange::Replaced`; sorted,
     /// so the packages under a name are one range.
-    changed_paths: BTreeMap<String, PathChange>,
+    changed_paths: Metered<BTreeMap<String, PathChange>, tables::ChangedPaths>,
     /// The canonical fqns of the classes a project module registers with `copyreg`
     /// (`ModuleDecls::copy_registrations`), with `*` when one names a class heki cannot.
-    copy_registered: FxHashSet<String>,
+    copy_registered: Metered<FxHashSet<String>, tables::CopyRegistered>,
     /// For each family and level of the container families, the project classes a value may be
     /// in the code of each asker (`Self::family_members`).
-    families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
+    families:
+        Metered<FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>, tables::Families>,
     recorder: Recorder,
     /// The MROs computed so far, by how the bases are named (`Self::mro`,
     /// `Self::declared_mro`) and class; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
     mros: KeptAnswers<(Chase, String), Arc<[String]>>,
     /// One shared [`crate::ClassLine`] per class (`Self::lineage`); cleared with the indexes.
-    lines: RwLock<FxHashMap<String, crate::SharedLine>>,
+    lines: RwLock<Metered<FxHashMap<String, crate::SharedLine>, tables::Lines>>,
     /// The answers of [`Self::class_str_constant`] so far, by class, name, whether the object
     /// may be of a subclass, and the code that asks; cleared with the indexes.
     class_constants: KeptAnswers<(String, String, ConstantRead, Asker), Option<String>>,
@@ -5510,65 +5578,85 @@ impl ProjectDecls {
                 out.insert(KeyKind::Subclasses, class);
             }
         }
-        let mut differ = |kind: KeyKind, a: &FxHashSet<String>, b: &FxHashSet<String>| {
-            for key in a.symmetric_difference(b) {
+        fn differ<T: Tallied>(out: &mut DeclKeys, kind: KeyKind, a: &NameSet<T>, b: &NameSet<T>) {
+            for key in names_in_one(a, b) {
                 out.insert(kind, key);
             }
-        };
+        }
         differ(
+            &mut out,
             KeyKind::PropertyName,
             &before.property_names,
             &self.property_names,
         );
         differ(
+            &mut out,
             KeyKind::ReturningName,
             &before.returning_names,
             &self.returning_names,
         );
         differ(
+            &mut out,
             KeyKind::BindingName,
             &before.binding_names,
             &self.binding_names,
         );
-        differ(KeyKind::AliasName, &before.alias_names, &self.alias_names);
-        differ(KeyKind::ClassFact, &before.frozen, &self.frozen);
-        differ(KeyKind::ClassFact, &before.typed_dicts, &self.typed_dicts);
         differ(
+            &mut out,
+            KeyKind::AliasName,
+            &before.alias_names,
+            &self.alias_names,
+        );
+        differ(&mut out, KeyKind::ClassFact, &before.frozen, &self.frozen);
+        differ(
+            &mut out,
+            KeyKind::ClassFact,
+            &before.typed_dicts,
+            &self.typed_dicts,
+        );
+        differ(
+            &mut out,
             KeyKind::ClassFact,
             &before.protocol_classes,
             &self.protocol_classes,
         );
         differ(
+            &mut out,
             KeyKind::GrownGlobal,
             &before.grown_elsewhere,
             &self.grown_elsewhere,
         );
         differ(
+            &mut out,
             KeyKind::GrownGlobal,
             &before.rebound_elsewhere,
             &self.rebound_elsewhere,
         );
         differ(
+            &mut out,
             KeyKind::GrownGlobal,
             &before.rebound_in_tests,
             &self.rebound_in_tests,
         );
         differ(
+            &mut out,
             KeyKind::GrownGlobal,
             &before.getattr_called,
             &self.getattr_called,
         );
         differ(
+            &mut out,
             KeyKind::ClassFact,
             &before.copy_registered,
             &self.copy_registered,
         );
         differ(
+            &mut out,
             KeyKind::ReboundOwner,
             &before.rebound_owners,
             &self.rebound_owners,
         );
-        for module in (before.getattr_open).symmetric_difference(&self.getattr_open) {
+        for module in names_in_one(&before.getattr_open, &self.getattr_open) {
             out.insert(KeyKind::GrownGlobal, &format!("{module}.__getattr__"));
         }
         for class in before.built.keys().chain(self.built.keys()) {
@@ -5769,25 +5857,27 @@ impl ProjectDecls {
                 (class.clone(), production.cloned().collect())
             })
             .collect();
-        self.subclasses = subclasses;
-        self.pytest_modules = pytest_modules;
-        self.property_names = property_names;
-        self.returning_names = returning_names;
-        self.binding_names = binding_names;
-        self.alias_names = alias_names;
+        self.subclasses = Metered::new(subclasses);
+        self.pytest_modules = Metered::new(pytest_modules);
+        self.property_names = Metered::new(property_names);
+        self.returning_names = Metered::new(returning_names);
+        self.binding_names = Metered::new(binding_names);
+        self.alias_names = Metered::new(alias_names);
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
-        self.families = self.family_members();
+        self.families = Metered::new(self.family_members());
         self.forget_class_reads();
         self.typed_dicts = TYPED_DICT_BASES
             .iter()
             .flat_map(|b| self.subclasses_of(b, Asker::Tests))
             .collect();
-        (self.frozen, self.built) = self.transform_builds();
-        self.protocol_classes = self.declared_protocols();
-        self.protocols = self.protocol_implementations();
-        self.grown_elsewhere = self.globals_changed_elsewhere(|m| &m.grown_globals);
-        self.rebound_elsewhere = self.globals_rebound(|m| m.rebound_globals_if(false));
-        self.rebound_in_tests = self.globals_rebound(|m| m.rebound_globals_if(true));
+        let (frozen, built) = self.transform_builds();
+        (self.frozen, self.built) = (Metered::new(frozen), Metered::new(built));
+        self.protocol_classes = Metered::new(self.declared_protocols());
+        self.protocols = Metered::new(self.protocol_implementations());
+        self.grown_elsewhere = Metered::new(self.globals_changed_elsewhere(|m| &m.grown_globals));
+        self.rebound_elsewhere =
+            Metered::new(self.globals_rebound(|m| m.rebound_globals_if(false)));
+        self.rebound_in_tests = Metered::new(self.globals_rebound(|m| m.rebound_globals_if(true)));
         self.forget_class_reads();
         self.getattr_called = (self
             .globals_changed_elsewhere(|m| &m.getattr_loads)
@@ -5807,10 +5897,12 @@ impl ProjectDecls {
         self.rebound_owners = (named.chain(self.rebound_by_store_owners()))
             .map(str::to_owned)
             .collect();
-        (self.field_values, self.held_values) = self.joined_field_values();
-        self.getattr_open = self.getattr_hooks_changed();
+        let (field_values, held_values) = self.joined_field_values();
+        (self.field_values, self.held_values) =
+            (Metered::new(field_values), Metered::new(held_values));
+        self.getattr_open = Metered::new(self.getattr_hooks_changed());
         self.forget_class_reads();
-        self.changed_paths = self.package_path_changes();
+        self.changed_paths = Metered::new(self.package_path_changes());
         self.copy_registered = self
             .modules
             .values()
@@ -6943,11 +7035,11 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::Subclasses, class));
         let listed = match asker {
             Asker::Production => {
-                (self.production_subclasses.get(class)).or_else(|| self.subclasses.get(class))
+                (self.production_subclasses.list(class)).or_else(|| self.subclasses.list(class))
             }
-            Asker::Tests => self.subclasses.get(class),
+            Asker::Tests => self.subclasses.list(class),
         };
-        listed.map_or(&[], Vec::as_slice)
+        listed.unwrap_or(&[])
     }
 
     /// Chase re-exports (`pkg.Foo` where `pkg/__init__.py` does `from .sub import Foo`).
@@ -11959,9 +12051,9 @@ pub struct DeclPasses {
 /// ([`ProjectDecls::completed_joins`]).
 type CompletedJoins = (
     stores::Elsewhere,
-    FxHashMap<(String, String), Changeable>,
-    FxHashMap<(String, String), BoundObjects>,
-    FxHashSet<String>,
+    Metered<FxHashMap<(String, String), Changeable>, tables::FieldValues>,
+    Metered<FxHashMap<(String, String), BoundObjects>, tables::HeldValues>,
+    Metered<FxHashSet<String>, tables::ReboundOwners>,
 );
 
 impl DeclPasses {
@@ -12035,8 +12127,9 @@ impl DeclPasses {
     /// ([`ModuleDecls::structural`]), with that pass 1: what [`Self::of_passes`] needs besides the
     /// completed declarations to make these passes again.
     pub fn pass1_differing(&self) -> Vec<(String, Arc<ModuleDecls>)> {
-        let modules = (self.structural.modules.par_iter())
-            .filter_map(|(name, _)| Some((name.clone(), self.pass1_of(name)?)));
+        let names: Vec<&String> = self.structural.modules.keys().collect();
+        let modules =
+            (names.into_par_iter()).filter_map(|name| Some((name.clone(), self.pass1_of(name)?)));
         let mut out: Vec<(String, Arc<ModuleDecls>)> = modules.collect();
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         out
@@ -12138,7 +12231,7 @@ impl DeclPasses {
         // The stores of the completed declarations decide some of the owners
         // (`ProjectDecls::rebound_by_store_owners`), also when no base moved.
         let now = &self.completed.rebound_owners;
-        for class in rebound_owners.symmetric_difference(now) {
+        for class in names_in_one(rebound_owners, now) {
             out.insert(KeyKind::ReboundOwner, class);
         }
         out

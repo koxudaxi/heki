@@ -118,6 +118,7 @@ pub use summary::BLOCKING_EFFECTS;
 
 use heki_ast::{Place, Span};
 use heki_ir::ModuleIr;
+use heki_ir::walk::Metered;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
 use heki_semantic::SemanticModel;
 use rayon::prelude::*;
@@ -4566,13 +4567,30 @@ pub struct SiteEffect {
     pub once_loops: u64,
 }
 
+/// The tallies of the tables of [`ProjectIndex`] ([`Metered`]).
+pub mod tables {
+    heki_ir::tally! {
+        /// The tally of [`ProjectIndex::files`](crate::ProjectIndex::files).
+        pub Files = "index ProjectIndex::files";
+        /// The tally of [`ProjectIndex::reverse_call_graph`](crate::ProjectIndex::reverse_call_graph).
+        pub ReverseCallGraph = "index ProjectIndex::reverse_call_graph";
+        /// The tally of the defining files of the functions of a
+        /// [`ProjectIndex`](crate::ProjectIndex).
+        pub FuncFiles = "index ProjectIndex::func_files";
+    }
+}
+
+/// The summaries of the files of a [`ProjectIndex`], by path.
+pub type Files = Metered<FxHashMap<PathBuf, FileSummary>, tables::Files>;
+
 /// Incremental project-wide summary & reverse call-graph index.
 #[derive(Debug, Default, Clone)]
 pub struct ProjectIndex {
-    pub files: FxHashMap<PathBuf, FileSummary>,
-    pub reverse_call_graph: FxHashMap<FuncKey, FxHashSet<FuncKey>>,
+    pub files: Files,
+    pub reverse_call_graph:
+        Metered<FxHashMap<FuncKey, FxHashSet<FuncKey>>, tables::ReverseCallGraph>,
     /// Defining file of every summarized function.
-    pub(crate) func_files: FxHashMap<FuncKey, PathBuf>,
+    pub(crate) func_files: Metered<FxHashMap<FuncKey, PathBuf>, tables::FuncFiles>,
     /// The declared contracts the summaries depend on (`None`: no contract facts).
     pub(crate) contracts: Option<Arc<dyn Contracts>>,
     /// Propagation leaves typed writes where they are made: callers get neither the write sites
@@ -4807,7 +4825,7 @@ pub fn analyze_declared_project(
 /// and nothing propagation derived. A summary replaced here drops the one it replaces, and
 /// [`Self::build`] propagates once.
 pub struct IndexFiles {
-    pub files: FxHashMap<PathBuf, FileSummary>,
+    pub files: Files,
     contracts: Option<Arc<dyn Contracts>>,
     typed_writes: TypedWrites,
     opt_in: OptInFacts,

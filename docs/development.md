@@ -507,6 +507,17 @@ the call graph, or the class hierarchy goes through them:
   deciding each one read, so the language server's recorded dependencies stay complete. The
   other engines hold per-analysis state and are not `Sync`, so none can be stored in the shared
   `ProjectIndex`.
+- `Metered` holds every table of the project-wide indexes: the project index (the summaries by
+  file, the reverse call graph, the defining file of each function), the project declarations
+  (the modules, the subclasses, the name sets, the protocols, the stores modules make
+  elsewhere, and every answer their memo tables and `SharedMemo` hand out), and the call graph
+  a propagation builds (the call sites of each function, the calls of each node, and the calls
+  and callers of each component of call cycles). Its reads and writes count the entries they
+  hand out or touch into the table's `Tally`: a lookup one, an iteration one per entry it
+  yields, and a lookup of a list it hands out whole (the subclasses of a class) one more per
+  item of the list. It has no way to the collection inside, so even the index's own module reads a table
+  through it, and a loop that scans a table once per item counts the square of the table, as a
+  walk without a budget counts its steps. Without `--walk-steps` a count is one load of a flag.
 
 `crates/heki/tests/architecture_walks.rs` finds walks written by hand in the analysis crates:
 recursion over IR ids (W1), worklists (W2), passes repeated until nothing changes (W3), and the
@@ -519,6 +530,13 @@ shows only in time. A data flow over a function's blocks is a `fixpoint` whose n
 blocks, and its facts are counted like any other. `crates/heki/tests/walks.allow` lists the
 functions it still allows, each with its reason. The test fails on a finding the list does not
 allow and on an entry that finds nothing any more, so the list only shrinks as walks move.
+It also checks that the structs and type aliases of the project-wide indexes hold their tables
+in `Metered` (no `HashMap`, set, `BTreeMap`, or `Vec` field, also behind a lock, an `Option`, or a
+pointer), and that `Metered` hands out no way to its collection (no `Deref`, `AsRef`, or
+`Borrow`, and no public method returning it). A table added to one of them without its tally
+fails the test. The tables of a module or a file (`ModuleDecls`, `FileSummary`) and those a
+rule builds for itself are not metered: a loop over them counts only the walks and the metered
+tables it reads.
 
 ```console
 $ cargo build --release -p heki --features count-alloc
@@ -552,7 +570,8 @@ down from one machine to another unlike a `heki check` run. A shape over the lim
 more and keeps the least of the three times, the way the references are timed. A family measured
 past 2 s has a limit of its own in the script (`Family.limit_seconds`), just above what it took.
 `heki check --walk-steps <path>` (hidden)
-writes the steps each owner's walks took per function as JSON: the gate also fails when an
+writes the steps each owner's walks took per function as JSON, and the entries each metered table
+handed out as the steps of an owner named after the table: the gate also fails when an
 owner's steps grow more than
 2.5 times from half the size to the full size, or when a budget is spent on a shape like real code.
 `KNOWN_OVER` in the script lists the shapes known to cost more, and only shrinks: a listed shape
@@ -568,12 +587,14 @@ faster, the way `KNOWN_STEPS` does. A shape is compared only when its heap past 
 least 8 MiB at full size, and not when `KNOWN_OVER` lists it. The gate sees a loop that allocates in
 proportion to its own work and that no step counter meters: a copy of a table per argument (the string
 constants of a call, 4 times for twice the arguments) or a lookup per class that reads the MRO of every
-class of a name (2.6 times). It does not see a loop that only reads: a scan of a local table per node,
-such as the most calls of a member found again per member in the call graph component, allocates nothing,
-and a walk that spends its budget and returns early shows no steps either. Such loops stay with review and
-with the time limit of the shapes, which a loop of that kind passes at the sizes the gate models. The
-shapes of the three loops are in the script: `ring_closed_by_overrides` (a scan of a local table, not
-seen), `unrelated_classes_guarding_one_attribute` and `one_call_with_many_string_arguments` (seen).
+class of a name (2.6 times). It does not see a loop that only reads, and a walk that spends its budget
+and returns early shows no steps either. The steps see a loop that reads a metered table once per item:
+the most calls of a member found again per member of a call graph component reads the component's calls,
+and the MRO of every class of a name read per class reads the declarations. A loop that only reads a
+table of its own stays with review and with the time limit of the shapes, which a loop of that kind
+passes at the sizes the gate models. The shapes of the three loops are in the script:
+`ring_closed_by_overrides` (seen by the steps), `unrelated_classes_guarding_one_attribute` (by the
+heap and the steps), and `one_call_with_many_string_arguments` (by the heap).
 
 Each bound comes with a shape in `crates/heki/tests/e2e_analysis_bounds.rs` that is slow without it.
 The test counts the steps of the walks (`heki check --walk-steps`, `heki inspect --imports
@@ -582,9 +603,12 @@ pairing of entries with reports compares) on the shape and on the same
 shape eight times smaller, and compares the counts, not times, so the result does not depend on the
 machine's speed or load: each owner's steps may grow at most sixteen times, and no owner may spend
 its budget on the full shape unless the test names it (`check_past_budgets`: a shape made to pass
-a budget). A walk made quadratic spends its budget, and a walk without one takes the extra steps.
-either fails. Work no walk counts (the IR builder, the indexes, the language server's engine)
-shows only in time, which these tests do not compare: `scripts/check_walk_shapes.py` times its own
+a budget). A walk made quadratic spends its budget, and a walk without one takes the extra steps:
+either fails. The entries the metered tables hand out count as the steps of an owner named after
+the table (`index ProjectDecls::modules`), so a loop that reads a table of the project-wide indexes
+once per item takes the extra steps too, without a budget of its own. Work neither counts (the IR
+builder, the tables of a module or a file, the language server's engine) shows only in time, which
+these tests do not compare: `scripts/check_walk_shapes.py` times its own
 shapes on the release build, and here a run fails only once it hangs (`HANG` in
 `crates/heki/tests/common/mod.rs`). The shapes: comparisons sharing an operand thirty deep, many
 `match` statements of slicing or pass-through cases, `t1 = t0[t0]` chains in a loop, a loop with
