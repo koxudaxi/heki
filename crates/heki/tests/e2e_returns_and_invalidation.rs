@@ -1204,7 +1204,7 @@ name = "t"
 name = "graph-index"
 targets = ["DataType.data_types", "DataModel.fields"]
 invalidators = ["GenerationStore.note_changed_models", "GenerationStore.refresh_now", "GenerationStore.notify", "settings_lib.flush"]
-exempt-writers = ["pkg.generation.*"]
+allowed-writers = ["pkg.generation.*"]
 message = "tell the store which models changed"
 "#;
 
@@ -2026,8 +2026,8 @@ fn mut208_configuration_errors() {
         "invalid glob `a.[b` in invalidation.invalidators",
     );
     fails(
-        "[[tool.heki.invalidation]]\nname = \"x\"\nexempt-writers = [\"a.[b\"]\n",
-        "invalid glob `a.[b` in invalidation.exempt-writers",
+        "[[tool.heki.invalidation]]\nname = \"x\"\nallowed-writers = [\"a.[b\"]\n",
+        "invalid glob `a.[b` in invalidation.allowed-writers",
     );
     let many: String = (0..65)
         .map(|i| format!("[[tool.heki.invalidation]]\nname = \"c{i}\"\n"))

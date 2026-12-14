@@ -1868,7 +1868,7 @@ pub struct EffectSummary {
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
-    /// `invalidation` contracts (bits) whose `exempt-writers` name the function and whose
+    /// `invalidation` contracts (bits) whose `allowed-writers` name the function and whose
     /// writes some normal path would leave unannounced without that: the writes of
     /// [`Self::unmet_invalidation`] its exemption removes (`unused-allowances`; propagated).
     pub exempt_unannounced: u64,

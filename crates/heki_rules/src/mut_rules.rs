@@ -1226,12 +1226,12 @@ pub(crate) enum MemberHolder<'s> {
 /// one, as the rest is one name) and it names no item: `pkg.api.LIMIT` is `pkg.api:LIMIT`. A
 /// glob covers the module and the modules below it: `pkg.api.*` is `pkg.api.*:*`. Where both a
 /// module and a name of its package are named so, the configuration is refused
-/// ([`crate::unmatched::ambiguous_entry`]).
+/// ([`crate::unmatched::ambiguous_entry`]). A table of module names comes as its pattern, its
+/// module glob and its name apart (`pkg.*:REGISTRY`, [`heki_env::NamesTable::pattern`]).
 pub(crate) fn namespace_form(text: &str, is_module: impl Fn(&str) -> bool) -> Option<String> {
     if split_item(text).is_some() || text.ends_with(ITEMS_ATTR) {
         return None;
     }
-    // A glob module part has no dotted spelling yet (`pkg.*:REGISTRY`): it stays as written.
     if let Some((_, name)) = text.split_once(':') {
         return (!name.contains('.')).then(|| text.to_owned());
     }
@@ -2162,6 +2162,19 @@ pub(crate) fn parse_targets(
                 out.push(target?);
                 continue;
             }
+            // The names of the namespaces of the modules its glob names.
+            AttributeEntry::Names(table) => {
+                let t = table.pattern();
+                out.push(ContractTarget {
+                    text: table.text().to_owned(),
+                    attr: Some(MemberPattern::new(last_name(t), None, all, context)?),
+                    key: None,
+                    classes: FxHashSet::default(),
+                    namespace: Some(DottedPattern::new(t, context)?),
+                    exclude: Vec::new(),
+                });
+                continue;
+            }
         };
         let names_class = |base: &str| {
             *names_a_class.entry(base.to_owned()).or_insert_with(|| {
@@ -2616,7 +2629,7 @@ impl FunctionMatcher {
 
     /// The matcher of an entry of a key naming places or callees (`allowed-*`, `forbidden-*`,
     /// an effect boundary's `scopes` and `allow-calls`, and `invalidation`'s `invalidators` and
-    /// `exempt-writers`): the whole text as a dotted pattern.
+    /// `allowed-writers`): the whole text as a dotted pattern.
     pub(crate) fn place(text: &str, context: &'static str) -> Result<Self, RuleConfigError> {
         Ok(Self {
             whole: DottedPattern::new(text, context)?,
@@ -4394,7 +4407,7 @@ pub(crate) enum References {
     CallsAndBases,
     /// Any use of its value: a reference handing it on, a class statement naming it among its
     /// bases, or a read using it for anything else.
-    Reads,
+    All,
 }
 
 impl References {
@@ -4404,7 +4417,7 @@ impl References {
         match value {
             "calls" => Self::Calls,
             "calls-and-bases" => Self::CallsAndBases,
-            "reads" => Self::Reads,
+            "all" => Self::All,
             _ => Self::Ignored,
         }
     }
@@ -4415,7 +4428,7 @@ impl References {
             Self::Ignored => false,
             Self::Calls => !site.is_base && !site.is_read,
             Self::CallsAndBases => !site.is_read,
-            Self::Reads => true,
+            Self::All => true,
         }
     }
 }
@@ -4429,7 +4442,7 @@ pub(crate) fn counts_references(
     let value = mode(
         value,
         REFERENCES,
-        "`ignore`, `calls`, `calls-and-bases`, or `reads`",
+        "`ignore`, `calls`, `calls-and-bases`, or `all`",
         section,
         contract,
         "references",
@@ -4556,6 +4569,17 @@ pub(crate) fn mode(
     let Some(value) = value else {
         return Ok(values[0]);
     };
+    let renamed = (heki_env::modes::RENAMED_MODES.iter())
+        .find(|(renamed_key, old, _)| *renamed_key == key && *old == value);
+    if let Some(&(_, old, now)) = renamed {
+        return Err(RuleConfigError::RenamedMode {
+            section,
+            contract: contract.to_owned(),
+            key,
+            value: old,
+            now,
+        });
+    }
     values
         .iter()
         .find(|v| **v == value)
@@ -4842,7 +4866,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 index,
             ));
         rules.push(OwnerRule {
-            label: heki_env::contract_label("write-owners", index, &rule.name),
+            label: heki_env::contract_label(&rule.name),
             targets,
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
@@ -6649,6 +6673,16 @@ impl<'a> Mut202Fn<'a> {
         };
         if let Some(r) = &origin.declared {
             let (through, related) = through(r);
+            // The message of the first contract of the report that has one.
+            let message = (contracts.iter()).find_map(|&c| {
+                let rule = self
+                    .cx
+                    .config
+                    .readonly_returns
+                    .get(usize::try_from(c).ok()?)?;
+                rule.message.as_deref()
+            });
+            let help = "change a copy (`copy.deepcopy(...)`) instead".to_owned();
             let d = self.cx.emit(
                 out,
                 "MUT202",
@@ -6661,7 +6695,7 @@ impl<'a> Mut202Fn<'a> {
                     self.shown_name(),
                     r.producer
                 ),
-                Some("change a copy (`copy.deepcopy(...)`) instead".to_owned()),
+                crate::message_then_help(message, Some(help)),
                 &related,
             );
             if let Some(d) = d {
@@ -7660,7 +7694,7 @@ pub(crate) fn mut203<'c>(
         .map(|name| FunctionMatcher::named(name, context))
         .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
-            label: heki_env::contract_label("read-owners", index, &rule.name),
+            label: heki_env::contract_label(&rule.name),
             targets,
             external: FunctionMatchers::new(external, context)?,
             allowance: Allowance::new(

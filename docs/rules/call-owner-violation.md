@@ -58,7 +58,7 @@ the allowed callers and resolves to a target:
 A target names a callee and has no argument list. A target with one is a configuration error,
 and a [project test](../contracts/project-checks.md) checks the values a call passes instead.
 
-With `references = "calls"` (or `"calls-and-bases"` or `"reads"`), a reference handing a target on to be
+With `references = "calls"` (or `"calls-and-bases"` or `"all"`), a reference handing a target on to be
 called later counts as a call of it, reported where the target is named ("`f` hands on `pkg.core.decide`". A name an import or
 the module body binds is read in the scope binding it without a position of its own, so it is
 reported there at the statement handing it on): passed to a call
@@ -95,7 +95,7 @@ the statement loads it, and at the class statement for a name an import or the m
 binds, for the function running the class statement (a nested class: the function running the
 outer one).
 
-With `references = "reads"`, everything `"calls-and-bases"` counts is reported as before, and every
+With `references = "all"`, everything `"calls-and-bases"` counts is reported as before, and every
 other use of a target's value counts too ("`build` reads `pkg.core.Keys`"), reported where it is
 named as a hand-on is: the object of an attribute access and a method's receiver
 (`Keys.of(names)`, `Keys.__annotations__`, `Code.OK`), an argument of a call that only names it
@@ -194,7 +194,7 @@ and special methods do not count. JSON output gives them with their files as
 A report states that the function calls a function or method, or constructs a class, that a
 `call-owners` contract reserves, outside the contract's call owners, with `references = "calls"`,
 that it hands one on, with `references = "calls-and-bases"`, also that it subclasses one, and with
-`references = "reads"`, also that it reads one.
+`references = "all"`, also that it reads one.
 
 Its premises:
 
@@ -218,7 +218,7 @@ Its premises:
   typed where the statement runs. Established: a base heki cannot type
   (a parameter, a call's result, a value merged from paths that disagree) is no match. Whether
   the subclass is constructed is not part of the claim.
-- **Reads** (`references = "reads"`): the value named is the target, and it reaches, through
+- **Reads** (`references = "all"`): the value named is the target, and it reaches, through
   copies and displays, a use other than a call, a hand-on, a binding of another name, or an
   annotation. Open: a value merged from several paths is enough. What the use does with the
   target (whether a test of a display holding it looks at it) is not part of the claim.
@@ -293,10 +293,10 @@ No automatic fix.
     on as a value (a display, a class attribute, an argument, a return: `HANDLERS = [helper]`,
     `REQUIRE = staticmethod(helper)`) has callers heki does not see: with `"report"`, it judges
     its calls itself, as if it had no callers.
-  - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"reads"`: a
+  - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"all"`: a
     reference handing a target on to be called later counts as a call of it, with
     `"calls-and-bases"` a class statement naming a class target among its bases too, and with
-    `"reads"` every other use of a target's value as well.
+    `"all"` every other use of a target's value as well.
   - `attribution`: `"call-graph"` (default) or `"lexical"`: whether a private helper hands its
     calls to its callers and a function that only runs inside allowed callers is allowed, or
     each call is judged in the function holding it.

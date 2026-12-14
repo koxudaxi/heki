@@ -81,7 +81,13 @@ struct ContractPlaces {
     table: DefinedAt,
     /// By key, each entry with its place, in list order.
     entries: Vec<(String, Vec<(String, DefinedAt)>)>,
+    /// By key, the lists of its subject keys ([`crate::subject_keys`]) as the table or the
+    /// defaults table it takes the key from writes them, a group as its `@name` entry.
+    subjects: Subjects,
 }
+
+/// By key, the entries of the subject keys of a contract as written ([`ContractPlaces::subjects`]).
+type Subjects = Vec<(String, Vec<String>)>;
 
 /// A group of `[groups]` that no contract uses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -148,6 +154,15 @@ impl ConfigSources {
         })
     }
 
+    /// The entries of the subject key `key` ([`crate::subject_keys`]) of that contract as its
+    /// table, or the defaults table it takes the key from, writes them, a group as its `@name`
+    /// entry.
+    pub fn written_subject(&self, kind: &str, table: usize, key: &str) -> Option<&[String]> {
+        let contract = self.contracts.get(&(kind.to_owned(), table))?;
+        let (_, entries) = contract.subjects.iter().find(|(k, _)| k == key)?;
+        Some(entries)
+    }
+
     /// The text of the entry at `position` of the key `key` of that contract, and where it is
     /// defined.
     pub fn entry_at(
@@ -196,12 +211,6 @@ pub enum FoldProblem {
     TableInModules { group: String },
     #[error("`{key}` takes no selector tables, and the group `{group}` holds one")]
     TableNotTaken { key: String, group: String },
-    #[error("`{key}` takes import pair tables, and the group `{group}` holds `{entry}`")]
-    PairNotTable {
-        key: String,
-        group: String,
-        entry: String,
-    },
 }
 
 impl FoldProblem {
@@ -261,9 +270,6 @@ impl FoldProblem {
                 "only the keys that list classes take selector tables: use the group in one of them, or list patterns in it".to_owned(),
                 Docs::Groups,
             ),
-            Self::PairNotTable { entry, .. } => {
-                (selector::removed_arrow(entry), Docs::ImportBoundaries)
-            }
             Self::EmptyReason(_) => (
                 "say why the group's entries are listed, or remove `reason`".to_owned(),
                 Docs::AllowanceReasons,
@@ -594,6 +600,16 @@ impl Entry {
 enum Field {
     List(Vec<Entry>),
     Value(toml::Value),
+}
+
+impl Field {
+    /// The entries of a list.
+    fn entries(&self) -> Option<&Vec<Entry>> {
+        match self {
+            Self::List(entries) => Some(entries),
+            Self::Value(_) => None,
+        }
+    }
 }
 
 type Table = BTreeMap<String, Field>;
@@ -1070,6 +1086,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
     let Merged {
         tables: merged,
         origins,
+        mut subjects,
         main_defaults,
         used,
     } = merge(files, &settings, &groups)?;
@@ -1102,7 +1119,8 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         .collect();
     for (k, tables) in merged.iter().enumerate() {
         for (i, (table, origin)) in tables.iter().zip(&origins[k]).enumerate() {
-            let places = defined.contract(table, origin);
+            let mut places = defined.contract(table, origin);
+            places.subjects = std::mem::take(&mut subjects[k][i]);
             sources.contracts.insert((kinds[k].to_owned(), i), places);
             for (key, field) in table {
                 let Field::List(entries) = field else {
@@ -1131,7 +1149,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
 
 /// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
 /// `entries`, said at the group's entry, as the folded text has no place: a selector table
-/// where the key takes none, or a string where it takes import pair tables only.
+/// where the key takes none, or a table or string the key's list does not take.
 fn taken(
     files: &[File],
     kind: &str,
@@ -1148,20 +1166,12 @@ fn taken(
         };
         return Err(files[entry.file].error(entry.offset, problem));
     }
-    if let Some(entry) = entries.iter().find(|e| e.table.is_none())
-        && selector::takes_pairs(kind, key)
-    {
-        let problem = FoldProblem::PairNotTable {
-            key: key.to_owned(),
-            group: entry.group.clone().unwrap_or_default(),
-            entry: entry.text.clone(),
-        };
-        return Err(files[entry.file].error(entry.offset, problem));
-    }
     for entry in entries {
-        if let Some(Err(message)) =
-            (entry.table.as_ref()).map(|t| selector::check_table(kind, key, t))
-        {
+        let checked = match &entry.table {
+            Some(t) => selector::check_table(kind, key, t),
+            None => selector::check_pattern(kind, key, &entry.text),
+        };
+        if let Err(message) = checked {
             return Err(files[entry.file].value_error(entry.offset, (table, key), message));
         }
     }
@@ -1174,6 +1184,9 @@ struct Merged {
     tables: Vec<Vec<Table>>,
     /// Where each table of `tables` is written.
     origins: Vec<Vec<Origin>>,
+    /// The lists of the subject keys of each table of `tables` as it writes them
+    /// ([`ContractPlaces::subjects`]).
+    subjects: Vec<Vec<Subjects>>,
     /// By kind, the main file's defaults table with its lists written out.
     main_defaults: Vec<Option<Defaults>>,
     /// The groups a table uses.
@@ -1204,10 +1217,23 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     }
     let mut merged: Vec<Vec<Table>> = vec![Vec::new(); kinds.len()];
     let mut origins: Vec<Vec<Origin>> = vec![Vec::new(); kinds.len()];
+    let mut subjects: Vec<Vec<_>> = vec![Vec::new(); kinds.len()];
     for (f, s) in settings.iter().enumerate() {
         for (k, tables) in s.tables.iter().enumerate() {
             origins[k].extend(s.origins[k].iter().cloned());
             for table in tables {
+                // As the table takes each key below: its own, else a defaults table's.
+                let raw_defaults = [&s.defaults[k], &settings[0].defaults[k]];
+                let written = (crate::subject_keys(kinds[k]).iter())
+                    .filter_map(|&key| {
+                        let field = table.get(key).or_else(|| {
+                            raw_defaults.into_iter().flatten().find_map(|d| d.get(key))
+                        });
+                        let texts = field?.entries()?.iter().map(|e| e.text.clone()).collect();
+                        Some((key.to_owned(), texts))
+                    })
+                    .collect();
+                subjects[k].push(written);
                 let mut expanded = Table::new();
                 for (key, field) in table {
                     expanded.insert(key.clone(), groups.expand_field(files, field, &mut used)?);
@@ -1230,6 +1256,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     Ok(Merged {
         tables: merged,
         origins,
+        subjects,
         main_defaults,
         used,
     })
@@ -1248,10 +1275,7 @@ impl Defined<'_> {
     /// Where `table`, written as `origin` says, and the entries of its lists are defined.
     fn contract(&self, table: &Table, origin: &Origin) -> ContractPlaces {
         let entries = (table.iter())
-            .filter_map(|(key, field)| match field {
-                Field::List(entries) => Some((key, entries)),
-                Field::Value(_) => None,
-            })
+            .filter_map(|(key, field)| Some((key, field.entries()?)))
             .map(|(key, entries)| {
                 let places = (entries.iter())
                     .map(|e| (e.text.clone(), self.entry(e)))
@@ -1262,6 +1286,7 @@ impl Defined<'_> {
         ContractPlaces {
             table: self.written(origin.file, origin.offset),
             entries,
+            subjects: Vec::new(),
         }
     }
 
@@ -1309,18 +1334,21 @@ pub(crate) fn group_origin(main: &Path, setting: &Setting) -> Option<(PathBuf, (
     let shown: Vec<String> = files.iter().map(|f| shown_path(&f.path, root)).collect();
     let groups = Groups::new(&files, &shown, &settings).ok()?;
     let merged = merge(&files, &settings, &groups).ok()?;
-    let named = |table: &&Table| {
-        setting.entry.as_deref().is_none_or(|name| {
-            matches!(table.get("name"), Some(Field::Value(toml::Value::String(n))) if n == name)
-        })
+    let name_of = |table: &Table| match table.get("name") {
+        Some(Field::Value(toml::Value::String(name))) => name.clone(),
+        _ => String::new(),
     };
+    // A contract without `name` is named by its subject, which no table writes, as
+    // [`crate::problem::find_settings`] reads it.
+    let wanted = (setting.entry.as_deref()).map(|name| {
+        let tables = merged.tables[kind].iter();
+        tables.map(name_of).find(|n| n == name).unwrap_or_default()
+    });
+    let named = |table: &&Table| wanted.as_ref().is_none_or(|name| name_of(table) == *name);
     let entry = (merged.tables[kind].iter().filter(named))
         .flat_map(|table| table.iter())
         .filter(|(key, _)| setting.key.as_deref().is_none_or(|k| k == key.as_str()))
-        .filter_map(|(_, field)| match field {
-            Field::List(entries) => Some(entries),
-            Field::Value(_) => None,
-        })
+        .filter_map(|(_, field)| field.entries())
         .flatten()
         .find(|e| e.group.is_some() && e.text == value)?;
     let file = &files[entry.file];

@@ -299,8 +299,8 @@ pub struct ExampleOwners {
     writers: OwnedNames,
     readers: OwnedNames,
     callers: OwnedNames,
-    exempt_writers: Vec<FunctionMatcher>,
-    /// An `invalidation` contract has a selector table in `exempt-writers`: every function may
+    allowed_writers: Vec<FunctionMatcher>,
+    /// An `invalidation` contract has a selector table in `allowed-writers`: every function may
     /// be an exempt writer ([`OwnedNames::overrides`]).
     exempt_overrides: bool,
     invalidation: bool,
@@ -340,7 +340,7 @@ impl ExampleOwners {
         let calls = "call-owners.targets";
         // A selector table gives no example of a place: without the project it names nothing.
         let exempt: Vec<FunctionEntry> = (config.invalidation.iter())
-            .flat_map(|r| r.exempt_writers.iter().cloned())
+            .flat_map(|r| r.allowed_writers.iter().cloned())
             .collect();
         let out = Self {
             // A text that may name items (whether it does depends on the classes) may be the
@@ -353,8 +353,9 @@ impl ExampleOwners {
             })?,
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
             callers: OwnedNames::new(callers, calls, last_name)?,
-            exempt_writers: places(&exempt, "invalidation.exempt-writers", Overrides::Off).ok()?,
-            exempt_overrides: (config.invalidation.iter()).any(|r| has_table(&r.exempt_writers)),
+            allowed_writers: places(&exempt, "invalidation.allowed-writers", Overrides::Off)
+                .ok()?,
+            exempt_overrides: (config.invalidation.iter()).any(|r| has_table(&r.allowed_writers)),
             invalidation: !config.invalidation.is_empty(),
         };
         let owners = [&out.writers, &out.readers, &out.callers];
@@ -362,7 +363,7 @@ impl ExampleOwners {
     }
 
     fn exempt_writer(&self, func: &FuncKey) -> bool {
-        self.exempt_overrides || (self.exempt_writers.iter()).any(|p| p.names_code(func))
+        self.exempt_overrides || (self.allowed_writers.iter()).any(|p| p.names_code(func))
     }
 }
 

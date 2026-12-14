@@ -730,22 +730,12 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
                 "pkg/users.py:9",
             ],
         ),
-        // `classes` takes in the subclasses, `methods` the member name.
+        // `subclasses-of` selects the methods of the classes deriving from it, itself included,
+        // and `methods` the member name.
         (
-            r#"[{ classes = "pkg.store.Store", methods = "bump" }]"#,
+            r#"[{ subclasses-of = ["pkg.store.Store"], methods = "bump" }]"#,
             vec!["pkg/users.py:5", "pkg/users.py:9"],
         ),
-        // A class table in `classes` selects the classes it describes, and their subclasses.
-        (
-            r#"[{ classes = { names = ["Store"] }, methods = "bump" }]"#,
-            vec!["pkg/users.py:5", "pkg/users.py:9"],
-        ),
-        // A class table in `classes` takes `subclasses-of` too.
-        (
-            r#"[{ classes = { subclasses-of = ["pkg.store.Store"] }, methods = "bump" }]"#,
-            vec!["pkg/users.py:5", "pkg/users.py:9"],
-        ),
-        // `subclasses-of` selects the methods of the classes deriving from it, itself included.
         (
             r#"[{ subclasses-of = ["pkg.store.Store"], methods = "b*" }]"#,
             vec!["pkg/users.py:5", "pkg/users.py:9"],
@@ -795,7 +785,7 @@ fn a_function_table_selects_a_class_body_as_the_module_string_does() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.call-owners]]\nname = \"base\"\ntargets = [\"pkg.model.Base\"]\nforbidden-callers = [{callers}]\nreferences = \"reads\"\n"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n[[tool.heki.call-owners]]\nname = \"base\"\ntargets = [\"pkg.model.Base\"]\nforbidden-callers = [{callers}]\nreferences = \"all\"\n"
             ),
         )
         .write("pkg/__init__.py", "")
@@ -843,45 +833,11 @@ fn an_invalidator_table_selecting_only_a_class_selects_no_function() {
     }
 }
 
-/// A class table in `classes` takes `decorated-with` as any class table does: a class carries a
-/// decorator by the object it is bound to, here through an alias.
-#[test]
-fn a_class_table_in_classes_selects_by_decorator() {
-    let cases = [
-        (r#"["pkg.reg.register"]"#, vec![]),
-        (r#"["pkg.reg.other"]"#, vec!["pkg/kept.py:8"]),
-    ];
-    for (i, (decorators, kept)) in cases.into_iter().enumerate() {
-        let writers =
-            format!(r#"[{{ classes = {{ decorated-with = {decorators} }}, methods = "bump" }}]"#);
-        let p = writers_project(&format!("selectors_functions_decorated_{i}"), &writers, "");
-        p.write(
-            "pkg/reg.py",
-            "def register(cls):\n    return cls\n\n\ndef other(cls):\n    return cls\n",
-        )
-        .write(
-            "pkg/kept.py",
-            "from pkg.reg import register as reg\nfrom pkg.store import Store\n\n\n@reg\nclass Kept(Store):\n    def bump(self) -> None:\n        self.count = 7\n",
-        );
-        let mut expected = kept;
-        expected.extend([
-            "pkg/store.py:6",
-            "pkg/store.py:11",
-            "pkg/users.py:5",
-            "pkg/users.py:9",
-        ]);
-        assert_eq!(writes(&p), expected, "{decorators}");
-    }
-}
-
 /// `subclasses-of` takes a base outside the project: a project class deriving from `abc.ABC`
-/// derives from it, in a function table and in a class table in `classes`.
+/// derives from it.
 #[test]
 fn subclasses_of_takes_a_base_outside_the_project() {
-    let cases = [
-        r#"[{ subclasses-of = ["abc.ABC"], methods = "bump" }]"#,
-        r#"[{ classes = { subclasses-of = ["abc.ABC"] }, methods = "bump" }]"#,
-    ];
+    let cases = [r#"[{ subclasses-of = ["abc.ABC"], methods = "bump" }]"#];
     for (i, writers) in cases.into_iter().enumerate() {
         let p = writers_project(&format!("selectors_functions_external_{i}"), writers, "");
         p.write(
@@ -1044,16 +1000,63 @@ fn allow_calls_tables_allow_constructing_the_classes_they_select() {
     }
 }
 
+/// `subclasses-of` names the methods of a class and of its subclasses, also of a protocol outside
+/// the project, where a function table took `classes`, which is now an error naming it.
+#[test]
+fn subclasses_of_names_the_methods_of_a_class_and_its_subclasses() {
+    let models = "from typing import Protocol\n\n\nclass Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n\n\nclass Base:\n    def run(self, order: Order) -> None:\n        order.status = \"base\"\n\n\nclass Child(Base):\n    def run(self, order: Order) -> None:\n        order.status = \"child\"\n\n\nclass Other:\n    def run(self, order: Order) -> None:\n        order.status = \"other\"\n\n\nclass Hook(Protocol):\n    def run(self, order: Order) -> None: ...\n\n\nclass HookImpl(Hook):\n    def run(self, order: Order) -> None:\n        order.status = \"impl\"\n";
+    let project = |name: &str, writers: &str| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.models.Order.status\"]\nallowed-writers = {writers}\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/models.py", models);
+        p
+    };
+    let cases = [
+        ("[]", vec![11, 16, 21, 30]),
+        (
+            r#"[{ subclasses-of = ["pkg.models.Base"], methods = "run" }]"#,
+            vec![21, 30],
+        ),
+        (
+            r#"[{ subclasses-of = ["typing.Protocol"], methods = "run" }]"#,
+            vec![11, 16, 21],
+        ),
+    ];
+    for (i, (writers, expected)) in cases.into_iter().enumerate() {
+        let p = project(&format!("selectors_subclasses_of_family_{i}"), writers);
+        let lines: Vec<u64> = (reports_lines(&p, "MUT201").into_iter())
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(lines, expected, "{writers}");
+    }
+    let p = project(
+        "selectors_subclasses_of_family_classes",
+        r#"[{ classes = "pkg.models.Base", methods = "run" }]"#,
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let cases = [
         (
             r#"["@writers"]"#,
-            "writers = [{ classes = \"pkg.store.Store\", methods = \"bump\" }]",
+            "writers = [{ subclasses-of = [\"pkg.store.Store\"], methods = \"bump\" }]",
             vec!["pkg/users.py:5", "pkg/users.py:9"],
         ),
         (
-            r#"[{ classes = { modules = ["@stores"] }, methods = "bump" }]"#,
+            r#"[{ modules = ["@stores"], methods = "bump" }]"#,
             "stores = [\"pkg.store\"]",
             vec!["pkg/users.py:5", "pkg/users.py:9"],
         ),
@@ -1088,7 +1091,7 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
         ),
         (
             "[{}]",
-            "an empty function table selects nothing; give it one of `classes`, `modules`, `names`, `subclasses-of`, `methods`",
+            "an empty function table selects nothing; give it one of `modules`, `names`, `subclasses-of`, `methods`",
         ),
         (
             r#"[{ exclude = ["pkg.users.poke"] }]"#,
@@ -1099,12 +1102,8 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
             "`methods` takes a glob of method names",
         ),
         (
-            r#"[{ classes = 1 }]"#,
-            "`classes` takes a class pattern or a table selecting classes",
-        ),
-        (
-            r#"[{ classes = { methods = "x" } }]"#,
-            "a class table does not take `methods`",
+            r#"[{ classes = "pkg.store.Store", methods = "bump" }]"#,
+            "`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
         ),
         (
             r#"[{ modules = ["pkg.*"], exclude = [1] }]"#,
@@ -1131,7 +1130,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
         r#"[
   { modules = ["pkg.missing"] },
   { modules = ["pkg.users"], names = ["missing_*"] },
-  { classes = "pkg.store.Store", methods = "drop" },
+  { subclasses-of = ["pkg.store.Store"], methods = "drop" },
   { modules = ["pkg.users"], exclude = ["pkg.store.Store.bump"] },
   { modules = ["pkg.users"], exclude = [{ modules = ["pkg.*"] }] },
 ]"#,
@@ -1147,7 +1146,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
         [
             "selects no function: `modules = pkg.missing` names none",
             "selects no function: `modules` names 3 functions, `names = missing_*` none of them",
-            "selects no function: `classes` names 3 functions, `methods = drop` none of them",
+            "selects no function: `subclasses-of` names 3 functions, `methods = drop` none of them",
             "has an `exclude` entry, `pkg.store.Store.bump`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
         ],
@@ -1159,7 +1158,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
 fn unused_allowances_judge_a_function_table_as_a_whole() {
     let rest = "unused-allowances = \"warning\"\n";
     let writers = r#"[
-  { classes = "pkg.store.Store", methods = "bump" },
+  { subclasses-of = ["pkg.store.Store"], methods = "bump" },
   { modules = ["pkg.users"], names = ["never_*"] },
   { subclasses-of = ["pkg.store.Store"], methods = "never" },
 ]"#;
@@ -1568,26 +1567,25 @@ fn a_call_owners_target_table_names_only_what_it_selects() {
         let roles = [role("Base.reset"), role("Child.reset"), role("Far.reset")];
         (lines("MUT204"), lines("MUT207"), roles, stdout)
     };
-    let excluded =
-        r#"{ classes = "pkg.base.Base", methods = "reset", exclude = ["pkg.base.Child.reset"] }"#;
+    let excluded = r#"{ subclasses-of = ["pkg.base.Base"], methods = "reset", exclude = ["pkg.base.Child.reset"] }"#;
     let (calls, unresolved, roles, out) = check("selectors_call_target_excluded", excluded);
-    // `classes` covers the subclasses: `Far.reset` is selected, `Child.reset` excluded, so the
+    // `subclasses-of` covers the subclasses: `Far.reset` is selected, `Child.reset` excluded, so the
     // call through `Base`, which may run `Child.reset`, is not one of a target.
     assert_eq!(calls, [6, 8], "{out}");
     assert_eq!(unresolved, [14], "{out}");
     assert_eq!(roles, [true, false, true], "{out}");
-    let module = r#"{ modules = ["pkg.base"], classes = "*", methods = "reset" }"#;
+    let module = r#"{ modules = ["pkg.base"], methods = "reset" }"#;
     let (calls, unresolved, roles, out) = check("selectors_call_target_module", module);
     assert_eq!(calls, [6, 7], "{out}");
     assert_eq!(unresolved, [14], "{out}");
     assert_eq!(roles, [true, true, false], "{out}");
     // Every override selected: the call through the base class runs a target whatever it runs.
-    let family = r#"{ classes = "*", methods = "reset" }"#;
+    let family = r#"{ methods = "reset" }"#;
     let (calls, _, roles, out) = check("selectors_call_target_family", family);
     assert_eq!(calls, [6, 7, 8, 9], "{out}");
     assert_eq!(roles, [true, true, true], "{out}");
     // A selected initializer is called by name, not by constructing its class.
-    let init = r#"{ classes = "pkg.base.Base", methods = "__init__" }"#;
+    let init = r#"{ subclasses-of = ["pkg.base.Base"], methods = "__init__" }"#;
     let (calls, _, _, out) = check("selectors_call_target_init", init);
     assert_eq!(calls, [10], "{out}");
 }
@@ -1598,6 +1596,14 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
         (
             r#"[{ classes = "pkg.model.Field" }]"#,
             "an attribute table names the classes with `classes` and their members with `attributes`; give it both",
+        ),
+        (
+            r#"[{ attributes = "_x" }]"#,
+            "an attribute table names the classes with `classes` and their members with `attributes`; give it both",
+        ),
+        (
+            r#"[{ classes = 1, attributes = "_x" }]"#,
+            "`classes` takes a class pattern or a table selecting classes",
         ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", decorated-with = ["functools.cached_property"] }]"#,

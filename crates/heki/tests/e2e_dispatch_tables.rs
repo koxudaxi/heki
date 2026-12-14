@@ -877,7 +877,7 @@ fn every_pass_of_the_request_is_reported() {
 }
 
 /// A class attribute bound to a class constructs it when called through the class, `cls`, or
-/// an instance, as a module-level alias does (`call-owners` with `references = "reads"`).
+/// an instance, as a module-level alias does (`call-owners` with `references = "all"`).
 const CONSTRUCTIONS_CONFIG: &str = r#"[project]
 name = "h8"
 version = "0"
@@ -890,7 +890,7 @@ select = ["MUT204"]
 name = "home:core.py:ClassScope"
 targets = ["pkg.core.ClassScope"]
 allowed-callers = ["pkg.core", "pkg.core.<module>"]
-references = "reads"
+references = "all"
 attribution = "lexical"
 "#;
 

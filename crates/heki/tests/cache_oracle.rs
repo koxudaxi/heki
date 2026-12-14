@@ -835,3 +835,39 @@ async def go() -> None:
     let (_, way) = p.heki_incrementally(&cache, &check);
     assert!(way.starts_with("warm"), "{way}");
 }
+
+/// The warning on an `import-boundaries` contract whose walks stop at their budget comes back
+/// with the kept analysis while no judgment over the whole index runs again, and is judged again
+/// after an edit of the imports, as a run with no cache gives it.
+#[test]
+fn a_cached_run_warns_about_an_import_contract_whose_walks_stop_early() {
+    let p = Project::new("cache_oracle_reach_budget");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n",
+    )
+    .write("c/__init__.py", "");
+    let modules = 400;
+    let link = |i: usize| match i + 1 < modules {
+        true => format!("import c.m{}\n", i + 1),
+        false => "import json\n".to_owned(),
+    };
+    for i in 0..modules {
+        p.write(&format!("c/m{i}.py"), &link(i));
+    }
+    let cache = p.dir.join(".heki_cache");
+    let check = ["check", "--heuristic", "--fail-on", "warning"];
+    let warning = "the `import-boundaries` contract `no-json` judged";
+    let ((_, _, err), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("cold"), "{way}");
+    assert!(err.contains(warning), "{err}");
+    p.write("c/m5.py", &format!("# a note\n{}", link(5)));
+    let ((_, _, err), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.ends_with(" 0 judgments over the whole index)"), "{way}");
+    assert!(err.contains(warning), "{err}");
+    // `json` ends a chain of 41 modules, and nothing the others reach: the budget covers them.
+    p.write("c/m40.py", "import json\n").write("c/m399.py", "");
+    let ((_, _, err), way) = p.heki_incrementally(&cache, &check);
+    assert!(way.starts_with("warm"), "{way}");
+    assert!(!err.contains(warning), "{err}");
+}

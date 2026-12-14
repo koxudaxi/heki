@@ -47,11 +47,11 @@ pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
     modules_checked_against_options,
 };
-pub use gates::entry_contracts;
+pub use gates::{entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
-    circular_failure_files, dependency_report_files, development_import_files, import_cycle_files,
-    judges_imports, walking_importers, walks_imports,
+    UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,
+    import_cycle_files, judges_imports, walking_importers, walks_imports,
 };
 pub use mut_rules::{
     AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, SentinelTestKey,
@@ -1351,6 +1351,16 @@ pub enum RuleConfigError {
         class: String,
         module: String,
     },
+    /// A mode key of a contract with a value that heki now spells another way
+    /// ([`heki_env::modes::RENAMED_MODES`]).
+    #[error("`{key}` value `{value}` in {section} `{contract}` is renamed")]
+    RenamedMode {
+        section: &'static str,
+        contract: String,
+        key: &'static str,
+        value: &'static str,
+        now: &'static str,
+    },
     /// A mode key of a contract (`fresh-objects`, `unresolved`) with an unknown value.
     #[error("unknown `{key}` value `{value}` in {section} `{contract}` (expected {expected})")]
     UnknownMode {
@@ -1392,8 +1402,8 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// A group on the importing side of an import contract (`importers`, `exempt-importers`,
-    /// the importer of an `ignored-imports` pair): a group names imported modules only.
+    /// A group on the importing side of an import contract (`importers`, a module pattern of
+    /// `exclude`, the importer of an import pair): a group names imported modules only.
     #[error(
         "group `{pattern}` in {context}: groups are only valid for imported modules (expected a module or a glob)"
     )]
@@ -1412,14 +1422,13 @@ pub enum RuleConfigError {
     },
     /// A `module:name` in an import contract list that takes none, or with an empty part.
     #[error(
-        "invalid name `{pattern}` in {context} (a module and a name of it, `module:name`, only in `allowed-imports`, `forbidden-imports` and the imported side of `ignored-imports`)"
+        "invalid name `{pattern}` in {context} (a module and a name of it, `module:name`, only in `allowed-imports`, `forbidden-imports` and the imported side of an import pair of `exclude`)"
     )]
     ImportName {
         pattern: String,
         context: &'static str,
     },
-    /// An `ignored-imports` entry that is not an import pair, or a table with an empty
-    /// side.
+    /// An import pair table of an import boundary's `exclude` with an empty side.
     #[error(
         "invalid pair `{pattern}` in {context} (expected `{{ importer = \"...\", imported = \"...\" }}`)"
     )]
@@ -1506,8 +1515,9 @@ impl Explain for RuleConfigError {
                 in_table(section, "", None, Some(target)),
             ),
             Self::UnknownForbid { boundary: name, token, values, .. } => (
-                match eff_rules::forbidding_list(token) {
-                    Some(list) => problem.help(format!("`{token}` is removed: `{list}` forbids what it lists by itself")),
+                match eff_rules::old_forbid(token) {
+                    Some(eff_rules::OldForbid::List(list)) => problem.help(format!("`{token}` is removed: `{list}` forbids what it lists by itself")),
+                    Some(eff_rules::OldForbid::Renamed(now)) => problem.help(format!("`{token}` is now `{now}`: rename the token, it forbids the same changes")),
                     None => problem.did_you_mean(near(token, values)),
                 },
                 boundary(name, "forbid", Some(token)),
@@ -1523,6 +1533,10 @@ impl Explain for RuleConfigError {
             Self::LambdaTypeNamesNoClass { passed_to, class, .. } => (
                 problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
                 in_table("lambda-parameters", passed_to, Some("classes"), Some(class)),
+            ),
+            Self::RenamedMode { section, contract, key, value, now } => (
+                problem.help(format!("`\"{value}\"` is now `\"{now}\"`, which counts the same uses")),
+                in_table(section, contract, Some(key), Some(value)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
@@ -1541,7 +1555,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::AllowedGroup { pattern, context } => (
-                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an `ignored-imports` pair")),
+                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an import pair of `exclude`")),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::EntryPackage { pattern, context } => (
@@ -1553,7 +1567,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImporterGroup { pattern, context } => (
-                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an `ignored-imports` pair"),
+                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an import pair of `exclude`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportName { pattern, context } => (
@@ -2413,6 +2427,19 @@ pub fn unmatched_entries(
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
     unmatched::unmatched_entries(&cx)
+}
+
+/// The `import-boundaries` contracts of `env`'s configuration whose walks leave importers of the
+/// files of `index` unjudged, with `decls` their declarations ([`UnjudgedImporters`]).
+pub fn unjudged_importers(
+    env: &project::ProjectEnv,
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+    selection: &RuleSelection,
+) -> Result<Vec<UnjudgedImporters>, RuleConfigError> {
+    let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
+    let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
+    imp_rules::unjudged_importers(&cx)
 }
 
 /// What the contracts of `env`'s configuration already declare (`heki recommend`), over

@@ -384,7 +384,12 @@ def cli_page(heki: Path) -> str:
         "are written to stderr in every format, as annotations at the entry in GitHub output, and "
         "as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with "
         "the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), "
-        "which then did not execute successfully. JSON output holds the diagnostics only.",
+        "which then did not execute successfully. An `import-boundaries` contract whose walks "
+        "stop at their budget before every importer is judged "
+        "([`reach`](contracts/imports.md#import-boundaries)) is a warning of the run, written to "
+        "stderr in every format, as an annotation at the contract in GitHub output, and as a "
+        "`warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). "
+        "JSON output holds the diagnostics only.",
         "",
     ]
     for args, title in CLI_COMMANDS:

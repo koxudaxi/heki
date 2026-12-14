@@ -736,7 +736,7 @@ fn allowed_protocols_allow_the_references_through_a_named_protocol() {
         p.write(
             "pyproject.toml",
             &format!(
-                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.host.Concrete._*\"]\nforbidden-callers = [\"pkg.use\"]\nreferences = \"reads\"\n{keys}"
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"pkg.host.Concrete._*\"]\nforbidden-callers = [\"pkg.use\"]\nreferences = \"all\"\n{keys}"
             ),
         )
         .write("pkg/__init__.py", "")

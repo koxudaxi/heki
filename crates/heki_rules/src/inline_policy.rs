@@ -6,16 +6,18 @@ use crate::find_rule;
 use crate::mut_rules::FunctionMatcher;
 use crate::project::{FunctionLines, ParsedFile, SuppressionReport};
 use crate::selection::SelectionError;
+use crate::selector::FunctionSelector;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
     DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_keys,
 };
-use heki_effect::FuncKey;
+use heki_effect::{FuncKey, ProjectDecls};
 use heki_env::problem::suppression_settings;
-use heki_env::{LintConfig, SuppressionTool, ToolGroup, ToolSet};
+use heki_env::{FunctionEntry, FunctionTable, LintConfig, SuppressionTool, ToolGroup, ToolSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
 
 /// The key an error of a `scopes` entry names.
 const SCOPES: &str = "`scopes` of `lint.inline-suppressions.allow`";
@@ -36,7 +38,7 @@ pub struct InlinePolicy {
 #[derive(Debug, Clone)]
 struct Allowance {
     tools: ToolSet,
-    scopes: Option<Vec<FunctionMatcher>>,
+    scopes: Option<Vec<Scope>>,
     /// For each tool of `tools`, the codes the table lists. `None`: any codes.
     codes: Option<HashMap<SuppressionTool, ListedCodes>>,
 }
@@ -62,6 +64,66 @@ impl ListedCodes {
     }
 }
 
+/// A `scopes` entry of an allow table, compiled: a pattern, or a function table, which holds the
+/// code nested in what it selects as a pattern does.
+#[derive(Debug, Clone)]
+enum Scope {
+    Pattern(Box<FunctionMatcher>),
+    Table(Arc<FunctionSelector>),
+}
+
+/// The declarations a function table of `scopes` is judged with: none, as its keys
+/// (`modules`, `names`, `exclude`) read the qualified name alone ([`Scope::new`]).
+static NO_DECLARATIONS: LazyLock<ProjectDecls> = LazyLock::new(ProjectDecls::default);
+
+impl Scope {
+    /// The entry compiled. The comments of a file are judged without the classes of the
+    /// project, so a table that selects by them (`subclasses-of`, `methods`) is an error.
+    fn new(entry: &FunctionEntry) -> Result<Self, SelectionError> {
+        let error = |message: String| SelectionError::InlineScope {
+            pattern: entry.text().to_owned(),
+            message,
+            table: matches!(entry, FunctionEntry::Table(_)),
+        };
+        match entry {
+            FunctionEntry::Pattern(pattern) => FunctionMatcher::place(pattern, SCOPES)
+                .map(|m| Self::Pattern(Box::new(m)))
+                .map_err(|e| error(e.to_string())),
+            FunctionEntry::Table(table) => {
+                if selects_by_classes(table) {
+                    return Err(error(format!(
+                        "a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of` or `methods`, as the comments of a file are judged without the classes of the project: `{}`",
+                        entry.text()
+                    )));
+                }
+                let selector =
+                    FunctionSelector::new(table, SCOPES).map_err(|e| error(e.to_string()))?;
+                Ok(Self::Table(Arc::new(selector.covering_nested())))
+            }
+        }
+    }
+
+    /// Whether the scope holds the comments of the function `key`: it names `key` or what it is
+    /// nested in.
+    fn holds_comments_of(&self, key: &FuncKey) -> bool {
+        match self {
+            Self::Pattern(m) => m.encloses(key),
+            Self::Table(selector) => selector.selects(&NO_DECLARATIONS, key),
+        }
+    }
+}
+
+/// Whether `table`, or a table of its `exclude` at any depth, selects by the classes of the
+/// project: `subclasses-of` or `methods`.
+fn selects_by_classes(table: &FunctionTable) -> bool {
+    !table.subclasses_of.is_empty()
+        || table.methods.is_some()
+        || (table.exclude.iter()).any(|e| match e {
+            FunctionEntry::Pattern(_) => false,
+            FunctionEntry::Table(t) => selects_by_classes(t),
+        })
+}
+
 impl InlinePolicy {
     /// The policy of `lint`. A `scopes` entry that does not compile is an error.
     pub fn compile(lint: &LintConfig) -> Result<Self, SelectionError> {
@@ -71,14 +133,7 @@ impl InlinePolicy {
         let mut allow = Vec::with_capacity(table.allow.len());
         for entry in &table.allow {
             let scopes = (entry.scopes.iter().flatten())
-                .map(|pattern| {
-                    FunctionMatcher::place(pattern, SCOPES).map_err(|e| {
-                        SelectionError::InlineScope {
-                            pattern: pattern.clone(),
-                            message: e.to_string(),
-                        }
-                    })
-                })
+                .map(Scope::new)
                 .collect::<Result<Vec<_>, _>>()?;
             let tools = ToolSet::of(&entry.tools);
             let codes = entry.codes.as_ref().map(|codes| {
@@ -268,7 +323,7 @@ impl Allowance {
         let Some(scopes) = &self.scopes else {
             return true;
         };
-        scopes.iter().any(|m| m.encloses(at.key))
+        scopes.iter().any(|m| m.holds_comments_of(at.key))
             && (at.range).is_none_or(|(from, to)| at.defs.all_held(i, from, to))
     }
 
@@ -387,7 +442,7 @@ impl<'a> Definitions<'a> {
             counts.push(0);
             for (_, key) in keys {
                 let last = counts.last().copied().unwrap_or_default();
-                counts.push(last + u32::from(scopes.iter().any(|m| m.encloses(key))));
+                counts.push(last + u32::from(scopes.iter().any(|m| m.holds_comments_of(key))));
             }
             counts
         });

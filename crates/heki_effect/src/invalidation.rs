@@ -72,7 +72,7 @@ impl Reach {
 pub struct FlowWrite {
     /// Contracts whose targets the written attribute is (the function's exempt ones removed).
     pub contracts: u64,
-    /// Contracts whose targets the written attribute is and whose `exempt-writers` name the
+    /// Contracts whose targets the written attribute is and whose `allowed-writers` name the
     /// function: their writes need no announcement (`unused-allowances` asks whether one was
     /// needed).
     pub exempt: u64,

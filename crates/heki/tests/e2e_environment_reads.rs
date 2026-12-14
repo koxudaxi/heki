@@ -1,8 +1,8 @@
 //! Effect boundaries on what a function takes from the environment it runs in, end to end
 //! through the real binary: `forbid-calls` naming functions outside the project by their full
 //! name (`os.getenv`), `forbid-reads` naming module attributes (`sys.platform`), the
-//! `reads-environment` token with the ecosystem catalog's list, and import probes (the
-//! `import-probes` token).
+//! `reads-environment` token with the ecosystem catalog's list, its part
+//! `reads-environment-variables`, and import probes (the `import-probes` token).
 
 mod common;
 
@@ -135,11 +135,160 @@ fn reads_environment_reports_each_read_once_per_scope_function() {
     ];
     let expected: Vec<(u64, &str)> = expected.iter().map(|(l, m)| (*l, m.as_str())).collect();
     assert_eq!(lines_and_messages(&found), expected);
+    // The probe is reported under the token that forbids it.
+    let token = |line: u64| match line {
+        53 => "env:import-probes",
+        _ => "env:reads-environment",
+    };
     assert!(
         found
             .iter()
-            .all(|(_, target, _, sites)| target == "env:reads-environment" && *sites == 1)
+            .all(|(line, target, _, sites)| target == token(*line) && *sites == 1)
     );
+}
+
+const VARIABLES: &str = r#"import os
+import sys
+from os import environ, getenv
+
+from pkg.helpers import debug_flag
+
+
+def by_iteration() -> list[str]:
+    return [k for k in os.environ]
+
+
+def by_in() -> bool:
+    return "X" in os.environ
+
+
+def by_copy() -> dict[str, str]:
+    return os.environ.copy()
+
+
+def by_items() -> list[tuple[str, str]]:
+    return list(os.environ.items())
+
+
+def by_environb() -> bytes | None:
+    return os.environb.get(b"X")
+
+
+def by_getenvb() -> bytes | None:
+    return os.getenvb(b"X")
+
+
+def by_imported_names() -> str | None:
+    return environ.get("X") or getenv("Y")
+
+
+def by_helper() -> bool:
+    return debug_flag()
+
+
+def platform_first() -> str:
+    return sys.platform + (os.environ.get("X") or "")
+
+
+def platform_only() -> str:
+    return sys.platform
+"#;
+
+const HELPERS: &str =
+    "import os\n\n\ndef debug_flag() -> bool:\n    return os.environ.get(\"DEBUG\") == \"1\"\n";
+
+/// `reads-environment-variables` forbids the part of `reads-environment` that reads the
+/// environment variables, under its own name: calls of `os.getenv` and `os.getenvb`, and reads of
+/// `os.environ` and `os.environb` through the mapping, in a scope function or a helper it calls.
+#[test]
+fn reads_environment_variables_forbids_the_reads_of_variables() {
+    let boundary = "forbid = [\"reads-environment-variables\"]\n";
+    let found = reports(
+        "env_variables_token",
+        boundary,
+        &[("pkg/generate.py", GENERATE)],
+    );
+    let says = |f: &str, what: &str| {
+        format!("`{f}` reads the environment ({what}), which effect boundary `env` forbids")
+    };
+    let expected = [
+        (12, says("by_getenv", "calls `os.getenv`")),
+        (16, says("by_environ", "reads `os.environ`")),
+        (20, says("by_environ_item", "reads `os.environ`")),
+    ];
+    let expected: Vec<(u64, &str)> = expected.iter().map(|(l, m)| (*l, m.as_str())).collect();
+    assert_eq!(lines_and_messages(&found), expected);
+    assert!(
+        found.iter().all(
+            |(_, target, _, sites)| target == "env:reads-environment-variables" && *sites == 1
+        )
+    );
+    let found = reports(
+        "env_variables_shapes",
+        boundary,
+        &[("pkg/generate.py", VARIABLES), ("pkg/helpers.py", HELPERS)],
+    );
+    let expected = [
+        (3, says("<module>", "reads `os.environ`")),
+        (9, says("by_iteration", "reads `os.environ`")),
+        (13, says("by_in", "reads `os.environ`")),
+        (17, says("by_copy", "reads `os.environ`")),
+        (21, says("by_items", "reads `os.environ`")),
+        (25, says("by_environb", "reads `os.environb`")),
+        (29, says("by_getenvb", "calls `os.getenvb`")),
+        (33, says("by_imported_names", "reads `os.environ`")),
+        (
+            37,
+            says(
+                "by_helper",
+                "reads `os.environ` via `pkg.helpers.debug_flag`",
+            ),
+        ),
+        (41, says("platform_first", "reads `os.environ`")),
+    ];
+    let expected: Vec<(u64, &str)> = expected.iter().map(|(l, m)| (*l, m.as_str())).collect();
+    assert_eq!(lines_and_messages(&found), expected);
+    let sites: Vec<u64> = found.iter().map(|(.., sites)| *sites).collect();
+    assert_eq!(sites, [1, 1, 1, 1, 1, 1, 1, 2, 1, 1]);
+    assert!((found.iter()).all(|(_, target, ..)| target == "env:reads-environment-variables"));
+    // An excluded catalog entry is never reported.
+    let excluded = reports(
+        "env_variables_excluded",
+        &format!("{boundary}\n[[tool.heki.ecosystem]]\nsymbol = \"os.getenv\"\nexcluded = true\n"),
+        &[("pkg/generate.py", GENERATE)],
+    );
+    let lines: Vec<u64> = excluded.iter().map(|(line, ..)| *line).collect();
+    assert_eq!(lines, [16, 20]);
+}
+
+/// `reads-environment` includes `reads-environment-variables`: listing both, in either order,
+/// reports what `reads-environment` alone reports, each read once and under `reads-environment`.
+#[test]
+fn reads_environment_variables_beside_reads_environment_reports_once() {
+    let alone = reports(
+        "env_variables_umbrella_alone",
+        "forbid = [\"reads-environment\"]\n",
+        &[("pkg/generate.py", VARIABLES), ("pkg/helpers.py", HELPERS)],
+    );
+    assert_eq!(alone.len(), 11);
+    assert!((alone.iter()).all(|(_, target, ..)| target == "env:reads-environment"));
+    for (name, forbid) in [
+        (
+            "env_variables_umbrella_first",
+            "forbid = [\"reads-environment\", \"reads-environment-variables\"]\n",
+        ),
+        (
+            "env_variables_umbrella_last",
+            "forbid = [\"reads-environment-variables\", \"reads-environment\"]\n",
+        ),
+    ] {
+        let both = reports(
+            name,
+            forbid,
+            &[("pkg/generate.py", VARIABLES), ("pkg/helpers.py", HELPERS)],
+        );
+        assert_eq!(both, alone, "{forbid}");
+    }
 }
 
 #[test]

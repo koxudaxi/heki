@@ -2,6 +2,7 @@
 //! tools, a project denies, and where it allows some of them.
 
 use crate::problem::{line_column, settings_root, tables_at};
+use crate::selector::FunctionEntry;
 use crate::{ConfigError, ConfigLayout};
 use serde::de::IntoDeserializer as _;
 use serde::{Deserialize, Serialize};
@@ -307,11 +308,13 @@ impl<'de> Deserialize<'de> for DeniedTools {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct AllowTable {
     /// Where the comments are allowed, written as the `allowed-*` entries of a contract name
-    /// places: a module (with its body), a class, or a function, with what is nested in it.
-    /// Without it, everywhere.
+    /// places: a module (with its body), a class, or a function, with what is nested in it, or a
+    /// function table of `modules`, `names`, and `exclude`
+    /// (`{ modules = ["pkg.legacy"], exclude = ["pkg.legacy.<module>"] }`). Without it,
+    /// everywhere.
     #[serde(default)]
     #[schemars(length(min = 1))]
-    pub scopes: Option<Vec<String>>,
+    pub scopes: Option<Vec<FunctionEntry>>,
     /// The tools and groups whose comments the table allows.
     #[schemars(length(min = 1))]
     pub tools: Vec<SuppressionTools>,

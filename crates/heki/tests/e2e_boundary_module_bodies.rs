@@ -87,9 +87,19 @@ fn a_scope_naming_module_bodies_checks_them_as_functions() {
         ENVIRONMENT,
         &[("pkg/gen.py", GEN)],
     );
-    assert_eq!(lines(&found), [(11, "<module>", 3), (20, "two_reads", 2)]);
+    // The import probe is reported under its own token, apart from the body's reads.
     assert_eq!(
-        found[0].4,
+        lines(&found),
+        [
+            (7, "<module>", 1),
+            (11, "<module>", 2),
+            (20, "two_reads", 2)
+        ]
+    );
+    assert_eq!(found[0].3, "b:import-probes");
+    assert_eq!(found[1].3, "b:reads-environment");
+    assert_eq!(
+        found[1].4,
         "`<module>` reads the environment (reads `sys.version_info`), which effect boundary `b` forbids"
     );
 }
@@ -133,7 +143,11 @@ fn every_form_naming_module_bodies() {
             ENVIRONMENT,
             &[("pkg/gen.py", GEN)],
         );
-        assert_eq!(lines(&found), [(11, "<module>", 3)], "{scopes}");
+        assert_eq!(
+            lines(&found),
+            [(7, "<module>", 1), (11, "<module>", 2)],
+            "{scopes}"
+        );
     }
 }
 
@@ -152,7 +166,11 @@ fn a_scope_naming_the_module_checks_its_body_with_its_functions() {
         let module_bodies: Vec<_> = (lines(&found).into_iter())
             .filter(|l| l.1 == "<module>")
             .collect();
-        assert_eq!(module_bodies, [(11, "<module>", 3)], "{scopes}");
+        assert_eq!(
+            module_bodies,
+            [(7, "<module>", 1), (11, "<module>", 2)],
+            "{scopes}"
+        );
     }
 }
 

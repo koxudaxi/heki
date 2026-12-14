@@ -14,6 +14,7 @@ use heki_effect::{
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
+use heki_rules::UnjudgedImporters;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
@@ -37,7 +38,7 @@ pub(crate) mod restore;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 10;
+const FORMAT_VERSION: u32 = 11;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -91,6 +92,8 @@ pub(crate) struct Findings {
     /// The contract entries that match nothing, when the run judges them
     /// (`lint.unmatched-contract-entries`).
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
+    /// The `import-boundaries` contracts whose walks leave importers unjudged.
+    pub unjudged_importers: Vec<UnjudgedImporters>,
     /// The functions of the analyzed files, which a run that passes names.
     pub functions: usize,
 }
@@ -753,6 +756,9 @@ pub(crate) struct RunState<'a> {
     /// read the index and the declarations only, so they stand while the judgments over the
     /// whole index do.
     unmatched: Option<Cow<'a, [UnmatchedEntry]>>,
+    /// The `import-boundaries` contracts whose walks leave importers unjudged: as the unmatched
+    /// entries, they read the index and the declarations only.
+    unjudged: Cow<'a, [UnjudgedImporters]>,
     /// What the analysis read of the Python environment: a later run takes the state only
     /// while every path holds what it held.
     library: EnvironmentReads,
@@ -1050,6 +1056,7 @@ impl<'a> Captured<'a> {
             shared,
             shared_marks: marked.shared,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
+            unjudged: Cow::Borrowed(&found.unjudged_importers),
             library: library_reads(indexed.project.env.kb.environment.as_deref()),
         };
         Some(Self {
@@ -1717,6 +1724,10 @@ mod tests {
             if props.get("modules").is_some() {
                 table.insert("modules".to_owned(), json!(["m"]));
             }
+            // A table of module names (its two keys) names a name of theirs, without a dot.
+            if props.as_object().is_some_and(|p| p.len() == 2) && props.get("names").is_some() {
+                table.insert("names".to_owned(), json!(["a"]));
+            }
             return Value::Object(table);
         }
         if let Some(branch) = branches(schema).first() {
@@ -1817,14 +1828,6 @@ mod tests {
         (
             ".lint.inline-suppressions<1>.deny<0>",
             "the one word `\"all\"`: the list form beside it sets the key",
-        ),
-        (
-            ".import-boundaries[].ignored-imports[]<0>",
-            "a group: the folded configuration, which the key reads, holds the group's pairs",
-        ),
-        (
-            ".import-boundaries-defaults.ignored-imports[]<0>",
-            "a group: the folded configuration, which the key reads, holds the group's pairs",
         ),
     ];
 
@@ -2415,6 +2418,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 shared: Vec::new(),
                 shared_marks: Vec::new(),
                 unmatched: None,
+                unjudged: Cow::Owned(Vec::new()),
                 library: EnvironmentReads::default(),
             },
         };

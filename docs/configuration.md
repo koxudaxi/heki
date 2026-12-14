@@ -375,7 +375,7 @@ heuristic = true   # also the heuristic reports of the default rules
 
 Contracts have their own pages, starting with [Contracts](contracts/index.md). A configuration
 that writes a contract form or key heki no longer reads fails with exit code 2, and
-[Moving to the dotted notation](contracts/migrating.md) says what to write instead of each. Older
+[Migrating contracts](contracts/migrating.md) says what to write instead of each. Older
 links to the sections of this page that moved there arrive at this table, which links to each
 section's new place.
 
@@ -870,6 +870,11 @@ places as a contract's `allowed-*` entries do:
 - A dotted name also matches any dotted suffix (`legacy` names `app.legacy`), and globs work as
   in contracts. The forms with a colon (`app.legacy:*`, `app.io:load_untyped`) are a configuration
   error that names the dotted spelling of each.
+- A [function table](contracts/advanced.md#function-tables) of `modules`, `names`, and `exclude`
+  selects as in contracts, with what is nested in what it selects:
+  `{ modules = ["app.legacy"], exclude = ["app.legacy.<module>"] }` is every function and class of
+  `app.legacy` without its body. `subclasses-of` and `methods` are a configuration error here, as
+  a comment is judged without the classes of the project.
 
 The reports, with the table above, for this `app/io.py`:
 

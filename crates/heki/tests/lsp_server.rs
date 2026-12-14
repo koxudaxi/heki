@@ -1495,6 +1495,36 @@ fn lsp_reloads_when_an_included_file_is_named_through_a_parent_component() {
     lsp.stop(true);
 }
 
+/// An `import-boundaries` contract whose walks stop at their budget before every importer is
+/// judged is logged as a warning when the folder loads, as `heki check` warns about it.
+#[test]
+fn lsp_logs_an_import_contract_whose_walks_stop_early() {
+    let p = Project::new("lsp_reach_budget");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n",
+    );
+    p.write("c/__init__.py", "");
+    let modules = 400;
+    for i in 0..modules {
+        let next = if i + 1 < modules {
+            format!("import c.m{}\n", i + 1)
+        } else {
+            "import json\n".to_owned()
+        };
+        p.write(&format!("c/m{i}.py"), &next);
+    }
+    let mut lsp = Lsp::start(&p.dir, &["lsp"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    let log = lsp.log("heki: the `import-boundaries` contract `no-json` judged");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    lsp.stop(true);
+}
+
 /// The editor's `python` option is taken for a project that reads library types, and the
 /// problems of the environment are logged as `heki check` warns about them.
 #[test]

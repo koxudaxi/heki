@@ -143,6 +143,12 @@ importers = ["pkg.imp_rt.*"]
 allowed-imports = ["<stdlib>"]
 relative-imports = ["pkg.imp_rt.*"]
 
+[[tool.heki.import-boundaries]]
+name = "shared-startup"
+importers = ["pkg.imp_sh_a", "pkg.imp_sh_b"]
+forbidden-imports = ["pkg.imp_sh_heavy"]
+reach = "import-time"
+
 [[tool.heki.invalidation]]
 name = "dial"
 targets = ["pkg.dials.*.level"]
@@ -151,7 +157,12 @@ invalidators = ["pkg.dials.recalibrate"]
 [[tool.heki.effect-boundaries]]
 name = "portable"
 scopes = ["pkg.portable", "pkg.portable_boot.<module>"]
-forbid = ["reads-environment", "writes-environment", "nondeterminism"]
+forbid = ["reads-environment", "writes-environment-variables", "nondeterminism"]
+
+[[tool.heki.effect-boundaries]]
+name = "portable-variables"
+scopes = ["pkg.portable_vars"]
+forbid = ["reads-environment-variables"]
 
 [[tool.heki.effect-boundaries]]
 name = "rack-view"
@@ -307,8 +318,8 @@ const ACCT_OPS: &str =
     "from pkg.ledger import Ledger, Receipt\n\n\ndef _record(l: Ledger):\n    return None\n";
 const ACCOUNTS: &str = "from pkg.acct_ops import _record\nfrom pkg.ledger import Ledger\n\n\ndef settle(l: Ledger):\n    return _record(l)\n";
 const PURE_OPS: &str = "from pkg.ledger import Ledger, Receipt\nfrom pkg.model import Vault\n\n\ndef helper(v: Vault, l: Ledger):\n    return None\n\n\ndef grow(l: Ledger):\n    l.rows.append(1)\n";
-// A scope function of `reads-environment`, a module body the boundary names, and the helper
-// below both, in another module.
+// A scope function of `reads-environment`, one of `reads-environment-variables`, a module body
+// the first boundary names, and the helper below them, in another module.
 const PORTABLE_OPS: &str = "import os\nimport sys\n\n\ndef choose():\n    return \"posix\"\n";
 const PORTABLE: &str =
     "from pkg.portable_ops import choose\n\n\ndef build():\n    return choose()\n";
@@ -1894,6 +1905,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/pure.py", PURE),
         ("pkg/portable_ops.py", PORTABLE_OPS),
         ("pkg/portable.py", PORTABLE),
+        ("pkg/portable_vars.py", PORTABLE),
         ("pkg/portable_boot.py", PORTABLE_BOOT),
         ("pkg/layer_ops.py", LAYER_OPS),
         ("pkg/layer/__init__.py", ""),
@@ -6889,7 +6901,7 @@ fn steps_unstarted_workers() -> Vec<Step> {
 /// class, not once the package stops binding it, and again when it binds it back.
 fn steps_module_members() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp.Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"reads\"\n"
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"root-kind\"\ntargets = [\"pkg.rexp.Kind\"]\nforbidden-callers = [\"pkg.rexp_use\"]\nreferences = \"all\"\n"
     );
     let reexport = "from pkg.rexp.enums import Kind as Kind\n";
     let using = "import pkg.rexp\n\n\ndef first():\n    return pkg.rexp.Kind.A\n";
@@ -8551,7 +8563,8 @@ forbid-writes = ['pkg.model.Extras.values["init"]']
 /// (whose call site the report's chain shows), the call moving down a line, an import of a module
 /// that is the project's only while its file exists, an `os.environ.update`, a call of
 /// `os.putenv`, a call of `time.time`, and none. A class body calling the helper is in the
-/// boundary where a scope names its module, not where a scope names the module body alone.
+/// boundary where a scope names its module, not where a scope names the module body alone. The
+/// boundary on the environment variables reports the call of `os.getenv` only.
 fn steps_environment() -> Vec<Step> {
     let choose = |body: &str| PORTABLE_OPS.replace("    return \"posix\"\n", body);
     vec![
@@ -8562,7 +8575,8 @@ fn steps_environment() -> Vec<Step> {
                 choose("    return sys.platform\n"),
             )],
         )
-        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")])
+        .absent(&[("pkg/portable_vars.py", "EFF201")]),
         Step::new(
             "the helper calls `os.getenv` instead",
             vec![Action::Save(
@@ -8570,7 +8584,11 @@ fn steps_environment() -> Vec<Step> {
                 choose("    return os.getenv(\"OS\")\n"),
             )],
         )
-        .present(&[("pkg/portable.py", "EFF201"), ("pkg/portable_boot.py", "EFF201")]),
+        .present(&[
+            ("pkg/portable.py", "EFF201"),
+            ("pkg/portable_vars.py", "EFF201"),
+            ("pkg/portable_boot.py", "EFF201"),
+        ]),
         Step::new(
             "the call moves down a line",
             vec![Action::Save(
@@ -14607,9 +14625,9 @@ const PURSE: &str = "class Purse:\n    def __init__(self):\n        self.__count
 const PURSE_WRITING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        self.__count.append(x)\n\n    def seal(self):\n        return 0\n";
 const PURSE_READING: &str = "class Purse:\n    def __init__(self):\n        self.__count = []\n        self.__seal = 0\n\n    def add(self, x):\n        return x\n\n    def seal(self):\n        print(self.__seal)\n        return 0\n";
 const PURSE_USE: &str = "from pkg.purse import Purse\n\n\ndef poke(t: Purse):\n    t._Purse__count.append(1)\n\n\ndef peek(t: Purse):\n    return t._Purse__seal\n";
-// An `invalidation` contract whose `exempt-writers` names a class: the writes of its methods
+// An `invalidation` contract whose `allowed-writers` names a class: the writes of its methods
 // are allowed, and the help of a report in another file names the method writing the target.
-const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nexempt-writers = [\"pkg.keeper.Keeper\"]\n";
+const KEEPER_CONTRACT: &str = "\n[[tool.heki.invalidation]]\nname = \"kept\"\ntargets = [\"Node.kids\"]\ninvalidators = [\"Index.refresh\"]\nallowed-writers = [\"pkg.keeper.Keeper\"]\n";
 const KEEPER: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        return node\n";
 const KEEPER_WRITING: &str = "from pkg.nodes import Node\n\n\nclass Keeper:\n    def prune(self, node: Node):\n        node.kids.clear()\n";
 
@@ -15766,8 +15784,46 @@ fn steps_import_boundaries() -> Vec<Step> {
             vec![Action::Delete("pkg/imp_pv/_impl.py")],
         )
         .absent(&[("pkg/imp_pv_user.py", "IMP201")]),
+        Step::new(
+            "two importers of one contract reach a module, one through the other",
+            vec![
+                Action::Create("pkg/imp_sh_heavy.py", String::new()),
+                Action::Create("pkg/imp_sh_mid.py", String::new()),
+                Action::Create("pkg/imp_sh_a.py", "import pkg.imp_sh_mid\n".to_owned()),
+                Action::Create("pkg/imp_sh_b.py", "import pkg.imp_sh_a\n".to_owned()),
+            ],
+        )
+        .absent(SHARED_STARTUP),
+        Step::new(
+            "the module they reach imports the forbidden one",
+            vec![save("pkg/imp_sh_mid.py", "import pkg.imp_sh_heavy\n")],
+        )
+        .present(SHARED_STARTUP),
+        Step::new(
+            "the first importer imports it too, ahead of that module",
+            vec![save(
+                "pkg/imp_sh_a.py",
+                "import pkg.imp_sh_heavy\nimport pkg.imp_sh_mid\n",
+            )],
+        )
+        .present(SHARED_STARTUP),
+        Step::new(
+            "both imports move into functions",
+            vec![
+                save("pkg/imp_sh_a.py", "import pkg.imp_sh_mid\n"),
+                save(
+                    "pkg/imp_sh_mid.py",
+                    "def load():\n    import pkg.imp_sh_heavy\n",
+                ),
+            ],
+        )
+        .absent(SHARED_STARTUP),
     ]
 }
+
+/// The importers of the `shared-startup` contract, one reaching the other.
+const SHARED_STARTUP: &[(&str, &str)] =
+    &[("pkg/imp_sh_a.py", "IMP201"), ("pkg/imp_sh_b.py", "IMP201")];
 
 /// `module-reads = "report"`: a function reads `pkg.mr_pkg.private` through its package, which
 /// is a read of a module only while another file defines that submodule.
@@ -20665,7 +20721,7 @@ select = ["MUT204"]
 name = "home"
 targets = ["pkg.core.Rule"]
 allowed-callers = ["pkg.core.*"]
-references = "reads"
+references = "all"
 "#;
 
 const READS_CORE: &str = "class Rule:\n    pass\n";
@@ -20674,7 +20730,7 @@ const READS_OPS: &str =
 const READS_SITE: &str =
     "from pkg.ops import _matches\n\n\ndef check(value):\n    return _matches(value)\n";
 
-/// `references = "reads"`: a private helper of another module reads the guarded class, which is
+/// `references = "all"`: a private helper of another module reads the guarded class, which is
 /// reported at its caller; the read turns into a class pattern, goes away, comes back, the class
 /// is renamed and restored in its own module, and the key stops counting reads.
 #[test]
@@ -20724,7 +20780,7 @@ fn lsp_diagnostics_equal_a_full_check_for_reads_of_a_guarded_class() {
         Step::new(
             "the key counts bases only",
             vec![Action::Configure(
-                READS_CONFIG.replace("\"reads\"", "\"calls-and-bases\""),
+                READS_CONFIG.replace("\"all\"", "\"calls-and-bases\""),
             )],
         )
         .absent(reported),

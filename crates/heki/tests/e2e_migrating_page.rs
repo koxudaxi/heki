@@ -1,9 +1,9 @@
-//! The table of removed forms and keys in `docs/contracts/migrating.md`, read against the real
-//! binary. Each form a row writes before, put in each place its `Where` cell names, fails
-//! `heki check` with exit code 2, and the help of the error names the code of the row's
-//! `Write now` cell: the help in each place names a part of it, and the helps of one form in all
-//! the places name all of it. A help text that changes without the page fails here, at the line
-//! of its row.
+//! The tables of removed forms and keys in `docs/contracts/migrating.md`, one for each release,
+//! read against the real binary. Each form a row writes before, put in each place its `Where`
+//! cell names, fails `heki check` with exit code 2, and the help of the error names the code of
+//! the row's `Write now` cell: the help in each place names a part of it, and the helps of one
+//! form in all the places name all of it. A help text that changes without the page fails here,
+//! at the line of its row.
 
 mod common;
 
@@ -13,7 +13,11 @@ use common::{Project, repo_file};
 
 const PAGE: &str = "docs/contracts/migrating.md";
 
-const HEADING: &str = "## Removed forms and keys";
+/// The headings of the tables: what 0.30.0 renamed and removed, then what 0.29.0 removed.
+const HEADINGS: [&str; 2] = [
+    "### Renamed keys, values, and forms",
+    "### Removed forms and keys",
+];
 
 /// The code spans of a row's cells: every span of `Written before` is a form, and every span
 /// of `Where` a place the form is written in. `every_contract` is whether `Where` says the form
@@ -29,14 +33,19 @@ struct Row {
 /// How `Where` begins for a form every contract table took.
 const EVERY_CONTRACT: &str = "every contract table";
 
-/// The rows of the first table after [`HEADING`].
+/// The rows of the first table after each of [`HEADINGS`].
 fn rows(page: &str) -> Vec<Row> {
+    HEADINGS.iter().flat_map(|h| table_rows(page, h)).collect()
+}
+
+/// The rows of the first table after `heading`.
+fn table_rows(page: &str, heading: &str) -> Vec<Row> {
     let lines: Vec<&str> = page.lines().collect();
-    let heading = (lines.iter().position(|l| *l == HEADING))
-        .unwrap_or_else(|| panic!("{PAGE} has no `{HEADING}`"));
-    let start = heading
-        + (lines[heading..].iter().position(|l| l.starts_with('|')))
-            .unwrap_or_else(|| panic!("{PAGE} has no table after `{HEADING}`"));
+    let at = (lines.iter().position(|l| *l == heading))
+        .unwrap_or_else(|| panic!("{PAGE} has no `{heading}`"));
+    let start = at
+        + (lines[at..].iter().position(|l| l.starts_with('|')))
+            .unwrap_or_else(|| panic!("{PAGE} has no table after `{heading}`"));
     let table = lines[start..].iter().take_while(|l| l.starts_with('|'));
     // The header and the line under it.
     (table.enumerate().skip(2))
@@ -138,10 +147,6 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
         ),
         "guarded-by" => (Entry, attribute() + "guarded-by = @\n"),
         "allowed-writers" | "allowed-protocols" => (Entry, attribute() + place + " = [@]\n"),
-        "exempt-writers" => (
-            Entry,
-            invalidation() + "invalidators = [\"pkg.mod.reset\"]\nexempt-writers = [@]\n",
-        ),
         "invalidators" => (Entry, invalidation() + "invalidators = [@]\n"),
         "producers" => (
             Entry,
@@ -157,12 +162,15 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             format!("{boundary}forbid = [\"blocking\"]\nallow-calls = [@]\n"),
         ),
         "forbid-reads" | "forbid-calls" | "forbid" => (Entry, format!("{boundary}{place} = [@]\n")),
-        "forbidden-imports" | "ignored-imports" => (Entry, format!("{imports}{place} = [@]\n")),
+        "forbidden-imports" => (Entry, format!("{imports}{place} = [@]\n")),
+        "import-boundaries.exclude" => (Entry, format!("{imports}exclude = [@]\n")),
+        "references" => (Bare, owners("call-owners", "pkg.mod.run") + "references = @\n"),
         "import-boundaries" => (Key, format!("{imports}@\n")),
+        "invalidation" => (Key, invalidation() + "invalidators = [\"pkg.mod.reset\"]\n@\n"),
         // A key of a selector table, and the values of its keys.
-        "{ ... }" => (Key, writers("{ classes = \"pkg.M\", @ }")),
-        "classes" => (Bare, writers("{ classes = @, methods = \"run\" }")),
-        "methods" => (Bare, writers("{ classes = \"pkg.M\", methods = @ }")),
+        "{ ... }" => (Key, writers("{ modules = [\"pkg\"], @ }")),
+        "classes" => (Bare, targets("{ classes = @, attributes = \"_x\" }")),
+        "methods" => (Bare, writers("{ subclasses-of = [\"pkg.M\"], methods = @ }")),
         "key" => (Bare, targets("{ classes = \"pkg.M\", attributes = \"_x\", key = @ }")),
         "attributes" => (Bare, targets("{ classes = \"pkg.M\", attributes = [@] }")),
         "lint.inline-suppressions" => (
@@ -271,10 +279,12 @@ fn after_a_place(text: &str) -> bool {
 fn each_removed_form_has_the_help_its_row_shows() {
     let page = repo_file(PAGE);
     let rows = rows(&page);
-    assert!(
-        !rows.is_empty(),
-        "{PAGE}: the table under `{HEADING}` has no rows"
-    );
+    for heading in HEADINGS {
+        assert!(
+            !table_rows(&page, heading).is_empty(),
+            "{PAGE}: the table under `{heading}` has no rows"
+        );
+    }
     let old: BTreeSet<&str> = (rows.iter())
         .flat_map(|r| &r.written)
         .map(String::as_str)
@@ -375,6 +385,6 @@ fn every_removed_contract_key_has_a_row() {
         .collect();
     assert!(
         missing.is_empty(),
-        "{PAGE}: no row under `{HEADING}` writes the removed keys {missing:?} where they were written"
+        "{PAGE}: no row under {HEADINGS:?} writes the removed keys {missing:?} where they were written"
     );
 }

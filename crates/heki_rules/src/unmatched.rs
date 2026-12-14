@@ -35,8 +35,8 @@ use heki_effect::{
 };
 use heki_env::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, Docs, EntryPlace, FunctionEntry,
-    FunctionTable, HekiConfig, IgnoredImport, PairTable, PassedTo, Problem, RemovedEntry,
-    ScopeEntry, Setting, UnmatchedEntries,
+    FunctionTable, HekiConfig, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo,
+    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -64,8 +64,8 @@ pub struct UnmatchedEntry {
     /// The entry as configured, or a `lambda-parameters` table as the passed-to table it names
     /// (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`).
     pub entry: String,
-    /// The contracts holding it, in configuration order: a name, or `#<position>` (from 1) for
-    /// a contract without one. Empty for a `lambda-parameters` table, which is no contract.
+    /// The names of the contracts holding it, in configuration order. Empty for a
+    /// `lambda-parameters` table, which is no contract.
     pub contracts: Vec<String>,
     /// What it names none of, in the words of the message (`function or method`).
     pub names_no: String,
@@ -121,10 +121,7 @@ impl UnmatchedEntry {
                 if !entries.is_empty() {
                     places.push(format!("from {}", entries.join(", ")));
                 }
-                let contracts = listed(contracts, |c| match c.strip_prefix('#') {
-                    Some(_) => c.to_owned(),
-                    None => format!("`{c}`"),
-                });
+                let contracts = listed(contracts, |c| format!("`{c}`"));
                 let (key, entry, kind) = (&self.key, &self.entry, &self.kind);
                 format!("`{key}` entry `{entry}` of {kind} {contracts}")
             }
@@ -198,15 +195,15 @@ enum Shape {
     Definition(Definition),
     /// A `readonly-returns` producer: a function or method, or an attribute of a class.
     Producer,
-    /// An `import-boundaries` module pattern naming modules only: an importer, an exempt
-    /// importer, or a module of `relative-imports`.
+    /// An `import-boundaries` module pattern naming modules only: an importer, one `exclude`
+    /// leaves out, or a module of `relative-imports`.
     Module,
     /// An `import-boundaries` module pattern that may name a name of a module too
     /// (`app.billing.Invoice`): an allowed or forbidden import, or the imported side of an
-    /// `ignored-imports` pair.
+    /// import pair.
     Imported,
-    /// An `ignored-imports` pair of module patterns, judged as `importer -> imported`
-    /// (`pkg.cli -> pkg.db`).
+    /// An import pair of module patterns in an import boundary's `exclude`, judged as
+    /// `importer -> imported` (`pkg.cli -> pkg.db`).
     ModulePair,
     /// An `entry-packages` entry: a package, which a module below it makes one.
     Package,
@@ -217,18 +214,17 @@ enum Shape {
 /// module of the project, which says it names project code. The keys naming functions, methods,
 /// or attributes judge a short entry too when its first name is a class or module of the
 /// project (`Base.run`).
-const JUDGED_BY_FIRST_NAME: [&str; 11] = [
+const JUDGED_BY_FIRST_NAME: [&str; 10] = [
     "effect-boundaries.forbid-reads",
     "effect-boundaries.allow-reads",
     "effect-boundaries.forbid-calls",
     "effect-boundaries.allow-calls",
     "readonly-returns.producers",
     "import-boundaries.importers",
-    "import-boundaries.exempt-importers",
+    "import-boundaries.exclude",
     "import-boundaries.allowed-imports",
     "import-boundaries.forbidden-imports",
     "import-boundaries.relative-imports",
-    "import-boundaries.ignored-imports",
 ];
 
 /// How an entry naming a definition is matched.
@@ -257,7 +253,7 @@ impl Definition {
 
 /// One key of one contract whose entries are judged.
 struct Key<'c> {
-    /// The contract's name, or `#<position>`.
+    /// The contract's name.
     contract: String,
     /// The contract's position among those of its kind.
     index: usize,
@@ -276,7 +272,10 @@ enum Listed<'c> {
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
     Attributes(&'c [AttributeEntry]),
-    Pairs(&'c [IgnoredImport]),
+    /// A read or write list of an effect boundary: patterns and tables of module names.
+    Names(&'c [NameEntry]),
+    /// The `exclude` of an import boundary: module patterns and import pair tables.
+    ImportExclusions(&'c [ImportExclusion]),
     Scopes(&'c [ScopeEntry]),
 }
 
@@ -290,12 +289,14 @@ enum TableOf<'c> {
     Attribute(&'c AttributeEntry, &'c AttributeTable),
     Pair(&'c PairTable),
     PassedTo(&'c PassedTo),
+    /// A table of module names, judged as its pattern ([`heki_env::NamesTable::pattern`]).
+    Names(&'c NamesTable),
 }
 
 impl<'c> TableOf<'c> {
     /// The names written inside the table, which the list holding it reads as `shape`: its
-    /// `exclude` entries, entries of that list, and the classes of its `classes`, a class
-    /// pattern or a class table. Each comes with the selector table it is, its shape, and
+    /// `exclude` entries, entries of that list, and the classes of an attribute table's
+    /// `classes`, a class pattern or a class table. Each comes with the selector table it is, its shape, and
     /// whether it is an `exclude` entry.
     fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, bool)> {
         let with = |entries: Vec<(&'c str, Option<TableOf<'c>>)>| {
@@ -317,13 +318,11 @@ impl<'c> TableOf<'c> {
             Self::Class(table, subclasses) => {
                 with(Listed::Classes(&table.exclude, subclasses).iter()).collect()
             }
-            Self::Function(table) => (with(Listed::Functions(&table.exclude).iter()))
-                .chain(classes(&table.classes))
-                .collect(),
+            Self::Function(table) => with(Listed::Functions(&table.exclude).iter()).collect(),
             Self::Attribute(_, table) => (with(Listed::Attributes(&table.exclude).iter()))
                 .chain(classes(&table.classes))
                 .collect(),
-            Self::Pair(_) | Self::PassedTo(_) => Vec::new(),
+            Self::Pair(_) | Self::PassedTo(_) | Self::Names(_) => Vec::new(),
         }
     }
 }
@@ -365,10 +364,20 @@ impl<'c> Listed<'c> {
                 .map(|e| match e {
                     AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
                     AttributeEntry::Table(table) => (e.text(), Some(TableOf::Attribute(e, table))),
+                    AttributeEntry::Names(table) => (e.text(), Some(TableOf::Names(table))),
                 })
                 .collect(),
-            Self::Pairs(entries) => (entries.iter())
-                .map(|e| (e.text(), Some(TableOf::Pair(e))))
+            Self::Names(entries) => (entries.iter())
+                .map(|e| match e {
+                    NameEntry::Pattern(pattern) => (pattern.as_str(), None),
+                    NameEntry::Names(table) => (e.text(), Some(TableOf::Names(table))),
+                })
+                .collect(),
+            Self::ImportExclusions(entries) => (entries.iter())
+                .map(|e| match e {
+                    ImportExclusion::Importers(pattern) => (pattern.as_str(), None),
+                    ImportExclusion::Pair(pair) => (e.text(), Some(TableOf::Pair(pair))),
+                })
                 .collect(),
             Self::Scopes(entries) => (entries.iter())
                 .map(|e| match e {
@@ -409,11 +418,16 @@ impl<'c> Key<'c> {
         let mut out = Vec::new();
         for (position, (text, table)) in self.entries.iter().into_iter().enumerate() {
             let mut next = out.len();
+            // The import pairs of an import boundary's `exclude` beside its importers.
+            let shape = match table {
+                Some(TableOf::Pair(_)) => Shape::ModulePair,
+                _ => self.shape,
+            };
             out.push(Written {
                 position,
                 text,
                 table,
-                shape: self.shape,
+                shape,
                 taken_out: false,
             });
             while let Some(&holder) = out.get(next) {
@@ -442,20 +456,15 @@ impl<'c> Key<'c> {
 /// either way, and is not validated.
 fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
     use Definition::{CallTarget, Class, Function, Scope};
-    use Shape::{Attribute, Definition as Def, Imported, Module, ModulePair, Package, Producer};
+    use Shape::{Attribute, Definition as Def, Imported, Module, Package, Producer};
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
         (index, name): (usize, &str),
         lists: &[(&'static str, Listed<'c>, Shape)],
     ) {
-        let contract = if name.is_empty() {
-            format!("#{}", index + 1)
-        } else {
-            name.to_owned()
-        };
         for &(context, entries, shape) in lists {
             out.push(Key {
-                contract: contract.clone(),
+                contract: name.to_owned(),
                 index,
                 context,
                 entries,
@@ -579,22 +588,22 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             ),
             (
                 "effect-boundaries.forbid-writes",
-                Listed::Texts(&r.forbid_writes),
+                Listed::Names(&r.forbid_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-writes",
-                Listed::Texts(&r.allow_writes),
+                Listed::Names(&r.allow_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.forbid-reads",
-                Listed::Texts(&r.forbid_reads),
+                Listed::Names(&r.forbid_reads),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-reads",
-                Listed::Texts(&r.allow_reads),
+                Listed::Names(&r.allow_reads),
                 Attribute,
             ),
             (
@@ -629,8 +638,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Def(Function),
             ),
             (
-                "invalidation.exempt-writers",
-                Listed::Functions(&r.exempt_writers),
+                "invalidation.allowed-writers",
+                Listed::Functions(&r.allowed_writers),
                 Def(Function),
             ),
         ];
@@ -645,8 +654,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Module,
             ),
             (
-                "import-boundaries.exempt-importers",
-                Listed::Texts(&r.exempt_importers),
+                "import-boundaries.exclude",
+                Listed::ImportExclusions(&r.exclude),
                 Module,
             ),
             (
@@ -668,11 +677,6 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 "import-boundaries.relative-imports",
                 Listed::Texts(&r.relative_imports),
                 Module,
-            ),
-            (
-                "import-boundaries.ignored-imports",
-                Listed::Pairs(&r.ignored_imports),
-                ModulePair,
             ),
         ];
         push(&mut out, (i, &r.name), &lists);
@@ -1150,8 +1154,8 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
 /// The first entry of the contracts, of the kinds whose rules run, that the project reads two
 /// ways ([`two_readings`]): a configuration error naming both readings. The names inside a
 /// selector table (its `exclude` entries, the classes of `classes`) are judged as entries. A
-/// list naming modules only (importers, packages) reads one way, and an `ignored-imports` pair
-/// is read by its imported side (the error names its `imported` value).
+/// list naming modules only (importers, packages) reads one way, and an import pair is read by
+/// its imported side (the error names its `imported` value).
 pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
     for key in judged_keys(cx.config, Some(cx.selection)) {
         for Written {
@@ -1250,10 +1254,15 @@ pub(crate) fn unmatched_entries(
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
                         Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to, Selects::Passed),
+                        Some(TableOf::Names(table)) => {
+                            let context = (kind, key.context);
+                            unmatched_names(cx, &mut names, key.shape, context, table.pattern())?
+                        }
                         // Judged side by side ([`Shape::ModulePair`]).
                         Some(TableOf::Pair(table)) => {
                             let pair = format!("{} -> {}", table.importer, table.imported);
-                            unmatched_names(cx, &mut names, key.shape, (kind, key.context), &pair)?
+                            let shape = Shape::ModulePair;
+                            unmatched_names(cx, &mut names, shape, (kind, key.context), &pair)?
                         }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
@@ -2187,6 +2196,9 @@ pub enum OldFormKind {
     ModuleDefinitions,
     /// A module part with a glob: `pkg.*:name`, which left `pkg` out, `pkg{,.*}:name`.
     GlobModule,
+    /// A name in the namespaces of the modules a glob names, in a key that names attributes:
+    /// `pkg.*:REGISTRY`.
+    NamespaceName,
     /// `name{,.*}`.
     NestedAlternative,
     /// `module:F(param)` in `scopes`, with `<lambda>` or an argument filter or without.
@@ -2219,6 +2231,9 @@ impl OldFormKind {
             }
             Self::GlobModule => {
                 "a module part with a glob, as in `pkg.*:name`, which left `pkg` out, is written `{ modules = [\"pkg.?*\"], names = [\"name\"] }` where the key takes tables, and `pkg.*.name` elsewhere"
+            }
+            Self::NamespaceName => {
+                "a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name"
             }
             Self::NestedAlternative => "`name{,.*}` is written `name.*`",
             Self::PassedToMethod => {
@@ -2271,13 +2286,13 @@ impl NewForm {
 /// too, a dotted name reads them as one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
-    /// A list of code (`allowed-writers`, `forbidden-callers`, `exempt-methods`, the scopes of
-    /// an inline-suppression allow table), with whether it takes function tables: `module:*`
-    /// named the module's code, its body included.
-    Code { tables: bool },
-    /// `scopes` (which takes function tables) or `allow-calls` of an effect boundary:
-    /// `module:*` named the module's functions and classes, not its body.
-    Scopes { tables: bool },
+    /// A list of code (`allowed-writers`, `forbidden-callers`, the scopes of an
+    /// inline-suppression allow table), which takes function tables: `module:*` named the
+    /// module's code, its body included.
+    Code,
+    /// `scopes` or `allow-calls` of an effect boundary, which take function tables: `module:*`
+    /// named the module's functions and classes, not its body.
+    Scopes,
     /// The targets of `call-owners` (which take function tables) or `forbid-calls`: what the
     /// calls reach, the definitions of a module and the names it binds.
     Calls { tables: bool },
@@ -2300,9 +2315,9 @@ impl Reading {
         let tables = heki_env::takes_function_tables(kind, key);
         match shape {
             Shape::Definition(Definition::Class) => Self::Classes,
-            Shape::Definition(Definition::Scope) => Self::Scopes { tables },
+            Shape::Definition(Definition::Scope) => Self::Scopes,
             Shape::Definition(Definition::CallTarget) => Self::Calls { tables },
-            Shape::Definition(_) if lists_code(context) => Self::Code { tables },
+            Shape::Definition(_) if lists_code(context) => Self::Code,
             Shape::Definition(_) => Self::Functions,
             Shape::Attribute => Self::Names,
             Shape::Producer => Self::Producers,
@@ -2314,10 +2329,7 @@ impl Reading {
     fn function_tables(self) -> bool {
         matches!(
             self,
-            Self::Code { tables: true }
-                | Self::Scopes { tables: true }
-                | Self::Calls { tables: true }
-                | Self::Functions
+            Self::Code | Self::Scopes | Self::Calls { tables: true } | Self::Functions
         )
     }
 }
@@ -2455,16 +2467,16 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     let tables = config.lint.inline_suppression_table();
-    for scope in tables
-        .iter()
-        .flat_map(|t| &t.allow)
-        .flat_map(|a| a.scopes.iter().flatten())
-    {
-        // The scopes are read as a list of code that takes no table: `module:[!<]*` stays.
-        if let Some(form) = dotted_form(scope, Reading::Code { tables: false }) {
+    let mut scopes: Vec<&str> = Vec::new();
+    for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
+        function_patterns(entry, &mut scopes);
+    }
+    for scope in scopes {
+        // The scopes are read as a list of code, which takes function tables.
+        if let Some(form) = dotted_form(scope, Reading::Code) {
             let entry = RemovedEntry {
                 key: INLINE_SCOPES.to_owned(),
-                entry: scope.clone(),
+                entry: scope.to_owned(),
                 instead: form.instead,
                 differs: form.differs,
                 place: None,
@@ -2478,17 +2490,54 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     out
 }
 
+/// The patterns of `entry`, an entry of a list of code, onto `out`: the pattern, or those of the
+/// `exclude` of its table, at any depth.
+fn function_patterns<'e>(entry: &'e FunctionEntry, out: &mut Vec<&'e str>) {
+    match entry {
+        FunctionEntry::Pattern(pattern) => out.push(pattern),
+        FunctionEntry::Table(table) => {
+            for excluded in &table.exclude {
+                function_patterns(excluded, out);
+            }
+        }
+    }
+}
+
+/// The table of module names that writes `entry`, a name of the namespaces of the modules a glob
+/// names (`pkg.*:REGISTRY` is `{ modules = ["pkg.*"], names = ["REGISTRY"] }`): none for an item
+/// of a name (`pkg.*:REGISTRY["a"]`, `pkg.*:REGISTRY[*]`), which no table names, nor for every
+/// name of a package (`pkg.*:*`).
+pub(crate) fn namespace_name_table(entry: &str) -> Option<String> {
+    let (module, name) = entry.split_once(':')?;
+    let named = has_glob_syntax(module)
+        && !name.is_empty()
+        && !name.contains(['.', ':'])
+        && !names_a_package(module, name)
+        && crate::mut_rules::split_item(entry).is_none()
+        && !entry.ends_with(heki_effect::ITEMS_ATTR);
+    named.then(|| heki_env::names_table_text(module, name))
+}
+
 /// How `entry`, a name of `shape` written in the key `context`, is written now, when it is in
 /// a removed form.
 fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewForm> {
-    // An `entry-packages` entry names packages: one with a colon is its rule's error. A name of
-    // the namespaces of the modules a glob names (`pkg.*:REGISTRY`) has no dotted spelling yet,
-    // but every name of a package and the modules below it has one, `pkg.*`.
-    let names_in_module = matches!(shape, Shape::Package)
-        || matches!(shape, Shape::Attribute)
-            && (entry.split_once(':')).is_some_and(|(m, name)| {
-                has_glob_syntax(m) && !name.contains('.') && !names_a_package(m, name)
-            });
+    // An `entry-packages` entry names packages: one with a colon is its rule's error.
+    let in_packages = matches!(shape, Shape::Package);
+    // A name of the namespaces of the modules a glob names (`pkg.*:REGISTRY`) is a table of
+    // module names, with the same glob, but every name of a package and the modules below it
+    // is `pkg.*`. A key that takes no such table (`guarded-by`) leaves the entry to its rule,
+    // and so do the items of a name (`pkg.*:REGISTRY["a"]`, `pkg.*:REGISTRY[*]`), which no table
+    // names.
+    if matches!(shape, Shape::Attribute)
+        && let Some((module, name)) = entry.split_once(':')
+        && has_glob_syntax(module)
+        && !name.contains('.')
+        && !names_a_package(module, name)
+    {
+        let (kind, key) = context.split_once('.').unwrap_or((context, ""));
+        let table = namespace_name_table(entry).filter(|_| heki_env::takes_names_tables(kind, key));
+        return table.map(|written| NewForm::same(OldFormKind::NamespaceName, vec![written]));
+    }
     let reading = Reading::of(shape, context);
     match shape {
         // A call target with an argument list or on any receiver: removed, with no new form.
@@ -2500,7 +2549,7 @@ fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewF
         Shape::Definition(Definition::Scope) if context == SCOPES => {
             lambda_form(entry).or_else(|| dotted_form(entry, reading))
         }
-        _ => dotted_form(entry, reading).filter(|_| !names_in_module || !entry.contains(':')),
+        _ => dotted_form(entry, reading).filter(|_| !in_packages || !entry.contains(':')),
     }
 }
 
@@ -2683,7 +2732,7 @@ fn dotted_form(entry: &str, reading: Reading) -> Option<NewForm> {
     })
 }
 
-/// [`dotted_form`] of an `ignored-imports` pair, side by side, as a pair table: a side without a
+/// [`dotted_form`] of an import pair, side by side, as a pair table: a side without a
 /// removed form is kept as written, and a pair with no side in one
 /// (`pkg.a -> :B`, which names nothing) is left to its rule's error.
 fn pair_form((importer, imported): (&str, &str)) -> Option<NewForm> {
@@ -2813,29 +2862,19 @@ fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
         // The scopes nested in a module body (a lambda it passes) were in, the body itself out:
         // the table leaves out the body with what is nested in it, and the dotted names put
         // that back.
-        (Reading::Scopes { tables: true }, _) => {
+        (Reading::Scopes, _) => {
             let mut instead = vec![part.without_bodies()];
             instead.extend(part.dotted("<module>.<locals>.*"));
             NewForm::same(ScopeModule, instead)
         }
         // A bare module names its own code, `pkg.*` `pkg` and the modules below it. The code of
         // the modules a glob names is a table's.
-        (Reading::Code { tables } | Reading::Scopes { tables }, _) => match part {
+        (Reading::Code, _) => match part {
             ModulePart::Named(module) if part.plain() => {
                 NewForm::same(ModuleCode, vec![module.to_owned()])
             }
             ModulePart::AndBelow(_) => NewForm::same(ModuleCode, vec![modules]),
-            _ if tables => NewForm::same(ModuleCode, vec![definitions()]),
-            ModulePart::Below(package) => NewForm::differing(
-                ModuleCode,
-                vec![format!("{package}.*")],
-                format!("also names the code of `{package}` itself"),
-            ),
-            ModulePart::Named(module) => NewForm::differing(
-                ModuleCode,
-                vec![format!("{module}.*")],
-                format!("also names the code of the modules below the modules `{module}` names"),
-            ),
+            _ => NewForm::same(ModuleCode, vec![definitions()]),
         },
         (Reading::Functions | Reading::Classes, _) => {
             NewForm::same(ModuleDefinitions, vec![definitions()])

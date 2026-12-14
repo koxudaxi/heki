@@ -341,7 +341,7 @@ fn a_module_part_in_invalidation_and_readonly_returns() {
     assert_eq!(
         invalidation(
             "pkg.Model.value",
-            &format!("{notify}\nexempt-writers = [\"pkg.change\"]")
+            &format!("{notify}\nallowed-writers = [\"pkg.change\"]")
         ),
         vec![d(PKG_PY, 32, "via", t)]
     );

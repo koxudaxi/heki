@@ -1,7 +1,8 @@
 //! `heki baseline summary` and the contracts of baseline entries end to end through the real
 //! binary: `--update-baseline` and `heki baseline upgrade` write version 7, whose entries of
-//! contract rules name their contracts (by name, or by position without one); the summary counts
-//! the entries per rule and per contract, exact and heuristic sites apart, from the file alone.
+//! contract rules name their contracts (a contract without `name` by its first target); the
+//! summary counts the entries per rule and per contract, exact and heuristic sites apart, from
+//! the file alone, and the contracts an older file names by position.
 //! A renamed or moved contract never makes an entry regress, a run that keeps an entry keeps its
 //! contracts, and a file before version 7 is summarized with the entries that name no contract.
 
@@ -153,13 +154,13 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
         written.contains(&format!("\nversion = 7\nwritten-by = \"{RUNNING}\"\n")),
         "{written}"
     );
-    // Names sort before positions; `EFF101` is of no contract.
+    // `EFF101` is of no contract.
     assert_eq!(
         entries(&p),
         [
             EFF101_ENTRY.to_owned(),
             call_entry("run", "save", 1, "[\"all\", \"saves\"]"),
-            call_entry("walk", "load", 2, "[2]"),
+            call_entry("walk", "load", 2, "[\"pkg.store.Store.load\"]"),
         ]
     );
     let (code, out, err) = p.heki(&["check"]);
@@ -177,8 +178,8 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
         "rules": [eff101(), mut204(count(2, 3, 0, 3))],
         "contracts": [
             row(json!({"kind": "call-owners", "name": "all", "rules": [mut204(count(1, 1, 0, 1))]}), count(1, 1, 0, 1)),
+            row(json!({"kind": "call-owners", "name": "pkg.store.Store.load", "rules": [mut204(count(1, 2, 0, 2))]}), count(1, 2, 0, 2)),
             row(json!({"kind": "call-owners", "name": "saves", "rules": [mut204(count(1, 1, 0, 1))]}), count(1, 1, 0, 1)),
-            row(json!({"kind": "call-owners", "position": 2, "rules": [mut204(count(1, 2, 0, 2))]}), count(1, 2, 0, 2)),
         ],
     });
     assert_eq!(summary, expected);
@@ -192,14 +193,14 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     let text = format!(
         "Ratchet baseline base.toml (version 7, written by heki {RUNNING}): 3 entry(ies), 4 site(s), 1 exact, 3 heuristic\n\
          \n\
-         Rule                          Entries  Sites  Exact  Heuristic\n\
-         EFF101  async-blocking-call         1      1      1          0\n\
-         MUT204  call-owner-violation        2      3      0          3\n\
+         Rule                                 Entries  Sites  Exact  Heuristic\n\
+         EFF101  async-blocking-call                1      1      1          0\n\
+         MUT204  call-owner-violation               2      3      0          3\n\
          \n\
-         Contract                      Entries  Sites  Exact  Heuristic\n\
-         call-owners  `all`                  1      1      0          1\n\
-         call-owners  `saves`                1      1      0          1\n\
-         call-owners  at position 2          1      2      0          2\n"
+         Contract                             Entries  Sites  Exact  Heuristic\n\
+         call-owners  `all`                         1      1      0          1\n\
+         call-owners  `pkg.store.Store.load`        1      2      0          2\n\
+         call-owners  `saves`                       1      1      0          1\n"
     );
     assert_eq!(out, text);
     let (_, colored, _) = p.heki(&["baseline", "summary", "--color", "always"]);
@@ -222,13 +223,15 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     ];
     assert!(!p.heki(&json).1.contains('\x1b'));
 
-    // The JSON of a hand-written entry that is exact.
+    // The JSON of a hand-written entry that is exact, and of one an older heki wrote for a
+    // contract without a name, by its position. Names sort before positions.
     p.write(
         "hand.toml",
         &format!(
-            "version = 7\nentries = [\n  {}\n  {}\n]\n",
+            "version = 7\nentries = [\n  {}\n  {}\n  {}\n]\n",
             EFF101_ENTRY,
-            call_entry("run", "save", 2, "[\"saves\"]").replace(", heuristic = 2", "")
+            call_entry("run", "save", 2, "[\"saves\"]").replace(", heuristic = 2", ""),
+            call_entry("walk", "load", 2, "[2]"),
         ),
     );
     let (code, summary, _) = summary_json(&p, &["hand.toml"]);
@@ -237,13 +240,16 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
         "version": 2,
         "baseline": "hand.toml",
         "baseline_version": 7,
-        "total": count(2, 3, 3, 0),
-        "rules": [eff101(), mut204(count(1, 2, 2, 0))],
+        "total": count(3, 5, 3, 2),
+        "rules": [eff101(), mut204(count(2, 4, 2, 2))],
         "contracts": [
             row(json!({"kind": "call-owners", "name": "saves", "rules": [mut204(count(1, 2, 2, 0))]}), count(1, 2, 2, 0)),
+            row(json!({"kind": "call-owners", "position": 2, "rules": [mut204(count(1, 2, 0, 2))]}), count(1, 2, 0, 2)),
         ],
     });
     assert_eq!(summary, expected);
+    let (_, out, _) = p.heki(&["baseline", "summary", "hand.toml"]);
+    assert!(out.contains("\ncall-owners  at position 2 "), "{out}");
 }
 
 #[test]
@@ -273,7 +279,7 @@ allowed-callers = [\"pkg.store.*\"]
         [
             EFF101_ENTRY.to_owned(),
             call_entry("run", "save", 1, "[\"writes\"]"),
-            call_entry("walk", "load", 2, "[1]"),
+            call_entry("walk", "load", 2, "[\"pkg.store.Store.load\"]"),
         ]
     );
 }
@@ -310,7 +316,7 @@ fn a_contract_kept_out_of_the_baseline_is_named_by_no_entry() {
         entries(&p),
         [
             EFF101_ENTRY.to_owned(),
-            call_entry("walk", "load", 2, "[2]"),
+            call_entry("walk", "load", 2, "[\"pkg.store.Store.load\"]"),
         ]
     );
 }
@@ -365,7 +371,7 @@ fn an_older_baseline_is_summarized_and_its_upgrade_names_the_contracts() {
         [
             EFF101_ENTRY.to_owned(),
             call_entry("run", "save", 1, "[\"all\", \"saves\"]"),
-            call_entry("walk", "load", 2, "[2]"),
+            call_entry("walk", "load", 2, "[\"pkg.store.Store.load\"]"),
         ]
     );
     let (code, summary, err) = summary_json(&p, &[]);
@@ -376,7 +382,10 @@ fn an_older_baseline_is_summarized_and_its_upgrade_names_the_contracts() {
     p.write("base.toml", &V6.replace("0.0.1", RUNNING));
     assert_eq!(p.heki(&["check", "--update-baseline"]).0, 0);
     assert!(p.read("base.toml").contains("\nversion = 7\n"));
-    assert_eq!(entries(&p)[2], call_entry("walk", "load", 2, "[2]"));
+    assert_eq!(
+        entries(&p)[2],
+        call_entry("walk", "load", 2, "[\"pkg.store.Store.load\"]")
+    );
 
     // A version 3 file keeps its layout on `--update-baseline`: the upgrade names the contracts.
     p.write(

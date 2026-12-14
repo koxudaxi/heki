@@ -812,7 +812,7 @@ fn contract_configuration_errors_exit_2() {
     };
     fails(
         &boundary("forbid = [\"blocking\", \"network\"]\n"),
-        "unknown `forbid` token `network` in effect-boundaries `b` (expected one of `blocking`, `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep`, `mutates-params`, `reads-environment`, `import-probes`, `writes-environment`, `nondeterminism`)",
+        "unknown `forbid` token `network` in effect-boundaries `b` (expected one of `blocking`, `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables`, `import-probes`, `writes-environment-variables`, `nondeterminism`)",
     );
     fails(
         &boundary("forbid-writes = [\"fields\"]\n"),

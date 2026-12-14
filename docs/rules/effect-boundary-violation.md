@@ -81,7 +81,7 @@ count for a read.
     later (passed, stored, returned, yielded, raised, or held by such a display) counts too, as
     for `MUT204` ("`render` hands on `pkg.core.decide`"), with `"calls-and-bases"` a class
     statement naming a class target among its bases ("`render` subclasses `pkg.core.Rule`"), and
-    with `"reads"` every other use of a target's value ("`render` reads `pkg.core.Keys`").
+    with `"all"` every other use of a target's value ("`render` reads `pkg.core.Keys`").
   - `reads-environment`: reading the environment the program runs in: a call or a module
     attribute read the ecosystem catalog tags `environment` (`os.getenv`, `platform.system`,
     `importlib.util.find_spec`, `os.environ`, `sys.platform`, `sys.version_info`, ...). A call of `importlib.import_module` or
@@ -93,12 +93,16 @@ count for a read.
     project changes (`__path__.append(d)`, `pkgutil.extend_path`, `__path__ = [d]`), or whose
     `__init__` heki cannot read, may lead it to an installed module. A relative name is
     anchored at `package` (a text, or the module's own `__package__` or `__name__`). Inside a
-    `try` that takes an `ImportError`, such a call still counts.
+    `try` that takes an `ImportError`, such a call still counts. It does not include import
+    probes (`import-probes`).
+  - `reads-environment-variables`: the part of `reads-environment` reading the environment
+    variables of the process, the catalog rows tagged `environment_variables` (`os.getenv`,
+    `os.getenvb`, `os.environ`, `os.environb`). Listed with `reads-environment`, these reads are
+    reported once, under `reads-environment`.
   - `import-probes`: an `import` inside a `try` with an `except` clause naming `ImportError` or
-    `ModuleNotFoundError`, which finds out what is installed. With `reads-environment` too, a
-    function's probes and its other reads of the environment are one report under
-    `reads-environment`.
-  - `writes-environment`: changing the environment variables of the process: a call the
+    `ModuleNotFoundError`, which finds out what is installed. A function's probes are one report
+    under `import-probes`, apart from its other reads of the environment.
+  - `writes-environment-variables`: changing the environment variables of the process: a call the
     ecosystem catalog tags `environment_write = "call"` (`os.putenv`, `os.unsetenv`), and a
     change of an entry of a mapping it tags `environment_write = "items"` (`os.environ`,
     `os.environb`): an item store or `del` (`os.environ["K"] = v`, also through an alias or
@@ -190,7 +194,7 @@ count whatever its arguments are, so `__repr__` calling `save(text, io.StringIO(
 
 A violation is reported once per scope function and forbidden effect (or write, read, or call
 target, a `forbid-writes` write once per written `Class.attr` and a `forbid-reads` read once per
-read name, every environment read of `reads-environment` and `import-probes` together, and every environment write of `writes-environment`), at the
+read name, and every access of each of `reads-environment`, `reads-environment-variables`, `import-probes`, `writes-environment-variables`, and `nondeterminism`), at the
 call in the scope function that starts the shortest chain (or at the blocking call, write,
 read, call, or import itself),
 with the chain as related information. `mutates-params` is reported at the function's
@@ -276,7 +280,8 @@ one call passes the key and its caller the object: a key passed only beside a ne
 of constructing that object. A helper parameter annotated with a union of classes
 (`x: Extras | Cache`) writes, under each key, only the member the object passed beside the key is
 when heki knows its class (a module-level instance, a parameter annotated with one class): a
-`Cache` passed with `"init"` writes no `Extras.values["init"]`.
+`Cache` passed with `"init"` writes no `Extras.values["init"]` when `Extras` and `Cache` are
+classes, not protocols, and no project class derives from both.
 
 A call of a decorated helper hands the helper its arguments only when every decorator passes
 them on as the call wrote them: `staticmethod`, `classmethod`, the `functools` caches,
@@ -317,7 +322,7 @@ Its premises:
   part of the claim. With `"calls-and-bases"`, so is a class statement passing a class target
   as a base, typed where the statement runs (for a class outside the project, also a project
   class deriving from it, as for `MUT204`). Whether the subclass is constructed is not part of
-  the claim. With `"reads"`, so is any other use of the target's value, as for `MUT204`. What the
+  the claim. With `"all"`, so is any other use of the target's value, as for `MUT204`. What the
   use does with it is not part of the claim. For an item write, the entry is the one the key
   names: a constant in the function, or the constant a call on the chain passes for the key.
   Established. A write under a key heki cannot tell may change another entry. Open.
@@ -368,7 +373,8 @@ No automatic fix.
   - `name`: the boundary name, used in messages and in the diagnostic target
     (`pure-render:blocking_net`, `pure-render:DataModel.fields` for a write,
     `pure-render:reads:DataModel.fields`, `pure-render:calls:GenerationStore.*`,
-    `pure-render:reads-environment`, `pure-render:writes-environment`,
+    `pure-render:reads-environment`, `pure-render:import-probes`,
+    `pure-render:writes-environment-variables`,
     `pure-render:mutates-params`), so a read and a write of one
     field are two reports.
   - `scopes`: modules, classes, or functions (dotted names or globs).
@@ -376,7 +382,8 @@ No automatic fix.
     nested in them.
   - `forbid`: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `reads-environment`,
-    `import-probes`, `writes-environment`, `nondeterminism`.
+    `reads-environment-variables`, `import-probes`, `writes-environment-variables`,
+    `nondeterminism`.
   - `forbid-writes`: `Class.attr` entries whose reached writes are reported unless
     `allow-writes` names them. The diagnostic target is the entry, with a glob attribute replaced
     by the written one (`pass:DataModel.fields` for `DataModel.*`).
@@ -397,9 +404,9 @@ No automatic fix.
     the reach is reported (diagnostic targets `checks:unresolved-calls`,
     `checks:unresolved-writes:required`, `checks:unresolved-reads:debug`, and
     `checks:unresolved-reads:*` for a name heki cannot read).
-  - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a
+  - `references`: `"ignore"` (default), `"calls"`, `"calls-and-bases"`, or `"all"`: whether a
     reference handing a `forbid-calls` entry on, with `"calls-and-bases"` a class statement
-    naming one among its bases, and with `"reads"` any other use of its value, counts as a call
+    naming one among its bases, and with `"all"` any other use of its value, counts as a call
     of it, as for `[[tool.heki.call-owners]]`.
   - `allow-calls`: functions, classes, modules, or ecosystem symbols whose effects are
     allowed.

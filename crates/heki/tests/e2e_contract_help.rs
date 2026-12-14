@@ -360,7 +360,7 @@ const INVALIDATION_CONFIG: &str = r#"[[tool.heki.invalidation]]
 name = "index"
 targets = ["Node.kids"]
 invalidators = ["Index.refresh"]
-exempt-writers = ["pkg.tree.Builder.*"]
+allowed-writers = ["pkg.tree.Builder.*"]
 message = "tell the index"
 "#;
 

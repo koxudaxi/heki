@@ -164,4 +164,5 @@ No automatic fix.
 
 ## Options
 - `[[tool.heki.readonly-returns]]`: `name`, `producers` (function names or globs), `deep`
-  (protect nested values too).
+  (protect nested values too), `message` (the help of every report, before the advice to change
+  a copy).

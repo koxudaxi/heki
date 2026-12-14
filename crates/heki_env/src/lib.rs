@@ -37,12 +37,13 @@ pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_ope
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, IgnoredImport, PairTable, PassedTo, ScopeEntry, takes_function_tables,
+    GroupEntry, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo, ScopeEntry,
+    names_table_text, takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -504,7 +505,7 @@ pub struct CallOwnerRule {
     /// `"calls"`: a reference to a target that hands it on to be called later (`[decide]`,
     /// `return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of
     /// it; `"calls-and-bases"` also a class statement naming a class target among its bases;
-    /// `"reads"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,
+    /// `"all"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,
     /// Keys)`); `"ignore"` (default) none of them.
     #[schemars(extend("enum" = modes::REFERENCES))]
     pub references: Option<String>,
@@ -549,8 +550,10 @@ pub struct ImportBoundaryRule {
     pub name: String,
     /// The modules judged; every module when unset.
     pub importers: Option<Vec<String>>,
-    /// The modules of `importers` that are not judged.
-    pub exempt_importers: Vec<String>,
+    /// What the contract leaves out: a module pattern names modules of `importers` that are not
+    /// judged, and an import pair table (`{ importer = "...", imported = "..." }`) the imports it
+    /// accepts. An `@name` entry stands for the entries of a group.
+    pub exclude: Vec<ImportExclusion>,
     /// The modules the importers may import: every other import is reported.
     pub allowed_imports: Vec<String>,
     /// When set, only imports of these modules are reported (less the allowed ones).
@@ -562,10 +565,6 @@ pub struct ImportBoundaryRule {
     /// The modules the importers may import only through a relative import (`from . import
     /// b`): one they import by its full name is reported, whatever the other lists say.
     pub relative_imports: Vec<String>,
-    /// Pairs of module patterns whose imports the contract accepts, each
-    /// `{ importer = "...", imported = "..." }`, or `@name`, the pairs of a group.
-    #[schemars(schema_with = "selector::ignored_imports_schema")]
-    pub ignored_imports: Vec<IgnoredImport>,
     /// `"report"`: imports under `if TYPE_CHECKING:` count too; `"ignore"` (default) does not.
     #[schemars(extend("enum" = modes::TYPE_CHECKING))]
     pub type_checking: Option<String>,
@@ -599,6 +598,26 @@ pub struct ImportBoundaryRule {
     /// allowing keys that allowed no import; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
+}
+
+impl ImportBoundaryRule {
+    /// The module patterns of `exclude`, the importers it leaves out, each with its place in the
+    /// list.
+    pub fn excluded_importers(&self) -> impl Iterator<Item = (usize, &str)> {
+        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
+            ImportExclusion::Importers(pattern) => Some((position, pattern.as_str())),
+            ImportExclusion::Pair(_) => None,
+        })
+    }
+
+    /// The import pair tables of `exclude`, the imports it accepts, each with its place in the
+    /// list.
+    pub fn excluded_imports(&self) -> impl Iterator<Item = (usize, &PairTable)> {
+        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
+            ImportExclusion::Importers(_) => None,
+            ImportExclusion::Pair(pair) => Some((position, pair)),
+        })
+    }
 }
 
 /// `[[tool.heki.lambda-parameters]]`: the classes of the parameters of the lambdas that the
@@ -657,21 +676,27 @@ pub struct EffectBoundaryRule {
     pub exclude: Vec<FunctionEntry>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
-    /// `import-probes`, `writes-environment`, `nondeterminism`.
+    /// `reads-environment-variables` (a part of `reads-environment`), `import-probes`,
+    /// `writes-environment-variables`, `nondeterminism`.
     pub forbid: Vec<String>,
-    /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them.
-    pub forbid_writes: Vec<String>,
-    /// `Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them, or
-    /// attributes of modules outside the project by their full name (`sys.platform`).
-    pub forbid_reads: Vec<String>,
+    /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,
+    /// and names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names
+    /// (`{ modules = ["pkg.*"], names = ["REGISTRY"] }`).
+    pub forbid_writes: Vec<NameEntry>,
+    /// `Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them,
+    /// names of modules as for `forbid-writes`, or attributes of modules outside the project by
+    /// their full name (`sys.platform`).
+    pub forbid_reads: Vec<NameEntry>,
     /// Functions, methods, or classes (construction) the boundary forbids calling, as for
     /// `call-owners` targets without an argument list, or functions and classes outside the
     /// project by their full name (`os.getenv`).
     pub forbid_calls: Vec<String>,
-    /// `Class.attr` writes the boundary allows of those `forbid-writes` names.
-    pub allow_writes: Vec<String>,
-    /// `Class.attr` reads the boundary allows of those `forbid-reads` names.
-    pub allow_reads: Vec<String>,
+    /// `Class.attr` writes the boundary allows of those `forbid-writes` names, and names of
+    /// modules as `forbid-writes` writes them.
+    pub allow_writes: Vec<NameEntry>,
+    /// `Class.attr` reads the boundary allows of those `forbid-reads` names, and names of modules
+    /// as `forbid-reads` writes them.
+    pub allow_reads: Vec<NameEntry>,
     /// Callees (dotted patterns, or function tables) whose effects are allowed: calls of them are
     /// no `forbid-calls` violation, and paths through them are not followed.
     pub allow_calls: Vec<FunctionEntry>,
@@ -679,7 +704,7 @@ pub struct EffectBoundaryRule {
     /// the object they write count as writes of the boundary.
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]
     pub fresh_objects: Option<String>,
-    /// `"calls"`, `"calls-and-bases"`, `"reads"`, or `"ignore"` (default), as for `call-owners`:
+    /// `"calls"`, `"calls-and-bases"`, `"all"`, or `"ignore"` (default), as for `call-owners`:
     /// whether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a
     /// call of it.
     #[schemars(extend("enum" = modes::REFERENCES))]
@@ -716,6 +741,8 @@ pub struct ReadOnlyReturnRule {
     pub name: String,
     pub producers: Vec<String>,
     pub deep: bool,
+    /// The help of every `MUT202` report of this contract, before heki's own.
+    pub message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -738,9 +765,9 @@ pub struct InvalidationRule {
     pub targets: Vec<String>,
     /// Functions or methods (dotted patterns) whose call announces the change.
     pub invalidators: Vec<FunctionEntry>,
-    /// Functions (dotted patterns) whose writes need no announcement of their own: the
+    /// Functions (dotted patterns) that may write the targets without the announcement: the
     /// owner's operations, which announce or batch the change themselves.
-    pub exempt_writers: Vec<FunctionEntry>,
+    pub allowed_writers: Vec<FunctionEntry>,
     /// The help of every `MUT208` report of this contract.
     pub message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
@@ -754,7 +781,7 @@ pub struct InvalidationRule {
     #[schemars(extend("default" = BaselineMode::default()))]
     pub baseline: Option<BaselineMode>,
     /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of
-    /// `exempt-writers` that let no write go unannounced; `"ignore"` (default) does not.
+    /// `allowed-writers` that let no write go unannounced; `"ignore"` (default) does not.
     #[schemars(extend("default" = UnusedAllowances::default()))]
     pub unused_allowances: Option<UnusedAllowances>,
 }
@@ -941,14 +968,68 @@ pub enum CopySanitizerSetting {
     Depth(String),
 }
 
-/// How a report names the contract at `index` (0-based, in configuration order) of the
-/// `[[tool.heki.<table>]]` array: by its `name`, or by its position when it has none.
-pub fn contract_label(table: &str, index: usize, name: &str) -> String {
-    if name.is_empty() {
-        format!("the `{table}` contract at position {}", index + 1)
-    } else {
-        format!("`{name}`")
+/// How a report names a contract: by its `name`, which the loaders give a contract without one
+/// ([`HekiConfig::derived_names`]).
+pub fn contract_label(name: &str) -> String {
+    format!("`{name}`")
+}
+
+/// The name of a contract of `kind` without `name`: the first entry of its subject
+/// ([`subject_keys`]), then ` +N` for the N others, or the kind when it has none.
+fn derived_name(kind: &str, subject: &[String]) -> String {
+    match subject {
+        [] => kind.to_owned(),
+        [first] => first.clone(),
+        [first, others @ ..] => format!("{first} +{}", others.len()),
     }
+}
+
+/// The keys whose entries name a contract of `kind` without `name`: the first that is not
+/// empty. An import boundary without `importers` (every module) is named by its
+/// `entry-packages`.
+pub(crate) fn subject_keys(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "effect-boundaries" => &["scopes"],
+        "import-boundaries" => &["importers", "entry-packages"],
+        "readonly-returns" => &["producers"],
+        _ => &["targets"],
+    }
+}
+
+/// Two contracts of a kind with one name, one of them named by [`derived_name`]: the derived
+/// one, at `index`, and the other.
+struct SameName {
+    kind: &'static str,
+    index: usize,
+    other: usize,
+    name: String,
+}
+
+impl SameName {
+    /// The error, at the table of the derived name as `sources` places it, else in `path`.
+    fn error(self, sources: &ConfigSources, path: &Path) -> ConfigError {
+        let at = sources.contract(self.kind, self.index);
+        ConfigError::SameName {
+            path: at.map_or_else(|| path.to_path_buf(), |at| at.path.clone()),
+            position: at.map(|at| (at.place.line, at.column)),
+            named: Box::new(NamedTwice {
+                kind: self.kind,
+                name: self.name,
+                other: sources
+                    .contract(self.kind, self.other)
+                    .map(|at| at.place.clone()),
+            }),
+        }
+    }
+}
+
+/// The name two contracts of a kind share ([`ConfigError::SameName`]).
+#[derive(Debug)]
+pub struct NamedTwice {
+    pub kind: &'static str,
+    pub name: String,
+    /// Where the other contract is defined.
+    pub other: Option<EntryPlace>,
 }
 
 /// Top-level `[tool.heki]` or `heki.toml` configuration.
@@ -1012,6 +1093,10 @@ pub struct HekiConfig {
     /// a `[tool.heki]` key).
     #[serde(skip)]
     pub sources: ConfigSources,
+    /// The contracts written without `name`, by kind and position among those of the kind:
+    /// the loaders name each by the first entry of its subject key (not a `[tool.heki]` key).
+    #[serde(skip)]
+    pub derived_names: BTreeSet<(&'static str, usize)>,
     /// The version `project.requires-python` of the project's `pyproject.toml` selects
     /// ([`requires_python_lower_bound`]): the `target-version` default (read by the loaders,
     /// not a `[tool.heki]` key).
@@ -1123,6 +1208,13 @@ pub enum ConfigError {
         position: Option<(u32, u32)>,
         problem: FoldProblem,
     },
+    /// Two contracts of a kind with one name, the one at `position` without `name`.
+    #[error("two `{}` contracts are named `{}`", .named.kind, .named.name)]
+    SameName {
+        path: PathBuf,
+        position: Option<(u32, u32)>,
+        named: Box<NamedTwice>,
+    },
 }
 
 impl Explain for ConfigError {
@@ -1192,6 +1284,22 @@ impl Explain for ConfigError {
                 position,
                 problem: fold,
             } => fold.explain(at(problem, path, position)),
+            Self::SameName {
+                path,
+                position,
+                named,
+            } => {
+                let NamedTwice { kind, other, .. } = &**named;
+                let other = other
+                    .as_ref()
+                    .map_or_else(String::new, |at| format!(", as the contract at {at} is"));
+                at(problem, path, position)
+                    .help(format!(
+                        "this contract has no `name`, so it is named by the first entry of `{}` and the count of the others{other}: give one of them a `name`",
+                        subject_keys(kind)[0]
+                    ))
+                    .docs(Docs::ContractNames)
+            }
             Self::SourceRoot { path, entry, .. } => problem
                 .help("list directories relative to the project root: `src = [\"src\"]`")
                 .docs(Docs::SourceRoots)
@@ -1276,18 +1384,23 @@ impl ConfigLayout {
         let written = self.read(path, text, root).map_err(lambda_tables)?;
         let files = fold::read_files(self, path, text, root).map_err(lambda_tables)?;
         let folded = fold::fold(&files, root)?;
-        let Some(text) = folded.text else {
-            return Ok(HekiConfig {
+        let mut config = match folded.text {
+            None => HekiConfig {
                 sources: folded.sources,
                 ..written
-            });
+            },
+            Some(text) => HekiConfig {
+                groups: written.groups,
+                sources: folded.sources,
+                configured: written.configured,
+                ..self.read(path, &text, root)?
+            },
         };
-        Ok(HekiConfig {
-            groups: written.groups,
-            sources: folded.sources,
-            configured: written.configured,
-            ..self.read(path, &text, root)?
-        })
+        // A contract without `name` is named by its subject as the configuration writes it.
+        if let Err(same) = config.name_contracts() {
+            return Err(same.error(&config.sources, path));
+        }
+        Ok(config)
     }
 
     /// The configuration of `text` as written: the defaults tables are read, not yet applied.
@@ -1745,6 +1858,103 @@ impl HekiConfig {
         "import-boundaries",
     ];
 
+    /// Name each contract without `name` by the first entry of its subject key and the count
+    /// of the others ([`derived_name`]), and record which in [`Self::derived_names`]. A derived
+    /// name another contract of the kind has is refused: the two would share the names of
+    /// their reports and baseline entries.
+    fn name_contracts(&mut self) -> Result<(), SameName> {
+        /// Names the contracts `rules` of `kind` without one, by the entries of their subject
+        /// keys as the configuration writes them (`sources`).
+        fn name_all<R>(
+            kind: &'static str,
+            rules: &mut [R],
+            name: fn(&mut R) -> &mut String,
+            sources: &ConfigSources,
+            derived: &mut BTreeSet<(&'static str, usize)>,
+        ) -> Option<SameName> {
+            for (i, rule) in rules.iter_mut().enumerate() {
+                if name(rule).is_empty() {
+                    let subject = (subject_keys(kind).iter())
+                        .filter_map(|key| sources.written_subject(kind, i, key))
+                        .find(|entries| !entries.is_empty())
+                        .unwrap_or_default();
+                    *name(rule) = derived_name(kind, subject);
+                    derived.insert((kind, i));
+                }
+            }
+            let names: Vec<String> = rules.iter_mut().map(|r| name(r).clone()).collect();
+            let mut first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+            for (i, n) in names.iter().enumerate() {
+                first.entry(n.as_str()).or_default().push(i);
+            }
+            (derived.iter())
+                .filter(|(k, _)| *k == kind)
+                .find_map(|&(_, i)| {
+                    let other = *first[names[i].as_str()].iter().find(|&&j| j != i)?;
+                    Some(SameName {
+                        kind,
+                        index: i,
+                        other,
+                        name: names[i].clone(),
+                    })
+                })
+        }
+        let (sources, derived) = (&self.sources, &mut self.derived_names);
+        // Every kind is named, and the first kind with two contracts of one name is the error.
+        let same = [
+            name_all(
+                "write-owners",
+                &mut self.write_owners,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "read-owners",
+                &mut self.read_owners,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "call-owners",
+                &mut self.call_owners,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "effect-boundaries",
+                &mut self.effect_boundaries,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "readonly-returns",
+                &mut self.readonly_returns,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "invalidation",
+                &mut self.invalidation,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+            name_all(
+                "import-boundaries",
+                &mut self.import_boundaries,
+                |r| &mut r.name,
+                sources,
+                derived,
+            ),
+        ];
+        same.into_iter().flatten().next().map_or(Ok(()), Err)
+    }
+
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
     pub fn declares_contracts(&self) -> bool {
         !(self.write_owners.is_empty()
@@ -1874,7 +2084,7 @@ deep = true
 name = "graph-index"
 targets = ["DataType.data_types"]
 invalidators = ["GenerationStore.note_changed_models"]
-exempt-writers = ["pkg.parser.generation.*"]
+allowed-writers = ["pkg.parser.generation.*"]
 message = "announce the change to the store"
 
 [[tool.heki.effect-boundaries]]
@@ -1973,7 +2183,7 @@ references = "calls"
                 name: "graph-index".into(),
                 targets: vec!["DataType.data_types".into()],
                 invalidators: vec!["GenerationStore.note_changed_models".into()],
-                exempt_writers: vec!["pkg.parser.generation.*".into()],
+                allowed_writers: vec!["pkg.parser.generation.*".into()],
                 message: Some("announce the change to the store".into()),
                 fail: None,
                 baseline: None,
@@ -2306,6 +2516,7 @@ data-key = true
             include: Vec::new(),
             groups: BTreeMap::new(),
             sources: ConfigSources::default(),
+            derived_names: BTreeSet::new(),
             requires_python: None,
             project_name: None,
             workspaces: Vec::new(),

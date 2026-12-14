@@ -203,7 +203,7 @@ fn read_targets_name_module_names_and_read_owners_skip_the_modules_own_reads() {
 fn a_dotted_entry_naming_no_module_name_is_warned() {
     let p = project(
         "boundary_module_names_unmatched",
-        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\", \"pkg.zz.*:REGISTRY\"]",
+        "scopes = [{ passed-to = \"pkg.tables.gate\", parameter = \"check\" }]\nforbid-reads = [\"pkg.tables.MISSING\", \"pkg.gone.REGISTRY\", { modules = [\"pkg.zz.*\"], names = [\"REGISTRY\"] }]",
         "",
     );
     let (found, warnings) = reports(&p);
@@ -213,7 +213,7 @@ fn a_dotted_entry_naming_no_module_name_is_warned() {
         [
             "`forbid-reads` entry `pkg.tables.MISSING` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no name of `pkg.tables` in the analyzed files",
             "`forbid-reads` entry `pkg.gone.REGISTRY` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no class in the analyzed files",
-            "`forbid-reads` entry `pkg.zz.*:REGISTRY` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no project module in the analyzed files",
+            "`forbid-reads` entry `{ modules = [\"pkg.zz.*\"], names = [\"REGISTRY\"] }` of effect-boundaries `gate` (from pyproject.toml:10; contract at pyproject.toml:7) names no project module in the analyzed files",
         ]
     );
 }
@@ -244,7 +244,7 @@ fn a_rebound_import_is_the_modules_own_variable() {
 fn a_module_part_glob_reports_each_modules_name_separately() {
     let p = project(
         "boundary_module_names_module_glob",
-        "scopes = [\"pkg.run.gate\"]\nforbid-reads = [\"pkg.*:REGISTRY\"]",
+        "scopes = [\"pkg.run.gate\"]\nforbid-reads = [{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }]",
         "",
     );
     let (found, warnings) = reports(&p);
@@ -258,6 +258,128 @@ fn a_module_part_glob_reports_each_modules_name_separately() {
         "{found:?}"
     );
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A table of module names names one name in the namespace of each module its glob names, in
+/// every read and write list of a boundary and in the `targets` of an owner contract: the
+/// boundary reports the forbidden read, the owner contract every read outside its owners, and
+/// an allowance no access used is named by the table.
+#[test]
+fn a_table_of_module_names_is_read_in_every_list_of_names() {
+    let registry = "{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }";
+    let limit = "{ modules = [\"pkg.*\"], names = [\"LIMIT\"] }";
+    let p = project(
+        "boundary_module_names_tables",
+        &format!(
+            "scopes = [\"pkg.run.gate\"]\nforbid-reads = [{limit}]\nallow-reads = [{registry}]\nforbid-writes = [{registry}]\nallow-writes = [{limit}]\nunused-allowances = \"error\""
+        ),
+        &format!(
+            "[[tool.heki.read-owners]]\nname = \"reg\"\ntargets = [{registry}]\nallowed-readers = [\"pkg.tables\"]\n"
+        ),
+    );
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let (found, _) = reports(&p);
+    let owner = |line: u64| {
+        (
+            "MUT203".to_owned(),
+            "run.py".to_owned(),
+            line,
+            registry.to_owned(),
+            1,
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            owner(2),
+            owner(6),
+            eff("run.py", 7, "reads:pkg.tables.LIMIT", 1),
+            owner(8),
+            owner(12),
+            owner(16),
+        ]
+    );
+    for (key, entry, line) in [("allow-writes", limit, 13), ("allow-reads", registry, 11)] {
+        assert!(
+            stderr.contains(&format!(
+                "error: `{key}` entry `{entry}` of effect-boundaries `gate` (from pyproject.toml:{line}; contract at pyproject.toml:7) allowed no access in the analyzed files"
+            )),
+            "{stderr}"
+        );
+    }
+}
+
+/// A table of module names the reader cannot read is an error at its line: another key, more
+/// than one glob in a key, a key left out, a name with a dot, and an entry of another type.
+#[test]
+fn a_table_of_module_names_the_reader_cannot_read_is_an_error_at_its_line() {
+    let form = "`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`";
+    let one = |key: &str| {
+        format!(
+            "`{key}` of a table of module names holds one glob without a colon, so a table names one name in the modules of one glob: {form}"
+        )
+    };
+    let cases = [
+        (
+            "forbid-reads = [{ modules = [\"pkg.*\"], names = [\"REGISTRY\"], exclude = [\"pkg.run\"] }]",
+            format!("a table of module names takes `modules` and `names`, not `exclude`: {form}"),
+        ),
+        (
+            "forbid-reads = [{ modules = [\"pkg.*\", \"app.*\"], names = [\"REGISTRY\"] }]",
+            one("modules"),
+        ),
+        (
+            "allow-writes = [{ modules = [\"pkg.*\"], names = [\"REGISTRY\", \"LIMIT\"] }]",
+            one("names"),
+        ),
+        (
+            "forbid-writes = [{ modules = [\"pkg:run\"], names = [\"REGISTRY\"] }]",
+            one("modules"),
+        ),
+        (
+            "allow-reads = [{ modules = [\"pkg.*\"] }]",
+            format!(
+                "a table of module names takes the modules in `modules` and the name in `names`: {form}"
+            ),
+        ),
+        (
+            "forbid-reads = [{ modules = [\"pkg.*\"], names = [\"Store.count\"] }]",
+            "`names` of a table of module names holds a name in the namespace of the modules, without a dot, as `Store.count` is no such name".to_owned(),
+        ),
+        (
+            "forbid-reads = [1]",
+            "expected an attribute target, or a table of module names".to_owned(),
+        ),
+    ];
+    for (i, (entries, said)) in cases.iter().enumerate() {
+        let boundary = format!("scopes = [\"pkg.run.gate\"]\n{entries}");
+        let p = project(
+            &format!("boundary_module_names_table_error_{i}"),
+            &boundary,
+            "",
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{entries}: {stdout}{stderr}");
+        assert!(stderr.contains("pyproject.toml:10:"), "{entries}: {stderr}");
+        assert!(stderr.contains(said.as_str()), "{entries}: {stderr}");
+    }
+    // In `targets`, a table with `modules` or `names` and no key of an attribute table is a table
+    // of module names.
+    let p = project(
+        "boundary_module_names_table_error_targets",
+        "scopes = [\"pkg.run.gate\"]\nforbid-reads = [\"pkg.tables.LIMIT\"]",
+        "[[tool.heki.read-owners]]\nname = \"reg\"\ntargets = [{ names = [\"REGISTRY\"] }]\nallowed-readers = [\"pkg.tables\"]\n",
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("pyproject.toml:13:")
+            && stderr.contains(
+                "a table of module names takes the modules in `modules` and the name in `names`"
+            ),
+        "{stderr}"
+    );
 }
 
 /// With `unused-allowances` on, the `allow-reads` entries a read used are marked, and one no

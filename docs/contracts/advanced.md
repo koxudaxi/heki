@@ -9,18 +9,17 @@ gives every key with its default and the cases it covers.
 | Key | Kinds | Default | What it changes |
 | --- | ----- | ------- | --------------- |
 | `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](ownership.md#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`; an owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select; an `effect-boundaries` contract reports through `EFF201` itself. |
-| `attribution` | owners | `"call-graph"` | `"lexical"` judges an access in the function whose code holds it, whoever calls that function. With the default, a private helper's access is judged at its callers, and a helper that only allowed functions call is allowed through them ([How contracts report](ownership.md#how-contracts-report)). |
+| `attribution` | owners | `"call-graph"` | Which function an access is judged in ([Where an access is judged](ownership.md#where-an-access-is-judged)). |
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](ownership.md#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](ownership.md#how-contracts-report)). |
 | `guarded-by` | `write-owners`, `read-owners` | none | The thread lock every access of the targets holds, named as the attribute or module global that holds it (`"pkg.cache.Cache._lock"`). An access that holds it is allowed ([Locks](ownership.md#locks)). |
 | `fresh-objects` | `write-owners`, `effect-boundaries` | `"allow"` | `"report"` also counts a write that constructs the object it writes, one the same call chain created and nothing holds yet. A class's own initialization (`__init__` through `self`) stays allowed ([`write-owners`](ownership.md#write-owners)). |
-| `references` | `call-owners`, `effect-boundaries` | `"ignore"` | `"calls"` counts a reference that hands a target on to be called later (`[decide]`, `return decide`, `partial(decide)`) as a call of it. `"calls-and-bases"` also counts a class statement naming a class target as a base, and `"reads"` every other use of a target's value ([`call-owners`](ownership.md#call-owners)). |
+| `references` | `call-owners`, `effect-boundaries` | `"ignore"` | `"calls"` counts a reference that hands a target on to be called later (`[decide]`, `return decide`, `partial(decide)`) as a call of it. `"calls-and-bases"` also counts a class statement naming a class target as a base, and `"all"` every other use of a target's value ([`call-owners`](ownership.md#call-owners)). |
 | `subclasses` | `call-owners` | `true` | `false` makes a class target mean the class itself, not its subclasses ([`call-owners`](ownership.md#call-owners)). |
 | `targets-call-each-other` | `call-owners` | `"allow"` | `"report"` judges each target as the only target of its own contract, so the targets may not call each other ([`call-owners`](ownership.md#call-owners)). |
 | `allow-calls` | `effect-boundaries` | `[]` | Functions whose effects the boundary allows. heki does not follow the calls into them ([`effect-boundaries`](effects.md#effect-boundaries)). |
 | `deep` | `readonly-returns` | `false` | `true` also protects the values below the result: its attributes, items, and elements ([`readonly-returns`](ownership.md#readonly-returns)). |
-| `exempt-importers` | `import-boundaries` | `[]` | Modules of `importers` that are not judged ([`import-boundaries`](imports.md#import-boundaries)). |
-| `ignored-imports` | `import-boundaries` | `[]` | Pairs of an importing and an imported module whose imports the contract accepts (`{ importer = "pkg.cli", imported = "pkg.db" }`) ([`import-boundaries`](imports.md#import-boundaries)). |
+| `exclude` | `import-boundaries` | `[]` | Modules of `importers` that are not judged, and pairs of an importing and an imported module whose imports the contract accepts (`{ importer = "pkg.cli", imported = "pkg.db" }`) ([`import-boundaries`](imports.md#import-boundaries)). |
 | `entry-packages` | `import-boundaries` | `[]` | Packages the rest of the project enters only through their `__init__.py` ([Packages entered through their `__init__`](imports.md#packages-entered-through-their-__init__)). |
 | `relative-imports` | `import-boundaries` | `[]` | Modules the importers may import only through a relative import ([Relative imports only](imports.md#relative-imports-only)). |
 | `reach` | `import-boundaries` | `"statement"` | `"import-time"` judges every module that loading an importer loads, and `"all"` every module a chain of imports leads to, also through imports inside functions ([`import-boundaries`](imports.md#import-boundaries)). |
@@ -31,8 +30,9 @@ gives every key with its default and the cases it covers.
 "Owners" are `write-owners`, `read-owners`, and `call-owners`. Lists of code (`allowed-writers`,
 `scopes`, and the others) also take [function tables](#function-tables), class keys take
 [selector tables](#selector-tables), and the `targets` of `write-owners` and `read-owners` take
-[attribute tables](#attribute-tables). A [defaults table](#defaults-for-the-tables-of-a-kind)
-sets keys once for every table of a kind.
+[attribute tables](#attribute-tables). Those targets and the read and write lists of
+`effect-boundaries` take [tables of module names](#tables-of-module-names). A
+[defaults table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of a kind.
 
 ## Settings to check first
 
@@ -40,7 +40,7 @@ These three settings change what a contract reports more than their names sugges
 
 | Setting | Default | What it changes |
 | ------- | ------- | --------------- |
-| [`attribution = "lexical"`](ownership.md#how-contracts-report) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function. A helper that only allowed functions call is no longer allowed through them, and a private helper reports its own accesses, not at its callers. |
+| [`attribution = "lexical"`](ownership.md#where-an-access-is-judged) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function, so each helper needs an entry of its own. |
 | [`passed-to = "pkg.passes.PassSpec"`](effects.md#functions-and-lambdas-a-call-passes) | none | A passed-to table in `scopes` names the callable where it is defined, and selects what its calls pass to the parameter in every module of the project, functions and lambdas alike, with no filter on the other arguments. |
 | [`unresolved = "report"`](#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. An ownership contract also takes `"unique"`, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. |
 
@@ -85,10 +85,11 @@ These three settings change what a contract reports more than their names sugges
   of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
 - A name with a module part, `module:qualname`, is a configuration error, as `{,.*}` (now `.*`) is,
-  in every key and inside the tables, except a name of the namespaces of the modules a glob names
-  (`pkg.*:REGISTRY` in a target or a read or write list), which has no dotted spelling yet
-  (`pkg.*:*` has one, `pkg.*`: every name of `pkg` and of the modules below it). The
-  error names each entry with what selects the same code now, reading the module part and the name
+  in every key and inside the tables. A name of the namespaces of the modules a glob names
+  (`pkg.*:REGISTRY` in a target or a read or write list) is a
+  [table of module names](#tables-of-module-names) now,
+  `{ modules = ["pkg.*"], names = ["REGISTRY"] }`, and `pkg.*:*` is `pkg.*`, every name of `pkg`
+  and of the modules below it. The error names each entry with what selects the same code now, reading the module part and the name
   apart as the colon form did, `pkg.*` as the modules below `pkg` without it. A plain module and
   name are the dotted name (`pkg.mod:run` is `pkg.mod.run`, `pkg.api:LIMIT` is `pkg.api.LIMIT`,
   `app.billing:Invoice` is `app.billing.Invoice`). `pkg.mod:*` is `pkg.mod` in a list of code. In
@@ -98,7 +99,8 @@ These three settings change what a contract reports more than their names sugges
   names `pkg.mod` binds) in targets and import lists, with `{ modules = ["pkg.mod"] }` (its
   functions and classes) beside it in call targets, and a table in the lists of classes.
   `pkg.mod:[!<]*` (every function of a module but its body) is
-  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`. A glob in the module part or the
+  `{ modules = ["pkg.mod"], exclude = ["pkg.mod.<module>"] }`, in the scopes of an
+  inline-suppression allow table too. A glob in the module part or the
   name (`pkg.*:run`, `pkg.mod:_*`) is a table where the key takes one
   (`{ modules = ["pkg.?*"], names = ["run"] }`), and the dotted name elsewhere. A name ending in
   `.*` named what is below the name, not the name itself, which is `.?*` now (`pkg.mod:Cfg.*` is
@@ -146,8 +148,8 @@ These three settings change what a contract reports more than their names sugges
   targets whose globs are too many to match together (tens of thousands of complex ones), an
   invalid glob in `allowed-protocols`, an unknown group, a
   group in `relative-imports` or on the importing side of `import-boundaries`, a group or a
-  `module:name` in `entry-packages`, an `ignored-imports` entry that is not an import pair or has an
-  empty side in `import-boundaries`, or
+  `module:name` in `entry-packages`, an import pair with an empty side in the `exclude` of
+  `import-boundaries`, or
   an unknown value of `forbid`,
   `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`, `type-checking`,
   or `reach`.
@@ -214,13 +216,13 @@ excluding a class excludes its subclasses there.
 ## Function tables
 
 The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
-`forbidden-*` lists, the `invalidators` and `exempt-writers` of `invalidation`, and the `scopes`,
+`forbidden-*` lists, the `invalidators` and `allowed-writers` of `invalidation`, and the `scopes`,
 `exclude`, and `allow-calls` of `effect-boundaries`, take an inline table beside a function
 pattern:
 
 ```toml
 allowed-writers = [
-  { classes = "pkg.store.Store", methods = "bump" },
+  { subclasses-of = ["pkg.store.Store"], methods = "bump" },
   { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users.poke"] },
 ]
 ```
@@ -230,7 +232,6 @@ allowed-writers = [
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
   them in their MRO, the named class included.
-- `classes`: the methods of these classes, their subclasses included.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
@@ -242,9 +243,10 @@ added later ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-ou
 `exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
 `targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
-function table for now. An unknown key, a key a
-function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`
-value are configuration errors at the line of the table.
+function table for now. A function table takes no `classes`, as `subclasses-of` names the
+classes whose methods it selects. An unknown key, a key a function table does not take, an empty
+table, `exclude` alone, and a bad `methods` value are configuration errors at the line of the
+table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
 selects no function, and `unused-allowances` judges one like an entry.
 
@@ -301,6 +303,32 @@ An unknown key, a key an attribute table does not take, a table without `classes
 selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
 [a function table](ownership.md#call-owners).
 
+## Tables of module names
+
+A table of `modules` and `names` names one name in the namespace of each module a glob names.
+The `targets` of `write-owners` and `read-owners` take it, and so do the read and write lists of
+`effect-boundaries` (`forbid-writes`, `forbid-reads`, `allow-writes`, `allow-reads`):
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "plugins"
+scopes = ["pkg.plugins.*"]
+forbid-reads = [{ modules = ["pkg.*"], names = ["REGISTRY"] }]
+```
+
+- `modules`: one module glob, read as in a [function table](#function-tables). `pkg.*` names
+  `pkg` and every module below it.
+- `names`: one glob of a name in the namespace of those modules (`REGISTRY`, `_*`), without a
+  dot.
+
+The table above names `REGISTRY` in `pkg`, in `pkg.api`, and in every other module below `pkg`
+that binds it, as `pkg.api.REGISTRY` names it in one module
+([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)). A report of an
+owner contract and a baseline name the table by its inline form, and a report of a boundary names
+the name read (`plugins:reads:pkg.api.REGISTRY`). A key other than `modules` and `names`, more
+than one glob in either, and a name with a dot are configuration errors at the line of the table.
+For every name of a package and of the modules below it, `pkg.*` needs no table.
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table
@@ -312,7 +340,7 @@ sets the keys that every table of its kind takes when it does not set them:
 ```toml
 [tool.heki.call-owners-defaults]
 attribution = "lexical"
-references = "reads"
+references = "all"
 subclasses = false
 
 [[tool.heki.call-owners]]

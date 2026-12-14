@@ -34,7 +34,7 @@ use heki_effect::{
     initializes_own_self,
 };
 use heki_env::{
-    AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
+    AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, NameEntry, PassedTo, ScopeEntry,
 };
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
@@ -1261,8 +1261,7 @@ pub(crate) fn eff124(
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
-/// forbids (`mutates-params`, `reads-environment`, `import-probes`, `writes-environment`, and
-/// `nondeterminism` forbid facts of another kind instead).
+/// forbids (`mutates-params` and the [`CatalogToken`]s forbid facts of another kind instead).
 const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("blocking", BLOCKING_EFFECTS),
     ("blocking-net", &[ExecEffectKind::BlockingNet]),
@@ -1272,11 +1271,47 @@ const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
     ("blocking-sync", &[ExecEffectKind::BlockingSync]),
     ("sleep", &[ExecEffectKind::Sleep]),
     ("mutates-params", &[]),
-    ("reads-environment", &[]),
-    ("import-probes", &[]),
-    ("writes-environment", &[]),
-    ("nondeterminism", &[]),
+    (CatalogToken::ReadsEnvironment.name(), &[]),
+    (CatalogToken::ReadsEnvironmentVariables.name(), &[]),
+    (CatalogToken::ImportProbes.name(), &[]),
+    (CatalogToken::WritesEnvironmentVariables.name(), &[]),
+    (CatalogToken::Nondeterminism.name(), &[]),
 ];
+
+/// The `forbid` tokens whose accesses the ecosystem catalog tags (and, for `import-probes`, the
+/// imports inside a `try` taking an `ImportError`). A scope function's accesses are reported once
+/// per token, under the token that forbids them ([`Boundary::forbids_environment`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CatalogToken {
+    ReadsEnvironment,
+    /// The part of `reads-environment` reading the environment variables of the process
+    /// ([`EcosystemEntry::reads_environment_variables`]).
+    ReadsEnvironmentVariables,
+    ImportProbes,
+    WritesEnvironmentVariables,
+    Nondeterminism,
+}
+
+impl CatalogToken {
+    const ALL: [Self; 5] = [
+        Self::ReadsEnvironment,
+        Self::ReadsEnvironmentVariables,
+        Self::ImportProbes,
+        Self::WritesEnvironmentVariables,
+        Self::Nondeterminism,
+    ];
+
+    /// The token as `forbid` spells it, and as the target of its reports names it.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::ReadsEnvironment => "reads-environment",
+            Self::ReadsEnvironmentVariables => "reads-environment-variables",
+            Self::ImportProbes => "import-probes",
+            Self::WritesEnvironmentVariables => "writes-environment-variables",
+            Self::Nondeterminism => "nondeterminism",
+        }
+    }
+}
 
 /// The execution effects the `forbid` tokens of `boundary` forbid, each with the place in
 /// `forbid` of the first token forbidding it.
@@ -1300,18 +1335,31 @@ pub(crate) fn forbidden_effects(
     Ok(effects)
 }
 
-/// The `forbid` tokens a release removed, and the key whose list forbids what each forbade.
-const REMOVED_FORBID_TOKENS: &[(&str, &str)] = &[
-    ("writes-targets", "forbid-writes"),
-    ("reads-targets", "forbid-reads"),
-    ("calls", "forbid-calls"),
+/// What a `forbid` token a release removed or renamed is now.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OldForbid {
+    /// Removed: the key whose list forbids what the token forbade.
+    List(&'static str),
+    /// Renamed: the token's new name.
+    Renamed(&'static str),
+}
+
+/// The `forbid` tokens a release removed or renamed.
+const OLD_FORBID_TOKENS: &[(&str, OldForbid)] = &[
+    ("writes-targets", OldForbid::List("forbid-writes")),
+    ("reads-targets", OldForbid::List("forbid-reads")),
+    ("calls", OldForbid::List("forbid-calls")),
+    (
+        "writes-environment",
+        OldForbid::Renamed(CatalogToken::WritesEnvironmentVariables.name()),
+    ),
 ];
 
-/// The key whose list forbids what the removed `forbid` token `token` forbade.
-pub(crate) fn forbidding_list(token: &str) -> Option<&'static str> {
-    (REMOVED_FORBID_TOKENS.iter())
-        .find(|(removed, _)| *removed == token)
-        .map(|(_, list)| *list)
+/// What the old `forbid` token `token` is now, if a release removed or renamed it.
+pub(crate) fn old_forbid(token: &str) -> Option<OldForbid> {
+    (OLD_FORBID_TOKENS.iter())
+        .find(|(old, _)| *old == token)
+        .map(|(_, now)| *now)
 }
 
 /// The tokens of [`FORBID_TOKENS`].
@@ -1358,14 +1406,8 @@ pub(crate) struct BoundaryContract {
     note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
-    /// The place in `forbid` of `reads-environment`.
-    reads_environment: Option<usize>,
-    /// The place in `forbid` of `import-probes`.
-    import_probes: Option<usize>,
-    /// The place in `forbid` of `writes-environment`.
-    writes_environment: Option<usize>,
-    /// The place in `forbid` of `nondeterminism`.
-    nondeterminism: Option<usize>,
+    /// The [`CatalogToken`]s of `forbid`, each with its place there.
+    catalog_tokens: BTreeMap<CatalogToken, usize>,
     /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
     report_unresolved: bool,
     /// What the class families of the glob read and write entries have of the names their globs
@@ -2165,21 +2207,44 @@ impl Boundary {
         Some((text, ("forbid-reads", position)))
     }
 
-    /// How `reads-environment` or `import-probes` forbids `access`, if one does
-    /// ([`reads_environment`]): `import-probes` forbids the import probes, `reads-environment`
-    /// the other reads of the environment.
+    /// The place in `forbid` of `token`, if the boundary forbids it.
+    fn token_place(&self, token: CatalogToken) -> Option<usize> {
+        self.catalog_tokens.get(&token).copied()
+    }
+
+    /// The token forbidding `access` as a read of the environment, if one does, and how it reads
+    /// ([`reads_environment`]): `import-probes` the import probes, `reads-environment` the other
+    /// reads, and, where the boundary does not forbid those, `reads-environment-variables` the
+    /// reads of the environment variables. The report of the access names this token.
     fn forbids_environment(
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
-    ) -> Option<EnvironmentUse> {
-        self.reads_environment.or(self.import_probes)?;
-        let how = reads_environment(cx.kb, access, self.import_probes.is_some())?;
-        let probe = matches!(how, EnvironmentUse::ImportProbe);
-        (probe || self.reads_environment.is_some()).then_some(how)
+    ) -> Option<(CatalogToken, EnvironmentUse)> {
+        let reads = self.token_place(CatalogToken::ReadsEnvironment).is_some();
+        let variables = self
+            .token_place(CatalogToken::ReadsEnvironmentVariables)
+            .is_some();
+        let probes = self.token_place(CatalogToken::ImportProbes).is_some();
+        if !(reads || variables || probes) {
+            return None;
+        }
+        let how = reads_environment(cx.kb, access, probes)?;
+        let token = match how {
+            EnvironmentUse::ImportProbe => CatalogToken::ImportProbes,
+            _ if reads => CatalogToken::ReadsEnvironment,
+            _ if variables
+                && (cx.kb.lookup(&access.name))
+                    .is_some_and(EcosystemEntry::reads_environment_variables) =>
+            {
+                CatalogToken::ReadsEnvironmentVariables
+            }
+            _ => return None,
+        };
+        Some((token, how))
     }
 
-    /// How `writes-environment` forbids `access`, if it does: a call of a function the
+    /// How `writes-environment-variables` forbids `access`, if it does: a call of a function the
     /// ecosystem catalog tags as one changing the environment variables (`os.putenv`), or a
     /// change of an entry of a mapping it tags (`os.environ`). Binding another mapping to the
     /// name (`os.environ = {}`, `mock.patch("os.environ", {})`) changes no variable.
@@ -2187,15 +2252,16 @@ impl Boundary {
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
-    ) -> Option<EnvironmentUse> {
-        self.writes_environment?;
+    ) -> Option<(CatalogToken, EnvironmentUse)> {
+        let token = CatalogToken::WritesEnvironmentVariables;
+        self.token_place(token)?;
         let tagged = |write| {
             cx.kb
                 .lookup(&access.name)
                 .and_then(EcosystemEntry::environment_write)
                 == Some(write)
         };
-        match access.kind {
+        let how = match access.kind {
             AccessKind::Call => tagged(EnvironmentWrite::Call).then_some(EnvironmentUse::Call),
             AccessKind::Write(kind) => (!kind.rebinds() && tagged(EnvironmentWrite::Items))
                 .then_some(EnvironmentUse::Write),
@@ -2205,7 +2271,8 @@ impl Boundary {
             | AccessKind::OwnGlobalRead
             | AccessKind::NamespaceWrite(_)
             | AccessKind::ModuleRead(_) => None,
-        }
+        };
+        Some((token, how?))
     }
 
     /// How `nondeterminism` forbids `access`, if it does: a call of a function the ecosystem
@@ -2214,15 +2281,17 @@ impl Boundary {
         &self,
         cx: &CheckContext<'_>,
         access: &ExternalAccess,
-    ) -> Option<EnvironmentUse> {
-        self.nondeterminism?;
+    ) -> Option<(CatalogToken, EnvironmentUse)> {
+        let token = CatalogToken::Nondeterminism;
+        self.token_place(token)?;
         if access.kind != AccessKind::Call {
             return None;
         }
-        match cx.kb.lookup(&access.name)?.nondeterminism()? {
-            Nondeterminism::Clock => Some(EnvironmentUse::Clock),
-            Nondeterminism::Random => Some(EnvironmentUse::Random),
-        }
+        let how = match cx.kb.lookup(&access.name)?.nondeterminism()? {
+            Nondeterminism::Clock => EnvironmentUse::Clock,
+            Nondeterminism::Random => EnvironmentUse::Random,
+        };
+        Some((token, how))
     }
 }
 
@@ -2270,8 +2339,7 @@ pub(crate) fn reads_environment(
     }
 }
 
-/// What a forbidden access the ecosystem catalog tags (`reads-environment`,
-/// `writes-environment`, `nondeterminism`) does, as the report says it.
+/// What a forbidden access of a [`CatalogToken`] does, as the report says it.
 #[derive(Clone, Copy)]
 pub(crate) enum EnvironmentUse {
     Call,
@@ -2285,14 +2353,9 @@ pub(crate) enum EnvironmentUse {
     Random,
 }
 
-/// `effect boundary `name``, or the position of a boundary without a name.
-fn boundary_label(index: usize, name: &str) -> String {
-    let label = heki_env::contract_label("effect-boundaries", index, name);
-    if name.is_empty() {
-        label
-    } else {
-        format!("effect boundary {label}")
-    }
+/// `effect boundary `name``.
+fn boundary_label(name: &str) -> String {
+    format!("effect boundary {}", heki_env::contract_label(name))
 }
 
 /// The project's resolved call edges: what the bare searches of `unused-allowances` are
@@ -2334,11 +2397,12 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let external_reads = b
             .forbid_reads
             .iter()
-            .map(|t| FunctionMatcher::named(t, "effect-boundaries.forbid-reads"))
+            .map(|t| FunctionMatcher::named(t.pattern(), "effect-boundaries.forbid-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let external_reads =
             FunctionMatchers::new(external_reads, "effect-boundaries.forbid-reads")?;
         let read_holders = (b.forbid_reads.iter())
+            .map(NameEntry::pattern)
             .map(|t| {
                 let holder = t.strip_suffix(".*");
                 holder
@@ -2346,8 +2410,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let targets = |texts: &[String], context: &'static str| {
-            let entries: Vec<AttributeEntry> = texts.iter().map(|t| t.as_str().into()).collect();
+        let targets = |listed: &[NameEntry], context: &'static str| {
+            let entries: Vec<AttributeEntry> = listed.iter().map(AttributeEntry::from).collect();
             parse_targets(cx, &all_classes, &entries, context, context)
         };
         let overrides = Overrides::Project(cx);
@@ -2362,16 +2426,14 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         };
         let forbid_writes = targets(&b.forbid_writes, "effect-boundaries.forbid-writes")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
-        let read_targets = |texts: &[String], context: &'static str| {
-            let entries: Vec<AttributeEntry> = (texts.iter().cloned())
-                .map(AttributeEntry::Pattern)
-                .collect();
+        let read_targets = |listed: &[NameEntry], context: &'static str| {
+            let entries: Vec<AttributeEntry> = listed.iter().map(AttributeEntry::from).collect();
             parse_read_targets(cx, &all_classes, &entries, context, context)
         };
         let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
         let external_allow_reads = (b.allow_reads.iter())
-            .map(|t| FunctionMatcher::named(t, "effect-boundaries.allow-reads"))
+            .map(|t| FunctionMatcher::named(t.pattern(), "effect-boundaries.allow-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let call_texts: Vec<CallTargetText> = (b.forbid_calls.iter())
             .map(|t| CallTargetText::pattern(t))
@@ -2389,7 +2451,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let mut contract = BoundaryContract {
             index,
             name: b.name.clone(),
-            label: boundary_label(index, &b.name),
+            label: boundary_label(&b.name),
             scopes,
             passed_to: passed_to.into_iter().cloned().collect(),
             effects,
@@ -2403,10 +2465,9 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             references,
             note: b.message.clone(),
             allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
-            reads_environment: position("reads-environment"),
-            import_probes: position("import-probes"),
-            writes_environment: position("writes-environment"),
-            nondeterminism: position("nondeterminism"),
+            catalog_tokens: (CatalogToken::ALL.into_iter())
+                .filter_map(|t| Some((t, position(t.name())?)))
+                .collect(),
             report_unresolved: reports_unresolved(
                 b.unresolved.as_deref(),
                 "effect-boundaries",
@@ -3656,20 +3717,20 @@ fn note_listed<K: Ord>(
     found.listed.entry(site).or_insert_with(listed);
 }
 
-/// The first environment read (`reads-environment`), environment write (`writes-environment`)
-/// or call giving a value that changes from run to run (`nondeterminism`) of a scope function:
-/// its kind and name, and every distinct site of every kind.
-type EnvironmentFound = Option<(Found, EnvironmentUse, String)>;
+/// By [`CatalogToken`], the first access of a scope function that the token forbids (a read or
+/// a write of the environment, or a call giving a value that changes from run to run): its kind
+/// and name, and every distinct site the token forbids.
+type EnvironmentFound = BTreeMap<CatalogToken, (Found, EnvironmentUse, String)>;
 
-/// Record the environment access `site`, keeping the first one `first` builds.
+/// Record the access `site` that `token` forbids, keeping the first one `first` builds.
 fn note_environment(
     found: &mut EnvironmentFound,
+    (token, how): (CatalogToken, EnvironmentUse),
     site: SiteId,
-    how: EnvironmentUse,
     first: impl FnOnce() -> (Vec<CallHop>, Span, AccessKind, String),
 ) {
     count_fact();
-    let (found, _, _) = found.get_or_insert_with(|| {
+    let (found, _, _) = found.entry(token).or_insert_with(|| {
         let (chain, span, kind, name) = first();
         let found = Found {
             chain,
@@ -3793,8 +3854,6 @@ struct Reach<'a> {
     /// By the `forbid-calls` indices a call matches ([`called_targets`]).
     calls: BTreeMap<Vec<usize>, Found>,
     environment: EnvironmentFound,
-    environment_writes: EnvironmentFound,
-    nondeterminism: EnvironmentFound,
     /// What the boundary cannot judge (`unresolved = "report"`), by kind.
     unjudged: BTreeMap<Unjudged, Found>,
     /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
@@ -4150,9 +4209,7 @@ impl<'a> Reach<'a> {
             param_routes: FxHashMap::default(),
             reads: BTreeMap::new(),
             calls: BTreeMap::new(),
-            environment: None,
-            environment_writes: None,
-            nondeterminism: None,
+            environment: BTreeMap::new(),
             unjudged: BTreeMap::new(),
             refused: Vec::new(),
             refused_at: Vec::new(),
@@ -6219,8 +6276,7 @@ impl<'a> Reach<'a> {
     /// What node `i` accesses outside the project in its own body that the boundary forbids
     /// (local facts of the index, kept for what some boundary forbids): calls of external
     /// `forbid-calls` entries, reads of module attributes `forbid-reads` names, and the
-    /// environment reads of `reads-environment` and `import-probes` and writes of
-    /// `writes-environment`. A call `allow-calls` names is allowed.
+    /// accesses of the [`CatalogToken`]s. A call `allow-calls` names is allowed.
     fn collect_external(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         let named = self.name_of(i, func).clone();
         let all = cx.external_accesses(func);
@@ -6271,18 +6327,17 @@ impl<'a> Reach<'a> {
                 });
                 found.entry = found.entry.or(Some(entry));
             }
-            if let Some(how) = b.forbids_environment(cx, a) {
-                note_environment(&mut self.environment, site.clone(), how, || {
+            let reads = [
+                b.forbids_environment(cx, a),
+                b.forbids_nondeterminism(cx, a),
+            ];
+            for forbidden in reads.into_iter().flatten() {
+                note_environment(&mut self.environment, forbidden, site.clone(), || {
                     (chain(), a.span, a.kind, a.name.clone())
                 });
             }
-            if let Some(how) = b.forbids_nondeterminism(cx, a) {
-                note_environment(&mut self.nondeterminism, site.clone(), how, || {
-                    (chain(), a.span, a.kind, a.name.clone())
-                });
-            }
-            if let Some(how) = b.forbids_environment_write(cx, a) {
-                note_environment(&mut self.environment_writes, site, how, || {
+            if let Some(forbidden) = b.forbids_environment_write(cx, a) {
+                note_environment(&mut self.environment, forbidden, site, || {
                     let name = match &a.key {
                         Some(key) => format!("{}[{key:?}]", a.name),
                         None => a.name.clone(),
@@ -6446,9 +6501,7 @@ impl<'a> Reach<'a> {
                 && self.reads.is_empty()
                 && self.calls.is_empty()
                 && self.unjudged.is_empty()
-                && self.environment.is_none()
-                && self.environment_writes.is_none()
-                && self.nondeterminism.is_none());
+                && self.environment.is_empty());
         let changes = if other || b.mutates_params.is_none() {
             (0, 0)
         } else {
@@ -6557,26 +6610,14 @@ impl<'a> Reach<'a> {
             let first = group.first().map(|&t| ("forbid-calls", t));
             emit(found, format!("calls:{target}"), message, first);
         }
-        // The import probes of a function are among its reads of the environment, reported
-        // under `import-probes` only where the boundary does not forbid `reads-environment`.
-        let (reads, position) = match b.reads_environment {
-            Some(position) => ("reads-environment", Some(position)),
-            None => ("import-probes", b.import_probes),
-        };
-        let environment = [
-            (&self.environment, "reads the environment", reads, position),
-            (
-                &self.environment_writes,
-                "writes the environment",
-                "writes-environment",
-                b.writes_environment,
-            ),
-            // The verb is the first site's ([`EnvironmentUse::Clock`], [`EnvironmentUse::Random`]).
-            (&self.nondeterminism, "", "nondeterminism", b.nondeterminism),
-        ];
-        for (found, does, token, position) in environment {
-            let Some((found, how, name)) = found else {
-                continue;
+        for (&token, (found, how, name)) in &self.environment {
+            // The verb of `nondeterminism` is the first site's.
+            let does = match token {
+                CatalogToken::WritesEnvironmentVariables => "writes the environment",
+                CatalogToken::Nondeterminism => "",
+                CatalogToken::ReadsEnvironment
+                | CatalogToken::ReadsEnvironmentVariables
+                | CatalogToken::ImportProbes => "reads the environment",
             };
             let (does, what) = match how {
                 EnvironmentUse::Call => (does, format!("calls `{name}`")),
@@ -6599,7 +6640,12 @@ impl<'a> Reach<'a> {
                 String::new()
             };
             let message = forbids(format!("`{}` {does} ({what}{via})", key.qualname));
-            emit(found, token.to_owned(), message, forbid(position));
+            emit(
+                found,
+                token.name().to_owned(),
+                message,
+                forbid(b.token_place(token)),
+            );
         }
         for (kind, found) in &self.unjudged {
             let cannot = format!("{} cannot tell what it does there", b.label);

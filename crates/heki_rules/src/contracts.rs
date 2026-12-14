@@ -7,7 +7,9 @@
 //! `heki check` and the LSP engine hand them to the analysis, so a wrapper of a producer and an
 //! invalidator reached through calls are known across files without IR.
 
-use crate::eff_rules::{BoundaryScopes, forbidden_effects, names_function, scope_entries};
+use crate::eff_rules::{
+    BoundaryScopes, CatalogToken, forbidden_effects, names_function, scope_entries,
+};
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
@@ -24,7 +26,9 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry};
+use heki_env::{
+    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, NameEntry, PassedTo, ScopeEntry,
+};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -38,10 +42,10 @@ pub const MAX_INVALIDATIONS: usize = 64;
 pub(crate) struct InvalidationNames {
     /// `targets`: the configured text and its `(class, attr)` patterns.
     targets: Vec<(String, DottedPattern, DottedPattern)>,
-    /// `invalidators` and `exempt-writers`, whose selector tables the declarations judge
+    /// `invalidators` and `allowed-writers`, whose selector tables the declarations judge
     /// ([`Overrides::ByBases`]).
     invalidators: Vec<FunctionMatcher>,
-    exempt_writers: Vec<FunctionMatcher>,
+    allowed_writers: Vec<FunctionMatcher>,
 }
 
 fn names(entries: &[FunctionMatcher], fqn: &str, qualname: &str) -> bool {
@@ -53,20 +57,20 @@ impl InvalidationNames {
         names(&self.invalidators, fqn, qualname)
     }
 
-    /// Whether `exempt-writers` names the function as written (`fqn`, and `qualname` for a
+    /// Whether `allowed-writers` names the function as written (`fqn`, and `qualname` for a
     /// project function), as a list of code names it: by a function, class, or module holding it
     /// too ([`FunctionMatcher::names_code`]).
     pub(crate) fn names_exempt_writer(&self, fqn: &str, qualname: &str) -> bool {
         let Some(module) =
-            crate::module_of(fqn, qualname).filter(|_| !self.exempt_writers.is_empty())
+            crate::module_of(fqn, qualname).filter(|_| !self.allowed_writers.is_empty())
         else {
-            return names(&self.exempt_writers, fqn, qualname);
+            return names(&self.allowed_writers, fqn, qualname);
         };
         let key = FuncKey {
             module: module.to_owned(),
             qualname: qualname.to_owned(),
         };
-        self.exempt_writers.iter().any(|p| p.names_code(&key))
+        self.allowed_writers.iter().any(|p| p.names_code(&key))
     }
 
     /// Whether `invalidators` names the project function `key`, as written or as an override
@@ -76,21 +80,21 @@ impl InvalidationNames {
             || overrides_in(&self.invalidators, project, key)
     }
 
-    /// Whether `exempt-writers` names the project function `key`, as written or as an override
+    /// Whether `allowed-writers` names the project function `key`, as written or as an override
     /// (by the bases of its class in `project`).
     pub(crate) fn exempts(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
         self.names_exempt_writer(&key.fqn(), &key.qualname)
-            || overrides_in(&self.exempt_writers, project, key)
+            || overrides_in(&self.allowed_writers, project, key)
     }
 
-    /// The places in `exempt-writers` of the entries naming the project function `key`, as
+    /// The places in `allowed-writers` of the entries naming the project function `key`, as
     /// written, as code holding it, or as an override ([`Self::exempts`]).
     pub(crate) fn exempt_entries<'s>(
         &'s self,
         project: &'s ProjectDecls,
         key: &'s FuncKey,
     ) -> impl Iterator<Item = usize> + 's {
-        (self.exempt_writers.iter().enumerate())
+        (self.allowed_writers.iter().enumerate())
             .filter(move |(_, p)| p.names_code(key) || p.overrides_in(project, key))
             .map(|(position, _)| position)
     }
@@ -192,9 +196,10 @@ struct ExternalNames {
     /// The `write-owners` targets, an entry target by the name holding its entries (`None`:
     /// too many globs).
     writes: Option<FunctionMatchers>,
-    /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`.
+    /// The catalog's environment calls and reads, when a boundary forbids `reads-environment`,
+    /// or those of the environment variables, when one forbids `reads-environment-variables`.
     environment: FxHashMap<String, EnvironmentAccess>,
-    /// The catalog's environment writes, when a boundary forbids `writes-environment`.
+    /// The catalog's environment writes, when a boundary forbids `writes-environment-variables`.
     environment_writes: FxHashMap<String, EnvironmentWrite>,
     /// The catalog's calls giving a value that changes from run to run, when a boundary forbids
     /// `nondeterminism`.
@@ -208,11 +213,8 @@ impl ExternalNames {
     /// A bad pattern is left out: it is a configuration error of the rule of its contract,
     /// which parses every entry before it reports, and only when it runs.
     fn new(config: &HekiConfig, kb: &EffectiveEcosystemKb) -> Self {
-        let forbidding = |token: &'static str| {
-            config
-                .effect_boundaries
-                .iter()
-                .filter(move |b| b.forbid.iter().any(|t| t == token))
+        let forbidding = |token: CatalogToken| {
+            (config.effect_boundaries.iter()).any(|b| b.forbid.iter().any(|t| t == token.name()))
         };
         let matchers = |texts: Vec<&str>, context: &'static str| {
             let named = texts
@@ -221,15 +223,16 @@ impl ExternalNames {
                 .collect();
             FunctionMatchers::new(named, context).ok()
         };
-        let environment = if forbidding("reads-environment").next().is_some() {
-            kb.entries
-                .values()
+        let reads = forbidding(CatalogToken::ReadsEnvironment);
+        let environment = if reads || forbidding(CatalogToken::ReadsEnvironmentVariables) {
+            (kb.entries.values())
+                .filter(|e| reads || e.reads_environment_variables())
                 .filter_map(|e| Some((e.symbol.clone(), e.environment_access()?)))
                 .collect()
         } else {
             FxHashMap::default()
         };
-        let environment_writes = if forbidding("writes-environment").next().is_some() {
+        let environment_writes = if forbidding(CatalogToken::WritesEnvironmentVariables) {
             kb.entries
                 .values()
                 .filter_map(|e| Some((e.symbol.clone(), e.environment_write()?)))
@@ -237,7 +240,7 @@ impl ExternalNames {
         } else {
             FxHashMap::default()
         };
-        let nondeterminism = if forbidding("nondeterminism").next().is_some() {
+        let nondeterminism = if forbidding(CatalogToken::Nondeterminism) {
             (kb.entries.values())
                 .filter(|e| e.nondeterminism().is_some())
                 .map(|e| e.symbol.clone())
@@ -273,7 +276,7 @@ impl ExternalNames {
                     .effect_boundaries
                     .iter()
                     .flat_map(|b| &b.forbid_reads))
-                .map(String::as_str)
+                .map(NameEntry::pattern)
                 .chain(read_owners.iter().map(String::as_str))
                 .collect(),
                 "effect-boundaries.forbid-reads",
@@ -285,7 +288,7 @@ impl ExternalNames {
             environment,
             environment_writes,
             nondeterminism,
-            probes: forbidding("import-probes").next().is_some(),
+            probes: forbidding(CatalogToken::ImportProbes),
             module_reads: (config.import_boundaries.iter())
                 .any(|b| b.module_reads.as_deref() == Some("report")),
         }
@@ -377,9 +380,9 @@ impl ConfigContracts {
                     overrides,
                     false,
                 )?,
-                exempt_writers: places(
-                    &rule.exempt_writers,
-                    "invalidation.exempt-writers",
+                allowed_writers: places(
+                    &rule.allowed_writers,
+                    "invalidation.allowed-writers",
                     overrides,
                 )?,
             });
@@ -402,7 +405,7 @@ impl ConfigContracts {
             (lists.iter()).any(|entries| entries.iter().any(|e| e.pattern().is_none()))
         };
         let function_tables = (config.invalidation.iter())
-            .any(|r| tables(&[&r.invalidators, &r.exempt_writers]))
+            .any(|r| tables(&[&r.invalidators, &r.allowed_writers]))
             || (config.write_owners.iter())
                 .any(|r| tables(&[&r.allowed_writers, &r.forbidden_writers]));
         let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
@@ -416,7 +419,7 @@ impl ConfigContracts {
         let boundary_reads = |reporting: bool| -> Vec<MemberPattern> {
             (config.effect_boundaries.iter())
                 .filter(|b| !reporting || b.unresolved.as_deref() == Some("report"))
-                .flat_map(|b| &b.forbid_reads)
+                .flat_map(|b| b.forbid_reads.iter().map(NameEntry::pattern))
                 .filter_map(|t| {
                     last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok()
                 })
@@ -463,12 +466,12 @@ impl ConfigContracts {
                 .collect(),
             boundary_reads: (config.effect_boundaries.iter())
                 .flat_map(|b| b.forbid_reads.iter().chain(&b.allow_reads))
-                .filter_map(|t| namespace_form(t, |_| true))
+                .filter_map(|t| namespace_form(t.pattern(), |_| true))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-reads").ok())
                 .collect(),
             boundary_writes: (config.effect_boundaries.iter())
                 .flat_map(|b| b.forbid_writes.iter().chain(&b.allow_writes))
-                .filter_map(|t| namespace_form(t, |_| true))
+                .filter_map(|t| namespace_form(t.pattern(), |_| true))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-writes").ok())
                 .collect(),
             external: ExternalNames::new(config, kb),
@@ -592,7 +595,7 @@ impl Contracts for ConfigContracts {
         }
         OverrideRoles {
             exempt_writer: mask(&self.invalidations, |c| {
-                overrides_in(&c.exempt_writers, project, func)
+                overrides_in(&c.allowed_writers, project, func)
             }),
             writer_contexts: self.writers.iter().enumerate().fold(0, |acc, (k, a)| {
                 let bit = 2 * (k % 32);
@@ -718,7 +721,7 @@ impl Contracts for ConfigContracts {
     }
 
     fn reference_reads(&self) -> bool {
-        self.references == References::Reads
+        self.references == References::All
     }
 
     fn passed_scopes(&self) -> &[(PassedTo, Option<Vec<String>>)] {
@@ -973,7 +976,7 @@ impl Wall {
     pub(crate) fn forbid(self) -> &'static str {
         match self {
             Self::Blocking => "blocking",
-            Self::Environment => "reads-environment",
+            Self::Environment => CatalogToken::ReadsEnvironment.name(),
         }
     }
 }
@@ -1096,16 +1099,19 @@ pub(crate) struct ConfiguredName<'c> {
 /// Every name the contracts of `config` give project functions, classes, attributes, or modules
 /// by (effects and messages are no names).
 pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
+    /// An entry as written, with the pattern it reads as: a table of module names reads as
+    /// its module glob and its name ([`NameEntry::pattern`]).
+    type Named<'c> = (&'c str, &'c str);
     fn add<'c>(
         out: &mut Vec<ConfiguredName<'c>>,
         kind: &'static str,
         contract: &'c str,
-        lists: &[(&'static str, Vec<&'c str>)],
+        lists: &[(&'static str, Vec<Named<'c>>)],
     ) {
-        for (key, texts) in lists {
+        for (key, entries) in lists {
             let key = *key;
-            for &text in texts {
-                let base = split_item(text).map_or(text, |(base, _)| base);
+            for &(text, pattern) in entries {
+                let base = split_item(pattern).map_or(pattern, |(base, _)| base);
                 let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
                 let patterns = std::iter::once(base)
@@ -1122,25 +1128,34 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             }
         }
     }
-    fn texts(entries: &[String]) -> Vec<&str> {
-        entries.iter().map(String::as_str).collect()
+    fn texts(entries: &[String]) -> Vec<Named<'_>> {
+        entries.iter().map(|t| (t.as_str(), t.as_str())).collect()
     }
-    fn scopes(entries: &[ScopeEntry]) -> Vec<&str> {
+    fn names(entries: &[NameEntry]) -> Vec<Named<'_>> {
+        entries.iter().map(|e| (e.text(), e.pattern())).collect()
+    }
+    fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
         (entries.iter())
             .filter_map(|e| e.code()?.pattern())
+            .map(|p| (p, p))
             .collect()
     }
-    fn targets(entries: &[AttributeEntry]) -> Vec<&str> {
-        entries.iter().filter_map(AttributeEntry::pattern).collect()
+    fn targets(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
+        (entries.iter())
+            .filter_map(|e| Some((e.text(), e.pattern()?)))
+            .collect()
     }
-    fn functions(entries: &[FunctionEntry]) -> Vec<&str> {
-        entries.iter().filter_map(FunctionEntry::pattern).collect()
+    fn functions(entries: &[FunctionEntry]) -> Vec<Named<'_>> {
+        (entries.iter())
+            .filter_map(FunctionEntry::pattern)
+            .map(|p| (p, p))
+            .collect()
     }
     // A selector table gives no single name.
-    fn patterns(entries: &[ClassEntry]) -> Vec<&str> {
+    fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
             .filter(|e| matches!(e, ClassEntry::Pattern(_)))
-            .map(ClassEntry::text)
+            .map(|e| (e.text(), e.text()))
             .collect()
     }
     let mut out = Vec::new();
@@ -1175,11 +1190,11 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         let lists = [
             ("scopes", scopes(&r.scopes)),
             ("exclude", functions(&r.exclude)),
-            ("forbid-writes", texts(&r.forbid_writes)),
-            ("forbid-reads", texts(&r.forbid_reads)),
+            ("forbid-writes", names(&r.forbid_writes)),
+            ("forbid-reads", names(&r.forbid_reads)),
             ("forbid-calls", texts(&r.forbid_calls)),
-            ("allow-writes", texts(&r.allow_writes)),
-            ("allow-reads", texts(&r.allow_reads)),
+            ("allow-writes", names(&r.allow_writes)),
+            ("allow-reads", names(&r.allow_reads)),
             ("allow-calls", functions(&r.allow_calls)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);
@@ -1196,7 +1211,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         let lists = [
             ("targets", texts(&r.targets)),
             ("invalidators", functions(&r.invalidators)),
-            ("exempt-writers", functions(&r.exempt_writers)),
+            ("allowed-writers", functions(&r.allowed_writers)),
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
@@ -1237,11 +1252,11 @@ pub fn unselected_unresolved_warnings(
     fn modes<'c, T>(
         contracts: &'c [T],
         key: impl Fn(&'c T) -> (&'c str, Option<&'c str>) + 'c,
-    ) -> impl Iterator<Item = (usize, &'c str, &'c str)> + 'c {
-        contracts.iter().enumerate().filter_map(move |(i, r)| {
+    ) -> impl Iterator<Item = (&'c str, &'c str)> + 'c {
+        contracts.iter().filter_map(move |r| {
             let (name, mode) = key(r);
             mode.filter(|m| UnresolvedMode::named(Some(m)).is_strict())
-                .map(|m| (i, name, m))
+                .map(|m| (name, m))
         })
     }
     let all = [
@@ -1258,12 +1273,8 @@ pub fn unselected_unresolved_warnings(
         if selection.is_enabled(code) {
             continue;
         }
-        for (i, name, mode) in found {
-            let contract = if name.is_empty() {
-                format!("#{}", i + 1)
-            } else {
-                format!("`{name}`")
-            };
+        for (name, mode) in found {
+            let contract = heki_env::contract_label(name);
             out.push(format!(
                 "`{table}` contract {contract} sets `unresolved = \"{mode}\"`, which reports \
                  through `{code}`, but `{code}` does not run: select it in `select` or \
@@ -1468,7 +1479,7 @@ impl<'c> ContractRoles<'c> {
                 roles.push("invalidator");
             }
             if names.exempts(self.decls, key) {
-                roles.push("exempt-writer");
+                roles.push("allowed-writer");
             }
             add("invalidation", place, &rule.name, roles);
         }

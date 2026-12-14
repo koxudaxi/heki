@@ -125,8 +125,8 @@ from being changed in place:
 # heki.toml
 [[import-boundaries]]   # experimental
 name = "domain-is-a-leaf"
-importers = ["app.domain", "app.domain.*"]
-forbidden-imports = ["app.web", "app.web.*", "app.infra", "app.infra.*"]
+importers = ["app.domain.*"]
+forbidden-imports = ["app.web.*", "app.infra.*"]
 message = "pass what the domain needs in as an argument"
 fail = true
 
@@ -171,8 +171,8 @@ fail = true
 
 [[import-boundaries]]   # experimental
 name = "domain-without-web"
-importers = ["app.domain", "app.domain.*"]
-forbidden-imports = ["app.web", "app.web.*"]
+importers = ["app.domain.*"]
+forbidden-imports = ["app.web.*"]
 fail = true
 ```
 
@@ -281,13 +281,15 @@ entries = [
 One entry takes one line, and `count = 1` and `heuristic = 0` are left out. Version 3 and 4 files
 write each entry as a `[[entries]]` table with every key, and are read the same way.
 
-An entry of a contract rule names, in `contracts`, the contracts its reports are of: each by its
-`name`, or by its position among the contracts of its kind (from 1) when it has none. The kind
-is the rule's: `call-owners` for `MUT204` (`heki rule --all --output-format json` gives each
-rule's `contract_kind`). The names are no part of the key: renaming or moving a contract never
+An entry of a contract rule names, in `contracts`, the contracts its reports are of, each by its
+`name` ([a contract without one is named by its subject](contracts/index.md#naming-a-contract)).
+A file an older heki wrote names a contract without `name` by its position among the contracts
+of its kind (from 1). The kind is the rule's: `call-owners` for `MUT204` (`heki rule --all
+--output-format json` gives each rule's `contract_kind`). The names are no part of the key: renaming or moving a contract never
 makes an entry fail, and the next `--update-baseline` writes the new names. The one exception is
 older than version 7: an `EFF201` target starts with the name of its effect boundary, so renaming
-an effect boundary gives its `EFF201` reports new keys. They are new findings, which
+an effect boundary gives its `EFF201` reports new keys, and so does a change of the first scope
+or of the number of scopes of a boundary without a name. They are new findings, which
 `--update-baseline` does not record: record them on purpose as below the table. Files before
 version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as version 7.
 An entry whose target is `*` (a name computed at run time, or a module heki cannot name) may be
@@ -370,7 +372,11 @@ Repair the file, then run the upgrade. It does three things:
 - An entry that matched no report and one new report in the same file that differ in only one
   part of the key (the function, or the target) are the same site: the entry is written under the
   new key and keeps its group and reason. A pair that is not one entry for one report is not
-  paired.
+  paired. An entry whose target the configuration writes another way now moves to the new
+  target in the same way, even beside other such entries of the function. These are an
+  `EFF201` entry an older heki wrote for an effect boundary without a name
+  ([Contracts without a name](contracts/migrating.md#contracts-without-a-name)), and the entry
+  of a target written `pkg.*:NAME`.
 - The other new reports (a report with no entry, more sites than an entry allows, or an exact
   report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
   with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
@@ -430,7 +436,7 @@ A ratchet per rule or per contract, such as a CI step that fails when a count gr
 - `rules` has a row per rule code, with the `contract_kind` of a contract rule (`null` for the
   others).
 - `contracts` has a row per contract the entries name, by `kind` and `name`, or `position` for a
-  contract without a name, with its rows per rule. An entry of two contracts counts in each.
+  contract an older heki named by its position, with its rows per rule. An entry of two contracts counts in each.
   A row with `"any_contract": true` counts the entries of the kind whose target is `*`, which
   may be of any of its contracts (`any contract` in the text). A row with neither `name` nor
   `position` nor `any_contract` counts the entries of the kind that name no contract, those of a

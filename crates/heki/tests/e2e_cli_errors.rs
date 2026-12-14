@@ -66,7 +66,7 @@ fn configuration_errors_name_the_fix_and_the_section() {
             &[
                 "error: pyproject.toml:6:1: unknown key `targets` in [[tool.heki.import-boundaries]]",
                 "  = help: `targets` is a key of [[tool.heki.write-owners]], [[tool.heki.read-owners]], [[tool.heki.call-owners]], [[tool.heki.invalidation]]: move it there",
-                "  = help: [[tool.heki.import-boundaries]] takes `allowed-imports`, `baseline`, `entry-packages`, `exempt-importers`, `fail`, `forbidden-imports`, `ignored-imports`, `importers`, `message`, `module-reads`, `name`, `reach`, `relative-imports`, `type-checking`, `unresolved`, `unused-allowances`",
+                "  = help: [[tool.heki.import-boundaries]] takes `allowed-imports`, `baseline`, `entry-packages`, `exclude`, `fail`, `forbidden-imports`, `importers`, `message`, `module-reads`, `name`, `reach`, `relative-imports`, `type-checking`, `unresolved`, `unused-allowances`",
                 &docs("configuration/#write-owners"),
             ],
         ),
@@ -430,6 +430,14 @@ fn contract_errors_point_at_the_value() {
             "configuration/#effect-boundaries",
         ),
         (
+            format!("{boundary}forbid = [\"reads-environment\", \"writes-environment\"]\n"),
+            vec![
+                "error: pyproject.toml:7:32: unknown `forbid` token `writes-environment` in effect-boundaries `b`",
+                "  = help: `writes-environment` is now `writes-environment-variables`: rename the token, it forbids the same changes",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
             format!("{boundary}forbid = [\"import-probe\"]\n"),
             vec![
                 "error: pyproject.toml:7:11: unknown `forbid` token `import-probe` in effect-boundaries `b`",
@@ -468,6 +476,54 @@ fn contract_errors_point_at_the_value() {
                 "  = help: did you mean `report`?",
             ],
             "configuration/#write-owners",
+        ),
+        (
+            "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"M.f\"]\nreferences = \"reads\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:7:14: `references` value `reads` in call-owners `c` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            format!("{boundary}forbid-calls = [\"M.f\"]\nreferences = \"reads\"\n"),
+            vec![
+                "error: pyproject.toml:8:14: `references` value `reads` in effect-boundaries `b` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        // A contract without a name is found among the tables without one.
+        (
+            "[[tool.heki.call-owners]]\nname = \"c\"\ntargets = [\"M.g\"]\n\n[[tool.heki.call-owners]]\ntargets = [\"M.f\"]\nreferences = \"reads\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:10:14: `references` value `reads` in call-owners `M.f` is renamed",
+                "  = help: `\"reads\"` is now `\"all\"`, which counts the same uses",
+            ],
+            "configuration/#call-owners",
+        ),
+        (
+            "[[tool.heki.effect-boundaries]]\nscopes = [\"*.render\"]\nforbid = [\"slep\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:11: unknown `forbid` token `slep` in effect-boundaries `*.render`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        // A value of a group is said at the group's entry, for a contract with or without a name,
+        // and not at another table that writes the same value.
+        (
+            "[tool.heki.groups]\ntokens = [\"slep\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"*.render\"]\nforbid = [\"@tokens\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:5:11: unknown `forbid` token `slep` in effect-boundaries `*.render`",
+            ],
+            "configuration/#effect-boundaries",
+        ),
+        (
+            "[tool.heki.groups]\ntokens = [\"slep\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"*.render\"]\nforbid = [\"@tokens\"]\n\n[[tool.heki.effect-boundaries]]\nscopes = [\"*.view\"]\nforbid = [\"slep\"]\n".to_owned(),
+            vec![
+                "error: pyproject.toml:5:11: unknown `forbid` token `slep` in effect-boundaries `b`",
+            ],
+            "configuration/#effect-boundaries",
         ),
         (
             "[[tool.heki.write-owners]]\nname = \"s\"\ntargets = [\"M.f\"]\nallowed-writers = [\"Store.[*\"]\n".to_owned(),
@@ -635,7 +691,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nexclude = [{ module = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
                 "  = help: `exclude` takes an array, for example: `exclude = [\"pkg.settings\"]`",
             ],
             "configuration/#effect-boundaries",
@@ -643,7 +699,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ module = [\"pkg.*\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
                 "  = help: `scopes` takes an array, for example: `scopes = [\"pkg.api\", { modules = [\"pkg.*\"], exclude = [\"pkg.settings\"] }]`",
             ],
             "configuration/#effect-boundaries",
@@ -651,7 +707,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ modules = [\"pkg.*\"], excludes = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
             ],
             "configuration/#effect-boundaries",
         ),
@@ -767,11 +823,11 @@ fn removed_and_near_miss_boundary_keys_say_what_to_write() {
 
 /// The contract keys removed with no new spelling are errors at their line whose help says
 /// what to write instead: in a contract table, a defaults table, `[lint]`, the top level, a
-/// selector table, an `ignored-imports` entry, and a group written into `ignored-imports`.
+/// selector table, an import pair of `exclude`, and a group written into `exclude`. The keys
+/// renamed or merged into another are errors whose help names the key to write.
 #[test]
 fn removed_contract_keys_say_what_to_write() {
     let rows = "check the rows of the code's table in a project test over `heki inspect --project`";
-    let pair = "write the pair as a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`";
     let cases: Vec<(&str, &str, String, String, &str)> = vec![
         (
             "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowance-reasons = \"required\"\n",
@@ -838,15 +894,22 @@ fn removed_contract_keys_say_what_to_write() {
             "",
         ),
         (
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", where = { kind = [\"a\"] } }]\n",
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ modules = [\"pkg\"], where = { kind = [\"a\"] } }]\n",
             "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `where` is removed with `[sources]`: list the entries the rows named, or check the rows of the code's table in a project test over `heki inspect --project`",
             "  = help: `allowed-writers` takes an array".to_owned(),
             docs("configuration/#write-owners"),
             "",
         ),
         (
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", methods = { field = \"member\" } }]\n",
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ subclasses-of = [\"pkg.M\"], methods = { field = \"member\" } }]\n",
             "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `methods = { field = ... }` is removed with `[sources]`: write the names in the table, or check the rows of the code's table in a project test over `heki inspect --project`",
+            "  = help: `allowed-writers` takes an array".to_owned(),
+            docs("configuration/#write-owners"),
+            "",
+        ),
+        (
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", methods = \"run\" }]\n",
+            "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
             "  = help: `allowed-writers` takes an array".to_owned(),
             docs("configuration/#write-owners"),
             "",
@@ -866,26 +929,46 @@ fn removed_contract_keys_say_what_to_write() {
             "",
         ),
         (
-            "[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nignored-imports = [\"pkg.cli -> pkg.db\"]\n",
-            "error: pyproject.toml:7:20: invalid `ignored-imports` in [[tool.heki.import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed",
-            "  = help: `ignored-imports` takes an array".to_owned(),
+            "[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nexclude = [\"pkg.cli -> pkg.db\"]\n",
+            "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed",
+            "  = help: `exclude` takes an array".to_owned(),
             docs("configuration/#import-boundaries"),
             "",
         ),
-        // A group's arrow is said at the group's entry: `ignored-imports` takes tables only.
+        // A group's arrow is said at the group's entry.
         (
-            "[tool.heki.groups]\npairs = [\"pkg.cli -> pkg.db\"]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nignored-imports = [\"@pairs\"]\n",
-            "error: pyproject.toml:5:10: `ignored-imports` takes import pair tables, and the group `pairs` holds `pkg.cli -> pkg.db`",
-            format!("  = help: the arrow shorthand `pkg.cli -> pkg.db` is removed: {pair}"),
+            "[tool.heki.groups]\npairs = [\"pkg.cli -> pkg.db\"]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nexclude = [\"@pairs\"]\n",
+            "error: pyproject.toml:5:10: invalid `exclude` in [[tool.heki.import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed: write the pair as a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`",
+            "  = help: `exclude` takes an array".to_owned(),
             docs("configuration/#import-boundaries"),
             "",
         ),
-        // In a defaults table too, with no contract taking it.
         (
-            "[tool.heki.groups]\npairs = [\"pkg.cli -> pkg.db\"]\n\n[tool.heki.import-boundaries-defaults]\nignored-imports = [\"@pairs\"]\n",
-            "error: pyproject.toml:5:10: `ignored-imports` takes import pair tables, and the group `pairs` holds `pkg.cli -> pkg.db`",
-            format!("  = help: the arrow shorthand `pkg.cli -> pkg.db` is removed: {pair}"),
+            "[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nexempt-importers = [\"pkg.cli\"]\n",
+            "error: pyproject.toml:7:1: unknown key `exempt-importers` in [[tool.heki.import-boundaries]]",
+            "  = help: `exempt-importers` is now `exclude`: rename the key, its module patterns are the same".to_owned(),
             docs("configuration/#import-boundaries"),
+            "",
+        ),
+        (
+            "[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nignored-imports = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n",
+            "error: pyproject.toml:7:1: unknown key `ignored-imports` in [[tool.heki.import-boundaries]]",
+            "  = help: `ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out".to_owned(),
+            docs("configuration/#import-boundaries"),
+            "",
+        ),
+        (
+            "[tool.heki.import-boundaries-defaults]\nignored-imports = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n",
+            "error: pyproject.toml:5:1: unknown key `ignored-imports` in [tool.heki.import-boundaries-defaults]",
+            "  = help: `ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both".to_owned(),
+            docs("configuration/#import-boundaries"),
+            "",
+        ),
+        (
+            "[[tool.heki.invalidation]]\nname = \"v\"\ntargets = [\"pkg.M.a\"]\ninvalidators = [\"pkg.M.reset\"]\nexempt-writers = [\"pkg.M.load\"]\n",
+            "error: pyproject.toml:8:1: unknown key `exempt-writers` in [[tool.heki.invalidation]]",
+            "  = help: `exempt-writers` is now `allowed-writers`: rename the key, its entries are the same".to_owned(),
+            docs("configuration/#invalidation"),
             "",
         ),
     ];
@@ -896,10 +979,10 @@ fn removed_contract_keys_say_what_to_write() {
         }
         fails_with(&p, &["check"], &[error, help, section]);
     }
-    // A group of pair tables still writes them into `ignored-imports`.
+    // A group of pair tables still writes them into `exclude`.
     let p = project(
         "removed_contract_key_group_tables",
-        "[tool.heki.groups]\npairs = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nforbidden-imports = [\"pkg.db\"]\nignored-imports = [\"@pairs\"]\n",
+        "[tool.heki.groups]\npairs = [{ importer = \"pkg.cli\", imported = \"pkg.db\" }]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nforbidden-imports = [\"pkg.db\"]\nexclude = [\"@pairs\"]\n",
     );
     p.write("pkg/__init__.py", "")
         .write("pkg/db.py", "")

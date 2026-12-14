@@ -62,6 +62,7 @@ docs_pages! {
     InlineSuppressions => "configuration/#denying-inline-suppressions",
     Contracts => "configuration/#contracts",
     MigratingContracts => "contracts/migrating/#removed-forms-and-keys",
+    ContractNames => "contracts/#naming-a-contract",
     WriteOwners => "configuration/#write-owners",
     ReadOwners => "configuration/#read-owners",
     CallOwners => "configuration/#call-owners",
@@ -251,7 +252,7 @@ impl Serialize for Location {
 /// A value of the configuration, found again in the configuration file to show where it is:
 /// the first `value` (an entry of an array, or the whole value) of the key `key` in the table
 /// `table` (`lint`, `write-owners`; empty for the top level), in the entry named `entry` of an
-/// array of tables. `None` matches any key or value.
+/// array of tables (a table without a name is named ``). `None` matches any key or value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Setting {
     pub table: String,
@@ -384,8 +385,32 @@ pub fn find_setting(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u3
 }
 
 /// Every place `main` and the files its `include` lists write `setting`, in their order: one for
-/// each table that writes it.
+/// each table that writes it. A contract without `name` is named by its subject
+/// ([`crate::HekiConfig::derived_names`]), which no table writes, so an entry name that no table
+/// has is looked for in the tables without one.
 pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
+    let table = Setting {
+        key: None,
+        value: None,
+        ..setting.clone()
+    };
+    let derived = setting
+        .entry
+        .as_deref()
+        .is_some_and(|entry| !entry.is_empty())
+        && settings_in_files(main, &table).is_empty();
+    if !derived {
+        return settings_in_files(main, setting);
+    }
+    let unnamed = Setting {
+        entry: Some(String::new()),
+        ..setting.clone()
+    };
+    settings_in_files(main, &unnamed)
+}
+
+/// [`find_settings`] of the tables named as `setting` says.
+fn settings_in_files(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
     let included = crate::included_files(main);
     (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
         .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
@@ -501,7 +526,7 @@ fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<R
 
 /// The span of the key and value of `setting` in each of the tables of `table` that writes it,
 /// those of the entry named `entry` only when there is one: its `name`, or the `passed-to` of a
-/// table without one (a `lambda-parameters` table).
+/// table without one (a `lambda-parameters` table), else ``.
 fn locate_in(
     root: &dyn toml_edit::TableLike,
     table: &str,
@@ -520,7 +545,8 @@ fn locate_in(
         .into_iter()
         .filter(|t| {
             let named = t.get("name").or_else(|| t.get("passed-to"));
-            entry.is_none_or(|name| named.and_then(toml_edit::Item::as_str) == Some(name))
+            let named = named.map_or(Some(""), toml_edit::Item::as_str);
+            entry.is_none_or(|name| named == Some(name))
         })
         .filter_map(|t| {
             let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();

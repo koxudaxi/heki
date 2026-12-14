@@ -258,13 +258,13 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["GenerationStore.refresh_now"]"#,
     ),
     (
-        "invalidation.exempt-writers",
+        "invalidation.allowed-writers",
         r#"["pkg.parser.generation.*"]"#,
     ),
     ("import-boundaries.importers", r#"["pkg.model.*"]"#),
     (
-        "import-boundaries.exempt-importers",
-        r#"["pkg.model.testing"]"#,
+        "import-boundaries.exclude",
+        r#"["pkg.model.testing", { importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),
     (
         "import-boundaries.allowed-imports",
@@ -281,10 +281,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "import-boundaries.relative-imports",
         r#"["pkg._runtime.*"]"#,
-    ),
-    (
-        "import-boundaries.ignored-imports",
-        r#"[{ importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),
     ("import-boundaries.type-checking", r#""report""#),
     ("import-boundaries.reach", r#""import-time""#),
@@ -681,6 +677,21 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
         "",
         "path-boundaries-defaults",
         "`path-boundaries` and its rule `EFF202` are removed: keep tests off the files below a directory with a project test or a fixture",
+    ),
+    (
+        "import-boundaries",
+        "exempt-importers",
+        "`exempt-importers` is now `exclude`: rename the key, its module patterns are the same. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both",
+    ),
+    (
+        "import-boundaries",
+        "ignored-imports",
+        "`ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both",
+    ),
+    (
+        "invalidation",
+        "exempt-writers",
+        "`exempt-writers` is now `allowed-writers`: rename the key, its entries are the same",
     ),
     (
         "effect-boundaries",

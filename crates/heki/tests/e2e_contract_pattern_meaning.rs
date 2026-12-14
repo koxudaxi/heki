@@ -258,11 +258,11 @@ fn class_in_the_exclude_of_a_table_in_a_list_of_code_names_its_methods() {
 }
 
 #[test]
-fn class_in_exempt_writers_names_its_methods() {
+fn class_in_allowed_writers_names_its_methods() {
     let p = admin_shop("pattern_meaning_class_exempt");
     let config = |exempt: &str| {
         format!(
-            "[lint]\nselect = [\"MUT208\"]\n\n[[invalidation]]\nname = \"status\"\ntargets = [\"Order.status\"]\ninvalidators = [\"shop.core.store.reset\"]\nexempt-writers = [{exempt}]\n"
+            "[lint]\nselect = [\"MUT208\"]\n\n[[invalidation]]\nname = \"status\"\ntargets = [\"Order.status\"]\ninvalidators = [\"shop.core.store.reset\"]\nallowed-writers = [{exempt}]\n"
         )
     };
     assert_eq!(
@@ -446,10 +446,10 @@ fn json_lists_every_removed_entry() {
 }
 
 /// `module:*` with a glob in its module part, in the scopes of an inline-suppression allow table
-/// (a list of code that takes no function tables), is written as the dotted modules with
-/// everything below them, and the entry says what that adds.
+/// (a list of code that takes function tables), is written as a function table of the modules
+/// the glob names, with nothing below them.
 #[test]
-fn a_glob_module_in_inline_scopes_says_what_its_dotted_form_adds() {
+fn a_glob_module_in_inline_scopes_is_written_as_a_table_of_its_modules() {
     let p = shop("pattern_meaning_inline_glob_module");
     let config = "[lint.inline-suppressions]\ndeny = [\"all\"]\n\n[[lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [\"shop.co?:*\"]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
@@ -460,8 +460,7 @@ fn a_glob_module_in_inline_scopes_says_what_its_dotted_form_adds() {
         serde_json::json!([{
             "key": "lint.inline-suppressions.allow.scopes",
             "entry": "shop.co?:*",
-            "instead": ["shop.co?.*"],
-            "differs": "also names the code of the modules below the modules `shop.co?` names",
+            "instead": ["{ modules = [\"shop.co?\"] }"],
             "place": {"file": "heki.toml", "line": 6},
         }])
     );
@@ -556,11 +555,11 @@ fn a_dotted_name_is_anchored_at_its_top_level_module() {
 
 /// A namespace target, a lock, a call target with a module part, a module's names in a read
 /// list, and a name of an import entry are removed forms, each listed with its dotted spelling;
-/// an `ignored-imports` pair is spelled side by side, as a table.
+/// an import pair is spelled side by side, as a table.
 #[test]
 fn the_forms_dotted_resolution_makes_writable_are_removed() {
     let p = shop("pattern_meaning_removed_q1");
-    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nignored-imports = [{ importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
+    let config = "[[write-owners]]\nname = \"c\"\ntargets = [\"shop.core:C\"]\nallowed-writers = [\"shop.core\"]\nguarded-by = \"shop.core:LOCK\"\n\n[[call-owners]]\nname = \"runs\"\ntargets = [\"shop:top\"]\n\n[[effect-boundaries]]\nname = \"tables\"\nscopes = [\"shop.web\"]\nforbid-reads = [\"shop.core:*\"]\n\n[[import-boundaries]]\nname = \"web\"\nimporters = [\"shop.web\"]\nallowed-imports = [\"shop.core.store:Order\"]\nexclude = [{ importer = \"shop.web\", imported = \"shop.core:top\" }]\n";
     let (code, _, stdout) = check_config(&p, config, "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
@@ -601,7 +600,7 @@ fn the_forms_dotted_resolution_makes_writable_are_removed() {
                 19
             ),
             (
-                "import-boundaries.ignored-imports",
+                "import-boundaries.exclude",
                 "{ importer = \"shop.web\", imported = \"shop.core:top\" }",
                 "{ importer = \"shop.web\", imported = \"shop.core.top\" }",
                 20
@@ -666,14 +665,19 @@ fn every_function_but_the_module_body_is_a_scope_table() {
         )),
         "{stderr}"
     );
-    // Where no function table is taken (the scopes of an inline-suppression allow table), the
-    // form stays as written.
-    let kept = format!(
+    // The scopes of an inline-suppression allow table take function tables too.
+    let inline = format!(
         "{}\n[[lint.inline-suppressions.allow]]\nscopes = [\"shop.core:[!<]*\"]\ntools = [\"ruff\"]\n",
         boundary("\"shop.*\"")
     );
-    let (code, stderr, _) = check_config(&p, &kept, "concise");
-    assert_eq!(code, 1, "{stderr}");
+    let (code, stderr, _) = check_config(&p, &inline, "concise");
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.lines().any(|l| l.ends_with(
+            "heki.toml:10 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`"
+        )),
+        "{stderr}"
+    );
 }
 
 /// Where no function table is taken, the forms with a module part heki keeps for now stay as
@@ -721,11 +725,11 @@ fn a_forbidden_call_with_a_module_part_names_the_functions_of_its_modules() {
 /// nested in `exclude` too, and in a class table, joins the same error, at the table's line.
 #[test]
 fn a_removed_form_inside_a_table_fails_the_run_like_one_of_the_list() {
-    // In `exclude`, in `classes` (a class pattern or a class table), and in the `exclude` of
-    // that class table.
+    // In `exclude`, in the `classes` of an attribute table (a class pattern or a class table),
+    // and in the `exclude` of that class table.
     let p = shop("pattern_meaning_removed_in_exclude");
     let config = format!(
-        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\"]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\nallowed-writers = [{{ classes = \"shop.core.store:Store\", methods = \"save\" }}, {{ classes = {{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Order\"] }}, methods = \"*\" }}]\n",
+        "{}\n[[write-owners]]\nname = \"w\"\ntargets = [\"shop.core.store.Order.status\", {{ classes = \"shop.core.store:Store\", attributes = \"saved\" }}, {{ classes = {{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Order\"] }}, attributes = \"*\" }}]\nallowed-protocols = [{{ modules = [\"shop.*\"], exclude = [\"shop.core.store:Store\"] }}]\n",
         boundary(
             "{ modules = [\"shop.*\"], exclude = [\"shop.core:[!<]*\", { modules = [\"shop\"], exclude = [\"shop:top\"] }] }"
         )
@@ -735,7 +739,7 @@ fn a_removed_form_inside_a_table_fails_the_run_like_one_of_the_list() {
     let lines: Vec<&str> = stderr.lines().collect();
     for expected in [
         "error: heki.toml:6:1: 5 configuration entries are written in a form heki no longer reads",
-        "  = help: `module:name` is written `module.name` (4): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:12 `shop.core.store:Store` -> `shop.core.store.Store`, heki.toml:13 `shop.core.store:Store` -> `shop.core.store.Store`, and 1 more",
+        "  = help: `module:name` is written `module.name` (4): heki.toml:6 `shop:top` -> `shop.top`, heki.toml:11 `shop.core.store:Store` -> `shop.core.store.Store`, heki.toml:11 `shop.core.store:Order` -> `shop.core.store.Order`, and 1 more",
         "  = help: `module:[!<]*` is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` (1): heki.toml:6 `shop.core:[!<]*` -> `{ modules = [\"shop.core\"], exclude = [\"shop.core.<module>\"] }`",
     ] {
         assert!(lines.contains(&expected), "{expected}\n{stderr}");
@@ -1144,30 +1148,6 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             None,
             false,
         ),
-        // callers class pattern glob
-        (
-            owners(
-                "\"app.model.impl.act\"",
-                "{ classes = \"app.sub.mod:Cf*\", methods = \"*\" }",
-            ),
-            "app.sub.mod:Cf*",
-            &["{ modules = [\"app.sub.mod\"], names = [\"Cf*\"] }"],
-            &["app/sub/mod.py:10 Cfg.method"],
-            None,
-            false,
-        ),
-        // callers class pattern module:*
-        (
-            owners(
-                "\"app.model.impl.act\"",
-                "{ classes = \"app.sub.mod:*\", methods = \"*\" }",
-            ),
-            "app.sub.mod:*",
-            &["{ modules = [\"app.sub.mod\"] }"],
-            &["app/sub/mod.py:10 Cfg.method"],
-            None,
-            false,
-        ),
         // callees pkg.*:*
         (
             callees("\"app.sub.*:*\""),
@@ -1333,6 +1313,15 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             ]),
             false,
         ),
+        // forbid-reads module:glob, a name glob in one module
+        (
+            reads("\"app.sub.mod:LO*\""),
+            "app.sub.mod:LO*",
+            &["app.sub.mod.LO*"],
+            &["app/reader.py:11 reads_load"],
+            None,
+            false,
+        ),
         // imports module:*
         (
             imports("\"pkg.api:*\""),
@@ -1379,26 +1368,35 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
     }
 }
 
-/// A name of the namespaces of the modules a glob names stays as written where no dotted name
-/// names the same: one name in each module below a package (`app.*:LOAD`), and every name of the
-/// modules a glob of their own name matches (`app.su*:*`: `app.sub` and the modules below it,
-/// not `app`).
+/// A table of module names names a name of the namespaces of the modules its glob names: one
+/// name in each module below a package, and every name of the modules a glob of their own name
+/// matches (`app.su*`: `app.sub` and the modules below it, not `app`). The colon form it
+/// replaces is an error whose help writes the table.
 #[test]
-fn a_glob_module_name_with_no_dotted_spelling_stays() {
+fn a_table_of_module_names_names_a_name_in_each_module_its_glob_names() {
     let p = migration_project("pattern_meaning_glob_module_names");
     let reads = |entry: &str| {
         format!(
-            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [\"{entry}\"]\n"
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.reader.reads_load\", \"app.reader.reads_limit\"]\nforbid-reads = [{entry}]\n"
         )
     };
+    let one = "{ modules = [\"app.*\"], names = [\"LOAD\"] }";
+    let every = "{ modules = [\"app.su*\"], names = [\"*\"] }";
+    assert_eq!(rows_of(&p, &reads(one)), ["app/reader.py:11 reads_load"]);
     assert_eq!(
-        rows_of(&p, &reads("app.*:LOAD")),
-        ["app/reader.py:11 reads_load"]
-    );
-    assert_eq!(
-        rows_of(&p, &reads("app.su*:*")),
+        rows_of(&p, &reads(every)),
         ["app/reader.py:11 reads_load", "app/reader.py:11 reads_load"]
     );
+    for (old, table) in [("app.*:LOAD", one), ("app.su*:*", every)] {
+        let (code, stderr, _) = check_config(&p, &reads(&format!("\"{old}\"")), "concise");
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.lines().any(|l| l.starts_with(
+                "  = help: a name in the namespaces of the modules a glob names, as in `pkg.*:NAME` in a key that names attributes, is written `{ modules = [\"pkg.*\"], names = [\"NAME\"] }`, with the same glob and name (1): "
+            ) && l.ends_with(&format!("heki.toml:7 `{old}` -> `{table}`"))),
+            "{stderr}"
+        );
+    }
 }
 
 /// The table the help of `module:*` and `module:[!<]*` in `scopes` names leaves the body of one
@@ -1555,7 +1553,7 @@ fn scope_tables_select_by_every_key_of_a_function_table() {
     let cases = [
         ("{ names = [\"Store.run\"] }", vec![inner.clone()]),
         (
-            "{ classes = \"shop.core.store.Store\", methods = \"close\" }",
+            "{ subclasses-of = [\"shop.core.store.Store\"], methods = \"close\" }",
             vec![store_close.clone()],
         ),
         (
@@ -1630,7 +1628,8 @@ fn a_boundary_exclude_leaves_its_entries_out_of_every_scope() {
     // and a table in `exclude` selects by its keys.
     let [base_close, ..] = store_reads();
     let scopes = "{ modules = [\"shop.core.*\"] }, \"shop.settings\", \"shop.core.store.Store\"";
-    let exclude = "exclude = [\"shop.settings\", { classes = \"shop.core.store.Store\" }]\n";
+    let exclude =
+        "exclude = [\"shop.settings\", { subclasses-of = [\"shop.core.store.Store\"] }]\n";
     assert_eq!(
         run(&p, &boundary_with(scopes, exclude)).1,
         vec![base_close, env("shop/core/tax.py", 5, "tax")]

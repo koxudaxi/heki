@@ -223,7 +223,7 @@ name = "shape-calls"
 targets = ["Base.m", "g"]
 allowed-callers = ["Base.*"]
 unresolved = "report"
-references = "reads"
+references = "all"
 
 [[effect-boundaries]]
 name = "shape-boundary"

@@ -794,9 +794,13 @@ pub struct EcosystemEntry {
     /// Calling the symbol (`os.getenv`) or reading it (`sys.platform`) depends on the
     /// environment the program runs in: the `reads-environment` effect boundaries forbid it.
     pub environment: Option<EnvironmentAccess>,
+    /// What [`Self::environment`] reads is the environment variables of the process
+    /// (`os.getenv`, `os.environ`): the `reads-environment-variables` effect boundaries forbid
+    /// it too.
+    pub environment_variables: bool,
     /// Calling the symbol (`os.putenv`) or changing its entries (`os.environ`) changes the
-    /// environment variables of the process: the `writes-environment` effect boundaries forbid
-    /// it.
+    /// environment variables of the process: the `writes-environment-variables` effect
+    /// boundaries forbid it.
     pub environment_write: Option<EnvironmentWrite>,
     /// Calling the function gives a value that changes from call to call or from run to run on
     /// the same machine: the time of the call (`time.time`) or a random value (`uuid.uuid4`).
@@ -1487,8 +1491,14 @@ impl EcosystemEntry {
         self.environment.filter(|_| !self.excluded)
     }
 
+    /// Whether calling or reading the symbol reads the environment variables, as
+    /// `reads-environment-variables` boundaries forbid it: never for an `excluded` entry.
+    pub fn reads_environment_variables(&self) -> bool {
+        self.environment_variables && self.environment_access().is_some()
+    }
+
     /// How calling the symbol or changing its entries changes the environment variables, as
-    /// `writes-environment` boundaries forbid it: never for an `excluded` entry.
+    /// `writes-environment-variables` boundaries forbid it: never for an `excluded` entry.
     pub fn environment_write(&self) -> Option<EnvironmentWrite> {
         self.environment_write.filter(|_| !self.excluded)
     }
@@ -5426,8 +5436,9 @@ mod tests {
         ]
     }
 
-    /// The calls and module attributes `reads-environment` effect boundaries forbid; they carry
-    /// no other fact.
+    /// The calls and module attributes `reads-environment` effect boundaries forbid, the
+    /// environment variables among them (`reads-environment-variables`). They carry no other
+    /// fact.
     fn environment_reads() -> Vec<(Vec<String>, EcosystemEntry)> {
         const PLATFORM: &[&str] = &[
             "architecture",
@@ -5459,10 +5470,17 @@ mod tests {
             environment: Some(access),
             ..entry(&[])
         };
+        let variables = |access| EcosystemEntry {
+            environment_variables: true,
+            ..tagged(access)
+        };
         vec![
             (
+                s(&["os.getenv", "os.getenvb"]),
+                variables(EnvironmentAccess::Call),
+            ),
+            (
                 [
-                    s(&["os.getenv", "os.getenvb"]),
                     with_prefix("platform", PLATFORM),
                     s(&[
                         "importlib.metadata.version",
@@ -5478,7 +5496,7 @@ mod tests {
                 s(&["os.environ", "os.environb"]),
                 EcosystemEntry {
                     environment_write: Some(EnvironmentWrite::Items),
-                    ..tagged(EnvironmentAccess::Read)
+                    ..variables(EnvironmentAccess::Read)
                 },
             ),
             (

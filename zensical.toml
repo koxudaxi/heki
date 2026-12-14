@@ -27,7 +27,7 @@ nav = [
     { "Governance & Baselines" = "contracts/governance.md" },
     { "Advanced Keys" = "contracts/advanced.md" },
     { "Project Checks over Facts" = "contracts/project-checks.md" },
-    { "Moving to the Dotted Notation" = "contracts/migrating.md" },
+    { "Migrating Contracts" = "contracts/migrating.md" },
     { "Proven Fixes (--fix)" = "fixes.md" },
     { "Configuration Advice" = "recommend.md" },
   ]},

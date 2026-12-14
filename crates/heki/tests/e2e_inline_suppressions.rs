@@ -275,6 +275,97 @@ class Store:
     assert_eq!(lines(&scoped("\"pkg.*\"")), [0; 0]);
 }
 
+/// A function table in `scopes` holds what it selects with what is nested in it, as in a
+/// contract's `allowed-*` entries: every function of a module but its body, the code of the
+/// functions a glob names in several modules, and its `exclude` taken out again at any depth.
+/// `subclasses-of` and `methods`, which read the project's classes, are an error there.
+#[test]
+fn a_function_table_in_scopes_holds_what_it_selects() {
+    let core = "\
+import os  # noqa: F401
+
+
+def top():
+    x = 1  # noqa: E501
+
+    def inner():
+        return 2  # noqa: E501
+
+    return inner, x
+
+
+class C:
+    size = 1  # noqa: E501
+
+    def meth(self):
+        return 3  # noqa: E501
+
+
+f = lambda: 4  # noqa: E731
+";
+    let other = "import os  # noqa: F401\n\n\ndef top():\n    return 1  # noqa: E501\n";
+    let files = [("pkg/core.py", core), ("pkg/other.py", other)];
+    let lint = |scopes: &str| {
+        format!(
+            "[tool.heki.lint.inline-suppressions]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"linters\"]\nscopes = [{scopes}]\n"
+        )
+    };
+    let scoped = |scopes: &str| {
+        let p = project("inline_scope_tables", &lint(scopes), &files);
+        reports(&p)
+            .iter()
+            .map(|d| {
+                (
+                    d["path"].as_str().unwrap().to_owned(),
+                    d["line"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let at = |path: &str, line: u64| (format!("pkg/{path}.py"), line);
+    assert_eq!(
+        scoped("{ modules = [\"pkg.core\"], exclude = [\"pkg.core.<module>\"] }"),
+        [
+            at("core", 1),
+            at("core", 20),
+            at("other", 1),
+            at("other", 5)
+        ]
+    );
+    assert_eq!(
+        scoped("{ modules = [\"pkg.*\"], names = [\"top\"] }"),
+        [
+            at("core", 1),
+            at("core", 14),
+            at("core", 17),
+            at("core", 20),
+            at("other", 1)
+        ]
+    );
+    assert_eq!(
+        scoped(
+            "{ modules = [\"pkg.core\"], exclude = [{ names = [\"C\"], exclude = [\"C.meth\"] }] }"
+        ),
+        [at("core", 14), at("other", 1), at("other", 5)]
+    );
+    // The error points at the key, as a table is no text of the file.
+    for table in [
+        "{ subclasses-of = [\"pkg.core.C\"] }",
+        "{ methods = \"meth\" }",
+        "{ modules = [\"pkg\"], exclude = [{ methods = \"meth\" }] }",
+    ] {
+        let p = project("inline_scope_table_errors", &lint(table), &files);
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 2, "{table}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "pyproject.toml:10:1: a table in the `scopes` of `lint.inline-suppressions.allow` takes `modules`, `names`, and `exclude`, not `subclasses-of` or `methods`, as the comments of a file are judged without the classes of the project: `{table}`"
+            )),
+            "{table}: {stderr}"
+        );
+    }
+}
+
 /// A next-line comment is judged at the code below it, a range in a module body by the
 /// definitions it reaches too, and a file-level comment at the module wherever it is written.
 #[test]

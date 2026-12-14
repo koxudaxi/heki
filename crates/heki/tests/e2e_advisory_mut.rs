@@ -645,6 +645,36 @@ fn mut202_reads_a_call_no_builtin_container_takes_as_no_container_change() {
     );
 }
 
+/// The `message` of a `readonly-returns` contract is the help of its reports, before heki's own;
+/// a contract without one keeps heki's help.
+#[test]
+fn mut202_help_starts_with_the_contracts_message() {
+    let p = Project::new("mut202_message");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.readonly-returns]]\nname = \"plain\"\nproducers = [\"settings_lib.get_settings\"]\n\n[[tool.heki.readonly-returns]]\nname = \"told\"\nproducers = [\"settings_lib.get_schema\"]\nmessage = \"ask the settings store for a copy\"\n",
+    )
+    .write(
+        "ro.py",
+        "from settings_lib import get_schema, get_settings\n\n\ndef plain(name):\n    s = get_settings()\n    s[name] = 1\n\n\ndef told(name):\n    s = get_schema()\n    s[name] = 1\n",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let helps: Vec<(&str, &str)> = (diags.iter())
+        .map(|d| (d["qualname"].as_str().unwrap(), d["help"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        helps,
+        [
+            ("plain", "change a copy (`copy.deepcopy(...)`) instead"),
+            (
+                "told",
+                "ask the settings store for a copy; change a copy (`copy.deepcopy(...)`) instead"
+            ),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// An invalidation before a `try` covers the write in its body; a key computed at run time
 /// (`f"_{name}_cache"`) names no cached property, so the path popping it leaves `total` stale.
 const CART_RELOADS: &str = r#"from functools import cached_property

@@ -34,7 +34,7 @@ forbid = ["reads-environment", "import-probes"]
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The boundary's name in reports. |
+| `name` | its first scope | The boundary's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included, and so are the body of a class a pattern names and the body of a module a pattern names (`pkg.gen`, `pkg.*`, below). A [function table](advanced.md#function-tables) selects code by its keys and leaves out what its `exclude` names (`{ modules = ["shop.*"], exclude = ["shop.settings"] }`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). A passed-to table names the functions and lambdas the calls of a callable pass to one of its parameters (`{ passed-to = "pkg.passes.PassSpec", parameter = "when" }`, [Functions and lambdas a call passes](#functions-and-lambdas-a-call-passes)). |
 | `exclude` | `[]` | Patterns or [function tables](advanced.md#function-tables) whose code every entry of `scopes` leaves out, with the code nested in it, as the `exclude` of a table does (`exclude = ["shop.settings"]`, [Leaving part of a scope out](#leaving-part-of-a-scope-out)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
@@ -45,7 +45,7 @@ forbid = ["reads-environment", "import-probes"]
 | `allow-reads` | `[]` | `Class.attr` reads, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
 | `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
-| `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
+| `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](ownership.md#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
@@ -57,10 +57,44 @@ forbid = ["reads-environment", "import-probes"]
 | `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect |
 | `blocking` | all six blocking effects |
 | `mutates-params` | changing a parameter in place (for a method, `self` is a parameter) |
-| `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below) |
-| `import-probes` | an import probe: an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`, which finds out what is installed. With `reads-environment`, a function's probes and its other reads of the environment are one report under `reads-environment` |
-| `writes-environment` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
+| `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), such as the environment variables, the platform, the interpreter, and the installed packages. It does not include import probes (`import-probes`) |
+| `reads-environment-variables` | reading the environment variables of the process, a part of `reads-environment`. That is a call of `os.getenv` or `os.getenvb` and a read of `os.environ` or `os.environb` (an item, `get`, a loop over it, `in`, `copy`, `items`). Listed with `reads-environment`, these reads are reported once, under `reads-environment` |
+| `import-probes` | an import probe: an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`, which finds out what is installed. A function's probes are one report under `import-probes`, apart from its other reads of the environment |
+| `writes-environment-variables` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
 | `nondeterminism` | calling what gives a value that changes from run to run: the time of the call (`time.time`, `datetime.datetime.now`) or a random value (`random.random`, `uuid.uuid4`), as the ecosystem catalog tags them (below) |
+
+A scope that must not use environment variables forbids `reads-environment-variables` and
+`writes-environment-variables`. `reads-environment` also forbids reading the platform, the
+interpreter, and the installed packages.
+
+### What `effect-boundaries` reports
+
+A boundary judges each function of its scopes, private ones included, and the bodies of the
+modules and classes its scopes name. A function is reported when it reaches what the boundary
+forbids, in its own body or through any number of calls of project code outside the scopes, once
+for each kind. The report is at the forbidden call, read, or write in the function's body, or at
+its call that starts the shortest chain to one, with the chain
+(`` `retry` reaches sleep (`time.sleep` via `shop.util.pause`) ``). What it reaches through a
+call of another scope function is reported in that function only. Boundaries take no `attribution`
+([Where an access is judged](ownership.md#where-an-access-is-judged)). What a function reaches is:
+
+- a call of what a `forbid` token names, as the ecosystem catalog tags the functions outside the
+  project (`time.sleep`, `os.getenv`, `random.random`, a library's network call).
+- a write of what `forbid-writes` names, a read of what `forbid-reads` names, and a call of what
+  `forbid-calls` names, as `write-owners`, `read-owners` and `call-owners` see them.
+- an import probe, only when `forbid` holds `import-probes`.
+
+These are not seen by default:
+
+- what runs inside a function `allow-calls` names, as heki does not follow the calls into it.
+- a function handed on to be called later (`run_later(sleep_a_while)`). A scope function handed
+  on so is judged by itself.
+- a write to an object the same call chain has just constructed. `fresh-objects = "report"`
+  counts it.
+- a call heki resolves to no function (`fn()` of a parameter, `client.fetch()` on an object of
+  unknown class) and a function it does not model (`eval`). `unresolved = "report"` reports them.
+- a call of a function outside the project that the ecosystem catalog does not tag, as in a
+  library heki does not know. No setting reports it.
 
 ### Names of a project module in read entries
 
@@ -68,7 +102,9 @@ A `forbid-reads` or `allow-reads` entry can name a name a project module binds,
 such as a registry or a `ContextVar` that holds run state, as a `read-owners` target does
 ([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)): `pkg.tables.REGISTRY`
 when `pkg.tables` is a project module, and `pkg.tables.*` for every name of `pkg.tables` and of
-the modules below it. Otherwise the entry is a `Class.attr` entry, and one naming no class is an
+the modules below it. A [table of module names](advanced.md#tables-of-module-names) names one
+name in each module of a glob, `{ modules = ["pkg.*"], names = ["REGISTRY"] }`. Otherwise the
+entry is a `Class.attr` entry, and one naming no class is an
 [entry that matches nothing](governance.md#entries-that-match-nothing) as before.
 
 ```toml
@@ -127,8 +163,10 @@ origin is not reported.
 reads: `os.environ`, `os.environb`, `os.name`, `sys.platform`, `sys.version`,
 `sys.version_info`, `sys.hexversion`, `sys.implementation`, and `sys.flags`. An entry set
 `excluded = true` (`[[tool.heki.ecosystem]]`, below) is never reported. A call on
-`os.environ` (`os.environ.get("X")`) is a read of `os.environ`. One report per scope function
-names the first read it reaches and counts every one.
+`os.environ` (`os.environ.get("X")`) is a read of `os.environ`. `reads-environment-variables`
+forbids the four of them that read the environment variables, `os.getenv`, `os.getenvb`,
+`os.environ`, and `os.environb`. One report per scope function and token names the first read
+it reaches and counts every one, and its baseline target is the token (`env:reads-environment`).
 
 `importlib.import_module(name, package)` and `importlib.util.find_spec(name, package)` read the
 environment unless the module they import is established to be the project's own:
@@ -172,7 +210,7 @@ A name heki cannot tell (a parameter, `"pkg" + name`, a namespace package withou
 `__init__.py`) stays a read of the environment, and so does an import of a module the project
 does not have. A `forbid-calls` entry naming `importlib.import_module` matches every call of it.
 
-`writes-environment` needs no targets either. A variable the process sets for itself is
+`writes-environment-variables` needs no targets either. A variable the process sets for itself is
 inherited by every child process it starts later, and a change through `os.environ` is also
 what every later `os.getenv` reads (`os.putenv` changes the process environment only, not
 `os.environ`), so a library function that sets one changes what code far from it does,
@@ -192,7 +230,7 @@ scope function names the first write it reaches and counts every one.
 [[tool.heki.effect-boundaries]]
 name = "library-sets-no-env"
 scopes = ["app.core.*"]
-forbid = ["writes-environment"]
+forbid = ["writes-environment-variables"]
 allow-calls = ["app.proc.run_child"]
 ```
 

@@ -17,11 +17,12 @@ own:
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too. The
 page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
-[Import contracts](imports.md)) gives all of its keys. [Advanced keys](advanced.md) lists the keys
-that change how a contract matches, and [Project checks over heki facts](project-checks.md) shows
-how to write a check that no contract kind covers as a test. For a configuration that heki
-0.28.0 reads, [Moving to the dotted notation](migrating.md) says what to write in place of each
-form and key heki no longer reads.
+[Import contracts](imports.md)) gives all of its keys and says what the kind reports and what
+it does not see. [Advanced keys](advanced.md) lists the keys that change how a contract matches,
+and [Project checks over heki facts](project-checks.md) shows how to write a check that no
+contract kind covers as a test. For a configuration that an earlier heki reads,
+[Migrating contracts](migrating.md) says what to write in place of each form and key heki no
+longer reads.
 
 ## An example project
 
@@ -158,9 +159,9 @@ message = "Change an order's status through Store (pay, ...)."
 Only the methods of `Store` may change `Order.status`. heki reports `cancel`, which sets
 `order.status` in `shop/web/views.py`, and shows the message as the help of the report.
 `Store.pay` is allowed. So is `Order.__init__`, which sets the status of the order it constructs.
-A function that calls `Store.pay` is not reported, since the write is made in `pay`. [How
-contracts report](ownership.md#how-contracts-report) says how a write in a helper function is
-judged.
+A function that calls `Store.pay` is not reported, since the write is made in `pay`. [Where an
+access is judged](ownership.md#where-an-access-is-judged) says how a write in a helper function
+is judged.
 
 ### `read-owners`
 
@@ -242,7 +243,7 @@ message = "After changing a price, call PriceCache.invalidate()."
 ```
 
 Code that changes `Product.price` must call `PriceCache.invalidate()` before it returns. heki
-reports `discount`. `Store.reprice` calls it and is not reported. `exempt-writers` lists the
+reports `discount`. `Store.reprice` calls it and is not reported. `allowed-writers` lists the
 functions that may change the target without the call.
 
 ## How names are read
@@ -269,8 +270,8 @@ private names included.
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `name` | `""` | The contract's name in reports and baselines. |
-| `message` | none | The help of every report of the contract, such as the function to call instead. `readonly-returns` has no message. |
+| `name` | its subject | The contract's name in reports and baselines ([below](#naming-a-contract)). |
+| `message` | none | The help of every report of the contract, such as the function to call instead. |
 | `fail` | `true` | `false` keeps the contract advisory ([below](#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline)). |
 
@@ -280,6 +281,20 @@ may not ([Allowed and forbidden functions](ownership.md#allowed-and-forbidden-fu
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](governance.md#named-groups).
+
+## Naming a contract
+
+A contract without `name` is named by the first entry of its subject, with ` +N` after it for the
+N other entries. The subject is `targets`, the `scopes` of an effect boundary, the `importers` of
+an import boundary (its `entry-packages` without `importers`), and the `producers` of
+`readonly-returns`. A group counts as one entry, written `@name`. So a `write-owners` table with
+three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.status +2`, and a
+contract with an empty subject is named by its kind. Two contracts of one kind with the same name,
+one of them named this way, are a configuration error that asks for a `name`.
+
+The name changes with the first entry and with the number of entries. An `EFF201` baseline entry
+keys its report by the name of its effect boundary, so a boundary whose reports a baseline holds
+keeps them under a `name` written for it.
 
 ## Failing on a contract
 

@@ -1,6 +1,6 @@
 //! The references a function makes to project functions, methods, and classes without calling
 //! them (`FileSummary::reference_sites`): the uses handing one on (`references = "calls"`), and
-//! the other uses of its value (`references = "reads"`).
+//! the other uses of its value (`references = "all"`).
 
 use super::{Extractor, Position, names_only};
 use crate::resolver::Callee;

@@ -55,13 +55,13 @@ own imports are judged, as for `<private>`. A report names the package:
 `` `app.billing.charges` while `app.shipping.orders` loads, inside `app.billing`, which is
 entered through `app.billing` only ``.
 
-`allowed-imports`, `forbidden-imports` and the imported side of an `ignored-imports` pair also
+`allowed-imports`, `forbidden-imports` and the imported side of an import pair of `exclude` also
 take one name of a module, written dotted (`"pkg.model.names.Resolver"`, and a glob may stand in
 any part). Only `from pkg.model.names import Resolver` is that import. Another name of the
 module is reported as before. A forbidden name (`forbidden-imports = ["pkg.parser.*._*"]`)
 reports `from pkg.parser.base import _helper` and not `from pkg.parser import jsonschema` (a
 submodule) or `from pkg.parser.base import Parser`. An allowed module, an allowed name, or an
-`ignored-imports` pair still carves it out. A by-name import takes no name, so it never breaks
+import pair of `exclude` still carves it out. A by-name import takes no name, so it never breaks
 a forbidden name. With `reach`, an import allowed or accepted by a name is not followed, and a
 forbidden name is judged at the import of any module the walk reaches.
 
@@ -93,7 +93,7 @@ runs, or, with `reach`, that an import of it leads to the module.
 Its premises:
 
 - **Judged importer**: the module holding the import is one the contract's `importers` names
-  (every module without the key) and `exempt-importers` does not. Established from the
+  (every module without the key) and no module pattern of `exclude` does. Established from the
   contract.
 - **Module loaded**: the import loads that module (a read with `module-reads`: the value is
   that module, an attribute naming a project module or a constant name of one): the name it gives, made absolute and resolved
@@ -109,7 +109,7 @@ Its premises:
   outside the owning package and in its top-level package, and the importer's file is no test
   module. For `entry-packages`: an entry names a package above the module, the importer's
   module name places it outside that package, and the importer's file is no test module. No
-  `ignored-imports` pair accepts the import. A by-name import gives names heki knows whole, and
+  import pair of `exclude` accepts the import. A by-name import gives names heki knows whole, and
   every one of them does. Established from the contract.
 
 A report says where an import is written, never that a branch around it is taken.
@@ -127,7 +127,7 @@ constant name, and it knows whether `from a import b` loads the submodule `a.b`.
 [[tool.heki.import-boundaries]]
 name = "shared-model-backends"
 importers = ["pkg.model.shared"]
-forbidden-imports = ["pkg.model.backend", "pkg.model.backend.*"]
+forbidden-imports = ["pkg.model.backend.*"]
 ```
 
 ```python
@@ -181,7 +181,7 @@ import.
 No automatic fix.
 
 ## Options
-- `[[tool.heki.import-boundaries]]`: `importers`, `exempt-importers`, `allowed-imports`,
-  `forbidden-imports`, `entry-packages`, `relative-imports`, `ignored-imports`, `type-checking`, `reach`,
+- `[[tool.heki.import-boundaries]]`: `importers`, `exclude`, `allowed-imports`,
+  `forbidden-imports`, `entry-packages`, `relative-imports`, `type-checking`, `reach`,
   `unresolved`, `module-reads`, `message`
   ([configuration](../contracts/imports.md#import-boundaries)).
