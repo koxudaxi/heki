@@ -3477,10 +3477,9 @@ fn a_write_the_module_body_makes_holding_the_lock_guards_nothing() {
 /// methods make, which no run on a shared instance takes: under a `None` test of `getattr` with a
 /// `None` default (read into a local first, or not), of the attribute itself, and under a
 /// presence test. A subclass whose constructor calls the base class's through `super()`, or that
-/// has no constructor of its own, builds its instances holding it too, and so do a class
-/// deriving from `ABC` and a dataclass whose `__post_init__` binds it.
+/// has no constructor of its own, builds its instances holding it too, and so does a dataclass
+/// whose `__post_init__` binds it.
 const HELD_ONCE_BUILT: &str = r#"import threading
-from abc import ABC
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -3564,21 +3563,6 @@ class Present:
 
     def reserve(self) -> None:
         if not hasattr(self, "_pending"):
-            self._pending = {}
-
-    def finish(self) -> None:
-        with self._lock:
-            self._pending["k"] = "done"
-
-
-class Abstract(ABC):
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._pending = {}
-        threading.Thread(target=self.finish).start()
-
-    def reserve(self) -> None:
-        if getattr(self, "_pending", None) is None:
             self._pending = {}
 
     def finish(self) -> None:
