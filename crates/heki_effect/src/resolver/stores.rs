@@ -4721,11 +4721,10 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             if own.contains(&obj) {
                 continue;
             }
-            let always = match &name {
-                AttrName::Named(attr) => paths
-                    .as_ref()
-                    .filter(|p| p.on_every_return((b, i)))
-                    .map(|_| attr.to_string()),
+            let always = match (&name, &paths) {
+                (AttrName::Named(attr), Some(p)) if p.on_every_return((b, i)) => {
+                    Some(attr.to_string())
+                }
                 _ => None,
             };
             let names: Vec<String> = match name {
@@ -6437,9 +6436,9 @@ impl ProjectDecls {
     ///   the body), and no property has the name.
     ///
     /// And the construction of the class and of each of its project subclasses binds it. Along
-    /// the MRO, every class is a project class, and the first `__init__` that does not leave
-    /// construction to the next class (`ClassDecl::init_step`) stores it on every path to a
-    /// `return` ([`ConstructionFacts::init_always`]). An `__init__` calling `super().__init__()`
+    /// the MRO, the first `__init__` that does not leave construction to the next class
+    /// (`ClassDecl::init_step`) is of a project class and stores it on every path to a `return`
+    /// ([`ConstructionFacts::init_always`]). An `__init__` calling `super().__init__()`
     /// that stores it on every path is enough. One a dataclass generates binds the attribute
     /// when the first `__post_init__` along the MRO stores it on every path. No class of the MRO
     /// defines a hook that decides what a restore by pickle or `copy` holds (`__getstate__`,
@@ -6484,28 +6483,26 @@ impl ProjectDecls {
         };
         let built_with = |instance: &String| {
             let mro = self.mro(instance);
-            let classes: Option<Vec<(&String, &ClassDecl)>> = (mro.iter())
+            let classes: Vec<(&String, Option<&ClassDecl>)> = (mro.iter())
                 .filter(|c| *c != "builtins.object")
-                .map(|c| Some((c, self.class(c)?)))
+                .map(|c| (c, self.class(c)))
                 .collect();
-            let Some(classes) = classes else {
-                return false;
-            };
             let restores = |d: &ClassDecl| RESTORE_HOOKS.iter().any(|h| d.members.contains(*h));
-            if classes.iter().any(|(_, d)| restores(d))
+            if classes.iter().any(|(_, d)| d.is_some_and(restores))
                 || self.copy_registered(instance)
                 || made_without(instance)
             {
                 return false;
             }
             for (c, d) in &classes {
-                match d.init_step.as_deref() {
+                // The `__init__` of a class outside the project may do anything.
+                match d.map_or(Some(InitStep::Open), |d| d.init_step.as_deref().copied()) {
                     None => {}
                     Some(InitStep::NamesInit) if !always(c, "__init__") => {}
                     Some(InitStep::Own | InitStep::NamesInit) => return always(c, "__init__"),
                     Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => {
-                        let post_init =
-                            (classes.iter()).find(|(_, d)| d.members.contains("__post_init__"));
+                        let post_init = (classes.iter())
+                            .find(|(_, d)| d.is_some_and(|d| d.members.contains("__post_init__")));
                         return post_init.is_some_and(|(c, _)| always(c, "__post_init__"));
                     }
                     Some(InitStep::Open) => return false,

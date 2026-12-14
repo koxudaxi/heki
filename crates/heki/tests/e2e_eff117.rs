@@ -3477,9 +3477,10 @@ fn a_write_the_module_body_makes_holding_the_lock_guards_nothing() {
 /// methods make, which no run on a shared instance takes: under a `None` test of `getattr` with a
 /// `None` default (read into a local first, or not), of the attribute itself, and under a
 /// presence test. A subclass whose constructor calls the base class's through `super()`, or that
-/// has no constructor of its own, builds its instances holding it too, and so does a dataclass
-/// whose `__post_init__` binds it.
+/// has no constructor of its own, builds its instances holding it too, and so do a class
+/// deriving from `ABC` and a dataclass whose `__post_init__` binds it.
 const HELD_ONCE_BUILT: &str = r#"import threading
+from abc import ABC
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -3570,6 +3571,21 @@ class Present:
             self._pending["k"] = "done"
 
 
+class Abstract(ABC):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
 @dataclass
 class Tracker:
     name: str
@@ -3597,8 +3613,8 @@ class Tracker:
 /// it out of the instance's `__dict__`, a function of another module deletes it, pickle
 /// rebuilds the instance from a state without it, and a dataclass subclass's generated
 /// constructor does not run the base class's, a decorator heki does not know may replace the
-/// constructor, the class derives from a class outside the project, and a class method makes an
-/// instance through `cls.__new__(cls)`. A subclass's constructor that starts a thread before it
+/// constructor, the class derives from a class outside the project, a class method makes an
+/// instance through `cls.__new__(cls)`, and a setup method, not the constructor, binds it. A subclass's constructor that starts a thread before it
 /// runs the base class's takes its own lazy initialization, while the base class's methods
 /// still see the attribute held.
 const MAY_BE_UNSET: &str = r#"import threading
@@ -3906,6 +3922,21 @@ class Cloned:
         return other
 
 
+class Configured:
+    def setup(self) -> None:
+        self._lock = threading.Lock()
+        self._pending = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
 class Started:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -3996,6 +4027,7 @@ fn a_lazy_initialization_of_an_attribute_every_built_instance_holds_is_not_repor
         lazy("Registered", "reserve"),
         lazy("Runner", "reserve"),
         lazy("Cloned", "reserve"),
+        lazy("Configured", "reserve"),
         lazy("EarlyStart", "__init__"),
     ];
     expected.sort();
