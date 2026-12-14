@@ -9903,16 +9903,16 @@ impl<'a> Extractor<'a> {
         if let Some(&known) = self.builtin_methods.borrow().get(&key) {
             return known;
         }
-        let project = self.cx.project;
+        let (project, kb) = (self.cx.project, self.cx.kb);
         let runs = match usage {
             // Only a named lookup of get runs the receiver's __getattribute__ hook.
             BuiltinUse::DictLookup => {
                 project.is_typed_dict(&key.0)
                     || project.derives_from(&key.0, "builtins.dict")
-                        && project.method_not_overridden(&key.0, method, method == "get")
+                        && project.method_not_overridden(&key.0, method, method == "get", kb)
             }
             BuiltinUse::KnownContainer { by_name } => {
-                project.method_not_overridden(&key.0, method, by_name)
+                project.method_not_overridden(&key.0, method, by_name, kb)
             }
         };
         self.builtin_methods.borrow_mut().insert(key, runs);

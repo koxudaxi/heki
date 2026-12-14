@@ -353,7 +353,9 @@ impl<'a> Mut202Fn<'a> {
     /// [`heki_effect::ProjectDecls::method_not_overridden`], once per module's check.
     fn not_overridden(&self, class: &str, method: &str, by_name: bool) -> bool {
         self.class_answer(ClassQuestion::NotOverridden(by_name), class, method, || {
-            self.cx.decls.method_not_overridden(class, method, by_name)
+            self.cx
+                .decls
+                .method_not_overridden(class, method, by_name, self.cx.kb)
         })
     }
 

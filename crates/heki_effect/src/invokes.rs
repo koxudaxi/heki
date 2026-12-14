@@ -575,7 +575,7 @@ fn class_method_runs(
             MethodOwner::Object => false,
             MethodOwner::Builtin => on_items(project, Some(class), name)
                 .iter()
-                .any(|m| items_of_class(project, h, m)),
+                .any(|m| items_of_class(project, kb, h, m)),
             MethodOwner::Library(library) => {
                 !catalogued(kb, &format!("{library}.{name}"))
                     || !of_library_class(project, h)
@@ -611,7 +611,7 @@ fn replaced_in_project(
     h: &Handed<'_>,
     name: &str,
 ) -> bool {
-    let replaced = |class: &str| !project.method_not_overridden(class, name, true);
+    let replaced = |class: &str| !project.method_not_overridden(class, name, true, kb);
     match h.val {
         Some(Val::Inst(class, _)) if !h.built => replaced(class),
         Some(Val::Union(classes)) => classes.iter().any(|c| replaced(c)),
@@ -635,7 +635,7 @@ fn items_may_define(
             .as_ref()
             .is_none_or(|elems| elems.iter().any(|e| element_runs(project, kb, e, name)));
     }
-    items_of_class(project, h, name)
+    items_of_class(project, kb, h, name)
 }
 
 /// Whether the special method `name` of `e`, an element of a display built in the calling
@@ -658,6 +658,7 @@ fn element_runs(
 /// `val`, one built nowhere the caller sees, may run code of the project ([`items_of_class`]).
 pub fn items_run_no_project_code(
     project: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
     val: Option<&Val>,
     names: &[&str],
 ) -> bool {
@@ -665,11 +666,18 @@ pub fn items_run_no_project_code(
         val,
         ..Handed::default()
     };
-    !names.iter().any(|name| items_of_class(project, &h, name))
+    !names
+        .iter()
+        .any(|name| items_of_class(project, kb, &h, name))
 }
 
 /// [`items_may_define`] of a value built nowhere heki sees, by its class.
-fn items_of_class(project: &ProjectDecls, h: &Handed<'_>, name: &str) -> bool {
+fn items_of_class(
+    project: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+    h: &Handed<'_>,
+    name: &str,
+) -> bool {
     let class = match h.val {
         Some(Val::Inst(class, _)) => class,
         // A class object has items only through its metaclass's iteration (an enum's members).
@@ -692,7 +700,7 @@ fn items_of_class(project: &ProjectDecls, h: &Handed<'_>, name: &str) -> bool {
             | "builtins.range"
     ) && ITERATION
         .iter()
-        .all(|m| project.method_not_overridden(class, m, false));
+        .all(|m| project.method_not_overridden(class, m, false, kb));
     // A builtin dict or set hands its keys on with the hashes it stored for them, and a dict
     // its entries as pairs it does not unpack through their own iteration. A key it holds is
     // still compared, with one of an equal hash.
@@ -702,7 +710,7 @@ fn items_of_class(project: &ProjectDecls, h: &Handed<'_>, name: &str) -> bool {
         }
         "builtins.set" | "builtins.frozenset" | "builtins.dict_keys" => name == "__hash__",
         _ => false,
-    } && project.method_not_overridden(class, "__iter__", false);
+    } && project.method_not_overridden(class, "__iter__", false, kb);
     !(builtin_items || stored)
 }
 

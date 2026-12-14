@@ -204,17 +204,18 @@ fn changed(
                     let deep = cx.kb.lookup(symbol).and_then(|e| e.copy_sanitizer)
                         == Some(CopyDepth::Deep);
                     class_of(*a).is_none_or(|c| decls.special_methods_not_in_project(c, COPY_HOOKS))
-                        && (!deep || items_run_no_project_code(decls, types.get(a), COPY_HOOKS))
+                        && (!deep
+                            || items_run_no_project_code(decls, cx.kb, types.get(a), COPY_HOOKS))
                 }),
                 _ => true,
             };
             let copy_kept = hooks_kept
                 && match made {
-                    InstKind::MethodCall { recv, method, .. } => {
-                        class_of(*recv).is_none_or(|c| decls.method_not_overridden(c, method, true))
-                    }
-                    InstKind::SubscriptLoad { obj, .. } => class_of(*obj)
-                        .is_none_or(|c| decls.method_not_overridden(c, "__getitem__", false)),
+                    InstKind::MethodCall { recv, method, .. } => class_of(*recv)
+                        .is_none_or(|c| decls.method_not_overridden(c, method, true, cx.kb)),
+                    InstKind::SubscriptLoad { obj, .. } => class_of(*obj).is_none_or(|c| {
+                        decls.method_not_overridden(c, "__getitem__", false, cx.kb)
+                    }),
                     // A copy function called by its own name (`deepcopy(x)`) has no receiver
                     // whose class may replace it; `hooks_kept` covers the hooks it runs.
                     _ => true,
@@ -223,7 +224,8 @@ fn changed(
                 kind,
                 returned_by: None,
                 copy: true,
-                exact: copy_kept && decls.method_not_overridden(kind.class(), method, by_name),
+                exact: copy_kept
+                    && decls.method_not_overridden(kind.class(), method, by_name, cx.kb),
             }
         }
         Source::Calls { keys, complete } => {

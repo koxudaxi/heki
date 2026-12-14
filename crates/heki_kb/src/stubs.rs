@@ -133,6 +133,9 @@ struct Rows<S> {
     reads: FxHashMap<S, S>,
     signatures: FxHashMap<S, S>,
     variables: FxHashMap<S, S>,
+    /// The classes a method or attribute row is of: a class deriving from `object` alone has
+    /// no class row.
+    classes: FxHashSet<S>,
 }
 
 impl<S> Default for Rows<S> {
@@ -144,6 +147,7 @@ impl<S> Default for Rows<S> {
             reads: FxHashMap::default(),
             signatures: FxHashMap::default(),
             variables: FxHashMap::default(),
+            classes: FxHashSet::default(),
         }
     }
 }
@@ -179,6 +183,13 @@ impl<'t> StubRows<'t> {
 
     fn has(self, tag: Tag, key: &str) -> bool {
         self.get(tag, key).is_some()
+    }
+
+    fn has_members_of(self, class: &str) -> bool {
+        match self.0 {
+            RowsOf::Embedded(rows) => rows.classes.contains(class),
+            RowsOf::Owned(rows) => rows.classes.contains(class),
+        }
     }
 }
 
@@ -238,12 +249,14 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
             };
             if tag == "P" {
                 let (name, value) = rest.split_once('\t').unwrap_or((rest, ""));
+                table.note_member(tag, name, value, &own);
                 table.signatures.insert(own(name), own(value));
                 continue;
             }
             let Some((name, value)) = rest.split_once('\t') else {
                 continue;
             };
+            table.note_member(tag, name, value, &own);
             let rows = match tag {
                 "A" => &mut table.aliases,
                 "C" => &mut table.bases,
@@ -255,6 +268,23 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
             rows.insert(own(name), own(value));
         }
         table
+    }
+
+    /// Notes the class of a method row (`F` or `P` of kind `m` or `c`) or an attribute row (`R`).
+    fn note_member<'a>(
+        &mut self,
+        tag: &str,
+        name: &'a str,
+        value: &str,
+        own: &impl Fn(&'a str) -> S,
+    ) {
+        let method =
+            matches!(tag, "F" | "P") && matches!(value.split('\t').next(), Some("m" | "c"));
+        if (method || tag == "R")
+            && let Some((class, _)) = name.rsplit_once('.')
+        {
+            self.classes.insert(own(class));
+        }
     }
 
     fn map(&self, tag: Tag) -> &FxHashMap<S, S> {
@@ -336,6 +366,14 @@ pub trait StubLayers {
                 .map(|base| base.split_once('[').map_or(base, |(head, _)| head))
                 .collect(),
         )
+    }
+
+    /// Whether the rows hold the class `class`: its class row, or a row of a method or an
+    /// attribute of it.
+    fn holds_class(&self, class: &str) -> bool {
+        let class = self.canonical(class);
+        let rows = self.layer(class).0;
+        rows.has(Tag::Base, class) || rows.has_members_of(class)
     }
 
     /// The library class whose members an instance of `class` has: `class` itself, or the
@@ -565,6 +603,12 @@ mod tests {
         assert!(t.attribute("m.Child", "items").is_none());
         assert!(t.method("m.Child", "missing").is_none());
         assert!(t.method("m.Unknown", "get").is_none());
+        // A class row, a method row (`m._impl.Base` has no class row) or an attribute row holds
+        // a class. A module function's rows hold none.
+        assert!(t.holds_class("m.Child"));
+        assert!(t.holds_class("m.Public"));
+        assert!(!t.holds_class("m.Unknown"));
+        assert!(!t.holds_class("m"));
         assert_eq!(t.variable("m.out"), Some("m.Child"));
         assert_eq!(t.variable("m._impl.out"), Some("m.Child"));
         assert_eq!(t.variable("m.load"), None);
@@ -624,12 +668,15 @@ mod tests {
             "F\tlib.parse\tf\tcfg.Box\n",
             "V\tcfg.default\tcfg.Box\n",
             "P\tcfg.load\tf\tpath\n",
+            "R\tcfg.Plain.size\tbuiltins.int\n",
         ));
         assert!(owned.answers_for("cfg.anything") && owned.answers_for("lib.parse"));
         assert!(!owned.answers_for("m.Child"));
         let t = Layers(owned, table());
         let open = t.method("cfg.Alias", "open").unwrap();
         assert_eq!((open.base, open.origin), (None, TypeOrigin::Configured));
+        assert!(t.holds_class("cfg.Alias") && t.holds_class("cfg.Plain"));
+        assert!(!t.holds_class("cfg.load"));
         let items = t.method("cfg.Box", "items").unwrap();
         assert_eq!(
             (items.base, items.origin),

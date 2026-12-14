@@ -14,7 +14,7 @@ use crate::callgraph::bound_params;
 use crate::decorators::{self, ReadsAnnotations};
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel};
 use crate::resolver::{
-    FamilyOpen, TypeCtx, func_qualname, is_overload, is_unknown_base, param_annotation,
+    Asker, FamilyOpen, TypeCtx, func_qualname, is_overload, is_unknown_base, param_annotation,
 };
 use crate::{BoundCallee, EffectSummary, ProjectDecls};
 use heki_ast::Span;
@@ -413,7 +413,7 @@ pub fn read_override(
     }
     let methods: Vec<&'static str> = kinds.methods().collect();
     let any = kinds.contains(ReadKinds::ANY_METHOD);
-    let members = decls.implementers(kind, FamilyLevel::ReadOnly);
+    let members = decls.implementers(kind, FamilyLevel::ReadOnly, Asker::Tests);
     if let Some(open) = &members.open {
         return Some(ReadOverride::Open(open.clone()));
     }

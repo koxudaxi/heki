@@ -77,8 +77,9 @@ const PARAMETRIZERS: &[&str] = &[
     "typing_extensions.Generic",
     "typing_extensions.Protocol",
 ];
-/// Methods whose result says nothing about the value a call gives: constructors and hooks.
-const SKIPPED_METHODS: &[&str] = &[
+/// Methods whose result says nothing about the value a call gives: constructors and hooks. Their
+/// rows are left out here and in the embedded tables (`scripts/build_typeshed_kb.py`).
+pub(crate) const SKIPPED_METHODS: &[&str] = &[
     "__init__",
     "__new__",
     "__init_subclass__",

@@ -15,8 +15,15 @@ const EFF102: &str = "EFF102";
 
 /// The reports `heki dump-open-premises` prints for `app.py` holding `source`.
 fn reports(name: &str, select: &str, source: &str) -> Vec<Value> {
+    reports_of(name, select, &[("app.py", source)])
+}
+
+/// The reports `heki dump-open-premises` prints for a project of `files` (path, source).
+fn reports_of(name: &str, select: &str, files: &[(&str, &str)]) -> Vec<Value> {
     let p = Project::new(name);
-    p.write("app.py", source);
+    for (path, source) in files {
+        p.write(path, source);
+    }
     let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", select, "."]);
     assert_eq!(code, 0, "{stderr}");
     let out: Value = serde_json::from_str(&stdout).unwrap();
@@ -851,6 +858,196 @@ fn an_iterable_that_may_be_a_generator_runs_code_to_advance() {
         "op_join_iterable_closed",
         "OPT113",
         &join(TYPED, "rights", MATCH),
+        "OPT113",
+    );
+}
+
+/// A loop over a builtin container runs no code to advance unless a project subclass of that
+/// container may replace its `__iter__`. A subclass of another builtin does not count: with
+/// `class Color(str, Enum)` or a `str` subclass that defines `__iter__`, a join over a list is
+/// exact. A `str` value may be either: the subclass's `__iter__` may run, while `enum.Enum`
+/// defines no `__iter__` of its instances, so the loop over the `str` stays exact beside
+/// `Color` alone, and beside a `StrEnum` that defines no `__iter__`. A value typed with `Color`
+/// is no builtin container by its type.
+#[test]
+fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
+    let color = "from enum import Enum\n\n\nclass Color(str, Enum):\n    RED = \"red\"\n\n\n";
+    let letters =
+        "class Letters(str):\n    def __iter__(self):\n        return iter(self.split())\n\n\n";
+    let strenum = "from enum import StrEnum\n\n\nclass Shade(StrEnum):\n    DARK = \"dark\"\n\n\n";
+    for (name, prefix) in [("enum", color), ("letters", letters), ("strenum", strenum)] {
+        exact(
+            &format!("op_join_list_beside_{name}"),
+            "OPT113",
+            &format!("{prefix}{}", join(TYPED, "rights", MATCH)),
+            "OPT113",
+        );
+    }
+    let chars = |prefix: &str, param: &str| {
+        format!(
+            "{prefix}def common(lefts: list[str], {param}):\n    out = []\n    for a in lefts:\n        for b in word:\n            if a == b:\n                out.append(a)\n    return out\n"
+        )
+    };
+    exact(
+        "op_join_str_beside_enum",
+        "OPT113",
+        &chars(color, "word: str"),
+        "OPT113",
+    );
+    exact(
+        "op_join_str_beside_strenum",
+        "OPT113",
+        &chars(strenum, "word: str"),
+        "OPT113",
+    );
+    let advancing = [("Idle on a mismatch", "advancing-runs-code")];
+    heuristic(
+        "op_join_str_beside_letters",
+        "OPT113",
+        &chars(letters, "word: str"),
+        "OPT113",
+        &advancing,
+    );
+    heuristic(
+        "op_join_enum_value",
+        "OPT113",
+        &chars(color, "word: Color"),
+        "OPT113",
+        &advancing,
+    );
+    // Each member of a union decides for itself.
+    exact(
+        "op_join_union_beside_letters",
+        "OPT113",
+        &chars(letters, "word: list[str] | tuple[str, ...]"),
+        "OPT113",
+    );
+    heuristic(
+        "op_join_union_str_beside_letters",
+        "OPT113",
+        &chars(letters, "word: list[str] | str"),
+        "OPT113",
+        &advancing,
+    );
+    // An annotation would close an iterable of unknown type, `Color` notwithstanding.
+    heuristic(
+        "op_join_untyped_beside_enum",
+        "OPT113",
+        &chars(color, "word"),
+        "OPT113",
+        &[("Idle on a mismatch", "iterable-type-unknown")],
+    );
+}
+
+/// Each builtin operation on a value of a builtin container asks whether a project subclass of
+/// that container defines the method it calls: an unpacking `__iter__`, a subscript
+/// `__getitem__` or `__missing__`, a membership test `__contains__`, `reversed` `__reversed__`,
+/// a method call the method itself, and the loop over a `str` its `__iter__`. Without such a
+/// subclass the same join is exact, and so it is beside one in a test module, whose instances
+/// a production module never holds (R2).
+#[test]
+fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
+    let cases = [
+        (
+            "unpack",
+            "class Row(tuple):\n    def __iter__(self):\n        yield from tuple.__iter__(self)\n\n\n",
+            "ids: list[int], rows: list[tuple[int, str]]",
+            "    for key in ids:\n        for ident, name in rows:\n            if key == ident:\n                out.append(name)\n",
+            ("Equality of keys", "key-load-may-run-code"),
+        ),
+        (
+            "missing",
+            "class Headers(dict):\n    def __missing__(self, key):\n        return \"\"\n\n\n",
+            "ids: list[str], rows: list[dict[str, str]]",
+            "    for key in ids:\n        for row in rows:\n            if key == row[\"id\"]:\n                out.append(row)\n",
+            ("Equality of keys", "key-load-may-run-code"),
+        ),
+        (
+            "contains",
+            "class Names(set):\n    def __contains__(self, name):\n        return super().__contains__(name.lower())\n\n\n",
+            "ids: list[str], groups: list[set[str]]",
+            "    for key in ids:\n        for group in groups:\n            if key in group:\n                out.append(group)\n",
+            ("Equality of keys", "key-load-may-run-code"),
+        ),
+        (
+            "reversed",
+            "class History(list):\n    def __reversed__(self):\n        return iter(self[::-1])\n\n\n",
+            "ids: list[str], rows: list[str]",
+            "    for key in ids:\n        for row in reversed(rows):\n            if key == row:\n                out.append(row)\n",
+            ("Idle on a mismatch", "advancing-runs-code"),
+        ),
+        (
+            "method",
+            "class Batches(list):\n    def append(self, batch):\n        batch.sort()\n        super().append(batch)\n\n\n",
+            "ids: list[str], rows: list[str], batches: list[list[str]]",
+            "    for key in ids:\n        batches.append(rows)\n        for row in rows:\n            if key == row:\n                out.append(key)\n",
+            ("Same collection, same keys", "collection-may-change"),
+        ),
+        (
+            "iterate",
+            "class Letters(str):\n    def __iter__(self):\n        return iter(self.split())\n\n\n",
+            "ids: list[str], word: str",
+            "    for key in ids:\n        for part in word:\n            if key == part:\n                out.append(part)\n",
+            ("Idle on a mismatch", "advancing-runs-code"),
+        ),
+    ];
+    for (name, subclass, params, loops, open) in cases {
+        let source = format!("def join({params}):\n    out = []\n{loops}    return out\n");
+        exact(
+            &format!("op_item_{name}_alone"),
+            "OPT113",
+            &source,
+            "OPT113",
+        );
+        heuristic(
+            &format!("op_item_{name}_beside_subclass"),
+            "OPT113",
+            &format!("{subclass}{source}"),
+            "OPT113",
+            &[open],
+        );
+        let found = reports_of(
+            &format!("op_item_{name}_beside_test_subclass"),
+            "OPT113",
+            &[("app.py", &source), ("tests/test_fakes.py", subclass)],
+        );
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0]["certainty"], "exact", "{found:#?}");
+        assert!(open_of(&found[0]).is_empty(), "{found:#?}");
+    }
+    // A list the function makes itself, a display, `list[str]()`, either on each branch, or a
+    // comprehension's, is a `list`, whatever a project subclass of `list` defines.
+    let batches = cases[4].1;
+    exact(
+        "op_item_made_here_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str]):\n    out = []\n    for key in ids:\n        for row in rows:\n            if key == row:\n                out.append(row)\n    return out\n"
+        ),
+        "OPT113",
+    );
+    exact(
+        "op_item_generic_constructor_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str]):\n    out = list[str]()\n    for key in ids:\n        for row in rows:\n            if key == row:\n                out.append(row)\n    return out\n"
+        ),
+        "OPT113",
+    );
+    exact(
+        "op_item_made_on_either_branch_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str], initial: list[str] | None = None):\n    out = [] if initial is None else list(initial)\n    for key in ids:\n        for row in rows:\n            if key == row:\n                out.append(row)\n    return out\n"
+        ),
+        "OPT113",
+    );
+    exact(
+        "op_item_comprehension_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str]):\n    out = []\n    for key in ids:\n        out.append([row for row in rows if row == key])\n    return out\n"
+        ),
         "OPT113",
     );
 }
