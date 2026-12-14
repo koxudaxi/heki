@@ -638,7 +638,7 @@ fn every_baseline_version_heki_reads_meets_its_schema() {
     let written = baseline_json(&p.read("b.toml"));
     assert_eq!(written["version"], json!(8));
     assert_valid(&schemas[7], &written);
-    // Versions 7 and 8 name the contracts of an entry, by name or by position; version 6 does
+    // Versions 7 and 8 name the contracts of an entry, by name or by position. Version 6 does
     // not.
     let mut named = baseline_json(V4);
     named["version"] = json!(7);
