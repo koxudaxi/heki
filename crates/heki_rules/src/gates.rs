@@ -72,31 +72,47 @@ pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<Entry
     }
 }
 
-/// The target an `EFF201` entry of an older baseline has now, when its effect boundary has no
-/// `name`: such a boundary had an empty name, which started its targets (`:reads:pkg.LIMIT`),
-/// and the loaders name it now ([`HekiConfig::derived_names`]). The contracts the entry names
-/// say which boundary it is, else the one boundary without a name.
-pub fn renamed_entry_target(
+/// The targets an entry of an older baseline has now, where the configuration names them
+/// another way:
+///
+/// - An `EFF201` entry of an effect boundary without `name`: such a boundary had an empty name,
+///   which started its targets (`:reads:pkg.LIMIT`), and the loaders name it now
+///   ([`HekiConfig::derived_names`]). The contracts the entry names say which boundaries it
+///   stood for, as one entry held the reports of every such boundary forbidding the same, else
+///   it is the one boundary without a name.
+/// - An entry of a contract target written `pkg.*:NAME`, which is a table of module names now
+///   ([`crate::unmatched::namespace_name_table`]).
+pub fn renamed_entry_targets(
     config: &HekiConfig,
-) -> impl Fn(&BaselineKey, Option<&BTreeSet<EntryContract>>) -> Option<String> + '_ {
+) -> impl Fn(&BaselineKey, Option<&BTreeSet<EntryContract>>) -> Vec<String> + '_ {
     move |key, contracts| {
-        if key.rule_code != "EFF201" || !key.target.starts_with(':') {
-            return None;
+        if key.rule_code != "EFF201" {
+            let table = crate::unmatched::namespace_name_table(&key.target);
+            return table.into_iter().collect();
+        }
+        if !key.target.starts_with(':') {
+            return Vec::new();
         }
         let unnamed: Vec<usize> = (config.derived_names.iter())
             .filter(|(kind, _)| *kind == "effect-boundaries")
             .map(|&(_, i)| i)
             .collect();
-        let named: Vec<&EntryContract> = contracts.into_iter().flatten().collect();
-        let index = match (&named[..], &unnamed[..]) {
-            ([EntryContract::Position(position)], _) => position.get() as usize - 1,
-            (_, [only]) => *only,
-            _ => return None,
-        };
-        let boundary = config.effect_boundaries.get(index)?;
-        unnamed
-            .contains(&index)
-            .then(|| format!("{}{}", boundary.name, key.target))
+        let mut positions = Vec::new();
+        for contract in contracts.into_iter().flatten() {
+            if let EntryContract::Position(position) = contract {
+                positions.push(position.get() as usize - 1);
+            }
+        }
+        if positions.is_empty()
+            && let [only] = unnamed[..]
+        {
+            positions.push(only);
+        }
+        (positions.into_iter())
+            .filter(|index| unnamed.contains(index))
+            .filter_map(|index| config.effect_boundaries.get(index))
+            .map(|boundary| format!("{}{}", boundary.name, key.target))
+            .collect()
     }
 }
 

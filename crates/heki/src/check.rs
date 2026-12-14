@@ -1937,7 +1937,7 @@ fn report(
             let reports: Vec<Diagnostic> = (diags.iter().chain(&analyzed.found.withheld))
                 .cloned()
                 .collect();
-            let renamed = heki_rules::renamed_entry_target(&project.env.cfg);
+            let renamed = heki_rules::renamed_entry_targets(&project.env.cfg);
             Some(recorded.upgraded(&reports, &key_path, &contracts_of, &renamed))
         }
         _ => None,

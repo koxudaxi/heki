@@ -1070,3 +1070,98 @@ fn entries_of_one_of_two_boundaries_without_a_name_in_an_older_file_are_recorded
         "{stderr}"
     );
 }
+
+#[test]
+fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both() {
+    // Two boundaries without a name both forbid `Store.save` in `page`: an older heki gave the
+    // two reports one key, its entry naming both positions. Each boundary has a name now, so
+    // each has a report and a key, and the entry passes to both with its group.
+    let inner = "[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render.page\"]\nforbid-calls = [\"Store.save\"]\n";
+    let p = boundary_project(
+        "up_two_boundaries_one_call",
+        &format!("{RENDER_BOUNDARY}\n{inner}"),
+    );
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 7\nwritten-by = \"0.28.0\"",
+            &[
+                page_entry(":", "load", ", contracts = [1], group = \"legacy\""),
+                page_entry(":", "save", ", contracts = [1, 2], group = \"legacy\""),
+            ],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        flat(&stderr).contains("re-keyed, target changed: EFF201 3\n"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("recorded"), "{stderr}");
+    let written = p.read("base.toml");
+    for (boundary, method) in [
+        ("pkg.render", "load"),
+        ("pkg.render", "save"),
+        ("pkg.render.page", "save"),
+    ] {
+        let rest = format!(", contracts = [\"{boundary}\"], group = \"legacy\"");
+        let entry = page_entry(&format!("{boundary}:"), method, &rest);
+        assert!(written.contains(&entry), "{entry}\n{written}");
+    }
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
+    // An older heki read `pkg.*:LIMIT` and keyed its reports by that text. The table that writes
+    // it now is the target of the reports, and both entries of `gate`, a target apart from both
+    // new keys, pass to the table that writes their own name.
+    let p = Project::new("up_names_tables");
+    let table = |name: &str| format!("{{ modules = [\"pkg.*\"], names = [\"{name}\"] }}");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nselect = [\"MUT203\"]\n\n[[tool.heki.read-owners]]\n\
+             name = \"policy\"\ntargets = [{}, {}]\n",
+            table("LIMIT"),
+            table("REGISTRY")
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/api.py", "LIMIT = 3\nREGISTRY = {}\n")
+    .write(
+        "pkg/run.py",
+        "from pkg import api\n\n\ndef gate():\n    return api.LIMIT, api.REGISTRY\n",
+    );
+    let entry = |target: &str| {
+        format!(
+            "  {{ rule_code = \"MUT203\", path = \"pkg/run.py\", qualname = \"gate\", \
+             target = {target}, heuristic = 1, contracts = [\"policy\"], group = \"legacy\" }},\n"
+        )
+    };
+    p.write(
+        "base.toml",
+        &baseline(
+            "version = 7\nwritten-by = \"0.28.0\"",
+            &[entry("\"pkg.*:LIMIT\""), entry("\"pkg.*:REGISTRY\"")],
+        ),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        flat(&stderr).contains("re-keyed, target changed: MUT203 2\n"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("recorded"), "{stderr}");
+    let written = p.read("base.toml");
+    let expected = format!(
+        "{}{}]\n",
+        entry(&format!("'{}'", table("LIMIT"))),
+        entry(&format!("'{}'", table("REGISTRY")))
+    );
+    assert!(written.ends_with(&expected), "{written}");
+    let (code, stderr) = check(&p);
+    assert_eq!(code, 0, "{stderr}");
+}

@@ -38,7 +38,7 @@ pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
     GroupEntry, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo, ScopeEntry,
-    takes_function_tables, takes_names_tables,
+    names_table_text, takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;
 

@@ -114,7 +114,10 @@ code covers it, and `module.<module>.<locals>.<lambda>` names the lambdas of the
 
 The scopes of an inline-suppression allow table take function tables now, and a name of the
 namespaces of the modules a glob names is a
-[table of module names](advanced.md#tables-of-module-names).
+[table of module names](advanced.md#tables-of-module-names). A contract target written so is the
+target of its reports, so their baseline entries have new keys. `heki baseline upgrade` moves
+each entry of `pkg.*:NAME` to the key of `{ modules = ["pkg.*"], names = ["NAME"] }` and keeps
+its group and reason (`re-keyed, target changed`).
 
 `heki rule --removed` lists `EFF202` with the other rule codes heki no longer has. A
 `# heki: ignore[EFF202]` comment suppresses nothing now.
@@ -158,8 +161,10 @@ The `EFF201` target of an effect boundary starts with its name, so the `EFF201` 
 boundary without a name have new keys. `heki baseline upgrade` moves each to the new name and
 keeps its group and reason (`re-keyed, target changed`). It finds the boundary by the position
 the entry names in `contracts`, and in a file before version 7, where entries name no contract,
-it takes the one boundary without a name. The entries of the other rules keep their keys, and the
-upgrade writes the new names into their `contracts`.
+it takes the one boundary without a name. Two boundaries without a name that forbid the same
+call shared one entry, which named both positions. Each boundary has its own report now, and the
+entry moves to the key of each. No other rule's key holds a contract name, so the entries of the
+other rules keep their keys, and the upgrade writes the new names into their `contracts`.
 
 ## Class names and `exclude`
 

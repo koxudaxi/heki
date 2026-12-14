@@ -2509,6 +2509,21 @@ fn function_patterns<'e>(entry: &'e FunctionEntry, out: &mut Vec<&'e str>) {
     }
 }
 
+/// The table of module names that writes `entry`, a name of the namespaces of the modules a glob
+/// names (`pkg.*:REGISTRY` is `{ modules = ["pkg.*"], names = ["REGISTRY"] }`): none for an item
+/// of a name (`pkg.*:REGISTRY["a"]`, `pkg.*:REGISTRY[*]`), which no table names, nor for every
+/// name of a package (`pkg.*:*`).
+pub(crate) fn namespace_name_table(entry: &str) -> Option<String> {
+    let (module, name) = entry.split_once(':')?;
+    let named = has_glob_syntax(module)
+        && !name.is_empty()
+        && !name.contains(['.', ':'])
+        && !names_a_package(module, name)
+        && crate::mut_rules::split_item(entry).is_none()
+        && !entry.ends_with(heki_effect::ITEMS_ATTR);
+    named.then(|| heki_env::names_table_text(module, name))
+}
+
 /// How `entry`, a name of `shape` written in the key `context`, is written now, when it is in
 /// a removed form.
 fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewForm> {
@@ -2526,13 +2541,8 @@ fn pattern_form(entry: &str, shape: Shape, context: &'static str) -> Option<NewF
         && !names_a_package(module, name)
     {
         let (kind, key) = context.split_once('.').unwrap_or((context, ""));
-        let table = heki_env::takes_names_tables(kind, key)
-            && crate::mut_rules::split_item(entry).is_none()
-            && !entry.ends_with(heki_effect::ITEMS_ATTR)
-            && !name.is_empty()
-            && !name.contains(':');
-        let written = format!("{{ modules = [\"{module}\"], names = [\"{name}\"] }}");
-        return table.then(|| NewForm::same(OldFormKind::NamespaceName, vec![written]));
+        let table = namespace_name_table(entry).filter(|_| heki_env::takes_names_tables(kind, key));
+        return table.map(|written| NewForm::same(OldFormKind::NamespaceName, vec![written]));
     }
     let reading = Reading::of(shape, context);
     match shape {

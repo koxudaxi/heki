@@ -2638,15 +2638,15 @@ impl RatchetBaseline {
     }
 
     /// This baseline upgraded to the reports `diags` of unchanged code, which this heki keys and
-    /// finds as its release does, and what changed. An entry that matched nothing takes the key
-    /// of the one report key without an allowance that differs from it in exactly one part, its
-    /// function or its target, in the same file ([`Self::upgrade_pairs`]); the entry keeps its
-    /// group. So does an entry whose contract is named another way now, which takes the target
-    /// `renamed` gives it ([`Self::renamed_pairs`]). The codes of a family already match as
-    /// [`Self::compare`] matches them. Every other report past its allowance is recorded in the
-    /// group `heki-<this release>`, and the entries that allow more than they match shrink or
-    /// go, as `--update-baseline` does. Each entry names the contracts of its reports
-    /// (`contracts_of` names those of one report).
+    /// finds as its release does, and what changed. An entry that matched nothing and that the
+    /// configuration names another way now takes the targets `renamed` gives it
+    /// ([`Self::renamed_pairs`]). Another takes the key of the one report key without an
+    /// allowance that differs from it in exactly one part, its function or its target, in the
+    /// same file ([`Self::upgrade_pairs`]). Either keeps its group. The codes of a family
+    /// already match as [`Self::compare`] matches them. Every other report past its allowance is
+    /// recorded in the group `heki-<this release>`, and the entries that allow more than they
+    /// match shrink or go, as `--update-baseline` does. Each entry names the contracts of its
+    /// reports (`contracts_of` names those of one report).
     pub fn upgraded(
         &self,
         diags: &[Diagnostic],
@@ -2656,8 +2656,9 @@ impl RatchetBaseline {
     ) -> (Self, BaselineUpgrade) {
         let own = self.counts_of(diags, key_path);
         let cmp = self.compare(&own);
-        let mut pairs = self.upgrade_pairs(&cmp);
-        pairs.extend(self.renamed_pairs(&cmp, &pairs, renamed));
+        let renamed = self.renamed_pairs(&cmp, renamed);
+        let mut pairs = self.upgrade_pairs(&cmp, &renamed);
+        pairs.extend(renamed);
         let mut supplier = self.suppliers(&own);
         supplier.extend(
             pairs
@@ -2714,13 +2715,19 @@ impl RatchetBaseline {
     /// it takes the key of: the two are in the same file, of the same code, and differ in their
     /// function or their target, not both; neither has another such counterpart, and the entry
     /// allows every site of the report key and its exact ones. Two candidates are never decided
-    /// between: both sides keep their own keys.
-    fn upgrade_pairs(&self, cmp: &RatchetComparison) -> BTreeMap<BaselineKey, BaselineKey> {
+    /// between: both sides keep their own keys. The pairs of `renamed` are taken already.
+    fn upgrade_pairs(
+        &self,
+        cmp: &RatchetComparison,
+        renamed: &BTreeMap<BaselineKey, BaselineKey>,
+    ) -> BTreeMap<BaselineKey, BaselineKey> {
+        let taken: BTreeSet<&BaselineKey> = renamed.values().collect();
         let entries: Vec<&StaleEntry> = (cmp.stale_entries.iter())
-            .filter(|e| !e.key.is_group() && e.found.count == 0)
+            .filter(|e| !e.key.is_group() && e.found.count == 0 && !taken.contains(&e.key))
             .collect();
         let reports: Vec<&Regression> = (cmp.regressions.iter())
             .filter(|r| !r.key.is_group() && r.allowed == Tally::default())
+            .filter(|r| !renamed.contains_key(&r.key))
             .collect();
         let one_part_apart = |entry: &BaselineKey, report: &BaselineKey| {
             entry.path == report.path
@@ -2742,32 +2749,35 @@ impl RatchetBaseline {
             .collect()
     }
 
-    /// The report keys of `cmp` without an allowance whose target is the one `renamed` gives
-    /// an entry that matched nothing (its contract is named another way now), each with that
-    /// entry, when neither is in `paired` and the entry allows every site of the report key.
+    /// The report keys of `cmp` without an allowance whose target is one `renamed` gives an
+    /// entry that matched nothing (the configuration names it another way now), each with that
+    /// entry, when the entry allows every site of the report key. An entry that stood for the
+    /// reports of several contracts passes to each.
     fn renamed_pairs(
         &self,
         cmp: &RatchetComparison,
-        paired: &BTreeMap<BaselineKey, BaselineKey>,
         renamed: &RenamedTarget<'_>,
     ) -> BTreeMap<BaselineKey, BaselineKey> {
         let reports: BTreeMap<&BaselineKey, Tally> = (cmp.regressions.iter())
-            .filter(|r| r.allowed == Tally::default() && !paired.contains_key(&r.key))
+            .filter(|r| r.allowed == Tally::default())
             .map(|r| (&r.key, r.found))
             .collect();
-        let taken: BTreeSet<&BaselineKey> = paired.values().collect();
-        (cmp.stale_entries.iter())
-            .filter(|e| e.found.count == 0 && !taken.contains(&e.key))
-            .filter_map(|e| {
-                let target = renamed(&e.key, self.contracts.get(&e.key))?;
+        let mut pairs = BTreeMap::new();
+        for e in cmp.stale_entries.iter().filter(|e| e.found.count == 0) {
+            for target in renamed(&e.key, self.contracts.get(&e.key)) {
                 let key = BaselineKey {
                     target,
                     ..e.key.clone()
                 };
-                let found = *reports.get(&key)?;
-                (!e.allowed.exceeded_by(found)).then(|| (key, e.key.clone()))
-            })
-            .collect()
+                let fits = reports
+                    .get(&key)
+                    .is_some_and(|f| !e.allowed.exceeded_by(*f));
+                if fits {
+                    pairs.entry(key).or_insert_with(|| e.key.clone());
+                }
+            }
+        }
+        pairs
     }
 
     /// What an upgrade to `out` changed of this baseline's entries, the written keys `entries`
@@ -2868,10 +2878,10 @@ impl RatchetBaseline {
     }
 }
 
-/// The target an entry of a baseline has now when its contract is named another way, from its
-/// key and the contracts it names ([`RatchetBaseline::upgraded`]).
+/// The targets an entry of a baseline has now where the configuration names it another way,
+/// from its key and the contracts it names ([`RatchetBaseline::upgraded`]).
 pub type RenamedTarget<'a> =
-    dyn Fn(&BaselineKey, Option<&BTreeSet<EntryContract>>) -> Option<String> + 'a;
+    dyn Fn(&BaselineKey, Option<&BTreeSet<EntryContract>>) -> Vec<String> + 'a;
 
 /// What `heki baseline upgrade` did to a baseline ([`RatchetBaseline::upgraded`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]

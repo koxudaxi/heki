@@ -1136,10 +1136,18 @@ fn names_table(table: &toml::Table) -> Result<NamesTable, String> {
     }
     Ok(NamesTable {
         pattern: format!("{module}:{name}"),
+        text: names_table_text(&module, &name),
         modules: vec![module],
         names: vec![name],
-        text: written(table),
     })
+}
+
+/// The inline form of the table of module names of `name` in the modules the glob `module`
+/// names, as reports and baselines write it: `{ modules = ["pkg.*"], names = ["REGISTRY"] }`.
+pub fn names_table_text(module: &str, name: &str) -> String {
+    let one = |text: &str| toml::Value::Array(vec![toml::Value::String(text.to_owned())]);
+    let table = [("modules", one(module)), ("names", one(name))];
+    written(&table.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,

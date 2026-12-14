@@ -372,9 +372,11 @@ Repair the file, then run the upgrade. It does three things:
 - An entry that matched no report and one new report in the same file that differ in only one
   part of the key (the function, or the target) are the same site: the entry is written under the
   new key and keeps its group and reason. A pair that is not one entry for one report is not
-  paired. An `EFF201` entry an older heki wrote for an effect boundary without a name moves to
-  the name the boundary has now in the same way
-  ([Contracts without a name](contracts/migrating.md#contracts-without-a-name)).
+  paired. An entry whose target the configuration writes another way now moves to the new
+  target in the same way, even beside other such entries of the function. These are an
+  `EFF201` entry an older heki wrote for an effect boundary without a name
+  ([Contracts without a name](contracts/migrating.md#contracts-without-a-name)), and the entry
+  of a target written `pkg.*:NAME`.
 - The other new reports (a report with no entry, more sites than an entry allows, or an exact
   report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
   with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
