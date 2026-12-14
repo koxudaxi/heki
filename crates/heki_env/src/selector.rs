@@ -238,9 +238,7 @@ impl<'de> Deserialize<'de> for ImportExclusion {
             type Value = ImportExclusion;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(
-                    "a module pattern, or a table with `importer` and `imported`",
-                )
+                f.write_str("a module pattern, or a table with `importer` and `imported`")
             }
 
             fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
@@ -1081,9 +1079,8 @@ impl<'de> Deserialize<'de> for GroupEntry {
 fn table_kind(table: &toml::Table) -> Option<&'static str> {
     let only = |kind: &str, key: &str| {
         let kinds = KEYS.iter().find(|(known, _)| *known == key);
-        kinds.is_some_and(|(_, kinds)| {
-            !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
-        })
+        kinds
+            .is_some_and(|(_, kinds)| !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind))
     };
     let own = [PAIR, FUNCTION, ATTRIBUTE]
         .into_iter()

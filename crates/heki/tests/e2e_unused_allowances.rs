@@ -714,9 +714,7 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     // that cuts it without asking, so only the statement check judges it.
     let p = contract_project(
         "unused_allowances_ignored_unused",
-        &format!(
-            "{importers}exclude = [{{ importer = \"pkg.api\", imported = \"pkg.rel\" }}]\n"
-        ),
+        &format!("{importers}exclude = [{{ importer = \"pkg.api\", imported = \"pkg.rel\" }}]\n"),
         &[("pkg/api.py", "import pkg.rel\n")],
     );
     let (_, _, stderr) = p.heki(&["check"]);
@@ -1182,9 +1180,7 @@ fn an_exempt_importer_reading_a_forbidden_module_by_value_is_used_with_module_re
         let expected: &[&str] = if is_used {
             &[]
         } else {
-            &[
-                "error: `exclude` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
-            ]
+            &["error: `exclude` entry `pkg.cli` of import-boundaries `no-db` allowed no access"]
         };
         assert_eq!(unused(&stderr), expected, "{module_reads}: {stderr}");
     }

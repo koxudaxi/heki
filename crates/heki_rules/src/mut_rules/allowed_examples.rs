@@ -353,7 +353,8 @@ impl ExampleOwners {
             })?,
             readers: OwnedNames::new(readers, "read-owners.targets", last_name)?,
             callers: OwnedNames::new(callers, calls, last_name)?,
-            allowed_writers: places(&exempt, "invalidation.allowed-writers", Overrides::Off).ok()?,
+            allowed_writers: places(&exempt, "invalidation.allowed-writers", Overrides::Off)
+                .ok()?,
             exempt_overrides: (config.invalidation.iter()).any(|r| has_table(&r.allowed_writers)),
             invalidation: !config.invalidation.is_empty(),
         };

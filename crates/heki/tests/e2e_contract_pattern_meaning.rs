@@ -1606,7 +1606,8 @@ fn a_boundary_exclude_leaves_its_entries_out_of_every_scope() {
     // and a table in `exclude` selects by its keys.
     let [base_close, ..] = store_reads();
     let scopes = "{ modules = [\"shop.core.*\"] }, \"shop.settings\", \"shop.core.store.Store\"";
-    let exclude = "exclude = [\"shop.settings\", { subclasses-of = [\"shop.core.store.Store\"] }]\n";
+    let exclude =
+        "exclude = [\"shop.settings\", { subclasses-of = [\"shop.core.store.Store\"] }]\n";
     assert_eq!(
         run(&p, &boundary_with(scopes, exclude)).1,
         vec![base_close, env("shop/core/tax.py", 5, "tax")]
