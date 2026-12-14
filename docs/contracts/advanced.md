@@ -219,7 +219,7 @@ pattern:
 
 ```toml
 allowed-writers = [
-  { classes = "pkg.store.Store", methods = "bump" },
+  { subclasses-of = ["pkg.store.Store"], methods = "bump" },
   { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users.poke"] },
 ]
 ```
@@ -229,7 +229,6 @@ allowed-writers = [
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
   them in their MRO, the named class included.
-- `classes`: the methods of these classes, their subclasses included.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
@@ -241,9 +240,10 @@ added later ([Leaving part of a scope out](effects.md#leaving-part-of-a-scope-ou
 `exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
 `targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
-function table for now. An unknown key, a key a
-function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`
-value are configuration errors at the line of the table.
+function table for now. A function table takes no `classes`, as `subclasses-of` names the
+classes whose methods it selects. An unknown key, a key a function table does not take, an empty
+table, `exclude` alone, and a bad `methods` value are configuration errors at the line of the
+table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
 selects no function, and `unused-allowances` judges one like an entry.
 

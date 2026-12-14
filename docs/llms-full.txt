@@ -6626,7 +6626,7 @@ pattern:
 
 ```toml
 allowed-writers = [
-  { classes = "pkg.store.Store", methods = "bump" },
+  { subclasses-of = ["pkg.store.Store"], methods = "bump" },
   { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users.poke"] },
 ]
 ```
@@ -6636,7 +6636,6 @@ allowed-writers = [
 - `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
 - `subclasses-of`: classes by their full name, the methods of the project classes with one of
   them in their MRO, the named class included.
-- `classes`: the methods of these classes, their subclasses included.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 
@@ -6648,9 +6647,10 @@ added later ([Leaving part of a scope out](https://heki.koxudaxi.dev/contracts/e
 `exclude = ["pkg.store.Store"]` the class body and its methods. In `invalidators` and the
 `targets` of `call-owners` a table selects the functions it matches and no others. A group may hold function tables, and `@name` stands for a
 group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
-function table for now. An unknown key, a key a
-function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`
-value are configuration errors at the line of the table.
+function table for now. A function table takes no `classes`, as `subclasses-of` names the
+classes whose methods it selects. An unknown key, a key a function table does not take, an empty
+table, `exclude` alone, and a bad `methods` value are configuration errors at the line of the
+table.
 [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
 selects no function, and `unused-allowances` judges one like an entry.
 
@@ -7103,6 +7103,7 @@ how it differs after the form.
 | `source`, `entry-sources` | every contract table, such as `read-owners` and `import-boundaries` | the contract and its entries written in the configuration, where their reports point |
 | `[sources]` | `[tool.heki]`, and the top level of an included file | the entries listed in the contract, or a [project test](https://heki.koxudaxi.dev/contracts/project-checks/#a-test-over-the-records) over `heki inspect --project` that checks the rows of the code's table |
 | `source`, `where` | a [selector table](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables), `{ ... }` | the entries the rows named, or a project test over `heki inspect --project` that checks the rows |
+| `classes` | a [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables), `{ ... }` | the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = ["pkg.Base"], methods = "run" }`, which takes in their subclasses, or the methods by their qualified name in `names`, `{ names = ["*Host.run"] }` |
 | `{ field = "NAME" }` | `classes` and `methods` of a selector table | the names written in the table, or a project test over `heki inspect --project` that checks the rows |
 | `{ attr = "MODULE.NAME" }` | `key` and `attributes` of an [attribute table](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) | the text of the constant, `key = "..."` or `attributes = "..."`. `unmatched-contract-entries` names an entry that matches nothing. |
 | `importer -> imported` | `import-boundaries.exclude` | a pair table, `{ importer = "importer", imported = "imported" }` |

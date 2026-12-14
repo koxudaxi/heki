@@ -635,7 +635,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nexclude = [{ module = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
                 "  = help: `exclude` takes an array, for example: `exclude = [\"pkg.settings\"]`",
             ],
             "configuration/#effect-boundaries",
@@ -643,7 +643,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ module = [\"pkg.*\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
                 "  = help: `scopes` takes an array, for example: `scopes = [\"pkg.api\", { modules = [\"pkg.*\"], exclude = [\"pkg.settings\"] }]`",
             ],
             "configuration/#effect-boundaries",
@@ -651,7 +651,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ modules = [\"pkg.*\"], excludes = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `classes`, `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
             ],
             "configuration/#effect-boundaries",
         ),
@@ -838,15 +838,22 @@ fn removed_contract_keys_say_what_to_write() {
             "",
         ),
         (
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", where = { kind = [\"a\"] } }]\n",
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ modules = [\"pkg\"], where = { kind = [\"a\"] } }]\n",
             "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `where` is removed with `[sources]`: list the entries the rows named, or check the rows of the code's table in a project test over `heki inspect --project`",
             "  = help: `allowed-writers` takes an array".to_owned(),
             docs("configuration/#write-owners"),
             "",
         ),
         (
-            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", methods = { field = \"member\" } }]\n",
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ subclasses-of = [\"pkg.M\"], methods = { field = \"member\" } }]\n",
             "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `methods = { field = ... }` is removed with `[sources]`: write the names in the table, or check the rows of the code's table in a project test over `heki inspect --project`",
+            "  = help: `allowed-writers` takes an array".to_owned(),
+            docs("configuration/#write-owners"),
+            "",
+        ),
+        (
+            "[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"pkg.M.a\"]\nallowed-writers = [{ classes = \"pkg.M\", methods = \"run\" }]\n",
+            "error: pyproject.toml:7:20: invalid `allowed-writers` in [[tool.heki.write-owners]]: `classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`",
             "  = help: `allowed-writers` takes an array".to_owned(),
             docs("configuration/#write-owners"),
             "",

@@ -87,6 +87,7 @@ how it differs after the form.
 | `source`, `entry-sources` | every contract table, such as `read-owners` and `import-boundaries` | the contract and its entries written in the configuration, where their reports point |
 | `[sources]` | `[tool.heki]`, and the top level of an included file | the entries listed in the contract, or a [project test](project-checks.md#a-test-over-the-records) over `heki inspect --project` that checks the rows of the code's table |
 | `source`, `where` | a [selector table](advanced.md#selector-tables), `{ ... }` | the entries the rows named, or a project test over `heki inspect --project` that checks the rows |
+| `classes` | a [function table](advanced.md#function-tables), `{ ... }` | the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = ["pkg.Base"], methods = "run" }`, which takes in their subclasses, or the methods by their qualified name in `names`, `{ names = ["*Host.run"] }` |
 | `{ field = "NAME" }` | `classes` and `methods` of a selector table | the names written in the table, or a project test over `heki inspect --project` that checks the rows |
 | `{ attr = "MODULE.NAME" }` | `key` and `attributes` of an [attribute table](advanced.md#attribute-tables) | the text of the constant, `key = "..."` or `attributes = "..."`. `unmatched-contract-entries` names an entry that matches nothing. |
 | `importer -> imported` | `import-boundaries.exclude` | a pair table, `{ importer = "importer", imported = "imported" }` |

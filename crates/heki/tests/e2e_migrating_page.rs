@@ -158,9 +158,9 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
         "import-boundaries" => (Key, format!("{imports}@\n")),
         "invalidation" => (Key, invalidation() + "invalidators = [\"pkg.mod.reset\"]\n@\n"),
         // A key of a selector table, and the values of its keys.
-        "{ ... }" => (Key, writers("{ classes = \"pkg.M\", @ }")),
-        "classes" => (Bare, writers("{ classes = @, methods = \"run\" }")),
-        "methods" => (Bare, writers("{ classes = \"pkg.M\", methods = @ }")),
+        "{ ... }" => (Key, writers("{ modules = [\"pkg\"], @ }")),
+        "classes" => (Bare, targets("{ classes = @, attributes = \"_x\" }")),
+        "methods" => (Bare, writers("{ subclasses-of = [\"pkg.M\"], methods = @ }")),
         "key" => (Bare, targets("{ classes = \"pkg.M\", attributes = \"_x\", key = @ }")),
         "attributes" => (Bare, targets("{ classes = \"pkg.M\", attributes = [@] }")),
         "lint.inline-suppressions" => (

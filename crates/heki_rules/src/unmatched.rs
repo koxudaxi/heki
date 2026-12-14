@@ -294,8 +294,8 @@ enum TableOf<'c> {
 
 impl<'c> TableOf<'c> {
     /// The names written inside the table, which the list holding it reads as `shape`: its
-    /// `exclude` entries, entries of that list, and the classes of its `classes`, a class
-    /// pattern or a class table. Each comes with the selector table it is, its shape, and
+    /// `exclude` entries, entries of that list, and the classes of an attribute table's
+    /// `classes`, a class pattern or a class table. Each comes with the selector table it is, its shape, and
     /// whether it is an `exclude` entry.
     fn inner(self, shape: Shape) -> Vec<(&'c str, Option<TableOf<'c>>, Shape, bool)> {
         let with = |entries: Vec<(&'c str, Option<TableOf<'c>>)>| {
@@ -317,9 +317,7 @@ impl<'c> TableOf<'c> {
             Self::Class(table, subclasses) => {
                 with(Listed::Classes(&table.exclude, subclasses).iter()).collect()
             }
-            Self::Function(table) => (with(Listed::Functions(&table.exclude).iter()))
-                .chain(classes(&table.classes))
-                .collect(),
+            Self::Function(table) => with(Listed::Functions(&table.exclude).iter()).collect(),
             Self::Attribute(_, table) => (with(Listed::Attributes(&table.exclude).iter()))
                 .chain(classes(&table.classes))
                 .collect(),

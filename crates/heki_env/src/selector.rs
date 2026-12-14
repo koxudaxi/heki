@@ -35,7 +35,7 @@ const KEYS: [(&str, &[&str]); 13] = [
     ("imported", &[PAIR]),
     (PASSED_TO, &[PASSED_TO]),
     (PARAMETER, &[PASSED_TO]),
-    ("classes", &["function", "attribute"]),
+    ("classes", &["attribute"]),
     ("modules", &["class", "function", "module"]),
     ("names", &["class", "function"]),
     ("subclasses-of", &["class", "function"]),
@@ -661,15 +661,10 @@ impl<'de> Deserialize<'de> for FunctionEntry {
         {"required": ["modules"]},
         {"required": ["names"]},
         {"required": ["subclasses-of"]},
-        {"required": ["classes"]},
         {"required": ["methods"]},
     ])
 )]
 pub struct FunctionTable {
-    /// The methods of these classes: a class pattern (its subclasses included) or a table
-    /// selecting classes.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub classes: Option<ClassEntry>,
     /// Module globs (`*` spans dots): the code of these modules, their functions, class bodies,
     /// and module bodies. An `@name` entry stands for the entries of a group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -715,9 +710,8 @@ impl FunctionTable {
 /// The function table `table` writes, or why it is none.
 fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
     check_keys(Kind::Function, table)?;
-    removed_values(table, &[CLASSES, "methods"])?;
+    removed_values(table, &["methods"])?;
     Ok(FunctionTable {
-        classes: holding_classes(table)?,
         modules: globs(table, "modules")?,
         names: globs(table, "names")?,
         subclasses_of: globs(table, "subclasses-of")?,
@@ -727,7 +721,7 @@ fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
     })
 }
 
-/// The `classes` of a member table: a class pattern or a class table.
+/// The `classes` of an attribute table: a class pattern or a class table.
 fn holding_classes(table: &toml::Table) -> Result<Option<ClassEntry>, String> {
     match table.get("classes") {
         None => Ok(None),
@@ -1080,18 +1074,18 @@ impl<'de> Deserialize<'de> for GroupEntry {
 }
 
 /// The kind of list that alone takes the selector table `table` of a group: the kind of a key
-/// only that kind's tables take (`classes` among the function keys), else the kind a table of
-/// its `exclude` says, as those are entries of the same list. `None` for any other table, which
-/// is read as a class table: a key no table takes is reported in a class table's words.
+/// only that kind's tables take, a function key first (`methods` beside `classes` is a function
+/// table, whose error names the removed key), else the kind a table of its `exclude` says, as
+/// those are entries of the same list. `None` for any other table, which is read as a class
+/// table: a key no table takes is reported in a class table's words.
 fn table_kind(table: &toml::Table) -> Option<&'static str> {
     let only = |kind: &str, key: &str| {
         let kinds = KEYS.iter().find(|(known, _)| *known == key);
-        let only_kind = kinds.is_some_and(|(_, kinds)| {
+        kinds.is_some_and(|(_, kinds)| {
             !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
-        });
-        only_kind || (kind == FUNCTION && key == CLASSES)
+        })
     };
-    let own = [PAIR, ATTRIBUTE, FUNCTION]
+    let own = [PAIR, FUNCTION, ATTRIBUTE]
         .into_iter()
         .find(|kind| table.keys().any(|key| only(kind, key)));
     let mut excluded = (table.get(EXCLUDE).and_then(toml::Value::as_array))
@@ -1130,6 +1124,9 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
                     "unknown key `{key}` in {a} {word} table{near}, which takes {taken}"
                 ));
             }
+            Some(_) if kind == Kind::Function && key == CLASSES => {
+                return Err(REMOVED_FUNCTION_CLASSES.to_owned());
+            }
             Some((_, kinds)) if !kinds.contains(&word) => {
                 return Err(format!(
                     "{a} {word} table does not take `{key}`, a key of {} tables; it takes {taken}",
@@ -1151,6 +1148,9 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Why a function table takes no `classes`: the keys that name the methods of classes.
+const REMOVED_FUNCTION_CLASSES: &str = "`classes` is removed from function tables: name the classes by their full dotted name in `subclasses-of`, `{ subclasses-of = [\"pkg.Base\"], methods = \"run\" }`, which takes in their subclasses, or name the methods by their qualname in `names`, `{ names = [\"*Host.run\"] }`";
 
 /// The groups the `@name` entries of `table` name: in its [`GROUP_KEYS`] lists, in the tables
 /// of its `exclude`, and in the class table of its `classes`.

@@ -344,8 +344,7 @@ fn decorators(project: &ProjectDecls, written: &[String]) -> FxHashSet<String> {
 }
 
 /// Whether the class `decl` carries one of `listed` ([`decorators`]), told by the object each
-/// of its decorators is bound to: the one test of `decorated-with`, for a class table and for
-/// the class table of a function table's `classes`.
+/// of its decorators is bound to: the test of `decorated-with`.
 fn carries(project: &ProjectDecls, decl: &ClassDecl, listed: &FxHashSet<String>) -> bool {
     (decl.decorators.iter()).any(|d| listed.contains(&project.canonical(&d.head)))
 }
@@ -436,108 +435,17 @@ struct FunctionKeys {
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
-    classes: Option<ClassTest>,
     methods: Option<NamePart>,
-}
-
-/// The class entry of a function table's `classes`, tested on one class and its project
-/// bases: a class pattern takes in the subclasses of what it names, and so do the classes a
-/// table selects.
-#[derive(Debug, PartialEq)]
-enum ClassTest {
-    Pattern(DottedPattern),
-    Table(Box<ClassKeys>),
-}
-
-/// A class table tested on one class.
-#[derive(Debug, PartialEq)]
-struct ClassKeys {
-    modules: Vec<NamePart>,
-    names: Vec<NamePart>,
-    subclasses_of: Vec<String>,
-    decorated_with: Vec<String>,
-    exclude: Vec<ClassTest>,
 }
 
 fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, RuleConfigError> {
     texts.iter().map(|t| NamePart::new(t, t, context)).collect()
 }
 
-/// Whether a class of `lineage` (a project class and its project bases) is one of `bases`
-/// (full dotted names as configured).
 /// Whether the project class `fqn` is or derives from one of `bases`, a base outside the project
 /// included ([`ProjectDecls::derives_from`]).
 fn derives_from(project: &ProjectDecls, fqn: &str, bases: &[String]) -> bool {
     bases.iter().any(|base| project.derives_from(fqn, base))
-}
-
-/// The project class `fqn` and its project bases.
-fn lineage_of(project: &ProjectDecls, fqn: &str) -> Vec<String> {
-    std::iter::once(fqn.to_owned())
-        .chain(project.ancestors_of(fqn))
-        .collect()
-}
-
-/// [`lineage_of`], as class patterns match them.
-fn lineage_classes(project: &ProjectDecls, fqn: &str) -> Vec<ContractClass> {
-    (lineage_of(project, fqn).into_iter())
-        .map(|c| ContractClass::with_qualname(project, c))
-        .collect()
-}
-
-/// Whether `pattern` names a class of `lineage` ([`lineage_classes`]).
-fn named_in(pattern: &DottedPattern, lineage: &[ContractClass]) -> bool {
-    lineage.iter().any(|c| pattern.matches_class(c))
-}
-
-impl ClassTest {
-    fn new(entry: &ClassEntry, context: &'static str) -> Result<Self, RuleConfigError> {
-        Ok(match entry {
-            ClassEntry::Pattern(pattern) => Self::Pattern(DottedPattern::new(pattern, context)?),
-            ClassEntry::Table(table) => Self::Table(Box::new(ClassKeys {
-                modules: name_parts(&table.modules, context)?,
-                names: name_parts(&table.names, context)?,
-                subclasses_of: table.subclasses_of.clone(),
-                decorated_with: table.decorated_with.clone(),
-                exclude: (table.exclude.iter())
-                    .map(|e| Self::new(e, context))
-                    .collect::<Result<_, _>>()?,
-            })),
-        })
-    }
-
-    /// Whether the entry selects the project class `fqn`: it or one of its bases is named.
-    fn holds(&self, project: &ProjectDecls, fqn: &str) -> bool {
-        match self {
-            Self::Pattern(pattern) => named_in(pattern, &lineage_classes(project, fqn)),
-            Self::Table(keys) => {
-                lineage_of(project, fqn)
-                    .iter()
-                    .any(|c| keys.describes(project, c))
-                    && !keys.exclude.iter().any(|e| e.holds(project, fqn))
-            }
-        }
-    }
-}
-
-impl ClassKeys {
-    /// Whether every key describes the project class `fqn` itself.
-    fn describes(&self, project: &ProjectDecls, fqn: &str) -> bool {
-        let class = ContractClass::with_qualname(project, fqn.to_owned());
-        let globs = |globs: &[NamePart], part: Option<&str>| {
-            globs.is_empty() || part.is_some_and(|p| globs.iter().any(|g| g.is_match(p)))
-        };
-        globs(&self.modules, module(&class))
-            && globs(&self.names, qualname(&class))
-            && (self.subclasses_of.is_empty() || derives_from(project, fqn, &self.subclasses_of))
-            && (self.decorated_with.is_empty() || self.decorates(project, &class))
-    }
-
-    fn decorates(&self, project: &ProjectDecls, class: &ContractClass) -> bool {
-        let decl = (module(class).zip(qualname(class)))
-            .and_then(|(m, q)| project.module(m)?.classes.get(q));
-        decl.is_some_and(|decl| carries(project, decl, &decorators(project, &self.decorated_with)))
-    }
 }
 
 /// The class holding the method `key` by its fqn, when `key` is a method of a project class.
@@ -596,9 +504,6 @@ impl FunctionKeys {
             modules: name_parts(&table.modules, context)?,
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
-            classes: (table.classes.as_ref())
-                .map(|c| ClassTest::new(c, context))
-                .transpose()?,
             methods: (table.methods.as_ref())
                 .map(|m| NamePart::new(m, m, context))
                 .transpose()?,
@@ -606,16 +511,10 @@ impl FunctionKeys {
     }
 
     /// The keys that narrow the selection, in the order the table is written out, each with
-    /// its name, its values as a message shows them (none for `classes`), and its test.
+    /// its name, its values as a message shows them, and its test.
     fn conditions(&self) -> Vec<(&'static str, String, Test<'_>)> {
         let shown = |values: &mut dyn Iterator<Item = &str>| values.collect::<Vec<_>>().join(", ");
         let mut out: Vec<(&'static str, String, Test<'_>)> = Vec::new();
-        if let Some(classes) = &self.classes {
-            let test = move |p: &ProjectDecls, k: &FuncKey| {
-                owner_class(p, k).is_some_and(|c| classes.holds(p, &c))
-            };
-            out.push(("classes", String::new(), Box::new(test)));
-        }
         if !self.modules.is_empty() {
             let values = shown(&mut self.modules.iter().map(NamePart::text));
             let globs = &self.modules;
@@ -745,11 +644,7 @@ impl FunctionSelector {
                 .filter(|k| self.within(k, |k| test(project, k)))
                 .collect();
             let count = narrowed.len();
-            let named = if values.is_empty() {
-                format!("`{key}`")
-            } else {
-                format!("`{key} = {values}`")
-            };
+            let named = format!("`{key} = {values}`");
             if count == 0 {
                 return Some(if said.is_empty() {
                     format!("selects no function: {named} names none")

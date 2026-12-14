@@ -651,7 +651,7 @@ fn invalidation_judges_its_function_tables() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
          [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
-         invalidators = [{ classes = \"pkg.model.Store\", methods = \"changed\" }]\n\
+         invalidators = [{ subclasses-of = [\"pkg.model.Store\"], methods = \"changed\" }]\n\
          allowed-writers = [{ modules = [\"pkg.ops\"], names = [\"bulk_load\", \"migrate\"] }, { modules = [\"pkg.ops\"], names = [\"reader\"] }]\n\
          unused-allowances = \"warning\"\n",
     )
