@@ -513,7 +513,7 @@ the call graph, or the class hierarchy goes through them:
   elsewhere, and every answer their memo tables and `SharedMemo` hand out), and the call graph
   a propagation builds (the call sites of each function, the calls of each node, and the calls
   and callers of each component of call cycles). Its reads and writes count the entries they
-  hand out or touch into the table's `Tally`: a lookup one, an iteration one per entry it
+  hand out or touch into the table's tally: a lookup one, an iteration one per entry it
   yields, and a lookup of a list it hands out whole (the subclasses of a class) one more per
   item of the list. It has no way to the collection inside, so even the index's own module
   reads a table through it, and a loop that scans a table once per item counts the square of

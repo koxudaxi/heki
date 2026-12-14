@@ -3,10 +3,11 @@
 //! A walk counts its steps on a [`Budget`](super::Budget), but a loop that scans an index once
 //! per item takes no step: it shows only in time, which no test compares. So the indexes keep
 //! their tables in [`Metered`], whose every read and write counts the entries it hands out or
-//! touches into the [`Tally`] of the table. While [`record_steps`](super::record_steps) is on,
-//! [`recorded_steps`](super::recorded_steps) gives each tally as a record beside the steps of
-//! the walks, and the shapes that compare the steps at two sizes compare the reads of every
-//! table too: a loop reading a table once per item grows like the square of the shape.
+//! touches into the tally of the table ([`Tallied`]). While
+//! [`record_steps`](super::record_steps) is on, [`recorded_steps`](super::recorded_steps) gives
+//! each tally as a record beside the steps of the walks, and the shapes that compare the steps at
+//! two sizes compare the reads of every table too: a loop reading a table once per item grows
+//! like the square of the shape.
 //!
 //! A `Metered` table has the methods of its collection that the indexes use, with the same
 //! names, and no way to the collection itself, so that no code reads a table past its tally.
@@ -20,22 +21,14 @@ use std::ops::{Index, RangeBounds};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-/// The entries the tables of one index handed out, counted while
-/// [`record_steps`](super::record_steps) is on. Declared with [`tally!`](crate::tally).
-pub struct Tally {
-    name: &'static str,
-    /// This tally's slot in the counts of every thread, taken on its first count.
-    slot: OnceLock<usize>,
-}
-
 /// The most tallies a run can count.
 const MAX_TALLIES: usize = 256;
 
 /// The counts of one thread, by tally slot. Only that thread adds to them.
 type Counts = [AtomicU64; MAX_TALLIES];
 
-/// The tallies counted so far, by slot.
-static TALLIES: Mutex<Vec<&'static Tally>> = Mutex::new(Vec::new());
+/// The names of the tallies counted so far, by slot.
+static TALLIES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 /// The counts of every thread that counted.
 static THREAD_COUNTS: Mutex<Vec<Arc<Counts>>> = Mutex::new(Vec::new());
 
@@ -49,41 +42,42 @@ thread_local! {
     };
 }
 
-impl Tally {
-    pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            slot: OnceLock::new(),
-        }
-    }
+/// The tally of the tables of one index: the entries they handed out, counted while
+/// [`record_steps`](super::record_steps) is on. Declared on a marker type with
+/// [`tally!`](crate::tally).
+pub trait Tallied {
+    /// The owner of the tally's record.
+    const NAME: &'static str;
+
+    /// The tally's slot in the counts of every thread, taken on its first count.
+    fn slot() -> &'static OnceLock<usize>;
 
     /// Count `n` entries. Without [`record_steps`](super::record_steps) this is one relaxed
     /// load of a flag no thread writes during a run.
     #[inline]
-    pub fn count(&'static self, n: usize) {
+    fn count(n: usize) {
         if super::RECORDING.load(Ordering::Relaxed) {
-            self.count_recorded(n);
+            count_recorded(*Self::slot().get_or_init(|| register(Self::NAME)), n);
         }
     }
+}
 
-    fn count_recorded(&'static self, n: usize) {
-        let slot = *self.slot.get_or_init(|| self.register());
-        COUNTS.with(|counts| {
-            let count = &counts[slot];
-            count.store(count.load(Ordering::Relaxed) + n as u64, Ordering::Relaxed);
-        });
-    }
+fn count_recorded(slot: usize, n: usize) {
+    COUNTS.with(|counts| {
+        let count = &counts[slot];
+        count.store(count.load(Ordering::Relaxed) + n as u64, Ordering::Relaxed);
+    });
+}
 
-    /// A new slot for this tally, which [`recorded_tallies`] reads by it.
-    fn register(&'static self) -> usize {
-        let mut tallies = TALLIES.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(
-            tallies.len() < MAX_TALLIES,
-            "more than {MAX_TALLIES} tallies"
-        );
-        tallies.push(self);
-        tallies.len() - 1
-    }
+/// A new slot for the tally `name`, which [`recorded_tallies`] reads by it.
+fn register(name: &'static str) -> usize {
+    let mut tallies = TALLIES.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(
+        tallies.len() < MAX_TALLIES,
+        "more than {MAX_TALLIES} tallies"
+    );
+    tallies.push(name);
+    tallies.len() - 1
 }
 
 /// Each tally counted since the last call, with the entries of every thread (they are reset),
@@ -92,13 +86,13 @@ pub(super) fn recorded_tallies() -> Vec<super::StepRecord> {
     let tallies = TALLIES.lock().unwrap_or_else(PoisonError::into_inner);
     let threads = THREAD_COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = Vec::new();
-    for (slot, tally) in tallies.iter().enumerate() {
+    for (slot, name) in tallies.iter().enumerate() {
         let taken: u64 = (threads.iter())
             .map(|counts| counts[slot].swap(0, Ordering::Relaxed))
             .sum();
         if taken > 0 {
             out.push(super::StepRecord {
-                owner: tally.name,
+                owner: name,
                 function: None,
                 start: None,
                 limit: None,
@@ -110,12 +104,7 @@ pub(super) fn recorded_tallies() -> Vec<super::StepRecord> {
     out
 }
 
-/// The tally a [`Metered`] table counts into, named by a marker type ([`tally!`](crate::tally)).
-pub trait Tallied {
-    fn tally() -> &'static Tally;
-}
-
-/// Declare marker types for [`Metered`] tables, each with its [`Tally`]:
+/// Declare marker types for [`Metered`] tables, each with its tally:
 /// `tally! { pub(crate) Modules = "index ProjectDecls::modules"; }`.
 #[macro_export]
 macro_rules! tally {
@@ -124,9 +113,10 @@ macro_rules! tally {
         #[derive(Debug)]
         $vis struct $marker;
         impl $crate::walk::Tallied for $marker {
-            fn tally() -> &'static $crate::walk::Tally {
-                static TALLY: $crate::walk::Tally = $crate::walk::Tally::new($name);
-                &TALLY
+            const NAME: &'static str = $name;
+            fn slot() -> &'static ::std::sync::OnceLock<usize> {
+                static SLOT: ::std::sync::OnceLock<usize> = ::std::sync::OnceLock::new();
+                &SLOT
             }
         }
     )+};
@@ -175,7 +165,7 @@ impl<V> Entries for Vec<V> {
 impl<C: Entries, T: Tallied> Metered<C, T> {
     /// The table holding the entries of `table`, which count as touched.
     pub fn new(table: C) -> Self {
-        T::tally().count(table.entries());
+        T::count(table.entries());
         Self {
             table,
             tally: PhantomData,
@@ -199,16 +189,16 @@ impl<C: Entries, T: Tallied> Metered<C, T> {
     }
 
     fn touch_all(&self) {
-        T::tally().count(self.table.entries());
+        T::count(self.table.entries());
     }
 
     fn read(&self) -> &C {
-        T::tally().count(1);
+        T::count(1);
         &self.table
     }
 
     fn write(&mut self) -> &mut C {
-        T::tally().count(1);
+        T::count(1);
         &mut self.table
     }
 }
@@ -263,7 +253,7 @@ impl<C: Entries + FromIterator<A>, A, T: Tallied> FromIterator<A> for Metered<C,
 impl<C: Entries + Extend<A>, A, T: Tallied> Extend<A> for Metered<C, T> {
     fn extend<I: IntoIterator<Item = A>>(&mut self, items: I) {
         self.table
-            .extend(items.into_iter().inspect(|_| T::tally().count(1)));
+            .extend(items.into_iter().inspect(|_| T::count(1)));
     }
 }
 
@@ -293,7 +283,7 @@ impl<I: Iterator, T: Tallied> Iterator for Counted<I, T> {
 
     fn next(&mut self) -> Option<I::Item> {
         let item = self.inner.next()?;
-        T::tally().count(1);
+        T::count(1);
         Some(item)
     }
 
@@ -377,7 +367,7 @@ impl<K: Eq + Hash, V, S: BuildHasher, T: Tallied> Metered<HashMap<K, Vec<V>, S>,
         K: Borrow<Q>,
     {
         let list = self.read().get(key)?;
-        T::tally().count(list.len());
+        T::count(list.len());
         Some(list)
     }
 }
@@ -450,7 +440,7 @@ impl<K: Ord, V, T: Tallied> Metered<BTreeMap<K, V>, T> {
     where
         K: Borrow<Q>,
     {
-        T::tally().count(1);
+        T::count(1);
         Counted::new(self.table.range(range))
     }
 }

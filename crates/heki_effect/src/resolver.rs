@@ -4867,7 +4867,7 @@ impl<K: Eq + std::hash::Hash, T> KeptAnswers<K, T> {
     /// The shard keeping the answer for `key`. Each answer looked up counts as an entry of the
     /// project's tables ([`tables::KeptAnswerReads`]).
     fn shard(&self, key: &K) -> &KeptShard<K, T> {
-        tables::KeptAnswerReads::tally().count(1);
+        tables::KeptAnswerReads::count(1);
         let hash = FxBuildHasher.hash_one(key);
         &self.shards[(hash >> 32) as usize % KEPT_SHARDS]
     }

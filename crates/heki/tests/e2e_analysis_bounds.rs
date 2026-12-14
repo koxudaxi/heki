@@ -190,14 +190,6 @@ const KNOWN_READS: &[(&str, &[&str], &str)] = &[
         "per definition along the receiver's MRO, `rules_out` asks the MRO of each subclass, and `method_read_runs_no_code` reads the methods of each class",
     ),
     (
-        "classes_passed_into_a_chain_share_one_graph_budget",
-        &[
-            "index ProjectIndex::files",
-            "index ProjectIndex::func_files",
-        ],
-        "per class passed, `passed_classes` reads the summary of each helper of the chain again (`object_classes`)",
-    ),
-    (
         "getters_returning_an_attribute_of_self_decide_its_class_once",
         &["index ProjectDecls::subclasses"],
         "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
@@ -255,11 +247,6 @@ const KNOWN_READS: &[(&str, &[&str], &str)] = &[
         "per lookup, `member_type` reads the stores of each class of the receiver's MRO (`attr_store`), as deep as the chain",
     ),
     (
-        "repeated_getter_calls_share_the_work_of_reading_names",
-        &["index ProjectDecls::elsewhere.held"],
-        "per call of the getter, `global_type` reads the fallbacks of the stores again (`fallbacks_of`)",
-    ),
-    (
         "returned_phis_of_calls_on_the_previous_value_are_walked_once",
         &[
             "index ProjectIndex::files",
@@ -280,19 +267,9 @@ const KNOWN_READS: &[(&str, &[&str], &str)] = &[
         "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
     ),
     (
-        "the_attributes_a_module_reads_off_its_imports_are_followed_within_a_budget",
-        &["index ProjectDecls::modules"],
-        "`split_module` tries each dotted prefix of a name, and each attribute read off the imports is one part longer",
-    ),
-    (
         "the_family_of_a_class_swap_is_walked_once",
         &["index ProjectDecls::subclasses"],
         "per lookup of a rebound member, `swap_runs_code` reaches every subclass of the class",
-    ),
-    (
-        "the_names_a_chain_of_attributes_off_an_import_makes_stop_at_the_budget",
-        &["index ProjectDecls::modules"],
-        "`split_module` tries each dotted prefix of a name, and each name of the chain of attributes is one part longer",
     ),
 ];
 
@@ -409,12 +386,20 @@ fn past_budgets<T>(
         "the walks take steps growing faster than the shape:\n{}",
         grown.join("\n")
     );
-    let linear: Vec<&&str> = (known.iter())
+    let taken = |steps: &StepsByOwner, table: &str| {
+        (steps.get(&(table.to_owned(), None))).map_or(0, |s| s.taken)
+    };
+    let linear: Vec<String> = (known.iter())
         .filter(|table| !listed.iter().any(|(owner, _)| owner == **table))
+        .map(|table| {
+            let (before, after) = (taken(&small_steps, table), taken(&large_steps, table));
+            format!("{table}: {before} at size / {SCALE}, {after} at size")
+        })
         .collect();
     assert!(
         linear.is_empty(),
-        "the reads of {linear:?} grow no faster than the shape: remove them from KNOWN_READS"
+        "these reads grow no faster than the shape, remove them from KNOWN_READS:\n{}",
+        linear.join("\n")
     );
     let spent: Vec<&str> = large_steps
         .iter()

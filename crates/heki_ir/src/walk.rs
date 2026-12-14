@@ -20,8 +20,8 @@
 //! - [`SharedMemo`] keeps answers over the project declarations across functions, replaying
 //!   what deciding each one read so that the recorded dependencies stay complete.
 //! - [`Metered`] holds the tables of the project-wide indexes and counts the entries each read
-//!   hands out into the table's [`Tally`], so a loop that scans a table once per item counts
-//!   like a walk that takes a step per entry.
+//!   hands out into the table's tally ([`Tallied`]), so a loop that scans a table once per item
+//!   counts like a walk that takes a step per entry.
 //!
 //! [`Answer`] is heki's one type for an answer that is established or unknown: a walk that could
 //! not decide its question (a cycle in a [`Memo`], a [`fixpoint`] past its visit limit, any walk
@@ -40,7 +40,7 @@ mod metered;
 mod shape;
 
 pub use join::{And, BitSet, Fallible, Join, JoinMap, KeySet, Min, Or};
-pub use metered::{Counted, Entries, Metered, Tallied, Tally};
+pub use metered::{Counted, Entries, Metered, Tallied};
 pub use shape::{Def, FnShape, Use};
 
 use crate::IrFunction;
@@ -316,8 +316,8 @@ pub fn record_steps() {
     RECORDING.store(true, Ordering::Relaxed);
 }
 
-/// The records kept so far (they are removed), with one for each [`Tally`] of the metered
-/// tables, sorted: the order budgets are dropped in depends on the threads.
+/// The records kept so far (they are removed), with one for the tally of each metered
+/// table ([`Tallied`]), sorted: the order budgets are dropped in depends on the threads.
 pub fn recorded_steps() -> Vec<StepRecord> {
     let mut records = std::mem::take(&mut *RECORDS.lock().unwrap_or_else(PoisonError::into_inner));
     records.extend(metered::recorded_tallies());
@@ -1020,7 +1020,7 @@ impl<K: Eq + Hash, A: Clone, R> SharedMemo<K, A, R> {
     /// records, to record what it reads). Each answer counts as an entry of a table
     /// ([`SharedAnswers`]).
     pub fn ask<L: ReadLog<Reads = R>>(&self, log: &L, key: K, decide: impl FnOnce() -> A) -> A {
-        <SharedAnswers as Tallied>::tally().count(1);
+        <SharedAnswers as Tallied>::count(1);
         let recording = log.recording();
         let kept = self
             .slots
