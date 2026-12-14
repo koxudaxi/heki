@@ -207,7 +207,7 @@ pub struct Values<'f> {
     filled: FxHashMap<VarId, Vec<VarId>>,
     /// The value each value walked by [`Self::root`] is a copy of.
     roots: RefCell<FxHashMap<VarId, VarId>>,
-    /// The types of the values, inferred on the first ask ([`Self::types`]).
+    /// The types of the values, inferred on the first ask ([`Self::types_in`]).
     types: OnceCell<Rc<Inferred>>,
 }
 
@@ -735,7 +735,7 @@ impl Attempt<'_> {
         else {
             return Answer::Known(true);
         };
-        let types = flow.types(tcx);
+        let types = flow.types_in(tcx);
         let here = |b: BlockId| {
             types.ty_in(b, caught).is_none_or(|t| {
                 let members = t.members();
@@ -746,11 +746,12 @@ impl Attempt<'_> {
             Some(li) if self.kind == AttemptKind::Loop => {
                 goes_round(shape, budget, li, clause.body, here)
             }
-            // The dispatch of the `try` starts the handling of another exception.
+            // The second call of a handler retry is in the clause body, whose first block
+            // dominates it.
             _ => {
-                let dispatch = self.clauses[0].test;
+                let inside = |b| shape.dominators().dominates(clause.body, b);
                 reaches(shape, budget, clause.body, self.second.block, |b| {
-                    b != dispatch && here(b)
+                    inside(b) && here(b)
                 })
             }
         }
@@ -991,14 +992,14 @@ impl<'f> Values<'f> {
 
     /// The types of the function's values, inferred on the first ask in `tcx`, the context of
     /// its module.
-    fn types(&self, tcx: &TypeCtx<'_>) -> &Inferred {
+    fn types_in(&self, tcx: &TypeCtx<'_>) -> &Inferred {
         self.types.get_or_init(|| tcx.infer_types(self.f))
     }
 
     /// The value `v` holds as `tcx`, the context of the function's module, infers it
     /// ([`TypeCtx::infer`]).
-    pub fn val(&self, tcx: &TypeCtx<'_>, v: VarId) -> Option<Val> {
-        self.types(tcx).seen_val(v)
+    pub fn inferred_val(&self, tcx: &TypeCtx<'_>, v: VarId) -> Option<Val> {
+        self.types_in(tcx).seen_val(v)
     }
 
     /// Whether the value `v` is a copy of one defined in the body of loop `li` (an index into

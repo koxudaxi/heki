@@ -17839,6 +17839,32 @@ fn attribute_stores_between_retries_take_bounded_steps() {
     );
 }
 
+/// Thousands of handler retries, each running `parse` again only after another class than the
+/// one it raises, then one after its class (`EFF124`): whether a clause runs the call again for
+/// a class is one walk through the clause body, so the steps grow with the function and the
+/// last retry is reported.
+#[test]
+fn retries_checking_the_class_take_steps_linear_in_the_function() {
+    let shape = |n: usize| {
+        let retry = |class: &str| {
+            format!(
+                "    try:\n        parse(xs)\n    except Exception as error:\n        if not isinstance(error, {class}):\n            raise\n        parse(xs, strict=False)\n"
+            )
+        };
+        let mut src = format!("{RETRIED_PARSE}def load(xs):\n");
+        for _ in 0..n {
+            src.push_str(&retry("KeyError"));
+        }
+        src.push_str(&retry("Bad"));
+        let p = Project::new(&format!("bounds_retry_by_class_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let diags = past_budgets(2_000, &[], shape, eff124_counted);
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(12 + 6 * 2_000 + 6)], "{diags:#?}");
+}
+
 /// `heki check --select EFF124` of `p`, with the steps of its walks.
 fn eff124_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     let path = p.dir.join(".walk-steps.json");

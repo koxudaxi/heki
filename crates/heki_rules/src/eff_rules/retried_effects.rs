@@ -89,7 +89,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         // A value whose `len` runs no `__len__` of the project: an instance of a builtin
         // container no project class derives from. The types are inferred on the first ask.
         let builtin = |v: VarId| {
-            matches!(values.val(&tcx, v), Some(Val::Inst(class, _))
+            matches!(values.inferred_val(&tcx, v), Some(Val::Inst(class, _))
                 if CONTAINERS.contains(&class.as_str())
                     && (tcx.project.subclasses_of(&class, tcx.asker())).is_empty())
         };
