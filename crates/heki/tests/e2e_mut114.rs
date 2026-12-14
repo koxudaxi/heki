@@ -3055,15 +3055,17 @@ class Remote:
         return [key]
 
 
-class Plugin(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
+class Installs:
     @classmethod
     def install(cls, plugin):
         cls.register(plugin)
         return plugin
+
+
+class Plugin(Installs, ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
 
 
 class Extensions(Plugin):
@@ -3221,8 +3223,8 @@ def own_register(source):
 /// registered with the tested class or with a subclass of it (by a call or as a decorator), and
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
 /// and the claim is heuristic, also past a failed identity test with a sentinel and under a
-/// class pattern, for a registration through `cls` in a class method a subclass inherits or
-/// through a subclass's own `register`, and for a class whose base heki cannot name, whose metaclass is unknown. An
+/// class pattern, for a registration through `cls` in a class method an ABC inherits from a
+/// plain mixin and calls on a subclass, or through a subclass's own `register`, and for a class whose base heki cannot name, whose metaclass is unknown. An
 /// ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
 /// nothing is registered with, and a class with no ABC along its MRO whose own `register`
 /// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,

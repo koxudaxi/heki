@@ -9004,8 +9004,9 @@ impl ProjectDecls {
 
     /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
     /// a class not deriving from them. It passes the classes registered with the class or with
-    /// a subclass (`ModuleDecls::abc_registrations`, and through `cls` with a class or any
-    /// subclass, `ModuleDecls::cls_registrations`, where the class may be an ABC: one
+    /// a subclass (`ModuleDecls::abc_registrations`, and through `cls` with the class of the
+    /// method or any subclass, an ABC below a plain mixin too, `ModuleDecls::cls_registrations`,
+    /// where the class may be an ABC: one
     /// [`Self::nominal_classes`] leaves to `type` runs its own `register`), and those a
     /// `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
     /// registered with or taking a hook is one, with the project classes along its MRO.
@@ -9023,8 +9024,8 @@ impl ProjectDecls {
         let through_cls = (self.modules.values())
             .flat_map(|m| &m.cls_registrations)
             .map(|r| self.canonical(r))
-            .filter(abc)
-            .flat_map(with_subclasses);
+            .flat_map(with_subclasses)
+            .filter(abc);
         let hooked = (self.modules.values()).flat_map(|m| {
             (m.classes.iter())
                 .filter(|(_, d)| d.members.contains("__subclasshook__"))
