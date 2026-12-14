@@ -938,7 +938,7 @@ fn only_subclasses_of_the_iterated_container_may_run_code_to_advance() {
 /// and a method call the method itself. Without such a subclass the same join is exact.
 #[test]
 fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
-    let cases: [(&str, &str, &str, &str, (&str, &str)); 5] = [
+    let cases = [
         (
             "unpack",
             "class Row(tuple):\n    def __iter__(self):\n        yield from tuple.__iter__(self)\n\n\n",
