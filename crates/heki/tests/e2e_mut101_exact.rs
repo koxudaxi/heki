@@ -2707,6 +2707,79 @@ fn a_function_that_removes_the_entry_by_name_and_reads_it_again_leaves_a_value()
     );
 }
 
+/// A function that hands the instance on to one that removes the entry passes the removal on:
+/// the reads after `apply` and `forget` are not reported. Handing it on with another name, or on
+/// some paths only, leaves the read reported, exact and heuristic.
+const FORWARDED: &str = r#"from functools import cached_property
+
+
+def refresh(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    return getattr(obj, name)
+
+
+def drop(obj, name="data"):
+    obj.__dict__.pop(name, None)
+
+
+def apply(obj):
+    refresh(obj)
+
+
+def forget(obj):
+    drop(obj)
+
+
+def forget_other(obj):
+    drop(obj, "other")
+
+
+def forget_maybe(obj, flag):
+    if flag:
+        drop(obj)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def read(self):
+        apply(self)
+        return self.data
+
+    def read_forgot(self):
+        forget(self)
+        return self.data
+
+    def read_other(self):
+        forget_other(self)
+        return self.data
+
+    def read_maybe(self, flag):
+        forget_maybe(self, flag)
+        return self.data
+"#;
+
+#[test]
+fn a_function_handing_the_instance_on_removes_the_entry_its_callee_removes() {
+    let p = project("mut111_handed_removal_forwarded", FORWARDED);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 39, true),
+            report("MUT111", 51, true),
+            report("MUT111", 55, false),
+        ]
+    );
+}
+
 /// Definitions of one function under `if` and `else` with other literal defaults: a call
 /// leaving the argument out may remove either entry, and the read after it is heuristic. A call
 /// passing the name removes it under both.
