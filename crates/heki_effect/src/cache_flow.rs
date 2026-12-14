@@ -894,8 +894,9 @@ pub struct FlowBlock {
     /// the instruction after a removal of an entry (`del self.<name>`, a removal from
     /// `self.__dict__`), which raises only when the entry is absent, so that the entry is gone
     /// after it either way. Loading the instance's own `__dict__` does not raise: the class
-    /// keeps its cached values there. Nor does loading the function a project call runs. Of points with no event or write of the method between
-    /// them, only the first is kept: the entry holds the same at each.
+    /// keeps its cached values there. Nor does loading the function a project call runs. Of
+    /// points with no event or write of the method between them, only the first is kept: the
+    /// entry holds the same at each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<u32>,
     pub events: Vec<(u32, CacheEvent)>,
