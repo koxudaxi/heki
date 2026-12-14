@@ -1353,8 +1353,10 @@ pub fn hands_instance(site: &CallSite) -> bool {
 /// every target it can run changes the parameter it binds it to under the name (under some
 /// name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may remove the
 /// value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a removal from
-/// `obj.__dict__` do, nothing is there after the call, as after the method's own removal. Any
-/// other call leaves the entry as it was, changed.
+/// `obj.__dict__` do, the call may remove the entry. No fact of the target tells whether it does
+/// on every path, or where it raises: heki cannot tell what the entry holds after the call, as
+/// after a `self` call whose code it cannot see. Any other call leaves the entry as it was,
+/// changed.
 fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>) -> CallLeaves {
     let removes_handed = |bc: &BoundCallee| {
         let handed = (bc.params.iter().zip(0u8..)).filter(|(arg, _)| arg.param == Some((0, None)));
@@ -1379,9 +1381,13 @@ fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>)
         && !callees.is_empty()
         && callees.iter().all(removes_handed);
     if removes {
+        let open = ReturnsHolding {
+            open: true,
+            ..ReturnsHolding::default()
+        };
         CallLeaves {
-            holding: ReturnsHolding::default(),
-            raised: ReturnsHolding::KEPT,
+            holding: open,
+            raised: open,
             removes: true,
             reads: false,
         }
@@ -1432,7 +1438,8 @@ impl ProjectIndex {
     /// ([`ReturnsHolding::kept`] when one removes no entry named so or keeps it on some path,
     /// [`ReturnsHolding::open`] when heki cannot tell) and hold where they raise, and whether a
     /// callee removes the entry or reads the property. A project call handed the instance whose
-    /// targets remove the entry of the parameter they bind it to removes it.
+    /// targets may remove the entry of the parameter they bind it to leaves an open answer
+    /// ([`handed_call_leaves`]).
     pub fn call_leaves_cached(&self, site: &CallSite, prop: &str) -> CallLeaves {
         call_leaves(self, site, Some(prop), &|_| false)
     }

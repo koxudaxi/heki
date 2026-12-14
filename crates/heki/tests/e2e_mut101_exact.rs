@@ -2357,11 +2357,12 @@ fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fre
     );
 }
 
-/// A function the method hands its instance to that removes the entry of its parameter
-/// (`invalidate(self)`) removes the entry as the method's own removal does: the read after
-/// `refresh` is fresh on both of its paths, and a write before such a call is covered (`move`). A
-/// function that keeps the entry (`show(self)`) leaves the value from before: the read after
-/// `shown` stays reported, and so does the write before it (`move_shown`).
+/// A function the method hands its instance to that may remove the entry of its parameter
+/// (`invalidate(self)`) leaves an open answer: no fact tells whether it removes the entry on every
+/// path, or before it raises. The read after `refresh` is heuristic, never exact, and so are a
+/// write before such a call (`move`) and one in a handler the function raises into (`reload`).
+/// A function that keeps the entry (`show(self)`) leaves the value from before: the read after
+/// `shown` stays reported, exact.
 const HANDED_REMOVALS: &str = r#"from functools import cached_property
 
 
@@ -2371,6 +2372,12 @@ def invalidate(obj):
 
 def show(obj):
     print(obj.path)
+
+
+def reread(obj):
+    obj.__dict__.pop("data", None)
+    with open(obj.path) as f:
+        obj.raw = f.read()
 
 
 class Config:
@@ -2418,17 +2425,30 @@ class Config:
             self.__dict__.pop("data", None)
         self.path = path
         show(self)
+
+    def reload(self, path=None):
+        if path is not None:
+            self.path = path
+            self.__dict__.pop("data", None)
+            return
+        try:
+            reread(self)
+        except OSError:
+            self.path = "default"
 "#;
 
 #[test]
-fn a_function_handed_the_instance_that_removes_the_entry_removes_it() {
+fn a_function_handed_the_instance_that_may_remove_the_entry_leaves_an_open_answer() {
     let p = project("mut111_handed_removals", HANDED_REMOVALS);
     assert_eq!(
         tiers(&p),
         vec![
-            report("MUT101", 22, true),
-            report("MUT111", 44, true),
+            report("MUT101", 28, true),
+            report("MUT111", 39, false),
+            report("MUT111", 50, true),
             report("MUT101", 55, false),
+            report("MUT101", 61, false),
+            report("MUT101", 72, false),
         ]
     );
 }
@@ -3210,7 +3230,8 @@ fn reads_after_calls_that_remove_the_entry_on_some_paths_stay_reported() {
 /// value it computed in the handler, where a write leaves it stale and a read gets it: both are
 /// reported, heuristic. One whose method raises only after its removal (`Reloaded._reload`,
 /// where reading the file fails) brings nothing to the handler: neither its write nor the read
-/// after `_refresh` is reported.
+/// after `_refresh` is reported. A call that unpacks its arguments may raise binding them before
+/// its method runs (`Options.load`): the read in the handler is reported.
 const RAISED_BEFORE_THE_REMOVAL: &str = r#"from functools import cached_property
 
 
@@ -3290,6 +3311,30 @@ class Reloaded:
     def value(self):
         self._refresh()
         return self.data
+
+
+class Options:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def apply(self, *, path):
+        self.__dict__.pop("data", None)
+        self.path = path
+
+    def load(self, options):
+        try:
+            self.apply(**options)
+        except TypeError:
+            return self.data
+        return self.data
 "#;
 
 #[test]
@@ -3307,6 +3352,8 @@ fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
             report("MUT101", 51, false),
             report("MUT111", 52, false),
             report("MUT101", 65, true),
+            report("MUT101", 92, true),
+            report("MUT111", 102, true),
         ]
     );
 }

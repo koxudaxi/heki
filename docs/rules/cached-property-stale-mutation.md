@@ -233,7 +233,8 @@ It does not report:
   the value to the handler, and a write after it is reported, also one from a `self` call that
   raises before its own removal (`self.invalidate(path)` raising `ValueError` before it pops).
   One whose method raises only after its removal (reading a file after the pop) brings no value
-  to the handler.
+  to the handler, unless it unpacks its arguments (`self.apply(**options)`), which may raise
+  before the method runs.
   A removal under a test that finds the entry there (`if "prop" in self.__dict__:` or `in
   vars(self)`, or after `if "prop" not in self.__dict__: return`) leaves no value on the other
   path either: where the test fails the instance holds none. The test counts only where the
@@ -244,9 +245,10 @@ It does not report:
   method that removes the entry on some paths only (`self.maybe_clear(force)`) or bound to
   several definitions of which one removes nothing (a `def` under `if` in the class body). A
   stub under `if TYPE_CHECKING:` is no such definition: no call runs it. In a method that
-  removes the entry itself on some path, a call of a function it hands the instance to that
-  removes the entry of its parameter (`invalidate(self)` with `obj.__dict__.pop("prop", None)`
-  or `del obj.prop`) counts as a removal too. A read of the property computes the value where the entry is absent, as `getattr(self, "prop")`
+  removes the entry itself on some path, a call of a function it hands the instance to that may
+  remove the entry of its parameter (`invalidate(self)` with `obj.__dict__.pop("prop", None)` or
+  `del obj.prop`) leaves heki unable to tell whether a value is there after it, or where it
+  raises: a write before it, after it, or in a handler it raises into is heuristic. A read of the property computes the value where the entry is absent, as `getattr(self, "prop")`
   and `hasattr(self, "prop")` do too. A `self` method
   that removes the entry and then reads the property (`self.__dict__.pop("prop", None)`, then
   `return self.prop`) returns holding the value it computed: a write after the call is

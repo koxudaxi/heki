@@ -345,10 +345,6 @@ class Refreshed:
 
 
 
-def drop_config(holder: Handed) -> None:
-    holder.__dict__.pop("config", None)
-
-
 def show_config(holder: Handed) -> None:
     print(holder.path)
 
@@ -365,18 +361,6 @@ class Handed:
     def set_path(self, path: str) -> None:
         # EXPECT: MUT101 (the cached config keeps the old path)
         self.path = path
-
-    def refresh(self, path: str | None) -> None:
-        if path is None:
-            drop_config(self)
-        else:
-            self.path = path
-            self.__dict__.pop("config", None)
-
-    def refreshed(self, path: str | None) -> str:
-        self.refresh(path)
-        # MUST NOT report MUT111: `drop_config` removes the entry of the instance it is handed
-        return self.config
 
     def shown(self, path: str | None) -> None:
         if path is None:

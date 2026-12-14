@@ -437,19 +437,21 @@ fn stale_writes<'m, 'a>(
                         if ps.returns_self_attrs.contains(attr) {
                             own.retain(|w| w.rebinds);
                         }
-                        // A value stored back after an invalidation keeps the write from the
-                        // exact claim.
+                        // A value stored back after an invalidation, or one heki cannot tell is
+                        // there, keeps the write from the exact claim.
                         let mut uncovered = own.into_iter().filter_map(|w| {
                             match points.as_ref().map(|p| p.cover(flow, w.block, w.index)) {
                                 Some(Cover::Covered) => None,
-                                Some(Cover::Uncovered { stored }) => Some((w, stored)),
+                                Some(Cover::Uncovered { stored, open }) => {
+                                    Some((w, stored || open))
+                                }
                                 None => Some((w, false)),
                             }
                         });
-                        uncovered.next().map(|(w, stored)| (fi, w, stored))
+                        uncovered.next().map(|(w, unclaimed)| (fi, w, unclaimed))
                     },
                 );
-                let Some((fi, write, stored)) = stale.next() else {
+                let Some((fi, write, unclaimed)) = stale.next() else {
                     continue;
                 };
                 // Filter 3: disjoint constant dict keys.
@@ -461,7 +463,7 @@ fn stale_writes<'m, 'a>(
                 }
                 // A decorator may run code around the body that removes the kept value.
                 let as_written = (decls.function_decl(&m.key)).is_some_and(|d| d.runs_as_written);
-                let mut tiers = |fi: usize, write: &SelfAttrWrite, stored: bool| {
+                let mut tiers = |fi: usize, write: &SelfAttrWrite, unclaimed: bool| {
                     let kept = kept[fi].get_or_insert_with(|| {
                         let calls = calls.get_or_init(|| kept_values::calls_by_span(index, m));
                         kept_values::KeptAfterWrites::of(index, calls, &flows[fi], p_name)
@@ -472,22 +474,22 @@ fn stale_writes<'m, 'a>(
                                 index, decls, kb, &m.key, p_name, attr, write, kept, asker,
                             )
                     };
-                    let exact = !stored && established(writer_asker);
+                    let exact = !unclaimed && established(writer_asker);
                     let exact_in_tests = match writer_asker {
                         Asker::Tests => exact,
-                        Asker::Production => !stored && established(Asker::Tests),
+                        Asker::Production => !unclaimed && established(Asker::Tests),
                     };
                     (exact, exact_in_tests)
                 };
-                let (exact, exact_in_tests) = tiers(fi, write, stored);
+                let (exact, exact_in_tests) = tiers(fi, write, unclaimed);
                 let read_tier = |asker| tier_for(asker, exact, exact_in_tests);
                 let (read_exact, read_exact_in_tests) = match bound_definitions(decls, m) {
                     None => (read_tier(Asker::Production), read_tier(Asker::Tests)),
                     Some(bound) => {
                         let writes: Vec<(Span, bool, bool)> =
                             std::iter::once((write.span, exact, exact_in_tests))
-                                .chain(stale.map(|(fj, w, stored)| {
-                                    let (exact, exact_in_tests) = tiers(fj, w, stored);
+                                .chain(stale.map(|(fj, w, unclaimed)| {
+                                    let (exact, exact_in_tests) = tiers(fj, w, unclaimed);
                                     (w.span, exact, exact_in_tests)
                                 }))
                                 .collect();
@@ -732,8 +734,9 @@ enum Cover {
     Covered,
     /// A value may be left behind. `stored`: it may be one a store put back after the
     /// invalidation, which no getter computed from the attribute, so the exact claim does not
-    /// hold for it.
-    Uncovered { stored: bool },
+    /// hold for it. `open`: heki cannot tell whether one is there (an open answer of a function
+    /// handed the instance), and the exact claim does not hold either.
+    Uncovered { stored: bool, open: bool },
 }
 
 /// What a `self` call of a method that removes the property's entry leaves where heki cannot
@@ -772,15 +775,17 @@ impl CacheEvents {
             .map(|(_, site)| *site);
         for site in own_sites.filter(|site| site.recv_is_self || heki_effect::hands_instance(site))
         {
-            let leaves = calls.entry(site.span).or_default();
-            *leaves = leaves.join(index.call_leaves_cached(site, prop));
-        }
-        if matches!(open_call, OpenCall::Invalidates) {
-            // An open answer is given only for a call of a method that removes the entry.
-            for leaves in calls.values_mut() {
-                leaves.holding.open = false;
-                leaves.raised.open = false;
+            let mut left = index.call_leaves_cached(site, prop);
+            // An open answer is given only for a call of a method that removes the entry, which
+            // `MUT101` takes as an invalidation. A function handed the instance that may remove
+            // it is no `self` method whose code heki cannot see: a write before it stays
+            // reported, as before any call that may remove the entry.
+            if matches!(open_call, OpenCall::Invalidates) && site.recv_is_self {
+                left.holding.open = false;
+                left.raised.open = false;
             }
+            let leaves = calls.entry(site.span).or_default();
+            *leaves = leaves.join(left);
         }
         // A name the flow does not name sees only what every name sees.
         let name = (flow.names.iter().position(|n| n == prop))
@@ -877,8 +882,11 @@ impl CacheEvents {
         }
         let at = self.holding_before(block, index);
         let stored = at.has(Hold::Stored);
+        let open = ![Hold::Kept, Hold::Computed, Hold::Changed]
+            .into_iter()
+            .any(|h| at.has(h));
         if at.computed_possible() || stored {
-            Cover::Uncovered { stored }
+            Cover::Uncovered { stored, open }
         } else {
             Cover::Covered
         }

@@ -888,12 +888,13 @@ pub struct FlowBlock {
     /// Where an exception may leave the block for [`Self::exc_target`], or the method where the
     /// block has none, each as the index of the first instruction it has not run, in order: an
     /// instruction that may raise (a call also the one after it, as it may raise after doing
-    /// part of what it does, and a `self` call only that one: what its method may hold where it
-    /// raises covers a raise before its first instruction), the block's end for a `raise`, and
+    /// part of what it does, and a `self` call or a project call on another receiver only that
+    /// one unless it unpacks its arguments: what the walk takes it to leave where it raises
+    /// covers a raise before its first instruction), the block's end for a `raise`, and
     /// the instruction after a removal of an entry (`del self.<name>`, a removal from
     /// `self.__dict__`), which raises only when the entry is absent, so that the entry is gone
     /// after it either way. Loading the instance's own `__dict__` does not raise: the class
-    /// keeps its cached values there. Of points with no event or write of the method between
+    /// keeps its cached values there. Nor does loading the function a project call runs. Of points with no event or write of the method between
     /// them, only the first is kept: the entry holds the same at each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<u32>,
@@ -1497,14 +1498,14 @@ impl Holds {
     }
 
     /// What the entry may hold where an exception from `step` goes, `step` having raised partway:
-    /// a `self` call leaves what its targets may hold where they raise ([`raised_call`]). Any
-    /// other step leaves what it leaves after it: a removal raises only when the entry is
+    /// a call leaves what its targets may hold where they raise ([`raised_call`]). Any other
+    /// step leaves what it leaves after it: a removal raises only when the entry is
     /// absent, and the others raise before they change it (the state before them is taken
     /// at their own index).
     #[must_use]
     pub fn raised(self, step: EntryStep, leaves: impl Fn(Span) -> CallLeaves) -> Self {
         match step {
-            EntryStep::SelfCall(span) => {
+            EntryStep::SelfCall(span) | EntryStep::Calls(span) => {
                 let leaves = leaves(span);
                 self.map(|h| raised_call(h, leaves))
             }
@@ -1533,8 +1534,8 @@ fn after_call(held: Hold, leaves: CallLeaves) -> Holds {
     ])
 }
 
-/// What the entry under one name may hold where a `self` call that leaves `leaves` raised,
-/// along a path holding `held` before it: what its targets may hold where they raise
+/// What the entry under one name may hold where a call that leaves `leaves` raised, along a
+/// path holding `held` before it: what its targets may hold where they raise
 /// ([`CallLeaves::raised`]). Where that is the value from before the call, it is what was there,
 /// also changed by writes and calls done before the raise, and computed where a target reads the
 /// property, also changed since. Nothing may be there where a target removes the entry, and an
@@ -1574,9 +1575,9 @@ pub enum EntryStep {
     /// name, or not.
     StoresAny,
     /// A project call on another receiver or the getter of another property
-    /// ([`CacheEvent::Calls`]): one handed the instance, whose targets remove the entry of the
-    /// parameter they bind it to, removes it ([`CallLeaves`]), and any other changes what the
-    /// getter reads, as [`Self::Changes`].
+    /// ([`CacheEvent::Calls`]): one handed the instance, whose targets may remove the entry of
+    /// the parameter they bind it to, leaves an open answer ([`CallLeaves`]), and any other
+    /// changes what the getter reads, as [`Self::Changes`].
     Calls(Span),
     /// Anything else that may change what the getter reads: a write of another attribute, a
     /// store or removal under another name, a removal that may be another object's
@@ -2879,12 +2880,26 @@ fn flow_blocks(
     for bb in &f.blocks {
         let mut events = Vec::new();
         let mut raises = Vec::new();
+        // The variables holding the function a project call of the block runs: the module or an
+        // enclosing scope binds it, and loading it does not raise.
+        let callee_vars: FxHashSet<VarId> = (bb.insts.iter())
+            .filter(|inst| project_calls.contains(&inst.span))
+            .filter_map(|inst| match &inst.kind {
+                InstKind::Call { callee_var, .. } => *callee_var,
+                _ => None,
+            })
+            .collect();
         for (index, inst) in bb.insts.iter().enumerate() {
             let at = u32::try_from(index).unwrap_or(u32::MAX);
             kept_events(bb.id, at, names, &mut events);
             let raises_from = inst.kind.may_raise()
                 && namespace_load(&inst.kind, |v| types.get(&v))
-                    .is_none_or(|(_, obj)| !self_vars.contains(&obj));
+                    .is_none_or(|(_, obj)| !self_vars.contains(&obj))
+                && !matches!(
+                    &inst.kind,
+                    InstKind::LoadGlobal { dst, .. } | InstKind::LoadDeref { dst, .. }
+                        if callee_vars.contains(dst)
+                );
             // `getattr(self, "data")` calls the getter as `self.data` does: a read, whose getter
             // run is a project call as the attribute load's is, not a `self` call of the getter.
             let read = own.read_of(shape, &inst.kind).flatten();
@@ -2893,7 +2908,8 @@ fn flow_blocks(
                 InstKind::MethodCall { .. } | InstKind::Call { .. }
             ) && read.is_none()
                 && self_calls.contains(&inst.span);
-            if kept.is_some() && !self_call && project_calls.contains(&inst.span) {
+            let project_call = kept.is_some() && !self_call && project_calls.contains(&inst.span);
+            if project_call {
                 events.push((at, CacheEvent::Calls(inst.span)));
             }
             let event = match own.removal(&inst.kind, &key_name) {
@@ -2910,7 +2926,10 @@ fn flow_blocks(
             if raises_from {
                 // A removal raises only when the entry is absent: it is gone after it either
                 // way. A call may raise after doing part of what it does, or before: for a
-                // `self` call, its method's facts of where it raises tell both.
+                // `self` call, its method's facts of where it raises tell both, and for a project
+                // call on another receiver, what the walk takes it to leave where it raises
+                // ([`raised_call`]). One that unpacks its arguments may also raise binding them,
+                // before its target runs.
                 let removes = matches!(
                     event,
                     Some(
@@ -2923,7 +2942,16 @@ fn flow_blocks(
                     inst.kind,
                     InstKind::MethodCall { .. } | InstKind::Call { .. }
                 );
-                if !removes && !self_call {
+                let unpacks = match &inst.kind {
+                    InstKind::Call {
+                        kwargs, star_from, ..
+                    }
+                    | InstKind::MethodCall {
+                        kwargs, star_from, ..
+                    } => star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none()),
+                    _ => false,
+                };
+                if !removes && (unpacks || !(self_call || project_call)) {
                     raises.push(at);
                 }
                 if removes || calls {
