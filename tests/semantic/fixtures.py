@@ -210,6 +210,26 @@ class Reloaded:
             return self.config
         return ""
 
+    def _apply_overrides(self) -> None:
+        # EXPECT: MUT111 (`set_path` can leave the value read here stale)
+        if "override" in self.config:
+            self.path = self.path + ".override"
+
+    def reload_overridden(self) -> tuple[str, str]:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self._apply_overrides()
+        # EXPECT: MUT111 (`_apply_overrides` read the value, then changed the path it came from)
+        return first, self.config
+
+    def reload_overridden_checked(self) -> tuple[str, str]:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self._apply_overrides()
+        self.__dict__.pop("config", None)
+        # MUST NOT report MUT111: the pop after the call makes the getter run again
+        return first, self.config
+
 
 class Invalidated:
     def __init__(self, path: str) -> None:

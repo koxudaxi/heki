@@ -1300,6 +1300,84 @@ fn a_read_after_the_read_that_computed_the_value_gets_that_value() {
     );
 }
 
+/// A `self` call of a method that reads the property may compute the value and then change what
+/// the getter reads (`_apply_overrides` rebinds the path after its read): a read after the call
+/// is reported, heuristic. A method that also removes the entry whenever it returns, or a
+/// removal after the call, leaves no value behind for the read.
+const READ_BY_CALLS: &str = r#"from functools import cached_property
+
+
+class Settings:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        self.path = path
+
+    def _apply_overrides(self) -> None:
+        if "override" in self.config:
+            self.path = self.path + ".override"
+
+    def _apply_and_forget(self) -> None:
+        if "override" in self.config:
+            self.path = self.path + ".override"
+        self.__dict__.pop("config", None)
+
+    def reload(self) -> tuple[str, str]:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self._apply_overrides()
+        return first, self.config
+
+    def reload_overridden(self) -> str:
+        self.__dict__.pop("config", None)
+        self._apply_overrides()
+        return self.config
+
+    def reload_forgetting(self) -> tuple[str, str]:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self._apply_and_forget()
+        return first, self.config
+
+    def reload_checked(self) -> tuple[str, str]:
+        self.__dict__.pop("config", None)
+        first = self.config
+        self._apply_overrides()
+        self.__dict__.pop("config", None)
+        return first, self.config
+"#;
+
+#[test]
+fn a_read_after_a_call_that_reads_the_property_may_get_a_changed_value() {
+    let p = Project::new("mut111_read_by_calls");
+    p.write("app.py", READ_BY_CALLS);
+    let diags = diagnostics(&p, &["--select", "MUT111"]);
+    let got: Vec<(&str, u64, &str)> = (diags.iter())
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("Settings._apply_overrides", 16, "exact"),
+            ("Settings._apply_and_forget", 20, "exact"),
+            ("Settings.reload", 28, "heuristic"),
+            ("Settings.reload_overridden", 33, "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A removal loop leaves the entry empty only if neither evaluating an argument nor
 /// applying the update puts the entry back. Each class has just one writer and reader.
 #[test]
