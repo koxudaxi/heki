@@ -4830,6 +4830,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
+    /// The answers of [`Self::binds_any`] so far, by class, names, and asker; cleared with the
+    /// indexes.
+    binds: KeptAnswers<(String, String, Asker), bool>,
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
     /// the indexes.
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
@@ -5307,6 +5310,7 @@ impl ProjectDecls {
             attr_candidates: Default::default(),
             found_before_stores: Default::default(),
             held_attrs: Default::default(),
+            binds: Default::default(),
             constructed_values: Default::default(),
             overriding: Default::default(),
             first_of_both: Default::default(),
@@ -5525,6 +5529,7 @@ impl ProjectDecls {
         self.attr_candidates.clear();
         self.found_before_stores.clear();
         self.held_attrs.clear();
+        self.binds.clear();
         self.constructed_values.clear();
         self.overriding.clear();
         self.first_of_both.clear();
@@ -8739,19 +8744,27 @@ impl ProjectDecls {
     /// Whether a class an instance of the project class `class` may be
     /// ([`Self::value_classes`]) binds one of `names`, in its body or by a store after it
     /// ([`Self::lookup_rebound`], [`Self::bound_after_body`]): by a `def`, an assignment
-    /// (`__iter__ = iter_rows`), an alias, or a decorator's result.
+    /// (`__iter__ = iter_rows`), an alias, or a decorator's result. The answer is kept per class,
+    /// so the loops over a base in each of its subclasses walk them once.
     pub(crate) fn binds_any(&self, class: &str, names: &[&str], asker: Asker) -> bool {
-        let binds = |c: &String| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            self.class(c).is_none_or(|d| {
-                (names.iter()).any(|n| {
-                    d.members.contains(*n) || self.lookup_rebound(std::slice::from_ref(c), n, asker)
+        let class = self.canonical(class);
+        let key = (class.clone(), names.join(" "), asker);
+        self.kept(&self.binds, key, || {
+            let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::binds_any");
+            let binds = |c: &String| {
+                budget.take(1);
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                self.class(c).is_none_or(|d| {
+                    (names.iter()).any(|n| {
+                        d.members.contains(*n)
+                            || self.lookup_rebound(std::slice::from_ref(c), n, asker)
+                    })
                 })
-            })
-        };
-        let classes = self.value_classes(&self.canonical(class));
-        let after_body = |n: &&str| self.bound_after_body(&classes, n, asker);
-        classes.iter().any(binds) || names.iter().any(after_body)
+            };
+            let classes = self.value_classes(&class);
+            let after_body = |n: &&str| self.bound_after_body(&classes, n, asker);
+            classes.iter().any(binds) || names.iter().any(after_body)
+        })
     }
 
     /// Whether `class` is a nominal container ABC ([`ContainerFamily::nominal_abc`]) whose
@@ -17120,7 +17133,9 @@ pub(crate) enum PatternGet {
     /// As `dict.get` does, whatever a project `__getitem__` gives: a value the instance of this
     /// library container holds ([`ProjectDecls::stored_view`]).
     Stored(Obj),
-    /// By code heki does not follow: a project `get`, or another library's.
+    /// As the call `obj.get(key)` does: a project `get` reads what it chooses.
+    Method,
+    /// By code heki does not follow: another library's `get` over a project `__getitem__`.
     Open,
 }
 
@@ -18264,7 +18279,7 @@ impl<'a> TypeCtx<'a> {
     /// standard-library class deriving from it that keeps its `get` (`defaultdict`), what its
     /// container base holds. Another library's `get` reads what a subscript reads while
     /// `__getitem__` is no project function. A project `get` in the class or a subclass reads
-    /// what it chooses.
+    /// what it chooses: the value is what the call gives.
     pub(crate) fn pattern_get(&self, obj: Option<&Val>) -> PatternGet {
         let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
             return PatternGet::Open;
@@ -18276,7 +18291,7 @@ impl<'a> TypeCtx<'a> {
             )
         };
         if project("get") {
-            return PatternGet::Open;
+            return PatternGet::Method;
         }
         let base = self.project.library_base(class);
         if base
