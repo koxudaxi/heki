@@ -135,6 +135,25 @@ struct Steps {
     spent: bool,
 }
 
+/// The metered tables whose reads a shape's test is known to grow faster than the shape, by the
+/// name of the test, each with the loop that reads them (docs/development.md, "Analysis cost"):
+/// the steps of an owner named after a table count the entries the table handed out. The list only
+/// shrinks: a test fails on a listed table whose reads grow no faster than the shape.
+const KNOWN_READS: &[(&str, &[&str], &str)] = &[
+    // KNOWN_READS_ENTRIES
+];
+
+/// The tables [`KNOWN_READS`] lists for the running test, which the test harness runs on a
+/// thread named after it.
+fn known_reads() -> &'static [&'static str] {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or_default();
+    let test = test.rsplit("::").next().unwrap_or(test);
+    (KNOWN_READS.iter())
+        .find(|(name, ..)| *name == test)
+        .map_or(&[], |(_, tables, _)| tables)
+}
+
 /// The steps of each owner, of all its functions (`None`) and of each function by qualified name
 /// (an unmetered budget, over a whole rule run, under the empty name).
 type StepsByOwner = BTreeMap<(String, Option<String>), Steps>;
@@ -174,10 +193,10 @@ fn walk_steps(path: &Path) -> StepsByOwner {
 }
 
 /// The owners and functions whose walks take more than [`MAX_STEP_GROWTH`] times the steps from
-/// `small` to `large`. Where the large run spends a budget, its steps are those of the budget,
-/// proportional to the function: the limits are compared, which grow faster when an owner makes
-/// a budget per item of the function instead of one for all.
-fn step_growth(small: &StepsByOwner, large: &StepsByOwner) -> Vec<String> {
+/// `small` to `large`, each with its counts. Where the large run spends a budget, its steps are
+/// those of the budget, proportional to the function: the limits are compared, which grow faster
+/// when an owner makes a budget per item of the function instead of one for all.
+fn step_growth(small: &StepsByOwner, large: &StepsByOwner) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (key, l) in large {
         let Some(s) = small.get(key) else {
@@ -193,8 +212,11 @@ fn step_growth(small: &StepsByOwner, large: &StepsByOwner) -> Vec<String> {
         };
         let growth = after as f64 / before.max(1) as f64;
         if growth > MAX_STEP_GROWTH {
-            out.push(format!(
-                "{key:?}: {before} steps at size / {SCALE}, {after} at size ({growth:.1} times)"
+            out.push((
+                key.0.clone(),
+                format!(
+                    "{key:?}: {before} steps at size / {SCALE}, {after} at size ({growth:.1} times)"
+                ),
             ));
         }
     }
@@ -225,11 +247,21 @@ fn past_budgets<T>(
     let (small, large) = (shape(n / SCALE), shape(n));
     let (_, small_steps) = counted(&small);
     let (diags, large_steps) = counted(&large);
-    let grown = step_growth(&small_steps, &large_steps);
+    let known = known_reads();
+    let (listed, grown): (Vec<_>, Vec<_>) = (step_growth(&small_steps, &large_steps).into_iter())
+        .partition(|(owner, _)| known.contains(&owner.as_str()));
+    let grown: Vec<String> = grown.into_iter().map(|(_, growth)| growth).collect();
     assert!(
         grown.is_empty(),
         "the walks take steps growing faster than the shape:\n{}",
         grown.join("\n")
+    );
+    let linear: Vec<&&str> = (known.iter())
+        .filter(|table| !listed.iter().any(|(owner, _)| owner == **table))
+        .collect();
+    assert!(
+        linear.is_empty(),
+        "the reads of {linear:?} grow no faster than the shape: remove them from KNOWN_READS"
     );
     let spent: Vec<&str> = large_steps
         .iter()
