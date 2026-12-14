@@ -976,7 +976,7 @@ impl Wall {
     pub(crate) fn forbid(self) -> &'static str {
         match self {
             Self::Blocking => "blocking",
-            Self::Environment => "reads-environment",
+            Self::Environment => CatalogToken::ReadsEnvironment.name(),
         }
     }
 }
