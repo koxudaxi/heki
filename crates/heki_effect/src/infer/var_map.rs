@@ -104,23 +104,24 @@ impl<T> VarMap<T> {
         T: Hash + Eq,
     {
         let mut hashes = FxHashMap::default();
-        let mut by_hash: FxHashMap<u64, Vec<(usize, &Rc<Node<T>>)>> = FxHashMap::default();
-        let mut next = 1;
+        // The first map of each number (number 1 first), and the numbers by hash.
+        let mut firsts: Vec<&Rc<Node<T>>> = Vec::new();
+        let mut by_hash: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
         let numbers = (maps.iter())
             .map(|m| {
                 let Some(root) = &m.0 else {
                     return 0;
                 };
                 let alike = by_hash.entry(hash(root, &mut hashes)).or_default();
-                if let Some((number, _)) = alike.iter().find(|(_, other)| equal(other, root)) {
+                if let Some(number) = alike.iter().find(|n| equal(firsts[**n - 1], root)) {
                     return *number;
                 }
-                alike.push((next, root));
-                next += 1;
-                next - 1
+                firsts.push(root);
+                alike.push(firsts.len());
+                firsts.len()
             })
             .collect();
-        (numbers, next)
+        (numbers, firsts.len() + 1)
     }
 }
 
