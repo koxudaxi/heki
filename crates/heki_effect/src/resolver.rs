@@ -9936,7 +9936,6 @@ impl ProjectDecls {
         const VALUE_HOOKS: &[&str] = &["__new__", "_missing_", "_value_", "value"];
         let mro = self.mro(class);
         let mut is_enum = false;
-        let mut mixin = None;
         let mut keeps_bound_values = true;
         for c in mro.iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
@@ -9950,9 +9949,8 @@ impl ProjectDecls {
                 }
             }
             is_enum |= ENUMS.contains(&c.as_str());
-            mixin = mixin.or_else(|| ENUM_MIXINS.iter().find(|(m, _)| m == c).map(|(_, t)| *t));
         }
-        if let Some(data_type) = is_enum.then_some(mixin)? {
+        if let Some(data_type) = is_enum.then(|| enum_mixin(&mro))? {
             return Some(Ty::inst(data_type));
         }
         let kinds = &self.class(class)?.body_value_kinds;
@@ -9966,6 +9964,16 @@ impl ProjectDecls {
         keeps_bound_values
             .then(|| Ty::of_members(kinds.iter().map(instance)))
             .flatten()
+    }
+
+    /// Whether every member of the project enumeration `class` is an `int`: it mixes `int` in
+    /// (an `IntEnum`, an `IntFlag`, `class Exit(int, Enum)`).
+    pub(crate) fn int_enum(&self, class: &str) -> bool {
+        let mro = self.mro(class);
+        for c in mro.iter() {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+        }
+        mro.iter().any(|c| ENUMS.contains(&c.as_str())) && enum_mixin(&mro) == Some("builtins.int")
     }
 
     /// Whether reading `attr` on the class object of the project enumeration `class` gives one
@@ -14078,6 +14086,13 @@ fn def_binds_descriptor(decls: &ModuleDecls, decorators: &[String]) -> bool {
 
 /// Whether the enumeration machinery reserves the class-body name `name`, which then makes no
 /// member: a `__dunder__` or `_sunder_` name, as the `enum` module tells them.
+/// The data type an enumeration of the method resolution order `mro` mixes in, which its
+/// members are instances of ([`ENUM_MIXINS`]).
+fn enum_mixin(mro: &[String]) -> Option<&'static str> {
+    mro.iter()
+        .find_map(|c| ENUM_MIXINS.iter().find(|(m, _)| m == c).map(|(_, t)| *t))
+}
+
 fn enum_reserved_name(name: &str) -> bool {
     let b = name.as_bytes();
     let n = b.len();

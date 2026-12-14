@@ -703,15 +703,21 @@ fn is_cli_boundary(
 }
 
 /// What the call at `site` does with the exception being handled: what each of its project
-/// callees, at least one, does ([`heki_effect::EffectSummary::error_report`]).
+/// callees, at least one, does ([`heki_effect::EffectSummary::error_report`]). A body that does
+/// not run here and now (a coroutine only created, a function run on a worker) runs without the
+/// exception being handled.
 fn helper_report(cx: &CheckContext<'_>, site: &CallSite) -> ErrorReport {
     let report = |bc: &BoundCallee| {
-        cx.index
-            .summary(&bc.callee)
+        (cx.index.summary(&bc.callee))
+            .filter(|s| {
+                cx.index
+                    .delivery(site, s)
+                    .is_some_and(|d| d.into == Facts::Body)
+            })
             .map_or(ErrorReport::Silent, |s| s.error_report)
     };
     (site.project_callees().iter().map(report).min())
-        .filter(|_| site.role == SiteRole::Call)
+        .filter(|_| site.runner != Runner::Worker)
         .unwrap_or_default()
 }
 

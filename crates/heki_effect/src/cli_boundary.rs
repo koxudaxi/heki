@@ -3,14 +3,15 @@
 //! an `except` clause's body and for a function such a body calls
 //! ([`crate::EffectSummary::error_report`]).
 //!
-//! - **Reports**: a call writes to `sys.stderr` (`print` with `file=sys.stderr`,
-//!   `sys.stderr.write`), prints the traceback, or logs through `logging` with the exception
-//!   (`exception()`, `exc_info=`, or the exception a clause binds, or text formatted from it, as an
-//!   argument), or calls a project function that reports.
+//! - **Reports**: on every path to each `return`, a call writes to `sys.stderr` (`print` with
+//!   `file=sys.stderr`, `sys.stderr.write`), prints the traceback, or logs through `logging` with
+//!   the exception (`exception()`, `exc_info=`, or the exception a clause binds, or text
+//!   formatted from it, as an argument), or calls a project function that reports. A report
+//!   only some paths make (under a flag, in a clause of its own) does not count.
 //! - **Exit status**: an integer constant (a literal, or a module-level name bound once to an
-//!   integer), a member of an enumeration whose values are integers read on its class
-//!   (`Exit.ERROR` of `class Exit(IntEnum)`), or the result of a project function that reports
-//!   and returns an exit status.
+//!   integer), a member of an enumeration that mixes `int` in read on its class (`Exit.ERROR` of
+//!   `class Exit(IntEnum)`), or the result of a project function that reports and returns an
+//!   exit status.
 
 use crate::consumption::resolve_inst;
 use crate::{Callee, TypeCtx, Val};
@@ -41,9 +42,9 @@ pub enum ErrorReport {
     /// It does not report it.
     #[default]
     Silent,
-    /// It reports it.
+    /// It reports it before every `return`, at least one.
     Reports,
-    /// It reports it and returns an exit status on every `return`, at least one.
+    /// It reports it before every `return`, at least one, and returns an exit status there.
     ReportsWithStatus,
 }
 
@@ -65,13 +66,26 @@ pub fn error_report(
     called: impl Fn(&Inst) -> ErrorReport,
 ) -> ErrorReport {
     let f = shape.f;
-    let reports = (blocks.iter())
-        .flat_map(|b| &f.block(*b).insts)
-        .any(|inst| {
-            reports_error(shape, tcx, types, &inst.kind, caught)
-                || called(inst) >= ErrorReport::Reports
-        });
-    if !reports {
+    let reporting: Vec<BlockId> = (blocks.iter().copied())
+        .filter(|b| {
+            f.block(*b).insts.iter().any(|inst| {
+                reports_error(shape, tcx, types, &inst.kind, caught)
+                    || called(inst) >= ErrorReport::Reports
+            })
+        })
+        .collect();
+    if reporting.is_empty() {
+        return ErrorReport::Silent;
+    }
+    let dominators = shape.dominators();
+    let returns: Vec<(BlockId, Option<VarId>)> = (blocks.iter())
+        .filter_map(|b| match f.block(*b).terminator {
+            Terminator::Return(value) => Some((*b, value)),
+            _ => None,
+        })
+        .collect();
+    let reported = |b: BlockId| reporting.iter().any(|r| dominators.dominates(*r, b));
+    if returns.is_empty() || !returns.iter().all(|(b, _)| reported(*b)) {
         return ErrorReport::Silent;
     }
     let status = |v: VarId| {
@@ -80,13 +94,7 @@ pub fn error_report(
                 .inst(shape.copy_root(v))
                 .is_some_and(|inst| called(inst) == ErrorReport::ReportsWithStatus)
     };
-    let mut returns = (blocks.iter())
-        .filter_map(|b| match f.block(*b).terminator {
-            Terminator::Return(value) => Some(value),
-            _ => None,
-        })
-        .peekable();
-    if returns.peek().is_some() && returns.all(|value| value.is_some_and(status)) {
+    if returns.iter().all(|(_, value)| value.is_some_and(status)) {
         ErrorReport::ReportsWithStatus
     } else {
         ErrorReport::Reports
@@ -105,7 +113,7 @@ pub(crate) fn of_function(
 }
 
 /// Whether `v` holds an exit status of its own: an integer constant, or a member of an
-/// enumeration whose values are integers read on its class.
+/// enumeration that mixes `int` in, read on its class.
 fn exit_status(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -123,9 +131,7 @@ fn exit_status(
     let Some(Val::Ref(class)) = types.get(obj) else {
         return false;
     };
-    tcx.project.enum_member(class, attr)
-        && (tcx.project.enum_value_class(class))
-            .is_some_and(|value| matches!(value.members(), [o] if o.class == "builtins.int"))
+    tcx.project.enum_member(class, attr) && tcx.project.int_enum(class)
 }
 
 /// Whether the call `kind` reports the error being handled, `caught` the exception a clause

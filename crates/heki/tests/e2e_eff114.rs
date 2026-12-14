@@ -998,12 +998,14 @@ fn a_module_constant_status_is_a_cli_boundary() {
     );
 }
 
-/// Enumerations whose members' values are integers, in the module and imported, and helpers that
-/// report the error and return the status: in the module, imported, a method, or a helper that
-/// only reports before the clause returns its own status. A member of a `StrEnum`, a name a
-/// parameter shadows, a helper returning text or not reporting, and a helper defined twice, one
-/// definition returning text, are no CLI boundary.
-const STATUS_THROUGH: &str = r#"import sys
+/// Enumerations that mix `int` in, in the module and imported, and helpers that report the error
+/// and return the status: in the module, imported, a method, or a helper that only reports
+/// before the clause returns its own status. A member of a plain `Enum` bound to an integer or of
+/// a `StrEnum`, a name a parameter shadows, a helper returning text or not reporting, a helper
+/// defined twice with one definition returning text, a helper reporting only under a flag or in
+/// a clause of its own, and a coroutine only scheduled are no CLI boundary.
+const STATUS_THROUGH: &str = r#"import asyncio
+import sys
 import traceback
 from enum import Enum, IntEnum, IntFlag, StrEnum
 
@@ -1201,6 +1203,49 @@ def helper_defined_twice(children):
         return 0
     except Exception:
         return _fail_here()
+
+
+def _fallback(debug=False) -> int:
+    if debug:
+        traceback.print_exc()
+    return 0
+
+
+def reported_only_under_a_flag(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _fallback()
+
+
+def _reset(children) -> int:
+    try:
+        children.clear()
+    except AttributeError:
+        traceback.print_exc()
+    return 0
+
+
+def reporting_another_error(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _reset(children)
+
+
+async def _record_failure() -> None:
+    traceback.print_exc()
+
+
+async def report_scheduled(children, tasks):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        tasks.append(asyncio.create_task(_record_failure()))
+        return 2
 "#;
 
 #[test]
@@ -1222,11 +1267,15 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
     assert_eq!(
         reported,
         [
+            "int_values",
             "text_enum",
             "shadowed_enum",
             "text_from_a_reporting_helper",
             "status_from_a_silent_helper",
             "helper_defined_twice",
+            "reported_only_under_a_flag",
+            "reporting_another_error",
+            "report_scheduled",
         ]
     );
 }
