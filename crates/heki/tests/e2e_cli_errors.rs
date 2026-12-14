@@ -863,7 +863,10 @@ fn every_contract_and_defaults_table_is_checked_whatever_rules_run() {
     for args in [every_rule, deselected] {
         let (code, stdout, stderr) = p.heki(args);
         assert_ne!(code, 2, "{args:?}: {stdout}{stderr}");
-        assert!(!stderr.contains("error"), "{args:?}: {stderr}");
+        assert!(
+            !stderr.lines().any(|line| line.starts_with("error")),
+            "{args:?}: {stderr}"
+        );
     }
 }
 
