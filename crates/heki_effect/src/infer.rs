@@ -3174,7 +3174,11 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// value may run a method of a class registered with it, or of any class.
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let narrowed = self.narrow_by_class(t, classes, truth);
-        if !truth || !classes.iter().any(|k| self.cx.project.instance_test_open(k)) {
+        if !truth
+            || !classes
+                .iter()
+                .any(|k| self.cx.project.instance_test_open(k))
+        {
             return narrowed;
         }
         match narrowed {

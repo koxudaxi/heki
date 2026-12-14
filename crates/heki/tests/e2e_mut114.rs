@@ -2965,3 +2965,199 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
         "{diags:#?}"
     );
 }
+
+const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC
+from functools import cache
+
+MISSING = object()
+
+
+class HeaderMeta(type):
+    def __instancecheck__(cls, obj):
+        return True
+
+
+class Header(metaclass=HeaderMeta):
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Plain:
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Other:
+    def fields(self, sep: str) -> list[str]:
+        return [sep]
+
+
+class Catalog(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class LiveCatalog:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+Catalog.register(LiveCatalog)
+
+
+class Base(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Child(Base):
+    pass
+
+
+@Child.register
+class Remote:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Structural(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def __subclasshook__(cls, other):
+        if cls is Structural and any("items" in vars(b) for b in other.__mro__):
+            return True
+        return NotImplemented
+
+
+class Unregistered(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Registry:
+    kinds: dict[str, type] = {}
+
+    @classmethod
+    def register(cls, kind):
+        cls.kinds[kind.__name__] = kind
+        return kind
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Registry.register
+class Listed(Registry):
+    pass
+
+
+def meta_unknown(value):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def meta_known(value: Header | Other):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def plain(value):
+    if isinstance(value, Plain):
+        value.fields(",").append("x")
+
+
+def registered_known(source: Catalog | LiveCatalog):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def registered_unknown(source):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def registered_past_sentinel(rows: dict[str, object]):
+    value = rows.get("main", MISSING)
+    if value is MISSING:
+        return
+    if isinstance(value, Catalog):
+        value.items("new").append("x")
+
+
+def registered_matched(source):
+    match source:
+        case Catalog():
+            source.items("new").append("x")
+
+
+def registered_with_subclass(source):
+    if isinstance(source, Base):
+        source.items("new").append("x")
+
+
+def hooked(source):
+    if isinstance(source, Structural):
+        source.items("new").append("x")
+
+
+def unregistered(source):
+    if isinstance(source, Unregistered):
+        source.items("new").append("x")
+
+
+def own_register(source):
+    if isinstance(source, Registry):
+        source.items("new").append("x")
+"#;
+
+/// A true `isinstance` test leaves a value of no known class, or of a class the test does not
+/// take, an instance of the tested class and its subclasses only where no other class passes
+/// the test. A metaclass may define `__instancecheck__`, and `abc.ABCMeta` passes a class
+/// registered with the tested class or with a subclass of it (by a call or as a decorator), and
+/// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
+/// and the claim is heuristic, also past a failed identity test with a sentinel and under a
+/// class pattern. An ordinary class, an ABC nothing is registered with, and a class whose own
+/// `register` method takes the call keep the claim exact.
+#[test]
+fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
+    let p = Project::new("mut114_open_instance_tests");
+    p.write("catalogs.py", OPEN_INSTANCE_TESTS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("meta_unknown", "heuristic"),
+            ("meta_known", "heuristic"),
+            ("plain", "exact"),
+            ("registered_known", "heuristic"),
+            ("registered_unknown", "heuristic"),
+            ("registered_past_sentinel", "heuristic"),
+            ("registered_matched", "heuristic"),
+            ("registered_with_subclass", "heuristic"),
+            ("hooked", "heuristic"),
+            ("unregistered", "exact"),
+            ("own_register", "exact"),
+        ],
+        "{diags:#?}"
+    );
+}

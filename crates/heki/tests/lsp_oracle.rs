@@ -5749,6 +5749,37 @@ fn steps_sentinel_identity() -> Vec<Step> {
     ]
 }
 
+/// A call on a value a true `isinstance` test of an ABC narrows runs the ABC's method only while
+/// no module registers another class with it: the exact report goes once another module calls
+/// `register`, and comes back once that call goes.
+fn steps_registered_instance_test() -> Vec<Step> {
+    const BASE: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Catalog(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
+    const LIVE: &str =
+        "class LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
+    const REGISTERED: &str = "from pkg.catalog_base import Catalog\n\n\nclass LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nCatalog.register(LiveCatalog)\n";
+    const REPORTED: Reported = &[(13, "MUT114")];
+    vec![
+        Step::new(
+            "a true isinstance test of an ABC nothing registers with leaves its instances",
+            vec![
+                Action::Create("pkg/catalog_base.py", BASE.to_owned()),
+                Action::Create("pkg/catalog_live.py", LIVE.to_owned()),
+            ],
+        )
+        .reported("pkg/catalog_base.py", REPORTED),
+        Step::new(
+            "another module registers a class with the ABC",
+            vec![save("pkg/catalog_live.py", REGISTERED)],
+        )
+        .absent(&[("pkg/catalog_base.py", "MUT114")]),
+        Step::new(
+            "the registration goes",
+            vec![save("pkg/catalog_live.py", LIVE)],
+        )
+        .reported("pkg/catalog_base.py", REPORTED),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -16980,6 +17011,7 @@ sessions!(editing, Session::start, {
     own_get_forwarding: steps_own_get_forwarding,
     class_attribute_getters: steps_class_attribute_getters,
     sentinel_identity: steps_sentinel_identity,
+    registered_instance_test: steps_registered_instance_test,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
