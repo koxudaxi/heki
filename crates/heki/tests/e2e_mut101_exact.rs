@@ -2891,7 +2891,8 @@ fn an_entry_removed_under_two_spellings_is_open_after_the_call() {
 /// Two parameters naming the same entry (`self._invalidate("summary")` with
 /// `dependent="summary"`) are two spellings too: the path that skips the second removal is one
 /// the first already took, so the read after the call is heuristic, through a `self` call and
-/// through a function handed the instance alike.
+/// through a function handed the instance alike. A function whose every spelling leaves the
+/// entry absent (`clear_both(self, "summary")`) removes it: the read after it is not reported.
 const TWO_PARAMETERS: &str = r#"from functools import cached_property
 
 
@@ -2928,6 +2929,15 @@ class Report:
     def update_handed(self, raw):
         drop_both(self, "summary")
         self.raw = raw
+
+    def read_cleared(self):
+        clear_both(self, "summary")
+        return self.summary
+
+
+def clear_both(obj, name):
+    obj.__dict__.pop(name, None)
+    obj.__dict__.pop("summary", None)
 "#;
 
 #[test]
@@ -2941,6 +2951,94 @@ fn two_parameters_naming_the_entry_leave_it_open_after_the_call() {
             report("MUT111", 32, false),
             report("MUT101", 36, false),
         ]
+    );
+}
+
+/// A function that removes the entry only under `if obj is not None:` removes it at a call
+/// handing it the instance, which is never `None`: the read and the write after the call are
+/// not reported.
+const NOT_NONE: &str = r#"from functools import cached_property
+
+
+def forget(obj):
+    if obj is not None:
+        obj.__dict__.pop("data", None)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def read(self):
+        forget(self)
+        return self.data
+
+    def set_raw(self, raw):
+        forget(self)
+        self.raw = raw
+"#;
+
+#[test]
+fn a_removal_under_a_test_that_the_instance_is_not_none_removes_the_entry() {
+    let p = project("mut111_handed_removal_not_none", NOT_NONE);
+    assert_eq!(tiers(&p), vec![report("MUT101", 18, true)]);
+}
+
+/// A method that removes the entry under its parameter's name after `self` calls
+/// (`self.reset()`, which removes another entry, and `self.note()`, which removes none): the
+/// calls may not remove the entry the caller names, as it passes the name, and the removal
+/// after them leaves it absent. The reads after `self._forget("summary")` are not reported.
+const NAMED_AFTER_CALLS: &str = r#"from functools import cached_property
+
+
+class Report:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    @cached_property
+    def summary(self):
+        return str(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def reset(self):
+        self.__dict__.pop("data", None)
+
+    def note(self):
+        return self.raw
+
+    def _forget(self, name):
+        self.reset()
+        self.note()
+        self.__dict__.pop(name, None)
+
+    def read_summary(self):
+        self._forget("summary")
+        return self.summary
+
+    def read_data(self):
+        self._forget("summary")
+        return self.data
+"#;
+
+#[test]
+fn a_removal_by_the_parameter_s_name_after_self_calls_removes_the_entry() {
+    let p = project("mut111_handed_removal_named_after_calls", NAMED_AFTER_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 17, true), report("MUT101", 17, true)]
     );
 }
 
