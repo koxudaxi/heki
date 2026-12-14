@@ -3534,6 +3534,12 @@ pub struct CallSite {
     /// sites have any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_flows: Option<Box<Vec<readonly::ItemFlow>>>,
+    /// For a method an instruction runs implicitly: how the instruction's value comes from the
+    /// method's result (a getter of one name or key gives its last lookup's result, or a field
+    /// stored below a property's result). `None` when the value is not that result: a getter of
+    /// several names or keys builds a new tuple.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gives: Option<ReturnStep>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
     /// an `invalidation` contract is configured).
     pub flow: Option<SiteFlow>,
@@ -3760,9 +3766,6 @@ pub enum CallbackBinding {
     Getter {
         /// A later component of a dotted name runs on the preceding result.
         on_argument: bool,
-        /// A single name or key can give back this lookup or a field stored
-        /// below it. Several names or keys produce a new tuple.
-        result: Option<ReturnStep>,
         /// The lookup supplying one element of a getter's result tuple.
         tuple: Option<GetterPosition>,
     },
