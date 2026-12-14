@@ -2914,3 +2914,64 @@ def add_item(table: dict[str, list[int]]):
         "`add` changes a value in place, which is a new object on one path and what `Rows.__getitem__` returns on another"
     );
 }
+
+/// A value stored after a return is held only on the paths that run the store first.
+const RETURN_BEFORE_THE_STORE: &str = r#"STORE = {}
+
+
+def early(name):
+    converted = {"title": name}
+    if name == "root":
+        return converted
+    STORE[name] = converted
+    return {"$ref": name}
+
+
+def use_early(name):
+    schema = early(name)
+    schema["x"] = 1
+
+
+def late(name):
+    converted = {"title": name}
+    STORE[name] = converted
+    if name == "root":
+        return converted
+    return {"$ref": name}
+
+
+def use_late(name):
+    schema = late(name)
+    schema["x"] = 1
+
+
+def looped(names):
+    converted = {}
+    for n in names:
+        if n == "root":
+            return converted
+        STORE[n] = converted
+    return {}
+
+
+def use_looped(names):
+    schema = looped(names)
+    schema["x"] = 1
+"#;
+
+#[test]
+fn mut112_counts_a_store_only_for_the_returns_it_can_precede() {
+    let p = Project::new("mut112_return_before_store");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", RETURN_BEFORE_THE_STORE);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let s = "pkg/store.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(s, 27, "use_late", "schema"),
+            d(s, 43, "use_looped", "schema"),
+        ],
+        "{diags:#?}"
+    );
+}

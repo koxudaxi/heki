@@ -93,7 +93,7 @@ const MIN_KEPT_PAIRS: usize = 4096;
 const ORIGIN_STEPS_PER_SOURCE_BYTE: usize = 1;
 const MIN_ORIGIN_STEPS: usize = 4096;
 /// The values an origin walk starts from ([`ownership::origins_of`]).
-type OriginRoots = Vec<(VarId, ownership::Part)>;
+type OriginRoots = Vec<ownership::Root>;
 
 /// The most groups of returned values by the tests of parameters holding where they are
 /// returned that a function keeps ([`ReturnOrigins::ways`]).
@@ -6848,7 +6848,7 @@ impl<'a> Extractor<'a> {
         &self,
         returned: &[(VarId, BlockId)],
         phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
-        kept: &FxHashMap<VarId, Vec<ownership::Place<'_>>>,
+        kept: &ownership::Kept<'_>,
     ) -> Vec<(Vec<InputGuard>, OriginRoots)> {
         let live = &self.live;
         // A store keeps the values a stored copy or phi copies too (`kept`), so the end of a
@@ -6886,7 +6886,7 @@ impl<'a> Extractor<'a> {
             groups
                 .entry(needs)
                 .or_default()
-                .push((v, ownership::Part::Object));
+                .push((v, ownership::Part::Object, None));
         }
         if groups.len() < 2 || groups.len() > MAX_RETURN_WAYS {
             return Vec::new();
@@ -6962,33 +6962,64 @@ impl<'a> Extractor<'a> {
         // function's source, what it returns is unknown.
         let budget = KEPT_PAIRS_PER_SOURCE_BYTE * f.span.end.saturating_sub(f.span.start) as usize
             + MIN_KEPT_PAIRS;
-        let mut kept: FxHashMap<VarId, Vec<ownership::Place<'_>>> = FxHashMap::default();
-        let mut seen: FxHashSet<(VarId, ownership::Place<'_>)> = FxHashSet::default();
-        let mut work: Vec<(VarId, ownership::Place<'_>)> = f
+        let mut kept: ownership::Kept<'_> = FxHashMap::default();
+        let mut seen: FxHashSet<(VarId, ownership::Place<'_>, BlockId)> = FxHashSet::default();
+        let mut work: Vec<(VarId, ownership::Place<'_>, BlockId)> = f
             .blocks
             .iter()
             .filter(|b| live.block(b.id))
-            .flat_map(|b| &b.insts)
-            .flat_map(|inst| ownership::stores(&inst.kind))
+            .flat_map(|b| b.insts.iter().map(move |inst| (b.id, inst)))
+            .flat_map(|(at, inst)| {
+                ownership::stores(&inst.kind)
+                    .into_iter()
+                    .map(move |(v, place)| (v, place, at))
+            })
             .collect();
-        while let Some((v, place)) = work.pop() {
-            if !seen.insert((v, place)) {
+        while let Some((v, place, at)) = work.pop() {
+            if !seen.insert((v, place, at)) {
                 continue;
             }
             if seen.len() > budget {
                 return;
             }
-            kept.entry(v).or_default().push(place);
+            kept.entry(v).or_default().push((place, at));
             match (self.defs.get(&v).map(|i| &i.kind), phis.get(&v)) {
-                (Some(InstKind::Copy { src, .. }), _) => work.push((*src, place)),
+                (Some(InstKind::Copy { src, .. }), _) => work.push((*src, place, at)),
                 (None, Some((_, phi))) => {
-                    work.extend(phi.incoming.iter().map(|(_, x)| (*x, place)));
+                    work.extend(phi.incoming.iter().map(|(_, x)| (*x, place, at)));
                 }
                 _ => {}
             }
         }
         let mut nodes = ownership::OriginNodes::default();
-        let origins = |roots: &[(VarId, ownership::Part)], nodes: &mut ownership::OriginNodes| {
+        // Whether a run can go on from the block `from` to `to`, by the edges it can take
+        // (a store reaches the returns after it), each block's answer kept.
+        let reached: RefCell<FxHashMap<BlockId, FxHashSet<BlockId>>> = RefCell::default();
+        let reaches = |from: BlockId, to: BlockId| {
+            reached
+                .borrow_mut()
+                .entry(from)
+                .or_insert_with(|| {
+                    let mut seen = FxHashSet::from_iter([from]);
+                    let mut stack = vec![from];
+                    while let Some(b) = stack.pop() {
+                        let block = &f.blocks[b.0 as usize];
+                        for next in block
+                            .terminator
+                            .successors()
+                            .into_iter()
+                            .chain(block.exc_target)
+                        {
+                            if live.edge(b, next) && seen.insert(next) {
+                                stack.push(next);
+                            }
+                        }
+                    }
+                    seen
+                })
+                .contains(&to)
+        };
+        let origins = |roots: &[ownership::Root], nodes: &mut ownership::OriginNodes| {
             ownership::origins_of(
                 &self.defs,
                 &phis,
@@ -6998,12 +7029,13 @@ impl<'a> Extractor<'a> {
                 |v| params.get(&v).copied(),
                 slice_copies,
                 &kept,
+                reaches,
                 nodes,
             )
         };
-        let roots: Vec<(VarId, ownership::Part)> = returned
+        let roots: Vec<ownership::Root> = returned
             .iter()
-            .map(|(v, _)| (*v, ownership::Part::Object))
+            .map(|(v, at)| (*v, ownership::Part::Object, Some(*at)))
             .collect();
         let returns = origins(&roots, &mut nodes);
         // The arguments of the project calls whose results the function may return, and in
@@ -7032,7 +7064,7 @@ impl<'a> Extractor<'a> {
                 for call in calls_at.get(&span).into_iter().flatten() {
                     for (ci, (_, bound)) in call.params.iter().enumerate() {
                         for (slot, var) in bound {
-                            let o = origins(&[(*var, ownership::Part::Object)], &mut nodes);
+                            let o = origins(&[(*var, ownership::Part::Object, None)], &mut nodes);
                             queue.extend(o.results.iter().map(|r| r.span));
                             if !o.is_empty() {
                                 args.push((call.site, ci, usize::from(*slot), o));
@@ -7045,7 +7077,7 @@ impl<'a> Extractor<'a> {
             let Some((id, root)) = nodes.next_pending() else {
                 break;
             };
-            let o = origins(&[root], &mut nodes);
+            let o = origins(&[(root.0, root.1, None)], &mut nodes);
             queue.extend(o.results.iter().map(|r| r.span));
             nodes.set(id, o);
         }
