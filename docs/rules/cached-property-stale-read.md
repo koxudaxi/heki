@@ -45,10 +45,14 @@ call of a method that removes the entry on some paths only (`if force:`), also o
 several definitions of which one removes nothing (a `def` under `if` in the class body), or one
 that raises before its removal into a handler of the caller, keeps a read after it reported. A
 stub under `if TYPE_CHECKING:` is no such definition, and an exception raised after the removal
-brings no value to the handler. In a method that removes the entry itself on some path, a call
-of a function it hands the instance to that may remove the entry of its parameter
-(`invalidate(self)`) leaves heki unable to tell whether it removed it: a read after it, or after
-a `self` call of that method, is heuristic. So
+brings no value to the handler. A function the method hands its instance to as its first
+parameter (`invalidate(self)`) that removes the entry on every path on which it returns removes it
+at the call, also under the name its parameter takes where the call passes it as a string or
+leaves its literal default, and one that removes another entry keeps the value. One that removes
+it on some paths only (its paths may turn on what the call passes) or raises before its removal,
+a name heki cannot read, and a function that hands the instance on or takes it in another
+parameter leave heki unable to tell whether it removed it: a read after the call, or after a
+`self` call of a method making it, is heuristic. So
 does a call of one whose code heki cannot see (a decorator may replace it), also through a method
 it calls, or of one whose paths heki runs out of steps to walk: heki cannot tell whether the call
 returns holding the value, and the read is heuristic. A read that
