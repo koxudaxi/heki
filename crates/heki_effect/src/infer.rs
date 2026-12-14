@@ -4826,12 +4826,13 @@ impl<'e, 'a> Engine<'e, 'a> {
                     // `super()` it is the one past the class, whatever the class binds.
                     let asker = cx.asker();
                     let view = match recv {
-                        Ty::Inst(_) => cx.project.library_view(class, method, asker),
                         Ty::Super(_) => {
                             let reached = ReachedMethod::PastClass;
                             cx.project.reached_view(class, reached, method, asker)
                         }
-                        _ => None,
+                        _ => (on_instance)
+                            .then(|| cx.project.library_view(class, method, asker))
+                            .flatten(),
                     };
                     if let Some(item) = view
                         .as_ref()

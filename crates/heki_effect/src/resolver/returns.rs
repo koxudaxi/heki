@@ -1269,6 +1269,9 @@ impl<'f> ReturnFacts<'_, 'f> {
                 return None;
             };
             let params = forwardable_params(d.f);
+            if params.is_empty() {
+                return None;
+            }
             let seeded = |seed: &dyn Fn(usize) -> Option<Ty>| {
                 let seeds = params.iter().map(|&i| (i, seed(i))).collect();
                 self.cx.infer_with_params(d.f, seeds)
