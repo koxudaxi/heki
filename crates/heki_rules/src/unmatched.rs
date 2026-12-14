@@ -2286,13 +2286,13 @@ impl NewForm {
 /// too, a dotted name reads them as one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
-    /// A list of code (`allowed-writers`, `forbidden-callers`, `exempt-methods`, the scopes of
-    /// an inline-suppression allow table), with whether it takes function tables: `module:*`
-    /// named the module's code, its body included.
-    Code { tables: bool },
-    /// `scopes` (which takes function tables) or `allow-calls` of an effect boundary:
-    /// `module:*` named the module's functions and classes, not its body.
-    Scopes { tables: bool },
+    /// A list of code (`allowed-writers`, `forbidden-callers`, the scopes of an
+    /// inline-suppression allow table), which takes function tables: `module:*` named the
+    /// module's code, its body included.
+    Code,
+    /// `scopes` or `allow-calls` of an effect boundary, which take function tables: `module:*`
+    /// named the module's functions and classes, not its body.
+    Scopes,
     /// The targets of `call-owners` (which take function tables) or `forbid-calls`: what the
     /// calls reach, the definitions of a module and the names it binds.
     Calls { tables: bool },
@@ -2315,9 +2315,9 @@ impl Reading {
         let tables = heki_env::takes_function_tables(kind, key);
         match shape {
             Shape::Definition(Definition::Class) => Self::Classes,
-            Shape::Definition(Definition::Scope) => Self::Scopes { tables },
+            Shape::Definition(Definition::Scope) => Self::Scopes,
             Shape::Definition(Definition::CallTarget) => Self::Calls { tables },
-            Shape::Definition(_) if lists_code(context) => Self::Code { tables },
+            Shape::Definition(_) if lists_code(context) => Self::Code,
             Shape::Definition(_) => Self::Functions,
             Shape::Attribute => Self::Names,
             Shape::Producer => Self::Producers,
@@ -2329,10 +2329,7 @@ impl Reading {
     fn function_tables(self) -> bool {
         matches!(
             self,
-            Self::Code { tables: true }
-                | Self::Scopes { tables: true }
-                | Self::Calls { tables: true }
-                | Self::Functions
+            Self::Code | Self::Scopes | Self::Calls { tables: true } | Self::Functions
         )
     }
 }
@@ -2476,7 +2473,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     }
     for scope in scopes {
         // The scopes are read as a list of code, which takes function tables.
-        if let Some(form) = dotted_form(scope, Reading::Code { tables: true }) {
+        if let Some(form) = dotted_form(scope, Reading::Code) {
             let entry = RemovedEntry {
                 key: INLINE_SCOPES.to_owned(),
                 entry: scope.to_owned(),
@@ -2865,29 +2862,19 @@ fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
         // The scopes nested in a module body (a lambda it passes) were in, the body itself out:
         // the table leaves out the body with what is nested in it, and the dotted names put
         // that back.
-        (Reading::Scopes { tables: true }, _) => {
+        (Reading::Scopes, _) => {
             let mut instead = vec![part.without_bodies()];
             instead.extend(part.dotted("<module>.<locals>.*"));
             NewForm::same(ScopeModule, instead)
         }
         // A bare module names its own code, `pkg.*` `pkg` and the modules below it. The code of
         // the modules a glob names is a table's.
-        (Reading::Code { tables } | Reading::Scopes { tables }, _) => match part {
+        (Reading::Code, _) => match part {
             ModulePart::Named(module) if part.plain() => {
                 NewForm::same(ModuleCode, vec![module.to_owned()])
             }
             ModulePart::AndBelow(_) => NewForm::same(ModuleCode, vec![modules]),
-            _ if tables => NewForm::same(ModuleCode, vec![definitions()]),
-            ModulePart::Below(package) => NewForm::differing(
-                ModuleCode,
-                vec![format!("{package}.*")],
-                format!("also names the code of `{package}` itself"),
-            ),
-            ModulePart::Named(module) => NewForm::differing(
-                ModuleCode,
-                vec![format!("{module}.*")],
-                format!("also names the code of the modules below the modules `{module}` names"),
-            ),
+            _ => NewForm::same(ModuleCode, vec![definitions()]),
         },
         (Reading::Functions | Reading::Classes, _) => {
             NewForm::same(ModuleDefinitions, vec![definitions()])

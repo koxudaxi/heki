@@ -1313,6 +1313,15 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             ]),
             false,
         ),
+        // forbid-reads module:glob, a name glob in one module
+        (
+            reads("\"app.sub.mod:LO*\""),
+            "app.sub.mod:LO*",
+            &["app.sub.mod.LO*"],
+            &["app/reader.py:11 reads_load"],
+            None,
+            false,
+        ),
         // imports module:*
         (
             imports("\"pkg.api:*\""),

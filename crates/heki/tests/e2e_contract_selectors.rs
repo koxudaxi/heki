@@ -1598,6 +1598,14 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
             "an attribute table names the classes with `classes` and their members with `attributes`; give it both",
         ),
         (
+            r#"[{ attributes = "_x" }]"#,
+            "an attribute table names the classes with `classes` and their members with `attributes`; give it both",
+        ),
+        (
+            r#"[{ classes = 1, attributes = "_x" }]"#,
+            "`classes` takes a class pattern or a table selecting classes",
+        ),
+        (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", decorated-with = ["functools.cached_property"] }]"#,
             "an attribute table does not take `decorated-with`, a key of class tables",
         ),
