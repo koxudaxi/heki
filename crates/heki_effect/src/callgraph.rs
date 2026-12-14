@@ -1272,8 +1272,9 @@ fn returns_keeping_through_self_calls(
 /// instance (`None`: of every entry at once): a `self` call as its targets' facts tell
 /// ([`self_call_leaves`]), and a project call handed the instance as [`handed_call_leaves`].
 /// The entry under the name a parameter of the caller binds
-/// ([`crate::entry_named_by_param`]) is followed into no call, which keeps it as far as the
-/// caller's facts go: those name it only for the callers that pass the name.
+/// ([`crate::entry_named_by_param`]) is one only the callers that pass the name know: a call
+/// that may remove some entry may remove that one, and the value from before may remain after
+/// it ([`ReturnsHolding::may_remain`]), and any other call keeps it.
 fn call_leaves(
     index: &ProjectIndex,
     site: &CallSite,
@@ -1281,7 +1282,19 @@ fn call_leaves(
     in_scc: &dyn Fn(&FuncKey) -> bool,
 ) -> CallLeaves {
     if name.is_some_and(|n| crate::param_naming_entry(n).is_some()) {
-        CallLeaves::KEEPS
+        if !call_leaves(index, site, None, in_scc).removes {
+            return CallLeaves::KEEPS;
+        }
+        let may_remain = ReturnsHolding {
+            may_remain: true,
+            ..ReturnsHolding::default()
+        };
+        CallLeaves {
+            holding: may_remain,
+            raised: may_remain,
+            removes: true,
+            reads: false,
+        }
     } else if site.recv_is_self {
         self_call_leaves(index, site, name, in_scc)
     } else {
