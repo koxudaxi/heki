@@ -11021,12 +11021,12 @@ impl ProjectDecls {
     /// when the first class along the MRO binding it does so in its body to a project class or
     /// to a `staticmethod` of a name (an instance reads either as it is), and
     /// [`ClassBinding::Unknown`] for any other binding (a function, which an instance reads as
-    /// a bound method; a constant; a call), past a base outside the project other than one
-    /// defining no attribute of its instances ([`NO_ATTRIBUTE_BASES`]: `abc.ABC`, `Generic`,
-    /// `Protocol`) or a metaclass heki does not know, and for a `__dunder__` name, which
-    /// `object` may hold. A store on a class
-    /// object (`C.attr = v`, `cls.attr = v`) goes through a receiver of no class heki knows,
-    /// which leaves the attribute open wherever it is read ([`Self::attr_stored_untyped`]).
+    /// a bound method; a constant; a call), past a base outside the project or a metaclass heki
+    /// does not know, and for a `__dunder__` name, which `object` may hold. A base defining no
+    /// attribute of its instances ([`NO_ATTRIBUTE_BASES`]: `abc.ABC`, `Generic`, `Protocol`)
+    /// binds no other name, so the lookup passes over it. A store on a class object
+    /// (`C.attr = v`, `cls.attr = v`) goes through a receiver of no class heki knows, which
+    /// leaves the attribute open wherever it is read ([`Self::attr_stored_untyped`]).
     pub(crate) fn class_binding(&self, class: &str, attr: &str) -> ClassBinding {
         let class = self.canonical(class);
         let dunder = attr.starts_with("__") && attr.ends_with("__");
