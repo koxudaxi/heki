@@ -1500,7 +1500,7 @@
           },
           "forbid": {
             "default": [],
-            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`import-probes`, `writes-environment`, `nondeterminism`.",
+            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`reads-environment-variables` (a part of `reads-environment`), `import-probes`,\n`writes-environment-variables`, `nondeterminism`.",
             "items": {
               "type": "string"
             },
@@ -2033,7 +2033,7 @@
         },
         "forbid": {
           "default": [],
-          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`import-probes`, `writes-environment`, `nondeterminism`.",
+          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`reads-environment-variables` (a part of `reads-environment`), `import-probes`,\n`writes-environment-variables`, `nondeterminism`.",
           "items": {
             "type": "string"
           },
