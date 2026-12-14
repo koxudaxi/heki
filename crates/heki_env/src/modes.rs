@@ -76,7 +76,8 @@ impl<'c> Mode<'c> {
     /// Why the value is none of the words: renamed, or unknown.
     fn fault(&self, table: impl FnOnce() -> ModeTable) -> Option<ConfigError> {
         let value = self.value.filter(|v| !self.words.contains(v))?;
-        let renamed = (RENAMED_MODES.iter()).find(|(key, old, _)| *key == self.key && *old == value);
+        let renamed =
+            (RENAMED_MODES.iter()).find(|(key, old, _)| *key == self.key && *old == value);
         Some(match renamed {
             Some(&(key, old, now)) => ConfigError::RenamedMode {
                 table: table(),

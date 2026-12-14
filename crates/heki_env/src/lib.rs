@@ -600,8 +600,19 @@ pub struct ImportBoundaryRule {
     pub unused_allowances: Option<UnusedAllowances>,
 }
 
-impl WriteOwnerRule {
+/// A contract table, as the reader checks its values.
+trait ContractTable {
+    fn name(&self) -> &str;
+
     /// The keys that take one of a few words, with the words and the values.
+    fn modes(&self) -> Vec<modes::Mode<'_>>;
+}
+
+impl ContractTable for WriteOwnerRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -613,8 +624,11 @@ impl WriteOwnerRule {
     }
 }
 
-impl ReadOwnerRule {
-    /// The keys that take one of a few words, with the words and the values.
+impl ContractTable for ReadOwnerRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -625,8 +639,11 @@ impl ReadOwnerRule {
     }
 }
 
-impl CallOwnerRule {
-    /// The keys that take one of a few words, with the words and the values.
+impl ContractTable for CallOwnerRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -643,8 +660,11 @@ impl CallOwnerRule {
     }
 }
 
-impl EffectBoundaryRule {
-    /// The keys that take one of a few words, with the words and the values.
+impl ContractTable for EffectBoundaryRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -655,8 +675,11 @@ impl EffectBoundaryRule {
     }
 }
 
-impl ImportBoundaryRule {
-    /// The keys that take one of a few words, with the words and the values.
+impl ContractTable for ImportBoundaryRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -666,7 +689,9 @@ impl ImportBoundaryRule {
             Mode::new("module-reads", modes::MODULE_READS, &self.module_reads),
         ]
     }
+}
 
+impl ImportBoundaryRule {
     /// The module patterns of `exclude`, the importers it leaves out, each with its place in the
     /// list.
     pub fn excluded_importers(&self) -> impl Iterator<Item = (usize, &str)> {
@@ -2069,29 +2094,17 @@ impl HekiConfig {
 
     /// The keys that take one of a few words of each contract, by kind and name.
     fn contract_modes(&self) -> impl Iterator<Item = (&'static str, &str, Vec<modes::Mode<'_>>)> {
-        fn of<'c, R>(
+        fn of<'c, T: ContractTable>(
             kind: &'static str,
-            rules: &'c [R],
-            name: fn(&R) -> &str,
-            modes: fn(&'c R) -> Vec<modes::Mode<'c>>,
+            tables: &'c [T],
         ) -> impl Iterator<Item = (&'static str, &'c str, Vec<modes::Mode<'c>>)> {
-            rules.iter().map(move |r| (kind, name(r), modes(r)))
+            tables.iter().map(move |t| (kind, t.name(), t.modes()))
         }
-        (of("write-owners", &self.write_owners, |r| &r.name, WriteOwnerRule::modes))
-            .chain(of("read-owners", &self.read_owners, |r| &r.name, ReadOwnerRule::modes))
-            .chain(of("call-owners", &self.call_owners, |r| &r.name, CallOwnerRule::modes))
-            .chain(of(
-                "effect-boundaries",
-                &self.effect_boundaries,
-                |r| &r.name,
-                EffectBoundaryRule::modes,
-            ))
-            .chain(of(
-                "import-boundaries",
-                &self.import_boundaries,
-                |r| &r.name,
-                ImportBoundaryRule::modes,
-            ))
+        (of("write-owners", &self.write_owners))
+            .chain(of("read-owners", &self.read_owners))
+            .chain(of("call-owners", &self.call_owners))
+            .chain(of("effect-boundaries", &self.effect_boundaries))
+            .chain(of("import-boundaries", &self.import_boundaries))
     }
 
     /// The `<kind>-defaults` tables of every file of the configuration, each read as a contract

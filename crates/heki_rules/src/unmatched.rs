@@ -2437,40 +2437,19 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     // contract sets the key over is found too. An entry a contract takes from it has the same
     // place, and is pushed once.
     let defaults = config.defaults_tables();
-    for (tables, key) in [config, &defaults]
-        .into_iter()
-        .flat_map(|tables| judged_keys(tables, None).into_iter().map(move |k| (tables, k)))
-    {
-        let (kind, name) = (key.kind(), key.key());
-        for written in key.written() {
-            let form = match written.table {
-                Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
-                Some(TableOf::PassedTo(to)) => {
-                    dotted_form(&to.passed_to, Reading::Names).map(|form| NewForm {
-                        instead: (form.instead.iter())
-                            .map(|d| passed_to_table(d, &to.parameter))
-                            .collect(),
-                        ..form
-                    })
-                }
-                Some(_) => None,
-                None => {
-                    pattern_form(written.text, written.shape, key.context).map(|form| {
-                        match key.context == SCOPES && !written.taken_out {
-                            true => with_class_bodies(form, written.text),
-                            false => form,
-                        }
-                    })
-                }
-            };
-            let Some(form) = form else {
-                continue;
-            };
-            let (sources, position) = (&tables.sources, written.position);
-            let place = (sources.place(kind, key.index, name, position))
-                .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
-                .cloned();
-            push(key.context, written.text, form, place);
+    for tables in [config, &defaults] {
+        for key in judged_keys(tables, None) {
+            let (kind, name) = (key.kind(), key.key());
+            for written in key.written() {
+                let Some(form) = removed_form(&written, key.context) else {
+                    continue;
+                };
+                let (sources, position) = (&tables.sources, written.position);
+                let place = (sources.place(kind, key.index, name, position))
+                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                    .cloned();
+                push(key.context, written.text, form, place);
+            }
         }
     }
     let tables = config.lint.inline_suppression_table();
@@ -2495,6 +2474,29 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     out
+}
+
+/// How `written`, a name written in an entry of the key `context`, is written now, when it is
+/// in a removed form.
+fn removed_form(written: &Written<'_>, context: &'static str) -> Option<NewForm> {
+    match written.table {
+        Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
+        Some(TableOf::PassedTo(to)) => {
+            dotted_form(&to.passed_to, Reading::Names).map(|form| NewForm {
+                instead: (form.instead.iter())
+                    .map(|d| passed_to_table(d, &to.parameter))
+                    .collect(),
+                ..form
+            })
+        }
+        Some(_) => None,
+        None => pattern_form(written.text, written.shape, context).map(|form| {
+            match context == SCOPES && !written.taken_out {
+                true => with_class_bodies(form, written.text),
+                false => form,
+            }
+        }),
+    }
 }
 
 /// The patterns of `entry`, an entry of a list of code, onto `out`: the pattern, or those of the

@@ -1289,7 +1289,10 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                 let written = (crate::subject_keys(kinds[k]).iter())
                     .filter_map(|&key| {
                         let field = table.get(key).or_else(|| {
-                            raw_defaults.into_iter().flatten().find_map(|(d, _)| d.get(key))
+                            raw_defaults
+                                .into_iter()
+                                .flatten()
+                                .find_map(|(d, _)| d.get(key))
                         });
                         let texts = field?.entries()?.iter().map(|e| e.text.clone()).collect();
                         Some((key.to_owned(), texts))
@@ -1318,7 +1321,9 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     for (of_file, s) in defaults.iter().zip(settings) {
         for ((every, table), written) in every_defaults.iter_mut().zip(of_file).zip(&s.defaults) {
             if let (Some(table), Some((_, origin))) = (table, written) {
-                let fields = table.iter().map(|(k, (field, _))| (k.clone(), field.clone()));
+                let fields = table
+                    .iter()
+                    .map(|(k, (field, _))| (k.clone(), field.clone()));
                 every.push((fields.collect(), origin.clone()));
             }
         }

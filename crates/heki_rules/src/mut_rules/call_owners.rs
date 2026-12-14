@@ -905,7 +905,9 @@ pub(crate) fn mut204<'c>(
             note: rule.message.as_deref(),
             unresolved,
             references: counts_references(rule.references.as_deref()),
-            targets_call_each_other: targets_call_each_other(rule.targets_call_each_other.as_deref()),
+            targets_call_each_other: targets_call_each_other(
+                rule.targets_call_each_other.as_deref(),
+            ),
         });
     }
     super::unresolved::mut207(cx, &rules, out);
