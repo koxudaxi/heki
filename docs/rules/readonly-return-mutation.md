@@ -16,8 +16,11 @@ Checks mutations of objects returned by a shared producer declared in
 of it, on some path: a wrapper is a producer itself, without configuration, through any number
 of wrappers, property getters, and recursion. The rule runs when such a contract is declared.
 The results of `functools.lru_cache` / `functools.cache` functions are checked without
-configuration by `MUT114` (`cached-result-mutation`). A value that is a producer's on some paths
-and a cached function's on others is reported under both rules.
+configuration by `MUT114` (`cached-result-mutation`). A producer may be such a function, or one
+that keeps its results in a memo it fills itself: a change of what it returns is reported under
+`MUT202`, not `MUT114`, except a change below the result that a contract without `deep = true`
+leaves out, which `MUT114` still reports. A value that is a producer's on some paths and a
+cached function's on others is reported under both rules.
 
 A call of an `operator.attrgetter` or `itemgetter` object reads what its names or keys read. With
 `deep = true`, if `root.child` returns the producer's result, appending to

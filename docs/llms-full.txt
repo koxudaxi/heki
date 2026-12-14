@@ -3090,7 +3090,7 @@ items are followed only as values below the getter's argument. An `itemgetter` a
 holds (`BOOKS = itemgetter("books")` in the class body, called as `self.BOOKS(catalog)`) runs the
 same subscript, with its tier.
 
-An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a memo. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
+An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo: a change of what a producer returns is a `MUT202` report, and `MUT114` reports only a change below the result that a contract without `deep = true` leaves out. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
 
 ### A shared return value changed
 
@@ -4621,10 +4621,13 @@ other object, is reported, at that call.
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
 writes `children`, and the report names `children`), also when a helper that never sees the
-class makes it. The getters are those the writing code may run: a subclass in a test module
-that overrides the property changes nothing for production code. When heki cannot
-tell what the getter returns (`return self.data["options"]`, an abstract getter, a generator
-property whose objects a helper changes in a loop), the change is a write it cannot tie to an
+class makes it. A getter returning an entry under a constant key of the container an
+attribute holds (`return self.data["options"]`) hands out that entry: `order.options.append(1)`
+writes `data` inside an item, as `order.data["options"].append(1)` does, and matches a
+`Class.data["options"]` target. The getters are those the writing code may run: a subclass in a
+test module that overrides the property changes nothing for production code. When heki cannot
+tell what the getter returns (an abstract getter, a generator property whose objects a helper
+changes in a loop), the change is a write it cannot tie to an
 attribute, which no table reports as a write of the property. Assigning a property with a
 setter runs the setter, whose own writes are judged where it runs, so a target naming such a
 property keeps judging its assignments. Other rules that judge properties, such as `MUT120`,
@@ -12130,7 +12133,9 @@ Missed findings close as heki learns more:
   method in its body, and a plain `dict`, may hold any key: the name is computed.
 - A write-owners contract sees a container change through what a method or a property returns
   when it returns the attribute itself on every `return` (`node.members().append(x)` with
-  `return self.items`) and every class the object may be runs it. A `cached_property` hands out
+  `return self.items`), or the entry under one constant key of its container
+  (`return self.data["options"]`), and every class the object may be runs it. A
+  `cached_property` hands out
   nothing: what the instance keeps can be replaced.
 - A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
   class ([`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/)). With `"unique"` it leaves out a write of
