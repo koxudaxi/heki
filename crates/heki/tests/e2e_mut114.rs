@@ -1734,7 +1734,7 @@ fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
     );
 }
 
-const PATTERN_ITEMS: &str = r#"from collections.abc import Mapping, Sequence
+const PATTERN_ITEMS: &str = r#"from collections.abc import Iterator, Mapping, Sequence
 from functools import cache
 
 
@@ -1972,6 +1972,93 @@ def wrapping(headers: Wrapping) -> None:
 def keys_unpacked(table: dict[Header, int]) -> None:
     first, second = table
     first.split(",").append("x")
+
+
+class Texts(Sequence[str]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    def __getitem__(self, i: int) -> str:
+        return self.raw[i]
+
+
+class CachedTexts(Texts):
+    def __iter__(self) -> Iterator[Line]:
+        return map(Line, self.raw)
+
+
+class Cells(Sequence[list[str]]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.raw[i].split(",")
+
+
+class Folded(dict[str, Header]):
+    def get(self, key: str, default: object = None) -> Header:
+        return super().__getitem__(key.lower())
+
+
+class Spelled(dict[str, str]):
+    def __getitem__(self, key: str) -> Header:
+        return Header(super().__getitem__(key))
+
+
+class Respelled(Spelled):
+    def get(self, key: str, default: object = None) -> Header:
+        return Header(dict.__getitem__(self, key))
+
+
+class Kept(list[Header]):
+    def __getitem__(self, index: int) -> Header:
+        return Header(super().__getitem__(index).raw.strip())
+
+
+def texts_unpacked(texts: Texts) -> str:
+    first, second = texts
+    return first.split(",").pop(0)
+
+
+def texts_loop(texts: Texts) -> str:
+    for text in texts:
+        return text.split(",").pop(0)
+    return ""
+
+
+def cells_pattern(cells: Cells) -> None:
+    match cells:
+        case [first, _]:
+            first.append("total")
+
+
+def folded(headers: Folded) -> None:
+    match headers:
+        case {"Accept": value}:
+            value.split(",").append("x")
+
+
+def spelled(headers: Spelled) -> None:
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+def kept_unpacked(headers: Kept) -> None:
+    first, second = headers
+    first.split(",").append("x")
+
+
+def kept_loop(headers: Kept) -> None:
+    for header in headers:
+        header.split(",").append("x")
 "#;
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
@@ -1979,12 +2066,17 @@ def keys_unpacked(table: dict[Header, int]) -> None:
 /// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
 /// a nested pattern. With `*_` CPython reads the item by a subscript: exact. The item's class is
 /// what the iteration yields: a `list` subclass yields its stored items, not what its
-/// `__getitem__` makes, which stays a heuristic candidate for a lambda default and an unpacking,
-/// while a class taking `__iter__` from `Sequence` yields what its `__getitem__` gives, in a
-/// pattern and a `for` loop, and a `dict` yields its keys. A mapping pattern reads a value by the
+/// `__getitem__` makes (nothing for a lambda default or an unpacking of plain strings, exact for
+/// stored instances in an unpacking and a `for` loop), while a class taking `__iter__` from
+/// `Sequence` yields what its `__getitem__` gives, in a pattern and a `for` loop, and a `dict`
+/// yields its keys. Iterating a class taking `__iter__` from `Sequence` runs its cached
+/// `__getitem__`, so a sequence pattern changing the item is exact. A subclass's own `__iter__`
+/// is one of the methods iterating may run: heuristic. A mapping pattern reads a value by the
 /// subject's `get`: exact where the class takes `get` from `Mapping`, which subscripts the
-/// object, heuristic where it defines its own or may be either class. A `dict` subclass reads the
-/// stored value by `dict.get`: its `__getitem__` does not give the value's class, while the
+/// object, or defines its own whose annotation gives the value's class, heuristic where it may
+/// be either class or a subclass defines its own `get`, or where the call of the subject's own
+/// `get` builds a new list (the cached `__getitem__` stays a candidate). A `dict` subclass reads
+/// the stored value by `dict.get`: its `__getitem__` does not give the value's class, while the
 /// values its base declares do, also for a lambda default taking the value, as a `dict` of known
 /// values does. The subscripts beside them, with a constant or a local index, stay exact. The
 /// items of a star capture are items of a new list, and a value of no known class gives nothing.
@@ -2016,13 +2108,18 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("own_get", "heuristic"),
             ("either", "heuristic"),
             ("stored", "exact"),
-            ("line_default.<locals>.<lambda>", "heuristic"),
-            ("line_unpacked", "heuristic"),
             ("indexed_pattern", "exact"),
             ("indexed_loop", "exact"),
             ("declared", "exact"),
             ("declared_default.<locals>.<lambda>", "exact"),
             ("keys_unpacked", "exact"),
+            ("texts_unpacked", "heuristic"),
+            ("texts_loop", "heuristic"),
+            ("cells_pattern", "exact"),
+            ("folded", "exact"),
+            ("spelled", "heuristic"),
+            ("kept_unpacked", "exact"),
+            ("kept_loop", "exact"),
         ],
         "{diags:#?}"
     );
