@@ -722,7 +722,8 @@ impl Attempt<'_> {
     /// declared to return `TypeIs` or `TypeGuard`). `of_class` tells, given a class's fqn,
     /// whether the exception is an instance of it, as [`crate::handlers::clause_takes`] asks: a
     /// block where the name holds only classes it answers `No` for is one the exception never
-    /// reaches. A clause binding no name runs again for every class it takes.
+    /// reaches. A clause binding no name, or an `except*` clause, runs again for every class it
+    /// takes.
     pub fn runs_again_as(
         &self,
         shape: &FnShape<'_>,
@@ -731,7 +732,9 @@ impl Attempt<'_> {
         tcx: &TypeCtx<'_>,
         of_class: impl Fn(&str) -> Takes,
     ) -> Answer<bool> {
-        let Some((clause, caught)) = (self.clauses.last()).and_then(|c| Some((c, c.caught?)))
+        // The name an `except*` clause binds holds a group, not the exception.
+        let bound = |c: &Clause<'_>| c.caught.filter(|_| !c.is_star);
+        let Some((clause, caught)) = (self.clauses.last()).and_then(|c| Some((c, bound(c)?)))
         else {
             return Answer::Known(true);
         };
