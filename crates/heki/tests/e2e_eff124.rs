@@ -926,8 +926,9 @@ fn a_clause_running_the_call_again_for_some_classes_counts_those() {
 /// Checks that do not rule the class out: a retry in a `try` inside the clause, which a failed
 /// lookup enters, library classes (`socket.timeout` and `asyncio.TimeoutError` name
 /// `TimeoutError`), a subclass of a library class a call may raise (`OSError(errno.ETIMEDOUT,
-/// ...)` is a `TimeoutError`), a guard of a protocol, an ABC a class is registered with, and a
-/// builtin class a class defined on one platform derives from.
+/// ...)` is a `TimeoutError`), a guard of a protocol, an ABC a class is registered with, a
+/// builtin class a class defined on one platform derives from, and a guard of a project class
+/// whose name holds `TimeoutError` on newer Python versions.
 const OPEN_CHECKS: &str = r#"import asyncio
 import socket
 import sys
@@ -1060,6 +1061,25 @@ def save(data: str) -> None:
     except Exception as error:
         if isinstance(error, TimeoutError):
             write(data, backup=True)
+
+if sys.version_info >= (3, 11):
+    RequestTimeout = TimeoutError
+else:
+
+    class RequestTimeout(Exception):
+        pass
+
+
+def is_timeout(error: Exception) -> TypeGuard[RequestTimeout]:
+    return isinstance(error, RequestTimeout)
+
+
+def resend(data: str) -> None:
+    try:
+        send(data)
+    except Exception as error:
+        if is_timeout(error):
+            send(data, backup=True)
 "#;
 
 #[test]
@@ -1071,6 +1091,7 @@ fn checks_that_do_not_rule_the_class_out_keep_the_report() {
     let expected = [
         "pkg/checks.py:107: This second attempt of `send` over the same input may repeat what the call at line 103 changed before it raised `TimeoutError`: the output",
         "pkg/checks.py:132: This second attempt of `write` over the same input may repeat what the call at line 129 changed before it raised `Stalled`: the output",
+        "pkg/checks.py:151: This second attempt of `send` over the same input may repeat what the call at line 148 changed before it raised `TimeoutError`: the output",
         "pkg/checks.py:23: This second attempt of `fetch` over the same input may repeat what the call at line 17 changed before it raised `ConnectionError`: the output",
         "pkg/checks.py:38: This second attempt of `send` over the same input may repeat what the call at line 34 changed before it raised `TimeoutError`: the output",
         "pkg/checks.py:55: This second attempt of `connect` over the same input may repeat what the call at line 51 changed before it raised `OSError`: the output",

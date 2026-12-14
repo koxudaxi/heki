@@ -780,7 +780,8 @@ impl Attempt<'_> {
 /// Whether an exception of the class whose MRO is `mro` may be an instance of the class `class`
 /// (by fqn). It surely is not when the MRO alone decides an `isinstance` test of `class` (a
 /// project class with no metaclass, ABC or protocol on its MRO,
-/// [`crate::ProjectDecls::nominal_classes`]), `class` is not on `mro`, and `class` does not
+/// [`crate::ProjectDecls::nominal_classes`], whose name holds no other class on some path,
+/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, and `class` does not
 /// derive from the exception's class, whose raise may make an instance of a subclass
 /// (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`). A library class decides nothing:
 /// on some Python versions it is another class's alias (`asyncio.TimeoutError`).
@@ -788,6 +789,7 @@ fn may_be_instance(tcx: &TypeCtx<'_>, mro: &[String], class: &str) -> bool {
     let project = tcx.project;
     mro.iter().any(|c| c == class)
         || !project.nominal_classes(&[class.to_owned()])
+        || !project.holds_class_alone(class, tcx.asker())
         || mro
             .first()
             .is_some_and(|raised| project.derives_from(class, raised))
