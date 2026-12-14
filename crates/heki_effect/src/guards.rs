@@ -2249,9 +2249,9 @@ impl LocalGuards {
 
     /// `CallSite::caught_in_loops` for a site in block `bb`, inside `loops`: those that go round
     /// from the handler an exception of the site reaches. heki does not know which exceptions a
-    /// body raises, so any handler may catch it. A `with` statement's exit ([`with_exit`]) is passed by: heki
-    /// takes the managers' `__exit__` to raise it again. A loop whose walk is open may go round
-    /// from the handler: the call counts as running again there.
+    /// body raises, so any handler may catch it. A `with` statement's exit ([`with_exit`]) is
+    /// passed by: heki takes the managers' `__exit__` to raise it again. A loop whose walk is
+    /// open may go round from the handler: the call counts as running again there.
     pub(crate) fn caught_in_loops(
         &self,
         cx: &GuardInputs<'_, '_>,

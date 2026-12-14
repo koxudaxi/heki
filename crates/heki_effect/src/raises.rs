@@ -8,9 +8,9 @@
 //!   around it, innermost first ([`Level`]), past the `with` statements around it to the `try`
 //!   around those (a `contextlib.suppress` manager counts as a clause of its classes). A clause
 //!   taking the class removes it, unless the clause raises the exception again. A clause heki
-//!   cannot decide keeps it with [`RaiseWay::maybe_taken`]. Whether a clause takes a class is the class's MRO
-//!   ([`crate::exc_classes::ExcClasses`]), carried with the class so that callers in other
-//!   modules decide their clauses without the declarations.
+//!   cannot decide keeps it with [`RaiseWay::maybe_taken`]. Whether a clause takes a class is
+//!   the class's MRO ([`crate::exc_classes::ExcClasses`]), carried with the class so that
+//!   callers in other modules decide their clauses without the declarations.
 //! - **Propagation**: bottom-up over the SCCs with the other summary facts
 //!   (`callgraph::recompute`): a call adds what its callees may raise, less what its clauses
 //!   take, with the call put before each way's chain. A call heki cannot resolve, a raise of a
