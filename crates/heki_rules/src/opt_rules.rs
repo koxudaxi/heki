@@ -2385,9 +2385,13 @@ impl JoinPremises<'_, '_, '_> {
                 if let Def::Phi(b, i) = shape.def(v) {
                     let incoming = f.block(b).phis[i as usize].incoming.iter();
                     out.extend(incoming.map(|(_, x)| (*x, methods)));
-                } else if let Some((args, methods)) = shape.inst(v).and_then(|i| lazy(ix, shape, i))
-                {
-                    out.extend(args.iter().map(|a| (*a, methods)));
+                } else {
+                    // The visit expands no other value than a lazy builtin.
+                    let lazy = shape.inst(v).and_then(|i| lazy(ix, shape, i));
+                    out.extend(
+                        lazy.into_iter()
+                            .flat_map(|(args, methods)| args.iter().map(move |a| (*a, methods))),
+                    );
                 }
             },
             |(v, methods)| {
