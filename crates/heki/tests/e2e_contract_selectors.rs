@@ -1098,14 +1098,15 @@ def run() -> None:
 "#;
 
 /// `subclasses-of` naming `typing.Protocol` or `typing_extensions.Protocol`, also through a
-/// module re-exporting it, selects the protocols based on either, in a function table and in
-/// the class table of an attribute table: both make a class a protocol.
+/// module re-exporting it, or both, selects the protocols based on either, in a function table
+/// and in the class table of an attribute table: both make a class a protocol.
 #[test]
 fn subclasses_of_a_protocol_base_selects_the_protocols_of_both_modules() {
     for (i, base) in [
         "typing.Protocol",
         "typing_extensions.Protocol",
         "pkg.compat.Protocol",
+        "typing.Protocol\", \"typing_extensions.Protocol",
     ]
     .into_iter()
     .enumerate()
