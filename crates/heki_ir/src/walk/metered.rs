@@ -182,6 +182,9 @@ impl<C: Entries, T: Tallied> Metered<C, T> {
         }
     }
 
+    /// The entries the table holds. The indexes never ask whether a table is empty, so it has no
+    /// `is_empty`.
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.table.entries()
     }

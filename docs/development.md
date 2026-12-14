@@ -515,9 +515,10 @@ the call graph, or the class hierarchy goes through them:
   and callers of each component of call cycles). Its reads and writes count the entries they
   hand out or touch into the table's `Tally`: a lookup one, an iteration one per entry it
   yields, and a lookup of a list it hands out whole (the subclasses of a class) one more per
-  item of the list. It has no way to the collection inside, so even the index's own module reads a table
-  through it, and a loop that scans a table once per item counts the square of the table, as a
-  walk without a budget counts its steps. Without `--walk-steps` a count is one load of a flag.
+  item of the list. It has no way to the collection inside, so even the index's own module
+  reads a table through it, and a loop that scans a table once per item counts the square of
+  the table, as a walk without a budget counts its steps. Without `--walk-steps` a count is one
+  load of a flag.
 
 `crates/heki/tests/architecture_walks.rs` finds walks written by hand in the analysis crates:
 recursion over IR ids (W1), worklists (W2), passes repeated until nothing changes (W3), and the
@@ -607,11 +608,11 @@ a budget). A walk made quadratic spends its budget, and a walk without one takes
 either fails. The entries the metered tables hand out count as the steps of an owner named after
 the table (`index ProjectDecls::modules`), so a loop that reads a table of the project-wide indexes
 once per item takes the extra steps too, without a budget of its own. `KNOWN_READS` in the test
-lists, by test, the tables whose reads a shape is known to grow faster, each with the loop behind
-them, and only shrinks: a listed table whose reads grow linearly fails the test. Work neither counts (the IR
-builder, the tables of a module or a file, the language server's engine) shows only in time, which
-these tests do not compare: `scripts/check_walk_shapes.py` times its own
-shapes on the release build, and here a run fails only once it hangs (`HANG` in
+lists, by test, the tables whose reads a shape is known to grow faster than the shape, each with
+the loop behind them, and only shrinks: a listed table whose reads no longer grow that fast fails
+the test. Work neither counts (the IR builder, the tables of a module or a file, the language
+server's engine) shows only in time, which these tests do not compare:
+`scripts/check_walk_shapes.py` times its own shapes on the release build, and here a run fails only once it hangs (`HANG` in
 `crates/heki/tests/common/mod.rs`). The shapes: comparisons sharing an operand thirty deep, many
 `match` statements of slicing or pass-through cases, `t1 = t0[t0]` chains in a loop, a loop with
 many `continue`s and `isinstance` tests, a long chain of assignments a loop carries, closure cells
