@@ -137,12 +137,12 @@ how it differs after the form.
 
 | Written before | Where | Write now |
 | -------------- | ----- | --------- |
-| `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name` |
+| `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name`. In a list of code a class named this way also allows its methods, which the colon form left out ([one class body](#class-names-and-exclude)). |
 | `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
 | `module:*` | a list of code, such as `allowed-writers` and the scopes of `lint.inline-suppressions` | `module` |
-| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }` and `module.<module>.<locals>.*`. In scopes they check the class bodies too, which `module:*` left out ([one class body out](#class-names-and-exclude)). |
+| `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it. In scopes they check the class bodies too, which `module:*` left out ([one class body out](#class-names-and-exclude)). |
 | `module:*` | another key, such as `targets`, `guarded-by`, `call-owners.targets`, `forbid-reads`, `forbid-calls`, `allowed-protocols`, `producers`, `invalidators` and `forbidden-imports` | what it named there: `module.?*`, the names the module binds, or `{ modules = ["module"] }`, a table of its functions or classes |
-| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }` and `pkg.*.<module>.<locals>.*`. In scopes they check the class bodies too, which `pkg.*:*` left out ([one class body out](#class-names-and-exclude)). |
+| `pkg.*:*` | `scopes` and `allow-calls` | `{ modules = ["pkg.?*"], exclude = ["<module>"] }`, and `pkg.*.<module>.<locals>.*` too when a module body has code nested in it. In scopes they check the class bodies too, which `pkg.*:*` left out ([one class body out](#class-names-and-exclude)). |
 | `pkg.*:*` | a key that takes function or class tables, such as `allowed-writers`, `invalidators`, `allowed-protocols`, `call-owners.targets` and the scopes of `lint.inline-suppressions` | `{ modules = ["pkg.?*"] }` |
 | `pkg.*:*` | `producers` and `forbidden-imports` | `pkg.?*.?*` |
 | `pkg.*:*` | `forbid-calls` | `pkg.*` |

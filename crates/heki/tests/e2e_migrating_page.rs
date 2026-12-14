@@ -239,7 +239,15 @@ fn named_instead(stderr: &str, form: &str) -> Result<BTreeSet<String>, String> {
                 None | Some("") => return Ok(instead),
                 Some(next) if next.starts_with(", ") => return Ok(instead),
                 // Where the new form differs, the help says how after it.
-                Some(next) if next.starts_with(" (not the same: ") => return Ok(instead),
+                Some(next) if next.starts_with(" (not the same: ") => {
+                    // Where the note says to add an entry, that is a form it names.
+                    for (text, code) in parts[at + 1..].iter().zip(&parts[at + 2..]).step_by(2) {
+                        if text.ends_with("add ") {
+                            instead.insert((*code).to_owned());
+                        }
+                    }
+                    return Ok(instead);
+                }
                 Some(next) => return Err(format!("text after the new form: `{next}`")),
             }
         }
