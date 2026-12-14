@@ -1037,7 +1037,8 @@ impl CacheFlow {
 /// The `MUT101` facts of `f` (`None` for a method that writes no `self` attribute, removes or
 /// stores no entry of its own instance's `__dict__`, makes no `self` call, and hands its instance
 /// to no project function while `kept` is known, and for a function defined outside a class
-/// that removes no entry of the object its first parameter binds, its own instance). `sites` are
+/// that neither removes an entry of the object its first parameter binds, its own instance, nor
+/// hands that object on to a project function while `kept` is known). `sites` are
 /// the function's call sites, `types` its inferred values, and `kept` the points of it that may
 /// remove a kept value (`None` unless [`crate::OptInFacts::kept_values`]).
 pub(crate) fn cache_flow(
@@ -1051,15 +1052,6 @@ pub(crate) fn cache_flow(
     let f = shape.f;
     let own = OwnInstance::of(f, types);
     let removes = || own.removes_an_entry(f, key_names(shape, tcx, types));
-    let writes = if is_method(f) {
-        attr_write_ops(shape, &self_objects(f), &[])
-    } else if is_plain_function(f) && removes() {
-        // A helper handed an instance (`invalidate(self)`): what its callers read of it is
-        // what it leaves of the entries of that instance.
-        attr_write_ops(shape, &self_objects(f), &[])
-    } else {
-        return None;
-    };
     // A `self` call may remove an entry, and so may a project function handed the instance:
     // a read after it computes the value again.
     let calls = || {
@@ -1067,6 +1059,15 @@ pub(crate) fn cache_flow(
             &s.caller == key
                 && (s.recv_is_self || (kept.is_some() && crate::callgraph::hands_instance(s)))
         })
+    };
+    let writes = if is_method(f) {
+        attr_write_ops(shape, &self_objects(f), &[])
+    } else if is_plain_function(f) && (removes() || calls()) {
+        // A helper handed an instance (`invalidate(self)`), which may hand it on in turn: what
+        // its callers read of it is what it leaves of the entries of that instance.
+        attr_write_ops(shape, &self_objects(f), &[])
+    } else {
+        return None;
     };
     if writes.is_empty() && !removes() && !calls() && !own.stores_an_entry(tcx, shape) {
         return None;
