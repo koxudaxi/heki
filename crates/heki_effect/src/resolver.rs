@@ -1682,6 +1682,11 @@ pub struct ConstructionFacts {
     /// A store into the object of a construction site is the site's own ([`ConstructionSite`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub later: BTreeMap<String, BTreeSet<String>>,
+    /// The attributes the module's code deletes, by the class of the receiver as in `later`,
+    /// through `self` in any method too: an instance may lack them once built
+    /// ([`ProjectDecls::held_once_built`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A call making an instance of a project class without its `__init__`, and what the function

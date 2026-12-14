@@ -18,6 +18,7 @@ use crate::readonly::{self, COPY_METHODS, SLICE_COPYING_TYPES};
 use crate::resolver::Callee;
 use crate::{BoundCallee, CallSite, InputGuard};
 use heki_ast::Span;
+use heki_ir::walk::{Budget, Visit, reach};
 use heki_ir::{Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -539,6 +540,33 @@ impl Live {
                     .chain(block.exc_target),
             );
         }
+        Self { blocks, dead }
+    }
+
+    /// The blocks and edges of `f` a run reaches where it also never takes the edges `untaken`
+    /// (`from`, `to`).
+    pub fn without(
+        &self,
+        f: &heki_ir::IrFunction,
+        untaken: impl IntoIterator<Item = (heki_ir::BlockId, heki_ir::BlockId)>,
+    ) -> Self {
+        let mut dead = self.dead.clone();
+        dead.extend(untaken);
+        let mut blocks = vec![false; f.blocks.len()];
+        let next = |b: heki_ir::BlockId, out: &mut Vec<heki_ir::BlockId>| {
+            let block = f.block(b);
+            let successors = block.terminator.successors().into_iter();
+            out.extend(successors.filter(|to| !dead.contains(&(b, *to))));
+            out.extend(block.exc_target);
+        };
+        // One step per block, which the budget of the function covers: the walk ends.
+        let budget = Budget::of_function("heki_effect::ownership::Live::without", f);
+        let entry = f.blocks.first().map(|b| b.id);
+        let walked = reach(&budget, entry, next, |b| {
+            blocks[b.0 as usize] = true;
+            Visit::<()>::Expand
+        });
+        debug_assert!(!walked.is_open());
         Self { blocks, dead }
     }
 

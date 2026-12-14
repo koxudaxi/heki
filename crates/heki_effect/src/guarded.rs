@@ -882,7 +882,8 @@ pub fn state_written(
 }
 
 /// The own writes of shared state of the function of `shape` in the blocks a run reaches
-/// (`live`).
+/// (`live`), past the lazy initializations no run on a built instance makes
+/// ([`untaken_lazy_inits`]).
 pub fn state_writes(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
@@ -907,7 +908,36 @@ pub fn state_writes(
             }
         }
     }
+    if !out.is_empty() {
+        let untaken = untaken_lazy_inits(tcx, shape, types);
+        if !untaken.is_empty() {
+            let live = live.without(f, untaken);
+            out.retain(|w| live.block(w.at.0));
+        }
+    }
     out
+}
+
+/// The lazy initialization branches of the function of `shape` that no run on a built instance
+/// takes ([`crate::guards::lazy_init_branches`]), as the edges from each test to the block only
+/// its "unset" outcome leads to: a `None` or presence test of an attribute of the instance a
+/// method runs on that every instance holds once built, never `None`
+/// ([`crate::resolver::ProjectDecls::held_once_built`]). A run inside the construction may take
+/// one, but writes there share nothing yet.
+fn untaken_lazy_inits(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+) -> Vec<(BlockId, BlockId)> {
+    use crate::guards::Unset;
+    (crate::guards::lazy_init_branches(shape).into_iter())
+        .filter(|b| matches!(b.unset, Unset::None | Unset::Missing))
+        .filter(|b| match receiver(tcx, shape, types, b.obj) {
+            Some(Receiver::Instance(class)) => tcx.project.held_once_built(&class, &b.attr),
+            _ => false,
+        })
+        .map(|b| (b.test, b.init))
+        .collect()
 }
 
 /// Whether `var` is a thread lock: typed as an instance of a catalog class flagged

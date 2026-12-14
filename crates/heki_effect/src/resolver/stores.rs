@@ -4686,9 +4686,10 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             .flatten()
             .filter(|_| f.owner_class_qualname.is_some());
         for inst in insts(f) {
-            let Some(AttrOp::Store { obj, name, .. }) = attr_op(&inst.kind, |v| vals.get(&v), key)
-            else {
-                continue;
+            let (obj, name, deletes) = match attr_op(&inst.kind, |v| vals.get(&v), key) {
+                Some(AttrOp::Store { obj, name, .. }) => (obj, name, false),
+                Some(AttrOp::Delete { obj, name }) => (obj, name, true),
+                _ => continue,
             };
             if own.contains(&obj) {
                 continue;
@@ -4700,12 +4701,12 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             };
             let receiver = match &selfs {
                 Some((class, selfs)) if selfs.contains(&obj) => {
-                    if f.name == "__init__" || f.name == "__post_init__" {
+                    if !deletes && (f.name == "__init__" || f.name == "__post_init__") {
                         let init = facts.init.entry((*class).to_owned()).or_default();
                         init.extend(names);
                         continue;
                     }
-                    if f.name == "__setstate__" {
+                    if !deletes && f.name == "__setstate__" {
                         continue;
                     }
                     cx.project
@@ -4716,7 +4717,12 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
                     _ => "*".to_owned(),
                 },
             };
-            facts.later.entry(receiver).or_default().extend(names);
+            let into = if deletes {
+                &mut facts.deleted
+            } else {
+                &mut facts.later
+            };
+            into.entry(receiver).or_default().extend(names);
         }
     }
     facts.sites = sites.into();
@@ -6366,6 +6372,72 @@ impl ProjectDecls {
                 || (hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
                 || (family.iter()).filter_map(|c| self.class(c)).any(binds)
         })
+    }
+
+    /// Whether every instance of the project class `class` holds its own `attr` once its
+    /// construction has returned, never `None`, so that `obj.attr is None`, `getattr(obj,
+    /// "attr", None) is None` and `not hasattr(obj, "attr")` are false on it. Over the classes of
+    /// its family ([`Self::instance_family`]):
+    /// - every store binds a value of a type heki knows ([`Self::stored_attr_type`]), through
+    ///   `self` in a method of the class, never one that may be `None`, and the class annotates
+    ///   no type allowing `None` (`ClassDecl::unowned_attrs`); no other module stores it, and no
+    ///   module stores or deletes it through a receiver of no class heki knows;
+    /// - nothing deletes it ([`ConstructionFacts::deleted`]), stores names heki cannot read, or
+    ///   binds it at class level (`_conn = None` in the body), and no property has the name;
+    /// - the construction of the class and of each of its project subclasses binds it: along
+    ///   the MRO, an `__init__` or `__post_init__` storing it through `self` comes before any
+    ///   `__init__` of its own that does not call the next one through `super()`
+    ///   (`ClassDecl::may_chain_to_next`), which leaves the classes after it unrun.
+    ///
+    /// A store in `__init__` counts on every path, as for the types of the stores
+    /// ([`AttrStore::Established`]).
+    pub(crate) fn held_once_built(&self, class: &str, attr: &str) -> bool {
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
+        if self.property_names.contains(attr)
+            || self.attr_stored_untyped(attr)
+            || self.attr_deleted_untyped(attr)
+        {
+            return false;
+        }
+        let class = self.canonical(class);
+        // A deletion is noted by the receiver's class, a store in `__init__` by the class's own
+        // qualname.
+        let deleted = |c: &str| {
+            (self.split_module(c))
+                .and_then(|(m, _)| m.construction.as_deref()?.deleted.get(c))
+                .is_some_and(|a| a.contains(attr) || a.contains("*"))
+        };
+        let init_binds = |c: &str| {
+            (self.split_module(c))
+                .and_then(|(m, qualname)| m.construction.as_deref()?.init.get(qualname))
+                .is_some_and(|a| a.contains(attr))
+        };
+        let plain = |c: &String| {
+            self.class(c).is_some_and(|decl| {
+                !self.stores_any_attr(c, decl)
+                    && decl.unowned_attrs.binary_search_by(|a| (**a).cmp(attr)).is_err()
+                    && !self.attr_stored_elsewhere(c, attr)
+                    && self.class_binding(c, attr) == ClassBinding::None
+                    && !deleted(c)
+            })
+        };
+        let built_with = |instance: &String| {
+            for c in self.mro(instance).iter() {
+                if init_binds(c) {
+                    return true;
+                }
+                let chains = |d: &ClassDecl| d.may_chain_to_next.contains("__init__");
+                if self.own_method(c, "__init__").is_some() && !self.class(c).is_some_and(chains) {
+                    return false;
+                }
+            }
+            false
+        };
+        self.instance_family(&class).iter().all(plain)
+            && self.stored_attr_type(&class, attr).is_some()
+            && std::iter::once(class.clone())
+                .chain(self.subclasses_of(&class, Asker::Tests))
+                .all(|c| built_with(&c))
     }
 
     /// The join of what the code of the project stores in `attr` of the instances of the
