@@ -163,7 +163,8 @@ keeps its group and reason (`re-keyed, target changed`). It finds the boundary b
 the entry names in `contracts`, and in a file before version 7, where entries name no contract,
 it takes the one boundary without a name. Two boundaries without a name that forbid the same
 call shared one entry, which named both positions. Each boundary has its own report now, and the
-entry moves to the key of each. No other rule's key holds a contract name, so the entries of the
+entry moves to the key of each. A boundary given a `name` since, as one of two boundaries with
+the same derived name must be, takes its entries by its position in the same way. No other rule's key holds a contract name, so the entries of the
 other rules keep their keys, and the upgrade writes the new names into their `contracts`.
 
 ## Class names and `exclude`

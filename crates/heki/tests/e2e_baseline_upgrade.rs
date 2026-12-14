@@ -1075,51 +1075,67 @@ fn entries_of_one_of_two_boundaries_without_a_name_in_an_older_file_are_recorded
 fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both() {
     // Two boundaries without a name both forbid `Store.save` in `page`: an older heki gave the
     // two reports one key, its entry naming both positions. Each boundary has a name now, so
-    // each has a report and a key, and the entry passes to both with its group. The entry of a
-    // named boundary that is gone moves nowhere.
-    let inner = "[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render.page\"]\nforbid-calls = [\"Store.save\"]\n";
-    let p = boundary_project(
-        "up_two_boundaries_one_call",
-        &format!("{RENDER_BOUNDARY}\n{inner}"),
-    );
-    p.write(
-        "base.toml",
-        &baseline(
-            "version = 7\nwritten-by = \"0.28.0\"",
-            &[
-                page_entry(":", "load", ", contracts = [1], group = \"legacy\""),
-                page_entry(":", "save", ", contracts = [1, 2], group = \"legacy\""),
-                page_entry(
-                    "old:",
-                    "save",
-                    ", contracts = [\"old\"], group = \"legacy\"",
-                ),
-            ],
+    // each has a report and a key, and the entry passes to both with its group. The second
+    // boundary is named by its scope, or by the `name` it needs when its scope would give it
+    // the first one's name. The entry of a named boundary that is gone moves nowhere.
+    let forbid = "forbid-calls = [\"Store.save\"]\n";
+    for (case, inner, second) in [
+        (
+            "derived",
+            format!("[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render.page\"]\n{forbid}"),
+            "pkg.render.page",
         ),
-    );
-    let (code, stdout, stderr) = upgrade(&p, &[]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert!(
-        flat(&stderr).contains("re-keyed, target changed: EFF201 3\n"),
-        "{stderr}"
-    );
-    assert!(
-        flat(&stderr).contains("removed, matched no report: EFF201 1\n"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("recorded"), "{stderr}");
-    let written = p.read("base.toml");
-    for (boundary, method) in [
-        ("pkg.render", "load"),
-        ("pkg.render", "save"),
-        ("pkg.render.page", "save"),
+        (
+            "named",
+            format!(
+                "[[tool.heki.effect-boundaries]]\nname = \"views\"\nscopes = [\"pkg.render\"]\n{forbid}"
+            ),
+            "views",
+        ),
     ] {
-        let rest = format!(", contracts = [\"{boundary}\"], group = \"legacy\"");
-        let entry = page_entry(&format!("{boundary}:"), method, &rest);
-        assert!(written.contains(&entry), "{entry}\n{written}");
+        let p = boundary_project(
+            &format!("up_two_boundaries_one_call_{case}"),
+            &format!("{RENDER_BOUNDARY}\n{inner}"),
+        );
+        p.write(
+            "base.toml",
+            &baseline(
+                "version = 7\nwritten-by = \"0.28.0\"",
+                &[
+                    page_entry(":", "load", ", contracts = [1], group = \"legacy\""),
+                    page_entry(":", "save", ", contracts = [1, 2], group = \"legacy\""),
+                    page_entry(
+                        "old:",
+                        "save",
+                        ", contracts = [\"old\"], group = \"legacy\"",
+                    ),
+                ],
+            ),
+        );
+        let (code, stdout, stderr) = upgrade(&p, &[]);
+        assert_eq!(code, 0, "{case}: {stdout}{stderr}");
+        assert!(
+            flat(&stderr).contains("re-keyed, target changed: EFF201 3\n"),
+            "{case}: {stderr}"
+        );
+        assert!(
+            flat(&stderr).contains("removed, matched no report: EFF201 1\n"),
+            "{case}: {stderr}"
+        );
+        assert!(!stderr.contains("recorded"), "{case}: {stderr}");
+        let written = p.read("base.toml");
+        for (boundary, method) in [
+            ("pkg.render", "load"),
+            ("pkg.render", "save"),
+            (second, "save"),
+        ] {
+            let rest = format!(", contracts = [\"{boundary}\"], group = \"legacy\"");
+            let entry = page_entry(&format!("{boundary}:"), method, &rest);
+            assert!(written.contains(&entry), "{case}: {entry}\n{written}");
+        }
+        let (code, stderr) = check(&p);
+        assert_eq!(code, 0, "{case}: {stderr}");
     }
-    let (code, stderr) = check(&p);
-    assert_eq!(code, 0, "{stderr}");
 }
 
 #[test]

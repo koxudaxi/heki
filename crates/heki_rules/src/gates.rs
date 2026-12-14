@@ -77,9 +77,10 @@ pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<Entry
 ///
 /// - An `EFF201` entry of an effect boundary without `name`: such a boundary had an empty name,
 ///   which started its targets (`:reads:pkg.LIMIT`), and the loaders name it now
-///   ([`HekiConfig::derived_names`]). The contracts the entry names say which boundaries it
-///   stood for, as one entry held the reports of every such boundary forbidding the same, else
-///   it is the one boundary without a name.
+///   ([`HekiConfig::derived_names`]). The positions the entry names in its contracts say which
+///   boundaries it stood for, as one entry held the reports of every such boundary forbidding
+///   the same, whatever their names are now (two boundaries that get one derived name need a
+///   `name`). Without positions it is the one boundary without a name.
 /// - An entry of a contract target written `pkg.*:NAME`, which is a table of module names now
 ///   ([`crate::unmatched::namespace_name_table`]).
 pub fn renamed_entry_targets(
@@ -109,7 +110,6 @@ pub fn renamed_entry_targets(
             positions.push(only);
         }
         (positions.into_iter())
-            .filter(|index| unnamed.contains(index))
             .filter_map(|index| config.effect_boundaries.get(index))
             .map(|boundary| format!("{}{}", boundary.name, key.target))
             .collect()
