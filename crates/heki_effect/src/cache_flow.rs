@@ -1596,10 +1596,6 @@ impl Holds {
             EntryStep::Reads => self.map(|h| Self::of(h.read())),
             EntryStep::Stores => self.map(|h| Self::of(Hold::Stored).with(h.stored_over())),
             EntryStep::StoresAny => self.map(|h| Self::of(h).with(Hold::Stored)),
-            EntryStep::MayRead => self.map(|h| match h {
-                Hold::Absent => Self::of(h).with(Hold::Open),
-                _ => Self::of(h),
-            }),
             EntryStep::Changes => self.map(|h| Self::of(h.changed())),
         }
     }
@@ -1689,11 +1685,6 @@ pub enum EntryStep {
     /// A store in `self.__dict__` under keys heki cannot list: it may put a value under the
     /// name, or not.
     StoresAny,
-    /// A read under another name in the walk of the entry a parameter names
-    /// ([`crate::entry_named_by_param`]): a call passing that name makes it a read, which
-    /// computes the value where the entry is absent, and heki cannot tell which name a call
-    /// passes, so an absent entry may hold a value no claim stands on ([`Hold::Open`]).
-    MayRead,
     /// A project call on another receiver or the getter of another property
     /// ([`CacheEvent::Calls`]): one handed the instance, whose targets may remove the entry of
     /// the parameter they bind it to, leaves the value from before as it may remain
@@ -1717,9 +1708,8 @@ impl EntryStep {
             Self::Reads => 2,
             Self::Stores => 3,
             Self::StoresAny => 4,
-            Self::MayRead => 5,
-            Self::Calls(_) => 6,
-            Self::Changes => 7,
+            Self::Calls(_) => 5,
+            Self::Changes => 6,
         }
     }
 
@@ -1747,9 +1737,8 @@ enum FlowItem {
 }
 
 impl FlowItem {
-    /// What the item does to the entry under `name` ([`FlowSteps::of_block`]), `by_param` telling
-    /// the names a parameter names ([`crate::entry_named_by_param`]).
-    fn step(self, name: Option<u32>, by_param: impl Fn(u32) -> bool) -> Option<EntryStep> {
+    /// What the item does to the entry under `name` ([`FlowSteps::of_block`]).
+    fn step(self, name: Option<u32>) -> Option<EntryStep> {
         let named = |n: u32| name.is_none_or(|name| name == n);
         Some(match self {
             Self::Event(CacheEvent::DeleteAttr(n) | CacheEvent::RemoveEntry(n)) if named(n) => {
@@ -1757,11 +1746,7 @@ impl FlowItem {
             }
             Self::Event(CacheEvent::ClearDict) => EntryStep::Removes,
             Self::Event(CacheEvent::LoadAttr(n, _)) => {
-                return match name {
-                    Some(name) if name == n => Some(EntryStep::Reads),
-                    Some(name) if by_param(name) => Some(EntryStep::MayRead),
-                    _ => None,
-                };
+                return (name == Some(n)).then_some(EntryStep::Reads);
             }
             Self::Event(CacheEvent::StoresEntry(n)) if name == Some(n) => EntryStep::Stores,
             Self::Event(CacheEvent::StoresAnyEntry) => EntryStep::StoresAny,
@@ -1787,8 +1772,6 @@ impl FlowItem {
 /// ([`returns_keeping`]) and `MUT101` / `MUT111` walk.
 pub struct FlowSteps {
     blocks: Vec<Vec<(u32, FlowItem)>>,
-    /// The names a parameter names ([`crate::entry_named_by_param`]).
-    by_param: FxHashSet<u32>,
 }
 
 impl FlowSteps {
@@ -1814,11 +1797,7 @@ impl FlowSteps {
         for block in &mut blocks {
             block.sort_by_key(|(i, _)| *i);
         }
-        let by_param = (flow.names.iter().zip(0u32..))
-            .filter(|(name, _)| crate::param_naming_entry(name).is_some())
-            .map(|(_, i)| i)
-            .collect();
-        Self { blocks, by_param }
+        Self { blocks }
     }
 
     /// How many events and writes `block` has: what a visit of it costs.
@@ -1842,8 +1821,7 @@ impl FlowSteps {
                 let at_index = items[next..].iter().take_while(|(i, _)| *i == index);
                 let count = at_index.clone().count();
                 next += count;
-                let by_param = |n: u32| self.by_param.contains(&n);
-                let first = (at_index.filter_map(|(_, item)| item.step(name, by_param)))
+                let first = (at_index.filter_map(|(_, item)| item.step(name)))
                     .min_by_key(|step| step.rank());
                 if let Some(step) = first {
                     return Some((index, step));
