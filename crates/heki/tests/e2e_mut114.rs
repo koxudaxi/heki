@@ -2992,6 +2992,34 @@ class Plain:
         return sep.split(",")
 
 
+class Singleton(type):
+    instances: dict[type, object] = {}
+
+    def __call__(cls):
+        if cls not in cls.instances:
+            cls.instances[cls] = super().__call__()
+        return cls.instances[cls]
+
+
+class Settings(metaclass=Singleton):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+def make_base():
+    return type("Made", (), {})
+
+
+Made = make_base()
+
+
+class Model(Made):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
 class Other:
     def fields(self, sep: str) -> list[str]:
         return [sep]
@@ -3025,6 +3053,38 @@ class Child(Base):
 class Remote:
     def items(self, key: str) -> list[str]:
         return [key]
+
+
+class Plugin(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def install(cls, plugin):
+        cls.register(plugin)
+        return plugin
+
+
+@Plugin.install
+class Loaded:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Hosted(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Hosts(Hosted):
+    @classmethod
+    def register(cls, other):
+        return super().register(other)
+
+
+Hosts.register(Loaded)
 
 
 class Structural(ABC):
@@ -3078,6 +3138,16 @@ def plain(value):
         value.fields(",").append("x")
 
 
+def singleton(value):
+    if isinstance(value, Settings):
+        value.fields(",").append("x")
+
+
+def made(value):
+    if isinstance(value, Model):
+        value.fields(",").append("x")
+
+
 def registered_known(source: Catalog | LiveCatalog):
     if isinstance(source, Catalog):
         source.items("new").append("x")
@@ -3116,6 +3186,16 @@ def registered_with_subclass(source):
         source.items("new").append("x")
 
 
+def installed(source):
+    if isinstance(source, Plugin):
+        source.items("new").append("x")
+
+
+def registered_by_override(source):
+    if isinstance(source, Hosted):
+        source.items("new").append("x")
+
+
 def hooked(source):
     if isinstance(source, Structural):
         source.items("new").append("x")
@@ -3137,9 +3217,12 @@ def own_register(source):
 /// registered with the tested class or with a subclass of it (by a call or as a decorator), and
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
 /// and the claim is heuristic, also past a failed identity test with a sentinel and under a
-/// class pattern. An ordinary class, an ABC nothing is registered with, and a class whose own
-/// `register` method takes the call keep the claim exact, and so does a function declared
-/// `-> TypeIs[C]`, whose declaration heki takes as an annotation.
+/// class pattern, for a registration through `cls` in a class method or through a subclass's
+/// own `register`, and for a class whose base heki cannot name, whose metaclass is unknown. An
+/// ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
+/// nothing is registered with, and a class with no ABC along its MRO whose own `register`
+/// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
+/// whose declaration heki takes as an annotation.
 #[test]
 fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
     let p = Project::new("mut114_open_instance_tests");
@@ -3160,12 +3243,16 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("meta_unknown", "heuristic"),
             ("meta_known", "heuristic"),
             ("plain", "exact"),
+            ("singleton", "exact"),
+            ("made", "heuristic"),
             ("registered_known", "heuristic"),
             ("registered_unknown", "heuristic"),
             ("registered_past_sentinel", "heuristic"),
             ("registered_matched", "heuristic"),
             ("declared", "exact"),
             ("registered_with_subclass", "heuristic"),
+            ("installed", "heuristic"),
+            ("registered_by_override", "heuristic"),
             ("hooked", "heuristic"),
             ("unregistered", "exact"),
             ("own_register", "exact"),

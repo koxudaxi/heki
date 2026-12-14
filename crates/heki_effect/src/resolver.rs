@@ -259,6 +259,16 @@ const MAX_STAR_IMPORT_DEPTH: usize = 128;
 /// never order each other in an MRO, as two distinct classes do not.
 const UNKNOWN_BASE: &str = "<unknown";
 
+/// The classes along the MRO of a metaclass that decide nothing themselves: `type`, which
+/// `abc.ABCMeta` derives from, and `object`.
+const PLAIN_METACLASS_MRO: [&str; 5] = [
+    "type",
+    "builtins.type",
+    "abc.ABCMeta",
+    "object",
+    "builtins.object",
+];
+
 /// Whether the base `base` of a [`ClassDecl`] is one heki names no class for
 /// ([`UNKNOWN_BASE`]).
 pub fn is_unknown_base(base: &str) -> bool {
@@ -8347,7 +8357,39 @@ impl ProjectDecls {
     pub fn instance_test_open(&self, class: &str) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
-        self.has_custom_metaclass(&class) || self.open_instance_tests.contains(&class)
+        self.metaclass_checks_instances(&class) || self.open_instance_tests.contains(&class)
+    }
+
+    /// Whether the metaclass of the project class `class` may decide its `isinstance` tests in
+    /// code heki does not read: a class along its MRO names a metaclass heki cannot read
+    /// ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no class for,
+    /// unpacked keywords), or one along whose MRO a class other than [`PLAIN_METACLASS_MRO`]'s
+    /// is no project class, names a metaclass of its own, or defines `__instancecheck__` or
+    /// `__subclasscheck__`. A metaclass that only makes instances (`__call__` of a singleton)
+    /// leaves the test to `type`.
+    fn metaclass_checks_instances(&self, class: &str) -> bool {
+        let checks = |m: &String| match self.class(m) {
+            Some(d) => {
+                let hooks = ["__instancecheck__", "__subclasscheck__"];
+                d.custom_metaclass || hooks.iter().any(|h| d.members.contains(*h))
+            }
+            None => !PLAIN_METACLASS_MRO.contains(&m.as_str()),
+        };
+        self.mro(class).iter().any(|c| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            let Some(decl) = self.class(c).filter(|d| d.custom_metaclass) else {
+                return false;
+            };
+            let Some(meta) = decl.metaclass.as_deref() else {
+                return true;
+            };
+            decl.unpacks_keywords
+                || decl.bases.iter().any(|b| is_unknown_base(b))
+                || self.mro(&self.canonical(meta)).iter().any(|m| {
+                    self.read(|k| k.note(KeyKind::ClassFact, m));
+                    checks(m)
+                })
+        })
     }
 
     /// Whether the metaclass the class statement of `decl` names may run code heki does not
@@ -8374,14 +8416,7 @@ impl ProjectDecls {
         for c in mro.iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(d) = self.class(c) else {
-                let plain = [
-                    "type",
-                    "builtins.type",
-                    "abc.ABCMeta",
-                    "object",
-                    "builtins.object",
-                ];
-                if plain.contains(&c.as_str()) {
+                if PLAIN_METACLASS_MRO.contains(&c.as_str()) {
                     continue;
                 }
                 return true;
@@ -8965,31 +9000,28 @@ impl ProjectDecls {
 
     /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
     /// a class not deriving from them. It passes the classes registered with the class or with
-    /// a subclass (`ModuleDecls::abc_registrations`, unless a project class along the MRO of
-    /// the one registered with defines the `register` called), and those a `__subclasshook__`
-    /// of the class or of a subclass accepts. So a class registered with is one with the
-    /// project classes along its MRO, and a class defining the hook is one with those and the
-    /// project subclasses inheriting it.
+    /// a subclass (`ModuleDecls::abc_registrations`, where the class registered with may be an
+    /// ABC: one [`Self::nominal_classes`] leaves to `type` runs its own `register`), and those
+    /// a `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
+    /// registered with or taking a hook is one, with the project classes along its MRO.
     fn open_instance_tests(&self) -> FxHashSet<String> {
-        let defines = |class: &str, name: &str| {
-            self.mro(class)
-                .iter()
-                .any(|c| self.class(c).is_some_and(|d| d.members.contains(name)))
-        };
         let registered = (self.modules.values())
             .flat_map(|m| m.abc_registrations.keys())
             .map(|r| self.canonical(r))
-            .filter(|r| self.is_project_class(r) && !defines(r, "register"));
+            .filter(|r| self.is_project_class(r) && !self.nominal_classes(std::slice::from_ref(r)));
         let hooked = (self.modules.values()).flat_map(|m| {
             (m.classes.iter())
                 .filter(|(_, d)| d.members.contains("__subclasshook__"))
                 .map(|(qualname, _)| format!("{}.{qualname}", m.module_name))
         });
+        let hooked: Vec<String> = hooked
+            .flat_map(|class| {
+                let below = self.subclasses_of(&class, Asker::Tests);
+                std::iter::once(class).chain(below)
+            })
+            .collect();
         let mut out = FxHashSet::default();
         for class in registered.chain(hooked) {
-            if defines(&class, "__subclasshook__") {
-                out.extend(self.subclasses_of(&class, Asker::Tests));
-            }
             let along = self.mro(&class);
             out.extend(along.iter().filter(|c| self.is_project_class(c)).cloned());
         }

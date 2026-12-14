@@ -706,8 +706,9 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
 
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
-/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
-/// receiver heki names no global or attribute chain for (a local, `self`) is not read.
+/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. The
+/// `cls` of a class method (`cls.register(C)`) names the method's class. Another receiver heki
+/// names no global or attribute chain for (a local) is not read.
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
@@ -742,6 +743,15 @@ pub(super) fn abc_registrations(
             })
             .collect();
         let dotted = |var: VarId| dotted_name(&shape, &stored_as, var, decls);
+        let own_class = (f.owner_class_qualname.as_ref())
+            .filter(|_| f.has_decorator(&["classmethod"]))
+            .and_then(|class| Some((f.params.first()?.var, class)));
+        let receiver_of = |var: VarId| match own_class {
+            Some((cls, class)) if shape.copy_root(var) == cls => {
+                Some(format!("{}.{class}", decls.module_name))
+            }
+            _ => dotted(var),
+        };
         let called: FxHashSet<VarId> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| match &i.kind {
                 InstKind::Call {
@@ -768,7 +778,7 @@ pub(super) fn abc_registrations(
             let (receiver, args) = match &inst.kind {
                 InstKind::MethodCall {
                     recv, method, args, ..
-                } if method == "register" => (dotted(*recv), args),
+                } if method == "register" => (receiver_of(*recv), args),
                 InstKind::Call {
                     callee_var: Some(callee),
                     args,
