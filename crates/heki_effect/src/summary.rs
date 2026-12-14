@@ -6992,32 +6992,42 @@ impl<'a> Extractor<'a> {
             }
         }
         let mut nodes = ownership::OriginNodes::default();
-        // Whether a run can go on from the block `from` to `to`, by the edges it can take
-        // (a store reaches the returns after it), each block's answer kept.
+        // Whether a run can go on from the block `from` to `to`, by the edges it can take (a
+        // store reaches the returns after it). The blocks that reach a return are kept per
+        // return block: a function has few returns of stored values and many stores.
+        let preds: OnceCell<FxHashMap<BlockId, Vec<BlockId>>> = OnceCell::new();
         let reached: RefCell<FxHashMap<BlockId, FxHashSet<BlockId>>> = RefCell::default();
         let reaches = |from: BlockId, to: BlockId| {
+            let preds = preds.get_or_init(|| {
+                let mut preds: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
+                for block in f.blocks.iter().filter(|b| live.block(b.id)) {
+                    let next = block
+                        .terminator
+                        .successors()
+                        .into_iter()
+                        .chain(block.exc_target);
+                    for n in next.filter(|n| live.edge(block.id, *n)) {
+                        preds.entry(n).or_default().push(block.id);
+                    }
+                }
+                preds
+            });
             reached
                 .borrow_mut()
-                .entry(from)
+                .entry(to)
                 .or_insert_with(|| {
-                    let mut seen = FxHashSet::from_iter([from]);
-                    let mut stack = vec![from];
+                    let mut seen = FxHashSet::from_iter([to]);
+                    let mut stack = vec![to];
                     while let Some(b) = stack.pop() {
-                        let block = &f.blocks[b.0 as usize];
-                        for next in block
-                            .terminator
-                            .successors()
-                            .into_iter()
-                            .chain(block.exc_target)
-                        {
-                            if live.edge(b, next) && seen.insert(next) {
-                                stack.push(next);
+                        for p in preds.get(&b).into_iter().flatten() {
+                            if seen.insert(*p) {
+                                stack.push(*p);
                             }
                         }
                     }
                     seen
                 })
-                .contains(&to)
+                .contains(&from)
         };
         let origins = |roots: &[ownership::Root], nodes: &mut ownership::OriginNodes| {
             ownership::origins_of(
