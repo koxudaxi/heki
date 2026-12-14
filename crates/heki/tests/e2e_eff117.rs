@@ -4164,10 +4164,12 @@ class Emptied:
 
 /// The same lazy initializations where an instance may hold `None` or lack the attribute: a
 /// method of a class deriving from `ABC` stores `None`, the constructor binds a parameter whose
-/// annotation allows `None` through a type alias or that has a `None` default, or binds one a
-/// test of another value picks, a method binds a parameter that may be `None`, and a
-/// method makes a copy through the class's `__new__` without the attribute.
-const MAY_HOLD_NONE: &str = r#"import threading
+/// annotation allows `None` through a type alias or that has a `None` default, one a test of
+/// another value picks, or what `json.loads` gives (`null` is `None`), a method binds a
+/// parameter that may be `None`, and a method makes a copy through the class's `__new__`
+/// without the attribute.
+const MAY_HOLD_NONE: &str = r#"import json
+import threading
 from abc import ABC
 
 MaybePending = dict[str, str] | None
@@ -4226,6 +4228,25 @@ class Flagged:
     def __init__(self, pending: dict[str, str] | None, keep: bool) -> None:
         self._lock = threading.Lock()
         self._pending = pending if keep else {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Loaded:
+    def __init__(self, text: str) -> None:
+        self._lock = threading.Lock()
+        try:
+            pending = json.loads(text)
+        except ValueError:
+            pending = {}
+        self._pending = pending
         threading.Thread(target=self.finish).start()
 
     def reserve(self) -> None:
@@ -4302,6 +4323,7 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
         write("Aliased", "reserve"),
         write("ImplicitOptional", "reserve"),
         write("Flagged", "reserve"),
+        write("Loaded", "reserve"),
         write("Replaced", "reserve"),
         write("Replaced", "replace"),
         write("Copied", "reserve"),

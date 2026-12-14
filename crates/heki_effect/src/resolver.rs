@@ -11035,16 +11035,12 @@ impl ProjectDecls {
         }
         for c in self.mro(&class).iter().filter(|c| *c != "builtins.object") {
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            let Some(decl) = self.class(c) else {
+            let decl = match self.class(c) {
+                Some(decl) if !decl.custom_metaclass => decl,
                 // A base defining no attribute of its instances binds no name but dunder ones.
-                if NO_ATTRIBUTE_BASES.contains(&c.as_str()) {
-                    continue;
-                }
-                return ClassBinding::Unknown;
+                None if NO_ATTRIBUTE_BASES.contains(&c.as_str()) => continue,
+                _ => return ClassBinding::Unknown,
             };
-            if decl.custom_metaclass {
-                return ClassBinding::Unknown;
-            }
             if !decl.body_binds(attr) {
                 continue;
             }
