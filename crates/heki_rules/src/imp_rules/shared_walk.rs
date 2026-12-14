@@ -189,7 +189,9 @@ impl SharedWalk {
         // The modules the chains pass, the importer's own steps first.
         let mut passed = listed.clone();
         for (t, distance) in targets {
-            if distance == 1 {
+            // A walk enters no module holding its importer, so a target holding it is not
+            // reached, and a target one step away is among the importer's own steps.
+            if distance == 1 || held(self.targets[t as usize]) {
                 continue;
             }
             let Some(chain) = self.chain(&own, (t, distance), &held, &mut passed) else {
@@ -318,9 +320,7 @@ pub(crate) fn unjudged_importers(
     let rules = &cx.config.import_boundaries;
     let contracts = ImportContracts::new(rules, None, Some(cx.decls))?;
     let graph = ImportGraph::build(cx.index.files.values(), cx.decls);
-    let Some(last) = graph.module_count().checked_sub(1) else {
-        return Ok(Vec::new());
-    };
+    let end = graph.module_count();
     let mut run = Run {
         cx,
         contracts: &contracts,
@@ -332,7 +332,7 @@ pub(crate) fn unjudged_importers(
         if contract.reach == Reach::Statement {
             continue;
         }
-        let (judged, left) = run.judge_walks(c, last, &|_| false);
+        let (judged, left) = run.judge_walks(c, end, &|_| false);
         if left.is_empty() {
             continue;
         }

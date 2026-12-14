@@ -1438,7 +1438,7 @@ pub(crate) fn imp201_imp202(
         if contract.marks.allowed.is_on() || contracts.judges_pairs(c) {
             mark_walked_allowances(cx, (&contracts, bare.as_ref()), &graph, c, (last, &ids));
         }
-        reporting.judge_walks(c, last, &|m| ids.binary_search(&m).is_ok());
+        reporting.judge_walks(c, last + 1, &|m| ids.binary_search(&m).is_ok());
     }
     if let Some(bare) = &bare {
         mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
@@ -1832,7 +1832,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         }
     }
 
-    /// The walks of the `reach` contract `c` from its importers up to the module `last`, in the
+    /// The walks of the `reach` contract `c` from its importers before the module `end`, in the
     /// order of the modules, each reported when `checked` holds its importer. They share one
     /// budget, as `heki check` and the language server both ask them: a walk after the last
     /// checked module changes no answer before it. Past the budget, the importers left are not
@@ -1840,14 +1840,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     fn judge_walks(
         &mut self,
         c: usize,
-        last: u32,
+        end: u32,
         checked: &dyn Fn(u32) -> bool,
     ) -> (usize, Vec<u32>) {
         let graph = self.graph;
         let shared = SharedWalk::of(self, c, &graph.budget("import_reach_tables"));
         let budget = graph.budget("import_boundaries");
         let (mut judged, mut left) = (0, Vec::new());
-        for m in 0..=last {
+        for m in 0..end {
             if !(self.contracts.judging(graph.name(ModuleRef::Project(m)))).contains(&c) {
                 continue;
             }

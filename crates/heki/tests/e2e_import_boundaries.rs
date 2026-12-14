@@ -845,6 +845,28 @@ reach = "all"
     );
 }
 
+/// A walk enters no package holding its importer, also where the contract forbids that package:
+/// the importer in it is not reported for it, and an importer elsewhere reaching it is.
+#[test]
+fn reach_reports_no_forbidden_package_holding_the_importer() {
+    let p = project(
+        "imp_reach_forbidden_own_package",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "no-legacy"
+importers = ["pkg.legacy.x", "pkg.y"]
+forbidden-imports = ["pkg.legacy"]
+reach = "all"
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/legacy/__init__.py", "");
+    p.write("pkg/legacy/x.py", "import pkg.mid\n");
+    p.write("pkg/y.py", "import pkg.mid\n");
+    p.write("pkg/mid.py", "import pkg.legacy\n");
+    assert_eq!(reports(&p), ["pkg/y.py:1 IMP201 <module> pkg.legacy"]);
+}
+
 /// The chain of imports `c.m0`, `c.m1`, and so on, `modules` long, the last importing `json`, under
 /// the `import-boundaries` contract `contract` over every module of `c`: each report holds the
 /// rest of the chain.
@@ -872,16 +894,28 @@ fn a_contract_whose_walks_stop_early_warns() {
             "[[tool.heki.import-boundaries]]\n{name}importers = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n"
         )
     };
-    let p = import_chain_under("imp_reach_budget", 400, &contract("name = \"no-json\"\n"));
+    // A contract walking no chain of imports gives no such warning.
+    let direct = "[[tool.heki.import-boundaries]]\nimporters = [\"c.m0\"]\nforbidden-imports = [\"os\"]\n";
+    let both = format!("{}\n{direct}", contract("name = \"no-json\"\n"));
+    let p = import_chain_under("imp_reach_budget", 400, &both);
     let (code, _, err) = p.check(&["--output-format", "json"]);
     assert_eq!(code, 1, "{err}");
-    let warning = "the `import-boundaries` contract `no-json` judged 240 of its 401 importers \
-                   before its walks reached their budget: the 161 left (`c.m313`, `c.m314`, \
-                   `c.m315`, ...) get no report";
+    let warning = "the `import-boundaries` contract `no-json` judged 238 of its 401 importers \
+                   before its walks reached their budget: the 163 left (`c.m311`, `c.m312`, \
+                   `c.m313`, ...) get no report";
     assert!(err.contains(&format!("warning: {warning}")), "{err}");
+    assert_eq!(err.matches("judged").count(), 1, "{err}");
     let (_, out, _) = p.check(&["--output-format", "github"]);
     let annotation = format!("::warning file=pyproject.toml,line=5,col=1,title=heki::{warning}");
     assert!(out.contains(&annotation), "{out}");
+    // A notification of the run in SARIF output, which still executed successfully.
+    let (_, out, _) = p.check(&["--output-format", "sarif"]);
+    let sarif: Value = serde_json::from_str(&out).unwrap();
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], true, "{out}");
+    let notice = &invocation["toolExecutionNotifications"][0];
+    assert_eq!(notice["level"], "warning", "{out}");
+    assert_eq!(notice["message"]["text"], warning, "{out}");
     // A contract without a name is named by its first importer.
     let p = import_chain_under("imp_reach_budget_unnamed", 400, &contract(""));
     let (_, _, err) = p.check(&[]);
