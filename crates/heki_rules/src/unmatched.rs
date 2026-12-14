@@ -2723,7 +2723,8 @@ fn lambda_form(entry: &str) -> Option<NewForm> {
 /// How a class `name` in `module`, written in a list of code, differs from the
 /// colon form: the colon form named its body only, and the dotted name names its methods too.
 /// The table in the note keeps the body only. Only the project says whether `name` is a class.
-/// A module part with a glob has no such table: the exclusion names one module.
+/// A module part with a glob names the classes of several modules: its note says how to leave
+/// each one out.
 fn class_body_note(module: &str, name: &str) -> String {
     format!(
         "also names the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
@@ -2860,7 +2861,15 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
                 format!("leaves out the names the modules of `{module}` bind by an import"),
             ),
         },
-        _ if reading.function_tables() => NewForm::same(kind, vec![table]),
+        _ if reading.function_tables() => match reading == Reading::Code && !nested && literal {
+            true => {
+                let differs = format!(
+                    "also names the methods when `{stem}` is a class: `exclude = [\"M.{stem}.?*\"]` in the table, once for the module `M` of each such class with methods, keeps the class body only"
+                );
+                NewForm::differing(kind, vec![table], differs)
+            }
+            false => NewForm::same(kind, vec![table]),
+        },
         Reading::Names => NewForm::same(kind, part.dotted(&dotted)),
         // An import list reads a glob as modules and names alike, the glob of a module part too.
         Reading::Imports => {

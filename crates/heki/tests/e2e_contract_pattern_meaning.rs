@@ -1500,12 +1500,15 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
             "pkg/store.py:24 run"
         ]
     );
-    // A module part with a glob names the classes of several modules: no note, the table is
-    // the entry's form and one exclusion cannot name every module.
+    // A module part with a glob names the classes of several modules: the note says how to
+    // leave each one's methods out.
     let (code, _, stdout) = check_config(&p, &owners("\"pkg.*:Store\""), "json");
     assert_eq!(code, 2, "{stdout}");
     let error: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(error["error"]["entries"][0].get("differs"), None);
+    assert_eq!(
+        error["error"]["entries"][0]["differs"],
+        "also names the methods when `Store` is a class: `exclude = [\"M.Store.?*\"]` in the table, once for the module `M` of each such class with methods, keeps the class body only"
+    );
     // A class defined in a function has no form: the entry is left to its rule's error.
     let (_, stderr, _) = check_config(&p, &owners("\"pkg.store:make.<locals>.Local\""), "concise");
     assert!(!stderr.contains("no longer reads"), "{stderr}");
