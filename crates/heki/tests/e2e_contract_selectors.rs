@@ -328,9 +328,10 @@ class Extra(Node):
 #[test]
 fn a_wildcard_target_charges_a_write_to_the_attribute_it_changes() {
     // A property is no attribute: a change in place of what it returns (`self.data["options"]`)
-    // is not a write of `options`, and one it returns as an attribute (`self.children`) is a
-    // write of that attribute, which a target names, also through an untyped helper
-    // (`via_kids`). The objects a generator property yields are not the property
+    // is not a write of `options` but of `data` inside an item, which only `Node`'s own methods
+    // make here, and one it returns as an attribute (`self.children`) is a write of that
+    // attribute, which a target names, also through an untyped helper (`via_kids`). The objects
+    // a generator property yields are not the property
     // (`detach`). A helper assigning a property with a setter runs the setter: that stays the
     // property's (`via_relabel`). A write on `self` in `Special.check` is `Special.seen` only,
     // also where a caller reaches it through a parameter typed with a union or a constrained

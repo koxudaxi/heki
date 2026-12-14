@@ -1442,6 +1442,15 @@ impl ReturnOrigin {
         self.when = when;
     }
 
+    /// The origin of what the value shares beyond `covered` (none when that is all it shares).
+    fn beyond(self, covered: Shared) -> Option<Self> {
+        let shared = Shared {
+            object: self.shared.object && !covered.object,
+            elements: self.shared.elements && !covered.elements,
+        };
+        shared.any().then_some(Self { shared, ..self })
+    }
+
     fn join_some(&mut self, other: Option<Self>) {
         if let Some(other) = other {
             self.join(other);
@@ -1582,22 +1591,22 @@ impl ProtectedReturn {
 }
 
 /// What a call of the project function `fqn` returns of read-only producers' values, the chains
-/// starting below the call, and the tuple positions it returns them at. Each rule keeps its own
-/// origin. A `functools` cache's result is the kept object as a whole, and a memo the function
-/// fills itself is its cached result, next to what the function returns on its other paths
-/// (`MUT114`). A function a `readonly-returns` contract names (`declared` gives the contracts)
-/// returns the contract's value too, whatever keeps its results, so the contract reports a
-/// change of it under its own rule (`MUT202`). Any other function returns what its summary says.
+/// starting below the call, and the tuple positions it returns them at. A `functools` cache's
+/// result is the kept object as a whole, and a memo the function fills itself is its cached
+/// result, next to what the function returns on its other paths (`MUT114`). A function a
+/// `readonly-returns` contract names (`declared` gives the contracts) returns the contract's
+/// value, so the contract reports a change of it under its own rule (`MUT202`), whatever keeps
+/// its results: a cache it has keeps only what it shares beyond the contract (the values below
+/// the result, for a contract without `deep`). Any other function returns what its summary says.
 pub fn call_result<'s>(
     callee: Option<&'s crate::EffectSummary>,
     fqn: &str,
     declared: impl FnOnce() -> Option<ContractSharing>,
 ) -> (Option<ProtectedReturn>, Option<&'s ReturnedItems>) {
     let returned = callee.and_then(|s| s.returns_protected.as_deref());
-    let cache = callee.and_then(|s| s.result_cache.as_ref());
-    let mut produced = cache.map(|cache| {
+    let cached = (callee.and_then(|s| s.result_cache.as_ref())).map(|cache| {
         let mut kept = ProtectedReturn::cached(fqn.to_owned(), cache.shared(), vec![]);
-        // A decorator's cache hands out the kept object whatever the body returns; the body
+        // A decorator's cache hands out the kept object whatever the body returns. The body
         // of a function filling a memo runs on every call that misses it.
         if let (ResultCache::Memo(_), Some(r)) = (cache, returned) {
             kept.join(r.clone());
@@ -1605,14 +1614,13 @@ pub fn call_result<'s>(
         kept
     });
     if let Some(contracts) = declared() {
-        let value = ProtectedReturn::declared(fqn.to_owned(), contracts, vec![]);
-        match &mut produced {
-            Some(kept) => kept.join(value),
-            None => produced = Some(value),
-        }
+        let covered = contracts.shared();
+        let mut value = ProtectedReturn::declared(fqn.to_owned(), contracts, vec![]);
+        value.cached = cached.and_then(|c| c.cached?.beyond(covered));
+        return (Some(value), None);
     }
-    match produced {
-        Some(r) => (Some(r), None),
+    match cached {
+        Some(kept) => (Some(kept), None),
         None => (
             returned.cloned(),
             callee.and_then(|s| s.returned_items.as_deref()),

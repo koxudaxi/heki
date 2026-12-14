@@ -689,6 +689,8 @@ const HANDOFF: &str = "from pkg.drain import drain\nfrom pkg.fills import _fill\
 // announcing a change its caller makes, and a caller in another module stops announcing after
 // calling a public writer.
 const CATALOG: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    def entry(self, key) -> dict:\n        return {}\n\n    def fresh(self, key) -> dict:\n        return {}\n\n\n@lru_cache\ndef defaults() -> dict:\n    return {}\n";
+// A `readonly-returns` producer cached by a decorator: the contract's report, not `MUT114`'s.
+const CATALOG_ENTRY_CACHED: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    @lru_cache\n    def entry(self, key) -> dict:\n        return {}\n\n    def fresh(self, key) -> dict:\n        return {}\n\n\n@lru_cache\ndef defaults() -> dict:\n    return {}\n";
 const LOOKUP: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.fresh(key)\n";
 const LOOKUP_SHARED: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.entry(key)\n";
 const LOOKUP_CACHED: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return defaults()\n";
@@ -5955,14 +5957,24 @@ fn steps_selector_tables() -> Vec<Step> {
 const PW_NODE: &str = "class Node:\n    def __init__(self) -> None:\n        self.children: list[int] = []\n\n    @property\n    def kids(self) -> list[int]:\n        return self.children\n";
 const PW_USE: &str = "from pkg.pw_node import Node\n\n\ndef grow(model) -> None:\n    model.kids.append(1)\n\n\ndef via(node: Node) -> None:\n    grow(node)\n";
 
+const PW_ENTRY_NODE: &str = "class Node:\n    def __init__(self) -> None:\n        self.data: dict[str, list[int]] = {\"kids\": []}\n\n    @property\n    def kids(self) -> list[int]:\n        return self.data[\"kids\"]\n";
+const PW_TYPED_USE: &str =
+    "from pkg.pw_node import Node\n\n\ndef grow(node: Node) -> None:\n    node.kids.append(1)\n";
+
 /// A property's body in another module decides what a change in place through it is charged
 /// to: the attribute the getter returns while it returns one, which a target names, and a
-/// write heki cannot place once the getter computes its value.
+/// write heki cannot place once the getter computes its value. An entry of the container an
+/// attribute holds, returned by the getter, is a write of that attribute inside an item.
 fn steps_property_writes() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node\"]\n"
     );
+    let entry_contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.data\"]\nallowed-writers = [\"pkg.pw_node\"]\n"
+    );
     let computed = PW_NODE.replace("return self.children", "return list(self.children)");
+    let entry_copied =
+        PW_ENTRY_NODE.replace("return self.data[\"kids\"]", "return list(self.data[\"kids\"])");
     vec![
         Step::new(
             "the getter returns the attribute a target names",
@@ -5981,6 +5993,25 @@ fn steps_property_writes() -> Vec<Step> {
         Step::new(
             "the getter returns the attribute again",
             vec![save("pkg/pw_node.py", PW_NODE)],
+        )
+        .present(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter returns an entry of the attribute",
+            vec![
+                Action::Configure(entry_contract),
+                save("pkg/pw_node.py", PW_ENTRY_NODE),
+                save("pkg/pw_use.py", PW_TYPED_USE),
+            ],
+        )
+        .present(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter returns a copy of the entry",
+            vec![save("pkg/pw_node.py", &entry_copied)],
+        )
+        .absent(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter returns the entry again",
+            vec![save("pkg/pw_node.py", PW_ENTRY_NODE)],
         )
         .present(&[("pkg/pw_use.py", "MUT201")]),
         Step::new(
@@ -10460,6 +10491,20 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
         Step::new(
             "the wrapper returns a fresh value again",
             vec![save("pkg/lookup.py", LOOKUP)],
+        )
+        .absent(&[("pkg/tagger.py", "MUT202"), ("pkg/tagger.py", "MUT114")]),
+        Step::new(
+            "the declared producer in another module is cached and the wrapper returns its value",
+            vec![
+                save("pkg/catalog.py", CATALOG_ENTRY_CACHED),
+                save("pkg/lookup.py", LOOKUP_SHARED),
+            ],
+        )
+        .present(&[("pkg/tagger.py", "MUT202")])
+        .absent(&[("pkg/tagger.py", "MUT114")]),
+        Step::new(
+            "the producer drops its cache and the wrapper returns a fresh value",
+            vec![save("pkg/catalog.py", CATALOG), save("pkg/lookup.py", LOOKUP)],
         )
         .absent(&[("pkg/tagger.py", "MUT202"), ("pkg/tagger.py", "MUT114")]),
         Step::new(

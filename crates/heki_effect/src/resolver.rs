@@ -14443,14 +14443,14 @@ enum HandedBack {
 /// [`FunctionDecl::returns_param`] and [`FunctionDecl::forwards`] of one definition: a function
 /// (not a generator or a coroutine, decorated by nothing but the decorators that return what the
 /// body returns on every call, [`decorators::keeps_returned_value`]: `property` and those that
-/// keep the call) whose every `return` returns the same positional parameter, the same
-/// attribute of it, or the same entry under a constant key of the container that attribute
-/// holds, read directly or through what hands a value back as itself (local copies,
+/// keep the call) whose every `return` returns the same positional parameter, or the same
+/// attribute of it, read directly or through what hands a value back as itself (local copies,
 /// `typing.cast`, [`ownership::handed_back`]), and which stores or deletes no attribute of that
-/// name (nor any entry, for an entry); or some return the result of a call passing parameters
-/// ([`ForwardingCall`]). A
+/// name; or some return the result of a call passing parameters ([`ForwardingCall`]). A
 /// `cached_property` is none: a read after the first returns what the instance holds, which an
-/// assignment can replace.
+/// assignment can replace. Every `return` may also return the same entry under a constant key
+/// of the container that attribute holds ([`HandedBack::Entry`]), in a function that stores or
+/// deletes no entry either.
 fn returned_param(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
     (f.kind == FunctionKind::Sync)
         .then(|| handed_back(f, decls))

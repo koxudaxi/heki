@@ -959,6 +959,116 @@ fn mut114_leaves_a_declared_memo_producer_to_its_contract() {
     assert_eq!(rule_at(8), "MUT114");
 }
 
+const DECLARED_CACHES: &str = r#"import functools
+from functools import cache, lru_cache
+
+_MEMO: dict[str, dict[str, list[str]]] = {}
+
+
+@functools.lru_cache
+def settings() -> dict[str, str]:
+    return {"currency": "EUR"}
+
+
+@lru_cache(maxsize=None)
+def by_name(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+@cache
+def deep_by_name(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+def memo(key: str) -> dict[str, list[str]]:
+    if key in _MEMO:
+        return _MEMO[key]
+    value: dict[str, list[str]] = {key: []}
+    _MEMO[key] = value
+    return value
+
+
+class Tables:
+    @classmethod
+    @functools.lru_cache
+    def rows(cls, n: int) -> list[int]:
+        return [n]
+
+
+def wrapped() -> dict[str, str]:
+    return settings()
+"#;
+
+const DECLARED_CACHE_USES: &str = r#"from caches import Tables, by_name, deep_by_name, memo, settings, wrapped
+
+
+def set_currency(code: str) -> None:
+    settings()["currency"] = code
+
+
+def add_name(name: str) -> None:
+    by_name(name)["other"] = []
+
+
+def add_below(name: str) -> None:
+    by_name(name)[name].append("x")
+
+
+def add_deep_below(name: str) -> None:
+    deep_by_name(name)[name].append("x")
+
+
+def add_memo_below(key: str) -> None:
+    memo(key)[key].append("x")
+
+
+def add_row() -> None:
+    Tables.rows(1).append(2)
+
+
+def through_wrapper() -> None:
+    wrapped()["currency"] = "USD"
+"#;
+
+/// A cached function named as a `readonly-returns` producer, whatever caches it, reports under
+/// the contract, as a memo function does. A change below its result that a contract without
+/// `deep` leaves out stays `MUT114`'s.
+#[test]
+fn a_declared_cached_producer_reports_under_its_contract() {
+    let p = Project::new("mut114_declared_cache");
+    p.write("caches.py", DECLARED_CACHES)
+        .write("uses.py", DECLARED_CACHE_USES)
+        .write(
+            "pyproject.toml",
+            "[[tool.heki.readonly-returns]]\nname = \"shallow\"\nproducers = [\"caches.settings\", \"caches.by_name\", \"caches.memo\", \"caches.Tables.rows\"]\n\n[[tool.heki.readonly-returns]]\nname = \"deep\"\nproducers = [\"caches.deep_by_name\"]\ndeep = true\n",
+        );
+    let rules = |args: &[&str]| -> Vec<(u64, String)> {
+        (diagnostics(&p, args).iter())
+            .map(|d| (d["line"].as_u64().unwrap(), d["rule_code"].as_str().unwrap().to_owned()))
+            .collect()
+    };
+    let at = |line: u64, rule: &str| (line, rule.to_owned());
+    let expected = vec![
+        at(5, "MUT202"),
+        at(9, "MUT202"),
+        at(13, "MUT114"),
+        at(17, "MUT202"),
+        at(21, "MUT114"),
+        at(25, "MUT202"),
+        at(29, "MUT202"),
+    ];
+    assert_eq!(rules(&["--select", "MUT114,MUT202"]), expected);
+    // A contract that fails the run makes the report an error in a run with no option.
+    let (code, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains(
+            "uses.py:5:5: MUT202 [error, heuristic] `set_currency` mutates the shared object returned by read-only producer `caches.settings`"
+        ),
+        "{stdout}"
+    );
+}
+
 const MEMO_OR_DECLARED: &str = r#"_CACHE = {}
 
 

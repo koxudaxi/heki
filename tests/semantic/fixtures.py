@@ -887,11 +887,20 @@ class HashedEntryAndSize(HashedFields):
 
 # ==============================================================================
 # MUT201: Declarative Write Ownership
-# Targets: Model.fields | Allowed writers: Store.*
+# Targets: Model.fields, Model.meta | Allowed writers: Store.*
 # ==============================================================================
 class Model:
     def __init__(self) -> None:
         self.fields: list[str] = []
+        self.meta: dict[str, list[str]] = {"tags": []}
+
+    @property
+    def tags(self) -> list[str]:
+        return self.meta["tags"]
+
+    @property
+    def tag_copy(self) -> list[str]:
+        return list(self.meta["tags"])
 
 
 class Store:
@@ -912,6 +921,18 @@ def parser_bad_direct_alias_and_indirect(model: Model) -> None:
     alias.append("b")
     # EXPECT: MUT201 (interprocedural helper mutation)
     _sneaky_helper(model.fields, "c")
+
+
+def parser_bad_entry_through_property(model: Model) -> None:
+    # EXPECT: MUT201 (the property returns an entry of `Model.meta`)
+    model.tags.append("a")
+
+
+def parser_entry_copy_through_property(model: Model) -> list[str]:
+    tags = model.tag_copy
+    # MUST NOT report MUT201: the property returns a copy of the entry
+    tags.append("a")
+    return tags
 
 
 # ==============================================================================
@@ -936,6 +957,28 @@ class _Schemas:
     @property
     def fresh(self) -> dict[str, list[str]]:
         return {}
+
+
+@lru_cache(maxsize=None)
+def get_declared_schema(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+def declared_schema_top_tp() -> None:
+    # EXPECT: MUT202 (a `readonly-returns` contract names the cached function)
+    get_declared_schema("user")["other"] = []
+
+
+def declared_schema_below_tp() -> None:
+    # EXPECT: MUT114 (below the result, which the contract without `deep` leaves out)
+    get_declared_schema("user")["user"].append("x")
+
+
+def declared_schema_copy_tn() -> dict[str, list[str]]:
+    schema = dict(get_declared_schema("user"))
+    # MUST NOT report MUT202: the top level of a shallow copy is new
+    schema["other"] = []
+    return schema
 
 
 def getter_shared_schema_tp(schemas: _Schemas) -> None:
