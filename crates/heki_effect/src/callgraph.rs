@@ -3172,6 +3172,16 @@ fn transfer(
             }
         }
     }
+    // Whatever ways the changes arrive by, and whether or not the callee records a path of
+    // them ([`EffectSummary::indexed_element_params`]).
+    let indexed = facts.indexed_element_params;
+    let changed = (0..64u8).filter(|i| indexed >> i & 1 == 1);
+    for i in changed.chain(facts.mutated_param_paths.keys().copied()) {
+        if let Some(o) = origin(usize::from(i)) {
+            t.indexed_element_params |=
+                indexed_at_call(o, !facts.changes_only_iterated_elements(i));
+        }
+    }
     t.escapes_params |= caller_params(facts.escapes_params, bc);
     // Returning the callee's reallocation of its argument reallocates the caller's parameter.
     if site.returned.is_some() {
@@ -3250,15 +3260,8 @@ fn add_param_changes(
     }
     let memos = facts.memo_param_paths.as_deref().and_then(|m| m.get(&i));
     let memo = |path: &String| memos.is_some_and(|m| m.contains(path));
-    let bit = |p: u8| 1u64.checked_shl(u32::from(p)).unwrap_or(0);
-    // The items the callee changes without iterating its parameter are those of the caller's
-    // parameter it is, or of the one it is a shallow copy of.
-    let indexed = !facts.changes_only_iterated_elements(i);
     match &o.param {
         Some((p, None)) => {
-            if indexed {
-                t.indexed_element_params |= bit(*p);
-            }
             for path in paths {
                 t.note_keyed_param_change(*p, path.clone(), memo(path), facts.store_keys(i));
             }
@@ -3286,7 +3289,6 @@ fn add_param_changes(
     t.entry_change_params |= entry_changes_at_call(o, i, paths, callee, facts);
     // The callee's parameter is an object the caller's parameter holds as an item or an
     // element, or one below it: any change of it is a change below that parameter.
-    t.indexed_element_params |= o.indexed_params;
     for (p, path) in &o.rare().param_elements {
         t.note_param_change(*p, path.clone(), paths.iter().all(memo));
         t.changed_param_attrs
@@ -3298,9 +3300,6 @@ fn add_param_changes(
     // level with it.
     let below = facts.changed_param_attrs.get(&i);
     if let (Some((p, copied)), Some(attrs)) = (copy_shares(o, below.is_some()), below) {
-        if indexed && copied.is_none() {
-            t.indexed_element_params |= bit(*p);
-        }
         for attr in attrs {
             let path = copied.clone().unwrap_or_else(|| attr.clone());
             t.note_param_change(*p, path.clone(), memo(attr));
@@ -3312,6 +3311,24 @@ fn add_param_changes(
             attr: attr.clone(),
             const_key: None,
         });
+    }
+}
+
+/// The caller's parameters (bit `p`) a change the callee makes below its parameter bound to the
+/// argument `o` is an [`EffectSummary::indexed_element_params`] change of. Whatever the change,
+/// those the argument is reached from as an item ([`ArgOrigin::indexed_params`]). With `indexed`
+/// (the callee reached the object it changes other than by iterating its parameter), also those
+/// the argument may be (a captured one too) or is a shallow copy of.
+fn indexed_at_call(o: &ArgOrigin, indexed: bool) -> u64 {
+    let bit = |p: &u8| 1u64.checked_shl(u32::from(*p)).unwrap_or(0);
+    let own = match (&o.param, &o.rare().param_copy) {
+        (Some((p, None)), _) | (_, Some((p, None))) => bit(p) | o.may_params,
+        _ => o.may_params,
+    };
+    if indexed {
+        own | o.indexed_params
+    } else {
+        o.indexed_params
     }
 }
 

@@ -2707,7 +2707,8 @@ def by_positions(rows, positions):
 /// handing its parameter or a copy of it on) changes them as a loop over the copy would, on
 /// purpose. One that indexes an element, iterates an item, iterates a view, or does both is
 /// reported, and so is a part of the copy handed over, and one that also changes an element it
-/// removes or that a call returns.
+/// removes, that a call returns (also in a helper it calls), that it picks from a list it fills,
+/// or that a nested function indexes. Filling a new mapping with the elements is no such change.
 const ITERATING_HELPERS: &str = r#"class Leaf:
     def __init__(self) -> None:
         self.orphaned = False
@@ -2800,6 +2801,42 @@ def headed_by_helper(leaves: list[Leaf]) -> None:
     touch(header_of(leaves))
     for leaf in leaves[1:]:
         leaf.orphaned = True
+
+
+def tag_header(leaves: list[Leaf]) -> None:
+    header_of(leaves).tags.append("header")
+
+
+def headed_twice(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    if leaves:
+        tag_header(leaves=leaves)
+
+
+def picked(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    tagged = [leaf for leaf in leaves if leaf.tags]
+    if tagged:
+        tagged[0].orphaned = False
+
+
+def selected(leaves: list[Leaf], at: int = 0) -> None:
+    def select(index: int) -> None:
+        leaves[index].orphaned = False
+
+    for leaf in leaves:
+        leaf.orphaned = True
+    select(at)
+
+
+def grouped(leaves: list[Leaf]) -> dict[str, list[Leaf]]:
+    groups: dict[str, list[Leaf]] = {}
+    for leaf in leaves:
+        leaf.orphaned = True
+        groups.setdefault(str(leaf.orphaned), []).append(leaf)
+    return groups
 "#;
 
 const ITERATING_CALLERS: &str = r#"from pkg.leaves import (
@@ -2906,6 +2943,28 @@ def headed_of(leaves: list[Leaf]) -> None:
 
 def headed_by_helper_of(leaves: list[Leaf]) -> None:
     headed_by_helper(list(leaves))
+
+
+from pkg.leaves import headed_twice, picked, selected
+
+
+def headed_twice_of(leaves: list[Leaf]) -> None:
+    headed_twice(leaves[:])
+
+
+def picked_of(leaves: list[Leaf]) -> None:
+    picked(list(leaves))
+
+
+def selected_of(leaves: list[Leaf]) -> None:
+    selected(leaves.copy())
+
+
+from pkg.leaves import grouped
+
+
+def grouped_of(leaves: list[Leaf]) -> None:
+    grouped(leaves[1:])
 "#;
 
 #[test]
@@ -2933,7 +2992,10 @@ fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
             (88, false),
             (96, false),
             (100, false),
-            (104, false)
+            (104, false),
+            (111, false),
+            (115, false),
+            (119, false)
         ],
         "{diags:#?}"
     );

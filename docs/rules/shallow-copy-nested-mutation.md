@@ -67,9 +67,11 @@ It does not report:
   a copy is how code changes a container while looping over it. The same holds for a helper
   handed the copy that changes the elements as it iterates its parameter (`mark(leaves[at:])`
   where `mark` runs `for leaf in leaves: leaf.done = True`), also through the helpers it hands
-  them or its parameter on to. A helper that also changes an element it indexes, removes, or
-  gets from a call (`leaves[0].done = True`, `leaves.pop(0)`, `first(leaves)`), or one of an
-  item or a view (`for leaf in groups[0]`, `leaves.values()`), is reported.
+  them or its parameter on to. A helper that also changes an element it indexes, removes, gets
+  from a call, or picks from a list it fills (`leaves[0].done = True`, `leaves.pop(0)`,
+  `first(leaves)`, `active[0]` of `active = [x for x in leaves if x.active]`), or one of an
+  item or a view (`for leaf in groups[0]`, `leaves.values()`), is reported, also when a helper
+  or a nested function it calls makes that change.
 - an item read by the target of a loop over `range(...)` from `list(x)` or `tuple(x)` of a value
   heki does not know to be a list or tuple (no annotation, an `Iterable`, a union):
   `entities = list(entity)`, then `for i in range(n): entities[i].x = 1`. The function makes a
