@@ -1003,7 +1003,8 @@ fn a_module_constant_status_is_a_cli_boundary() {
 /// before the clause returns its own status. A member of a plain `Enum` bound to an integer or of
 /// a `StrEnum`, a name a parameter shadows, a helper returning text or not reporting, a helper
 /// defined twice with one definition returning text, a helper reporting only under a flag or in
-/// a clause of its own, and a coroutine only scheduled are no CLI boundary.
+/// a clause of its own, a coroutine only scheduled, and the result of an earlier reporting call
+/// iterated in the clause are no CLI boundary.
 const STATUS_THROUGH: &str = r#"import asyncio
 import sys
 import traceback
@@ -1246,6 +1247,21 @@ async def report_scheduled(children, tasks):
     except Exception:
         tasks.append(asyncio.create_task(_record_failure()))
         return 2
+
+
+def _load_defaults():
+    print("loading the defaults", file=sys.stderr)
+    return ("root",)
+
+
+def defaults_iterated(children, output):
+    defaults = _load_defaults()
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        output.extend(list(defaults))
+        return 2
 "#;
 
 #[test]
@@ -1276,6 +1292,7 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
             "reported_only_under_a_flag",
             "reporting_another_error",
             "report_scheduled",
+            "defaults_iterated",
         ]
     );
 }
