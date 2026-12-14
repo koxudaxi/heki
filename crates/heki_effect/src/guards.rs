@@ -1508,6 +1508,16 @@ impl Found {
     }
 }
 
+fn is_none_const(k: &InstKind) -> bool {
+    matches!(
+        k,
+        InstKind::Const {
+            literal: ConstLiteral::None,
+            ..
+        }
+    )
+}
+
 /// Whether the value `v` a phi of the block `to` takes from its predecessor `pred` comes from a
 /// test of `v` itself finding it set, truthy or not `None`: on the edge from `pred`, or, when
 /// `pred` has one predecessor and only jumps on, on the edge into `pred` (`v or {}`, `v if v is
@@ -1531,15 +1541,7 @@ pub(crate) fn tested_set_on(shape: &FnShape<'_>, pred: BlockId, to: BlockId, v: 
     let root = shape.copy_root(v);
     let same = |x: &VarId| shape.copy_root(*x) == root;
     let def = |x: &VarId| shape.inst(shape.copy_root(*x)).map(|i| &i.kind);
-    let none = |x: &VarId| {
-        matches!(
-            def(x),
-            Some(InstKind::Const {
-                literal: ConstLiteral::None,
-                ..
-            })
-        )
-    };
+    let none = |x: &VarId| def(x).is_some_and(is_none_const);
     match def(cond) {
         _ if same(cond) => taken_then,
         Some(InstKind::UnaryOp {
@@ -1547,21 +1549,12 @@ pub(crate) fn tested_set_on(shape: &FnShape<'_>, pred: BlockId, to: BlockId, v: 
             operand,
             ..
         }) if same(operand) => taken_else,
-        Some(InstKind::Compare {
-            op:
-                op @ (CompareOpKind::Is
-                | CompareOpKind::Eq
-                | CompareOpKind::IsNot
-                | CompareOpKind::NotEq),
-            lhs,
-            rhs,
-            ..
-        }) if (same(lhs) && none(rhs)) || (same(rhs) && none(lhs)) => {
-            if matches!(op, CompareOpKind::IsNot | CompareOpKind::NotEq) {
-                taken_then
-            } else {
-                taken_else
-            }
+        Some(InstKind::Compare { op, lhs, rhs, .. })
+            if (same(lhs) && none(rhs)) || (same(rhs) && none(lhs)) =>
+        {
+            let negated = matches!(op, CompareOpKind::IsNot | CompareOpKind::NotEq);
+            let plain = matches!(op, CompareOpKind::Is | CompareOpKind::Eq);
+            (negated && taken_then) || (plain && taken_else)
         }
         _ => false,
     }

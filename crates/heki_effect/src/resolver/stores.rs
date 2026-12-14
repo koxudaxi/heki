@@ -4625,16 +4625,11 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
         let class_of = |v: VarId| match types.ty(v) {
             Some(Ty::Class(c) | Ty::Ref(c)) => Some(cx.project.canonical(c)),
             _ => match def(shape.copy_root(v)).map(|i| &i.kind) {
-                Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => {
-                    match types.ty(*obj) {
-                        Some(Ty::Inst(o))
-                            if cx.project.reads_own_class(&o.class, cx.kb, cx.asker()) =>
-                        {
-                            Some(cx.project.canonical(&o.class))
-                        }
-                        _ => None,
-                    }
-                }
+                Some(InstKind::AttrLoad { obj, attr, .. }) if attr == "__class__" => types
+                    .ty(*obj)
+                    .and_then(Ty::obj)
+                    .filter(|o| cx.project.reads_own_class(&o.class, cx.kb, cx.asker()))
+                    .map(|o| cx.project.canonical(&o.class)),
                 _ => None,
             },
         };

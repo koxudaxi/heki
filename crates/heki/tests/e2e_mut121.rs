@@ -812,6 +812,11 @@ def blank() -> Blank:
     return object.__new__(Blank)
 
 
+def clone_of(other):
+    """The class of an object of no known class makes no copy heki can attribute."""
+    return other.__class__.__new__(other.__class__)
+
+
 class Duplicate:
     """A copy through the class's own `__new__` that sets every attribute: not reported."""
 
