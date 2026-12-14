@@ -1927,6 +1927,81 @@ forbid-writes = ['m.Entries.values["locked"]', 'm.Child.values["locked"]']
     assert_eq!(actual, expected, "{out}");
 }
 
+const UNION_MIXIN: &str = r#"class Extras:
+    def __init__(self):
+        self.values = {}
+
+
+class Cache:
+    def __init__(self):
+        self.values = {}
+
+
+class CachedExtras(Cache, Extras):
+    pass
+
+
+class Plain:
+    def __init__(self):
+        self.values = {}
+
+
+CACHE = Cache()
+PLAIN = Plain()
+
+
+def set_value(x: Extras | Cache, key: str, value):
+    x.values[key] = value
+
+
+def set_plain(x: Extras | Plain, key: str, value):
+    x.values[key] = value
+
+
+def put_cache(e: Extras):
+    set_value(CACHE, "init", 1)
+
+
+def put_plain(e: Extras):
+    set_plain(PLAIN, "init", 1)
+"#;
+
+/// A class deriving from both members of a union annotation makes an object passed as one member
+/// possibly an instance of the other: the store typed with the other member stays under the keys
+/// passed beside it. A member no class shares with the target's class leaves its store out.
+#[test]
+fn a_class_deriving_from_two_union_members_keeps_the_other_members_store() {
+    let p = Project::new("unattributed_union_mixin");
+    p.write(
+        "pyproject.toml",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "quiet"
+scopes = ["m.put_*"]
+forbid-writes = ['m.Extras.values["init"]']
+"#,
+    );
+    p.write("m.py", UNION_MIXIN);
+    let (rc, out, err) = p.check(&["--output-format", "json", "--no-cache"]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let ds: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let actual: Vec<_> = (ds.iter())
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [("put_cache", r#"quiet:m.Extras.values["init"]"#)],
+        "{out}"
+    );
+}
+
 const ROUTES: &str = r#"class Parser:
     results: dict[str, int]
 
