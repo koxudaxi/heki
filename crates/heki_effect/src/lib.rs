@@ -667,6 +667,15 @@ pub fn param_naming_entry(name: &str) -> Option<u8> {
     name.strip_prefix('(')?.strip_suffix(')')?.parse().ok()
 }
 
+/// The names among `names` that [`entry_named_by_param`] spells, with their parameters: those
+/// starting with `(`, which sort together, so a function removing many entries by name costs
+/// no more to look through.
+pub fn entries_named_by_params(names: &BTreeSet<String>) -> impl Iterator<Item = (&str, u8)> {
+    use std::ops::Bound::{Excluded, Included};
+    (names.range::<str, _>((Included("("), Excluded(")"))))
+        .filter_map(|name| Some((name.as_str(), param_naming_entry(name)?)))
+}
+
 /// The [`TypedFieldWriteSite::attr`] of a write of the items of an instance of a project class
 /// deriving from a builtin `dict`, `list`, or `set` (`imports["k"] = v`, `imports.add(x)`): the
 /// instance is the container, and `key` the entry's. No attribute has this name.

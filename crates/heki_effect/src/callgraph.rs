@@ -1326,8 +1326,7 @@ fn caller_entry_names<'n>(
 /// Whether the callee `t`, called binding `bc`, removes an entry under a name of its parameter
 /// that the call passes in a form heki cannot read ([`caller_entry_name`]).
 fn removes_unread(t: &EffectSummary, bc: &BoundCallee) -> bool {
-    (t.invalidates_cached.iter())
-        .any(|k| crate::param_naming_entry(k).is_some() && caller_entry_name(k, bc).is_none())
+    crate::entries_named_by_params(&t.invalidates_cached).any(|(_, p)| bc.passed_key(p).0.is_none())
 }
 
 /// Whether the callee `t`, called binding `bc`, may remove the entry `name` of the instance it
@@ -1336,8 +1335,13 @@ fn removes_unread(t: &EffectSummary, bc: &BoundCallee) -> bool {
 fn removes_at_call(t: &EffectSummary, bc: &BoundCallee, name: Option<&str>) -> bool {
     match name {
         None => !t.invalidates_cached.is_empty(),
-        Some(name) => (t.invalidates_cached.iter())
-            .any(|k| k == "*" || caller_entry_name(k, bc).is_none_or(|n| n == name)),
+        Some(name) => {
+            let names = &t.invalidates_cached;
+            names.contains(name)
+                || names.contains("*")
+                || crate::entries_named_by_params(names)
+                    .any(|(_, p)| bc.passed_key(p).0.is_none_or(|n| n == name))
+        }
     }
 }
 
@@ -1357,8 +1361,8 @@ fn holding_at_call(
     let own = facts(t, name);
     let mut unread = false;
     let mut by_param: Option<ReturnsHolding> = None;
-    for k in (t.invalidates_cached.iter()).filter(|k| crate::param_naming_entry(k).is_some()) {
-        match caller_entry_name(k, bc) {
+    for (k, p) in crate::entries_named_by_params(&t.invalidates_cached) {
+        match bc.passed_key(p).0 {
             Some(n) if n == name => by_param = Some(by_param.unwrap_or_default().join(facts(t, k))),
             Some(_) => {}
             None => unread = true,
