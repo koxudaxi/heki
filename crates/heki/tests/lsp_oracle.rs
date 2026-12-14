@@ -20724,7 +20724,7 @@ fn lsp_diagnostics_equal_a_full_check_for_reads_of_a_guarded_class() {
         Step::new(
             "the key counts bases only",
             vec![Action::Configure(
-                READS_CONFIG.replace("\"reads\"", "\"calls-and-bases\""),
+                READS_CONFIG.replace("\"all\"", "\"calls-and-bases\""),
             )],
         )
         .absent(reported),
