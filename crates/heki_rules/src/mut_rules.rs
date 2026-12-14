@@ -6475,6 +6475,11 @@ impl<'a> Mut202Fn<'a> {
                 self.producer(&getter, inst.span)
             }
             InstKind::MakeIter { iterable, .. } => self.ro.get(iterable).cloned(),
+            // An iterable of no known origin gives what a project `__getitem__` returns where
+            // iterating reads subscripts.
+            InstKind::IterNext { iter, .. } if !self.ro.contains_key(iter) => {
+                self.implicit_result(inst)
+            }
             InstKind::IterNext { iter, .. } => self.ro.get(iter)?.derive(ReturnStep::ELEMENT),
             InstKind::DictLiteral { .. } | InstKind::AllocBuiltin { .. } => {
                 readonly::display_copies(self.f, &inst.kind)
