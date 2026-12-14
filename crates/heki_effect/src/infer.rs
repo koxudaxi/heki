@@ -34,7 +34,7 @@ use crate::partial::Partial;
 use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
-    ProjectDecls, TypeCtx, TypePredicate, Val,
+    PatternGet, ProjectDecls, TypeCtx, TypePredicate, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
@@ -1593,12 +1593,17 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
-    /// The items iterating a value of type `ty` yields: the arguments of a known container, or
-    /// what the `__iter__` of a class returns.
+    /// The items iterating a value of type `ty` yields: the arguments of a known container, what
+    /// the subscript of a class gives when its `__iter__` reads subscripts
+    /// ([`TypeCtx::iterates_by_subscript`]), or what the `__iter__` of a class returns.
     pub(crate) fn items(&self, ty: Option<&Ty>) -> Elem {
         let Some(o) = ty.and_then(Ty::obj) else {
             return Elem::Unknown;
         };
+        if self.iterates_by_subscript(o) {
+            let item = self.dunder(o, "__getitem__", Overloads::Index(Index::Item));
+            return item.map_or(Elem::Unknown, Elem::Of);
+        }
         if o.args != Args::None {
             return o.args.item();
         }
@@ -3526,20 +3531,38 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(Some(Ty::Ref(class.clone())));
         }
         let followed = self.followed(container, "__getitem__");
-        let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
+        let Some(mut o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
+        let taking = (!is_slice)
+            .then(|| resolver::pattern_taking(self.shape, obj, span))
+            .flatten();
+        // An unpacking (`a, b = obj`) and a sequence pattern without `*_` (`case [a, b]:`) take
+        // the items iterating `obj` yields, in order.
+        if !is_slice
+            && (taking == Some(PatternShape::Sequence)
+                || crate::consumption::is_unpacking(self.shape, index, span))
+        {
+            return match &o.args {
+                Args::Tuple(es) => item_ty(self.position(span, obj, index, es)),
+                _ => item_ty(self.cx.items(Some(&Ty::Inst(o.clone())))),
+            };
+        }
         let key = || (self.cx).str_constant_in(self.shape, index, &FxHashMap::default());
         if !is_slice && let Some(item) = self.cx.project.typed_dict_item(&o.class, key) {
             return Ok(Some(item));
         }
-        // A mapping pattern (`case {"k": v}:`) reads a value by `obj.get(key, default)`, which
-        // gives what the subscript gives only as [`TypeCtx::pattern_reads_by_subscript`] says.
-        if !is_slice
-            && resolver::pattern_taking(self.shape, obj, span) == Some(PatternShape::Mapping)
-            && !(self.cx).pattern_reads_by_subscript(Ty::Inst(o.clone()).val().as_ref())
-        {
-            return Ok(None);
+        // A mapping pattern (`case {"k": v}:`) reads a value by `obj.get(key, default)`.
+        let stored;
+        if taking == Some(PatternShape::Mapping) {
+            match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
+                PatternGet::Subscript => {}
+                PatternGet::Stored(view) => {
+                    stored = view;
+                    o = &stored;
+                }
+                PatternGet::Open => return Ok(None),
+            }
         }
         let item = match (&o.args, is_slice) {
             (

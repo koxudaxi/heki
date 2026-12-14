@@ -8681,13 +8681,43 @@ impl ProjectDecls {
         method: &str,
         asker: Asker,
     ) -> Option<crate::types::Obj> {
+        self.container_view(class, &["__getitem__", "__missing__", "__iter__", method], asker)
+    }
+
+    /// The first class outside the project along the MRO of `class` a type checker reads
+    /// (`collections.abc.Sequence` for `class Rows(Base, Sequence[Row])`): the library class an
+    /// instance takes the methods no project class along it defines from.
+    pub(crate) fn library_base(&self, class: &str) -> Option<String> {
+        let mro = self.declared_mro(class);
+        mro.iter().find(|c| !self.is_project_class(c)).cloned()
+    }
+
+    /// [`Self::library_view`] for `method`, a method of the library container that reads the
+    /// items it stores without calling a method of the instance (`dict.get`): only a binding of
+    /// `method` itself makes it give other objects than the arguments name.
+    pub(crate) fn stored_view(
+        &self,
+        class: &str,
+        method: &str,
+        asker: Asker,
+    ) -> Option<crate::types::Obj> {
+        self.container_view(class, &[method], asker)
+    }
+
+    /// The container base [`Self::library_view`] reads, `None` when a class an instance of
+    /// `class` may be binds one of `names`.
+    fn container_view(
+        &self,
+        class: &str,
+        names: &[&str],
+        asker: Asker,
+    ) -> Option<crate::types::Obj> {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
             return None;
         }
         let mro = self.declared_mro(&class);
         let base = (mro.iter()).find_map(|c| self.class(c)?.container_base.as_deref())?;
-        let names = ["__getitem__", "__missing__", "__iter__", method];
         let binds = |c: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             self.class(c).is_none_or(|d| {
@@ -17048,6 +17078,28 @@ const MAPPING_GET_BASES: &[&str] = &[
     "typing.MutableMapping",
 ];
 
+/// The library bases whose `__iter__` reads the object's own subscript (`Sequence.__iter__`
+/// yields `self[0]`, `self[1]`, ... until `IndexError`; `MutableSequence` takes it from
+/// `Sequence`).
+const SEQUENCE_ITER_BASES: &[&str] = &[
+    "collections.abc.Sequence",
+    "collections.abc.MutableSequence",
+    "typing.Sequence",
+    "typing.MutableSequence",
+];
+
+/// How a mapping pattern reads a value of its subject ([`TypeCtx::pattern_get`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PatternGet {
+    /// As the subscript `obj[key]` does, running what it runs and giving what it gives.
+    Subscript,
+    /// As `dict.get` does, whatever a project `__getitem__` gives: a value the instance of this
+    /// library container holds ([`ProjectDecls::stored_view`]).
+    Stored(Obj),
+    /// By code heki does not follow: a project `get`, or another library's.
+    Open,
+}
+
 /// Resolution of a call target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Callee {
@@ -18138,7 +18190,7 @@ impl<'a> TypeCtx<'a> {
             // `obj` has one, which the targets of a subscript leave out. So does a sequence
             // pattern without `*_` (`case [a, b]:`), while one with `*_` reads its items by
             // subscripts. A mapping pattern (`case {"k": v}:`) reads a value by
-            // `obj.get(key, default)` ([`Self::pattern_reads_by_subscript`]).
+            // `obj.get(key, default)` ([`Self::pattern_get`]).
             InstKind::SubscriptLoad {
                 dst, obj, index, ..
             } => {
@@ -18147,7 +18199,7 @@ impl<'a> TypeCtx<'a> {
                 match at.and_then(|span| pattern_taking(shape, *obj, span)) {
                     Some(PatternShape::Sequence) => false,
                     Some(PatternShape::Mapping) => {
-                        self.pattern_reads_by_subscript(val(*obj)) && complete()
+                        self.pattern_get(val(*obj)) == PatternGet::Subscript && complete()
                     }
                     Some(PatternShape::IndexedSequence) | None => {
                         !at.is_some_and(|span| {
@@ -18176,16 +18228,18 @@ impl<'a> TypeCtx<'a> {
             && self.method_targets_complete(obj, "__getitem__", &callee)
     }
 
-    /// Whether a mapping pattern over `obj` (`case {"k": v}:`) reads a value as `obj[key]` does,
-    /// running what it runs and giving what it gives. Python reads the value by
+    /// How a mapping pattern over `obj` (`case {"k": v}:`) reads a value. Python reads it by
     /// `obj.get(key, default)`. That runs `obj[key]` when the class takes `get` from a base of
-    /// [`MAPPING_GET_BASES`], the first base outside the project along its MRO. Otherwise it
-    /// reads what a subscript reads only while neither `get` nor `__getitem__` is a project
-    /// function: `dict.get` and `dict.__getitem__` read the same stored value. A project `get`
-    /// in the class or a subclass reads what it chooses.
-    pub(crate) fn pattern_reads_by_subscript(&self, obj: Option<&Val>) -> bool {
+    /// [`MAPPING_GET_BASES`], the first base outside the project along its MRO. `dict.get` reads
+    /// the stored value: what a subscript reads while `__getitem__` is no project function, and
+    /// otherwise, for a class whose first base outside the project is `dict` or a
+    /// standard-library class deriving from it that keeps its `get` (`defaultdict`), what its
+    /// container base holds. Another library's `get` reads what a subscript reads while
+    /// `__getitem__` is no project function. A project `get` in the class or a subclass reads
+    /// what it chooses.
+    pub(crate) fn pattern_get(&self, obj: Option<&Val>) -> PatternGet {
         let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
-            return false;
+            return PatternGet::Open;
         };
         let project = |method| {
             matches!(
@@ -18194,11 +18248,38 @@ impl<'a> TypeCtx<'a> {
             )
         };
         if project("get") {
-            return false;
+            return PatternGet::Open;
         }
-        let mro = self.project.declared_mro(class);
-        let base = mro.iter().find(|c| !self.project.is_project_class(c));
-        base.is_some_and(|b| MAPPING_GET_BASES.contains(&b.as_str())) || !project("__getitem__")
+        let base = self.project.library_base(class);
+        if base.as_deref().is_some_and(|b| MAPPING_GET_BASES.contains(&b)) || !project("__getitem__")
+        {
+            return PatternGet::Subscript;
+        }
+        let dict_get = |f: &ContainerFamily| {
+            f.kind == ContainerKind::Dict && matches!(f.role, FamilyRole::Builtin | FamilyRole::Derived)
+        };
+        if base.as_deref().and_then(ContainerFamily::of).is_some_and(dict_get)
+            && let Some(view) = self.project.stored_view(class, "get", self.asker())
+        {
+            return PatternGet::Stored(view);
+        }
+        PatternGet::Open
+    }
+
+    /// Whether iterating an instance of the project class of `o` reads its items by subscripts:
+    /// the class takes `__iter__` from a base of [`SEQUENCE_ITER_BASES`], the first base outside
+    /// the project along its MRO.
+    pub(crate) fn iterates_by_subscript(&self, o: &Obj) -> bool {
+        let project = self.project;
+        let asker = self.asker();
+        project.is_project_class(&o.class)
+            && (project.library_base(&o.class))
+                .is_some_and(|b| SEQUENCE_ITER_BASES.contains(&b.as_str()))
+            && !project.member_rebound(&o.class, "__iter__", false, asker)
+            && !matches!(
+                project.method_targets(&o.class, "__iter__", false, &o.excluded, self.kb, asker),
+                Callee::Project(..) | Callee::TooMany(..)
+            )
     }
 
     /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
