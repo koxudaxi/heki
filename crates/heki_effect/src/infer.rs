@@ -3531,7 +3531,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(Some(Ty::Ref(class.clone())));
         }
         let followed = self.followed(container, "__getitem__");
-        let Some(mut o) = followed.as_ref().or(container).and_then(Ty::obj) else {
+        let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
         let taking = (!is_slice)
@@ -3543,9 +3543,14 @@ impl<'e, 'a> Engine<'e, 'a> {
             && (taking == Some(PatternShape::Sequence)
                 || crate::consumption::is_unpacking(self.shape, index, span))
         {
-            return match &o.args {
-                Args::Tuple(es) => item_ty(self.position(span, obj, index, es)),
-                _ => item_ty(self.cx.items(Some(&Ty::Inst(o.clone())))),
+            if let Args::Tuple(es) = &o.args {
+                return item_ty(self.position(span, obj, index, es));
+            }
+            return match self.cx.items(Some(&Ty::Inst(o.clone()))) {
+                // Where heki does not follow the iteration, what the subscript gives is one
+                // candidate of the item.
+                Elem::Unknown => Ok(self.instance_item(span, obj, index, o, false)?.map(|t| t.opened())),
+                items => item_ty(items),
             };
         }
         let key = || (self.cx).str_constant_in(self.shape, index, &FxHashMap::default());
@@ -3553,17 +3558,18 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(Some(item));
         }
         // A mapping pattern (`case {"k": v}:`) reads a value by `obj.get(key, default)`.
-        let stored;
         if taking == Some(PatternShape::Mapping) {
-            match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
-                PatternGet::Subscript => {}
-                PatternGet::Stored(view) => {
-                    stored = view;
-                    o = &stored;
-                }
-                PatternGet::Open => return Ok(None),
-            }
+            return match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
+                PatternGet::Subscript => self.instance_item(span, obj, index, o, false),
+                PatternGet::Stored(view) => self.instance_item(span, obj, index, &view, false),
+                PatternGet::Open => Ok(None),
+            };
         }
+        self.instance_item(span, obj, index, o, is_slice)
+    }
+
+    /// What `obj[index]` (`obj[a:b]` when `is_slice`) gives when `obj` is an instance `o`.
+    fn instance_item(&self, span: Span, obj: VarId, index: VarId, o: &Obj, is_slice: bool) -> Step {
         let item = match (&o.args, is_slice) {
             (
                 Args::None
