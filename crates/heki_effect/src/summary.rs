@@ -10262,12 +10262,12 @@ impl<'a> Extractor<'a> {
                 continue;
             }
             let union = (complete == at.len()).then(|| {
-                let projects = (at.iter())
-                    .map(|p| self.callees.get(p).cloned().and_then(Callee::into_project));
-                projects.try_fold(FxHashSet::default(), |mut all, keys| {
-                    all.extend(keys?.0);
-                    Some(all)
-                })
+                (at.iter())
+                    .map(|p| self.callees.get(p).cloned().and_then(Callee::into_project))
+                    .try_fold(FxHashSet::default(), |mut all, keys| {
+                        all.extend(keys?.0);
+                        Some(all)
+                    })
             });
             let slot = joined
                 .entry(span)
