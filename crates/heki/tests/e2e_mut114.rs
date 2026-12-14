@@ -2968,7 +2968,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
 
 const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC, ABCMeta
 from functools import cache
-from typing import TypeIs
+from typing import TypeIs, final
 
 MISSING = object()
 
@@ -3159,6 +3159,7 @@ class Plugins(Sources):
     registry = {}
 
     @classmethod
+    @final
     def register(cls, name, plugin):
         if name in cls.registry:
             raise KeyError(name)

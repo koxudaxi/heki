@@ -704,9 +704,10 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
     out
 }
 
-/// [`ModuleDecls::table_registers`]: the classes whose own `def register`, decorated with no
-/// more than `classmethod` or `staticmethod`, with the functions nested in it, makes no call
-/// but of builtins (`raise KeyError(name)`), as one filling a dict does.
+/// [`ModuleDecls::table_registers`]: the classes whose own `def register`, each decorator of
+/// which keeps the call ([`super::FunctionDecl::called_as_defined`]: `classmethod`,
+/// `typing.final`), with the functions nested in it, makes no call but of builtins
+/// (`raise KeyError(name)`), as one filling a dict does.
 fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
     let (mut own, mut calling) = (BTreeSet::new(), BTreeSet::new());
     for f in &input.ir.functions {
@@ -718,8 +719,7 @@ fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<Str
             continue;
         };
         // A decorator may replace the method (a wrapper that registers the class too).
-        let replaced =
-            (def.decorators.iter()).any(|d| !matches!(d.as_str(), "classmethod" | "staticmethod"));
+        let replaced = !super::is_called_as_defined(def, decls);
         let shape = FnShape::new(f);
         let calls = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
             InstKind::Call {
