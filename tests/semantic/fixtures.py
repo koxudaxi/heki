@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
@@ -974,6 +975,86 @@ def getter_cached_row_tp(rows: _RowCache) -> None:
 def getter_new_row_tn(rows: _NewRows) -> None:
     # MUST NOT report MUT114: `itemgetter` runs a `__getitem__` that builds a new list
     itemgetter("user")(rows).append("extra")
+
+
+class _Labels:
+    def __init__(self) -> None:
+        self.by_group: dict[str, list[str]] = {}
+
+    def tags(self, group: str) -> list[str]:
+        return self.by_group.setdefault(group, [])
+
+
+class _CachedLabels:
+    @lru_cache(maxsize=32)
+    def tags(self, group: str) -> list[str]:
+        return [group]
+
+
+def lambda_kept_default_tp(default: _CachedLabels, draft: _Labels, other: _Labels) -> None:
+    # EXPECT: MUT114 (`dst` keeps its default, the cached labels, beside `src=`)
+    add = lambda dst=default, src=draft: dst.tags("new").extend(src.tags("new"))
+    add(src=other)
+
+
+def lambda_passed_default_tn(draft: _Labels, default: _CachedLabels, other: _CachedLabels) -> None:
+    # MUST NOT report MUT114: `dst` keeps its default, the draft, beside `src=`
+    add = lambda dst=draft, src=default: dst.tags("new").extend(src.tags("new"))
+    add(src=other)
+
+
+class _Header:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    @lru_cache(maxsize=32)
+    def split(self, sep: str) -> list[str]:
+        return self.text.split(sep)
+
+
+class _HeaderRows(Sequence[_Header]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __getitem__(self, index: int) -> _Header:
+        return _Header(self.lines[index])
+
+
+def iterated_sequence_item_tp(rows: _HeaderRows) -> None:
+    # EXPECT: MUT114 (`Sequence.__iter__` yields what `__getitem__` gives, whose `split` is cached)
+    for row in rows:
+        row.split(",").append("x")
+
+
+class _Line(str):
+    @lru_cache(maxsize=32)
+    def split(self, sep=None, maxsplit=-1) -> list[str]:
+        return super().split(sep, maxsplit)
+
+
+class _LineRows(Sequence[str]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.lines)
+
+    def __getitem__(self, index: int) -> _Line:
+        return _Line(self.lines[index])
+
+
+def pattern_iterated_item_tn(lines: _LineRows) -> str:
+    # MUST NOT report MUT114: `case [first]` runs `__iter__`, which yields the stored `str`
+    match lines:
+        case [first]:
+            return first.split(",").pop(0)
+    return ""
 
 
 # ==============================================================================

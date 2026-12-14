@@ -34,7 +34,7 @@ use crate::partial::Partial;
 use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
-    ProjectDecls, TypeCtx, TypePredicate, Val,
+    PatternGet, ProjectDecls, TypeCtx, TypePredicate, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
@@ -44,7 +44,8 @@ use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
-    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
+    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PhiNode, Terminator,
+    UnaryOpKind, VarId,
 };
 use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1592,18 +1593,35 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
-    /// The items iterating a value of type `ty` yields: the arguments of a known container, or
-    /// what the `__iter__` of a class returns.
+    /// The items iterating a value of type `ty` yields: the arguments of a known container, what
+    /// the subscript of a class gives when its `__iter__` reads subscripts
+    /// ([`TypeCtx::iterates_by_subscript`]), or what the `__iter__` of a class returns.
     pub(crate) fn items(&self, ty: Option<&Ty>) -> Elem {
         let Some(o) = ty.and_then(Ty::obj) else {
             return Elem::Unknown;
         };
+        let iterated = Ty::Inst(o.clone()).val();
+        if self.iterates_by_subscript(iterated.as_ref()) {
+            let item = self.dunder(o, "__getitem__", Overloads::Index(Index::Item));
+            return item.map_or(Elem::Unknown, Elem::Of);
+        }
         if o.args != Args::None {
             return o.args.item();
         }
-        self.dunder(o, "__iter__", Overloads::Positions(0))
+        let items = (self.dunder(o, "__iter__", Overloads::Positions(0)))
             .and_then(|t| t.obj().map(|r| r.args.item()))
-            .unwrap_or(Elem::Unknown)
+            .unwrap_or(Elem::Unknown);
+        // The project `__iter__` of a subclass, where the class itself runs a library one, is one
+        // of the methods iterating may run: what it yields is one candidate of the items.
+        let partial = || {
+            let callee = self.resolve_method(iterated.as_ref(), "__iter__");
+            matches!(callee, Callee::Project(..))
+                && !self.method_targets_complete(iterated.as_ref(), "__iter__", &callee)
+        };
+        match items {
+            Elem::Of(t) if partial() => Elem::Of(t.opened()),
+            items => items,
+        }
     }
 
     /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
@@ -1628,7 +1646,8 @@ impl<'a> TypeCtx<'a> {
                 return None;
             };
             let recv = Ty::Inst(o.clone());
-            let view = self.project.library_view(&o.class, name, self.asker());
+            let view = (self.project.library_view(&o.class, name, self.asker()))
+                .or_else(|| self.project.stored_view(&o.class, name, self.asker()));
             stub_types::method_result(&self.library, symbol, &recv, view.as_ref(), true, chosen)
         })
     }
@@ -3528,10 +3547,64 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
+        let taking = (!is_slice)
+            .then(|| resolver::pattern_taking(self.shape, obj, span))
+            .flatten();
+        // An unpacking (`a, b = obj`) and a sequence pattern without `*_` (`case [a, b]:`) take
+        // the items iterating `obj` yields, in order.
+        if !is_slice
+            && (taking == Some(PatternShape::Sequence)
+                || crate::consumption::is_unpacking(self.shape, index, span))
+        {
+            if let Args::Tuple(es) = &o.args {
+                return item_ty(self.position(span, obj, index, es));
+            }
+            return match self.cx.items(Some(&Ty::Inst(o.clone()))) {
+                // Where heki does not follow the iteration, what the subscript gives is one
+                // candidate of the item.
+                Elem::Unknown => Ok(self
+                    .instance_item(span, obj, index, o, false)?
+                    .map(|t| t.opened())),
+                items => item_ty(items),
+            };
+        }
         let key = || (self.cx).str_constant_in(self.shape, index, &FxHashMap::default());
         if !is_slice && let Some(item) = self.cx.project.typed_dict_item(&o.class, key) {
             return Ok(Some(item));
         }
+        // A mapping pattern (`case {"k": v}:`) reads a value by `obj.get(key, default)`.
+        if taking == Some(PatternShape::Mapping) {
+            return match (self.cx).pattern_get(Ty::Inst(o.clone()).val().as_ref()) {
+                PatternGet::Subscript => self.instance_item(span, obj, index, o, false),
+                PatternGet::Stored(view) => self.instance_item(span, obj, index, &view, false),
+                PatternGet::Method => {
+                    let subject = Ty::Inst(o.clone());
+                    let value = self.member_call(
+                        &subject,
+                        "get",
+                        Passed::new(std::slice::from_ref(&index), &[], None),
+                    );
+                    // Where the `get` methods the call resolves to are not every one it may
+                    // run, what they give is one candidate of the value.
+                    let subject = subject.val();
+                    let callee = self.cx.resolve_method(subject.as_ref(), "get");
+                    if self
+                        .cx
+                        .method_targets_complete(subject.as_ref(), "get", &callee)
+                    {
+                        Ok(value)
+                    } else {
+                        Ok(value.map(|t| t.opened()))
+                    }
+                }
+                PatternGet::Open => Ok(None),
+            };
+        }
+        self.instance_item(span, obj, index, o, is_slice)
+    }
+
+    /// What `obj[index]` (`obj[a:b]` when `is_slice`) gives when `obj` is an instance `o`.
+    fn instance_item(&self, span: Span, obj: VarId, index: VarId, o: &Obj, is_slice: bool) -> Step {
         let item = match (&o.args, is_slice) {
             (
                 Args::None

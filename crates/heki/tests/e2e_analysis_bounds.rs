@@ -28,6 +28,7 @@
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
 //! to them, the facts of thousands of class statements a module body runs, each class a scope, the
+//! subclasses of a base that a loop in each of them iterates, the
 //! attributes bound on both sides of hundreds of branches in a class body, the receivers
 //! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
@@ -578,6 +579,57 @@ fn store_types_take_steps_linear_in_the_storing_functions() {
     assert_eq!(blocking.len(), 1);
     let message = blocking[0]["message"].as_str().unwrap();
     assert!(message.contains("(+399 more async call sites"), "{message}");
+}
+
+/// A class taking `__iter__` from `Sequence` and `classes` subclasses, each with a method that
+/// iterates an instance of the base and changes what the cached method of an item returns.
+fn subclasses_iterating_their_base(classes: usize) -> String {
+    let mut out: Vec<String> = [
+        "from collections.abc import Sequence",
+        "from functools import cache",
+        "",
+        "class Header(str):",
+        "    @cache",
+        "    def fields(self, sep: str) -> list[str]:",
+        "        return self.split(sep)",
+        "",
+        "class Rows(Sequence[Header]):",
+        "    def __init__(self, lines: list[str]) -> None:",
+        "        self.lines = lines",
+        "",
+        "    def __len__(self) -> int:",
+        "        return len(self.lines)",
+        "",
+        "    def __getitem__(self, index: int) -> Header:",
+        "        return Header(self.lines[index])",
+        "",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for c in 0..classes {
+        out.extend([
+            format!("class Table{c}(Rows):"),
+            "    def merge(self, other: Rows) -> None:".to_owned(),
+            "        for row in other:".to_owned(),
+            "            row.fields(\",\").append(\"x\")".to_owned(),
+            String::new(),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// Whether a class an iterated instance may be binds `__iter__` is decided once per class: the
+/// loops over the base in hundreds of its subclasses scan the subclasses once, not once per loop.
+#[test]
+fn loops_over_a_base_of_many_subclasses_scan_them_once() {
+    let shape = |classes: usize| {
+        let p = Project::new(&format!("bounds_iterated_base_{classes}"));
+        p.write("m.py", &subclasses_iterating_their_base(classes));
+        p
+    };
+    let found = check_linear(400, shape);
+    let changes = found.iter().filter(|d| d["rule_code"] == "MUT114").count();
+    assert_eq!(changes, 400);
 }
 
 /// [`classes_storing_what_they_read`], each class with a function reading what its methods

@@ -610,14 +610,15 @@ pub(crate) fn context_params(
     });
     let supplied = &uses.supplied;
     let defaulted: Vec<usize> = (f.params.iter().enumerate())
-        .filter(|(i, p)| {
-            p.has_default && *i >= supplied.positional && !supplied.keywords.contains(&p.name)
-        })
+        .filter(|(_, p)| p.has_default)
         .map(|(i, _)| i)
         .collect();
-    // The values a lambda captures for its defaults come last, in order.
+    // The values a lambda captures for its defaults come last, in the order of its parameters
+    // with defaults, whether or not a use passes them.
     for (i, v) in defaulted.iter().rev().zip(captured.iter().rev()) {
-        if let Some(t) = types.ty(*v)
+        let passed = *i < supplied.positional || supplied.keywords.contains(&f.params[*i].name);
+        if !passed
+            && let Some(t) = types.ty(*v)
             && !out.iter().any(|(j, _)| j == i)
         {
             out.push((*i, t.clone()));

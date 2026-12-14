@@ -1733,3 +1733,504 @@ fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
         "{diags:#?}"
     );
 }
+
+const PATTERN_ITEMS: &str = r#"from collections.abc import Iterator, Mapping, Sequence
+from functools import cache
+
+
+class Rows(Sequence):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __iter__(self):
+        return (line.split(",") for line in self.lines)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.lines[i].split(",")
+
+
+class Lazy(Mapping):
+    def __init__(self, raw: dict[str, str]) -> None:
+        self._raw = raw
+        self._memo: dict[str, list[str]] = {}
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __iter__(self):
+        return iter(self._raw)
+
+    def __getitem__(self, key: str) -> list[str]:
+        if key not in self._memo:
+            self._memo[key] = self._raw[key].split(",")
+        return self._memo[key]
+
+
+class Overlay(Mapping):
+    def __init__(self, raw: dict[str, str]) -> None:
+        self._raw = raw
+        self._memo: dict[str, list[str]] = {}
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __iter__(self):
+        return iter(self._raw)
+
+    def __getitem__(self, key: str) -> list[str]:
+        if key not in self._memo:
+            self._memo[key] = self._raw[key].split(",")
+        return self._memo[key]
+
+    def get(self, key: str, default=None):
+        if key in self._raw:
+            return self._raw[key].split(",")
+        return default
+
+
+class Header:
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+
+    @cache
+    def split(self, sep: str) -> list[str]:
+        return self.raw.split(sep)
+
+
+class Headers(dict):
+    def __getitem__(self, key: str) -> Header:
+        return Header(super().__getitem__(key))
+
+
+def fixed(rows: Rows) -> None:
+    match rows:
+        case [first, _]:
+            first.append("total")
+
+
+def named_star(rows: Rows) -> None:
+    match rows:
+        case [first, *rest]:
+            first.append("total")
+
+
+def star_capture(rows: Rows) -> None:
+    match rows:
+        case [_, *rest]:
+            rest[0].append("total")
+
+
+def nested(table: list[Rows]) -> None:
+    match table:
+        case [[first, _]]:
+            first.append("total")
+
+
+def wildcard_star(rows: Rows) -> None:
+    match rows:
+        case [*_, last]:
+            last.append("total")
+
+
+def subscript(rows: Rows) -> None:
+    rows[0].append("total")
+
+
+def local_index(rows: Rows) -> None:
+    i = 0
+    rows[i].append("total")
+
+
+def mapping(conf: Lazy) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
+
+
+def mapping_subscript(conf: Lazy) -> None:
+    conf["names"].append("x")
+
+
+def own_get(conf: Overlay) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
+
+
+def untyped(conf) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
+
+
+def either(conf: Lazy | Overlay) -> None:
+    match conf:
+        case {"names": names}:
+            names.append("x")
+
+
+def wrapped(headers: Headers) -> None:
+    match headers:
+        case {"Accept": value}:
+            value.split(",").append("x")
+
+
+def wrapped_default(headers: Headers, index: int) -> str:
+    match headers:
+        case {"Accept": value}:
+            pick = lambda raw=value, pos=0: raw.split(",").pop(pos)
+            return pick(pos=index)
+    return ""
+
+
+def stored(headers: dict[str, Header]) -> None:
+    match headers:
+        case {"Accept": value}:
+            value.split(",").append("x")
+
+
+class Line(str):
+    @cache
+    def split(self, sep=None, maxsplit=-1) -> list[str]:
+        return super().split(sep, maxsplit)
+
+
+class Lines(list[str]):
+    def __getitem__(self, index: int) -> Line:
+        return Line(super().__getitem__(index))
+
+
+class Indexed(Sequence[Header]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    def __getitem__(self, i: int) -> Header:
+        return Header(self.raw[i])
+
+
+class Declared(dict[str, Header]):
+    def __getitem__(self, key: str) -> Header:
+        return super().__getitem__(key.lower())
+
+
+class Wrapping(dict[str, str]):
+    def __getitem__(self, key: str) -> Header:
+        return Header(super().__getitem__(key))
+
+
+def line_default(lines: Lines, index: int) -> str:
+    match lines:
+        case [first]:
+            pick = lambda line=first, pos=0: line.split(",").pop(pos)
+            return pick(pos=index)
+    return ""
+
+
+def line_unpacked(lines: Lines) -> str:
+    first, second = lines
+    return first.split(",").pop(0)
+
+
+def indexed_pattern(rows: Indexed) -> None:
+    match rows:
+        case [first, second]:
+            first.split(",").append("x")
+
+
+def indexed_loop(rows: Indexed) -> None:
+    for row in rows:
+        row.split(",").append("x")
+
+
+def declared(headers: Declared) -> None:
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+def declared_default(headers: Declared, index: int) -> str:
+    match headers:
+        case {"accept": value}:
+            pick = lambda raw=value, pos=0: raw.split(",").pop(pos)
+            return pick(pos=index)
+    return ""
+
+
+def wrapping(headers: Wrapping) -> None:
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+def keys_unpacked(table: dict[Header, int]) -> None:
+    first, second = table
+    first.split(",").append("x")
+
+
+class Texts(Sequence[str]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    def __getitem__(self, i: int) -> str:
+        return self.raw[i]
+
+
+class CachedTexts(Texts):
+    def __iter__(self) -> Iterator[Line]:
+        return map(Line, self.raw)
+
+
+class Cells(Sequence[list[str]]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.raw[i].split(",")
+
+
+class Folded(dict[str, Header]):
+    def get(self, key: str, default: object = None) -> Header:
+        return super().__getitem__(key.lower())
+
+
+class Spelled(dict[str, str]):
+    def __getitem__(self, key: str) -> Header:
+        return Header(super().__getitem__(key))
+
+
+class Respelled(Spelled):
+    def get(self, key: str, default: object = None) -> Header:
+        return Header(dict.__getitem__(self, key))
+
+
+class Kept(list[Header]):
+    def __getitem__(self, index: int) -> Header:
+        return Header(super().__getitem__(index).raw.strip())
+
+
+class AliasedCells(Sequence[list[str]]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    @cache
+    def __getitem__(self, i: int) -> list[str]:
+        return self.raw[i].split(",")
+
+    def iter_cells(self):
+        for line in self.raw:
+            yield line.split(",")
+
+    __iter__ = iter_cells
+
+
+def texts_unpacked(texts: Texts) -> str:
+    first, second = texts
+    return first.split(",").pop(0)
+
+
+def texts_loop(texts: Texts) -> str:
+    for text in texts:
+        return text.split(",").pop(0)
+    return ""
+
+
+def cells_pattern(cells: Cells) -> None:
+    match cells:
+        case [first, _]:
+            first.append("total")
+
+
+def folded(headers: Folded) -> None:
+    match headers:
+        case {"Accept": value}:
+            value.split(",").append("x")
+
+
+def spelled(headers: Spelled) -> None:
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+def kept_unpacked(headers: Kept) -> None:
+    first, second = headers
+    first.split(",").append("x")
+
+
+def kept_loop(headers: Kept) -> None:
+    for header in headers:
+        header.split(",").append("x")
+
+
+def aliased_pattern(cells: AliasedCells) -> None:
+    match cells:
+        case [first, _]:
+            first.append("total")
+
+
+def either_cells(cells: Cells | AliasedCells) -> None:
+    match cells:
+        case [first, _]:
+            first.append("total")
+"#;
+
+/// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
+/// a subscript is: CPython unpacks the subject, which runs `__iter__` (here a new list per row),
+/// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
+/// a nested pattern. With `*_` CPython reads the item by a subscript: exact. The item's class is
+/// what the iteration yields: a `list` subclass yields its stored items, not what its
+/// `__getitem__` makes (nothing for a lambda default or an unpacking of plain strings, exact for
+/// stored instances in an unpacking and a `for` loop), while a class taking `__iter__` from
+/// `Sequence` yields what its `__getitem__` gives, in a pattern and a `for` loop, and a `dict`
+/// yields its keys. Iterating a class taking `__iter__` from `Sequence` runs its cached
+/// `__getitem__`, so a sequence pattern changing the item is exact, and heuristic where the class
+/// binds `__iter__` to another function or the subject may be one of two classes. A subclass's
+/// own `__iter__` is one of the methods iterating may run: heuristic. A mapping pattern reads a
+/// value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
+/// subscripts the object, or defines its own whose annotation gives the value's class,
+/// heuristic where it may be either class, where a subclass defines its own `get`, or where the
+/// subject's own `get` builds a new list (the cached `__getitem__` stays a candidate). A `dict`
+/// subclass reads the stored value by `dict.get`: its `__getitem__` does not give the value's
+/// class, while the values its base declares do, also for a lambda default taking the value, as
+/// a `dict` of known values does. The subscripts beside them, with a constant or a local index,
+/// stay exact. The items of a star capture are items of a new list, and a value of no known class
+/// gives nothing.
+#[test]
+fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
+    let p = Project::new("mut114_pattern_items");
+    p.write("patterns.py", PATTERN_ITEMS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("fixed", "heuristic"),
+            ("named_star", "heuristic"),
+            ("nested", "heuristic"),
+            ("wildcard_star", "exact"),
+            ("subscript", "exact"),
+            ("local_index", "exact"),
+            ("mapping", "exact"),
+            ("mapping_subscript", "exact"),
+            ("own_get", "heuristic"),
+            ("either", "heuristic"),
+            ("stored", "exact"),
+            ("indexed_pattern", "exact"),
+            ("indexed_loop", "exact"),
+            ("declared", "exact"),
+            ("declared_default.<locals>.<lambda>", "exact"),
+            ("keys_unpacked", "exact"),
+            ("texts_unpacked", "heuristic"),
+            ("texts_loop", "heuristic"),
+            ("cells_pattern", "exact"),
+            ("folded", "exact"),
+            ("spelled", "heuristic"),
+            ("kept_unpacked", "exact"),
+            ("kept_loop", "exact"),
+            ("aliased_pattern", "heuristic"),
+            ("either_cells", "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+const LAMBDA_DEFAULTS: &str = r#"from functools import cache
+
+
+class Draft:
+    def __init__(self) -> None:
+        self.labels: dict[str, list[str]] = {}
+
+    def tags(self, group: str) -> list[str]:
+        return self.labels.setdefault(group, [])
+
+
+class Template:
+    @cache
+    def tags(self, group: str) -> list[str]:
+        return [group]
+
+
+def joined(draft: Draft, default: Template, override: Template | None, enabled: bool) -> None:
+    add = (
+        (lambda dst=draft, src=default: dst.tags("new").extend(src.tags("new")))
+        if enabled
+        else (lambda **kw: None)
+    )
+    if override is None:
+        add()
+    else:
+        add(src=override)
+
+
+def direct(draft: Draft, default: Template, override: Template | None) -> None:
+    add = lambda dst=draft, src=default: dst.tags("new").extend(src.tags("new"))
+    if override is None:
+        add()
+    else:
+        add(src=override)
+
+
+def kept_default(default: Template, draft: Draft, other: Draft, enabled: bool) -> None:
+    add = (
+        (lambda dst=default, src=draft: dst.tags("new").extend(src.tags("new")))
+        if enabled
+        else (lambda **kw: None)
+    )
+    if enabled:
+        add()
+    else:
+        add(src=other)
+"#;
+
+/// A lambda's parameter keeps the class of its own default where no use passes it: a keyword
+/// passing a later parameter (`add(src=override)`) leaves the earlier `dst` with its default, the
+/// `Draft`, whether the lambda is called directly or joined with another by a conditional
+/// expression, so the change goes to the draft's list. Where `dst`'s default is the `Template`,
+/// the change is one of the list its cached `tags` keeps.
+#[test]
+fn mut114_types_a_lambda_parameter_by_its_own_default_beside_a_keyword() {
+    let p = Project::new("mut114_lambda_defaults");
+    p.write("lambdas.py", LAMBDA_DEFAULTS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [("kept_default.<locals>.<lambda>", 40, "exact")],
+        "{diags:#?}"
+    );
+}
