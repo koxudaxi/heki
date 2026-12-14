@@ -110,8 +110,9 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// reaches and may match certainly matches it, names `ImportError` or `ModuleNotFoundError`,
     /// and always raises: again, or an error of its own (an install hint). The project means the
     /// import's failure to fail its module then. A clause of `Exception` or of any exception
-    /// raising again (one that logs) says nothing of imports; a clause after the `try` around
-    /// this one, a `with` exit, and a `finally` body are not followed.
+    /// raising again (one that logs) says nothing of imports. A `try` whose clauses name no
+    /// class the failure may match, or only a `finally` body, passes it on: the search goes on
+    /// at the `try` around it. A `with` exit is not followed.
     pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
         let f = self.shape.f;
         let Some(handler) = f.block(bb).exc_target.map(|h| self.shape.raised_into(h)) else {
@@ -147,10 +148,14 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             |b, out| {
                 if let Some((_, else_bb, _)) = clause(b) {
                     out.push(else_bb);
+                } else {
+                    out.extend(self.passed_on(b));
                 }
             },
             |b| match clause(b) {
-                None => Visit::Stop(false),
+                // The end of the clauses, or a `finally` body: what it raises again goes on
+                // to the handler around it ([`Self::passed_on`]).
+                None => Visit::Expand,
                 Some((then_bb, _, exc_types)) => match matches(exc_types, missing, self.shadowed) {
                     Match::Never => Visit::Expand,
                     Match::May => Visit::Stop(false),
@@ -166,6 +171,24 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         )
         .open_means(None)
         .unwrap_or(false)
+    }
+
+    /// The handlers around a `try` that the missing module goes on to from `b`, the end of the
+    /// clauses of a handler (which raises it again) or a `finally` body that raises it again:
+    /// none when `b` may complete without raising, so that the exception stops there.
+    fn passed_on(&self, b: BlockId) -> Vec<BlockId> {
+        let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
+        let exit_of_with = matches!(
+            self.shape.f.block(b).insts.first().map(|i| &i.kind),
+            Some(InstKind::ExitWith { .. })
+        );
+        if exit_of_with || ends.completes[b.0 as usize] {
+            return Vec::new();
+        }
+        (ends.raises[b.0 as usize].iter())
+            .filter(|r| r.same)
+            .map(|r| self.shape.raised_into(r.to))
+            .collect()
     }
 
     /// Whether `failure`, raised into `handler`, is taken there or by a handler it reaches
