@@ -6673,6 +6673,16 @@ impl<'a> Mut202Fn<'a> {
         };
         if let Some(r) = &origin.declared {
             let (through, related) = through(r);
+            // The message of the first contract of the report that has one.
+            let message = (contracts.iter()).find_map(|&c| {
+                let rule = self
+                    .cx
+                    .config
+                    .readonly_returns
+                    .get(usize::try_from(c).ok()?)?;
+                rule.message.as_deref()
+            });
+            let help = "change a copy (`copy.deepcopy(...)`) instead".to_owned();
             let d = self.cx.emit(
                 out,
                 "MUT202",
@@ -6685,7 +6695,7 @@ impl<'a> Mut202Fn<'a> {
                     self.shown_name(),
                     r.producer
                 ),
-                Some("change a copy (`copy.deepcopy(...)`) instead".to_owned()),
+                crate::message_then_help(message, Some(help)),
                 &related,
             );
             if let Some(d) = d {

@@ -5009,6 +5009,10 @@
             "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
+          "message": {
+            "description": "The help of every `MUT202` report of this contract, before heki's own.",
+            "type": "string"
+          },
           "name": {
             "default": "",
             "type": "string"
@@ -5053,6 +5057,10 @@
           "default": true,
           "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
+        },
+        "message": {
+          "description": "The help of every `MUT202` report of this contract, before heki's own.",
+          "type": "string"
         },
         "producers": {
           "default": [],

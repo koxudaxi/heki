@@ -270,7 +270,7 @@ private names included.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports and baselines. |
-| `message` | none | The help of every report of the contract, such as the function to call instead. `readonly-returns` has no message. |
+| `message` | none | The help of every report of the contract, such as the function to call instead. |
 | `fail` | `true` | `false` keeps the contract advisory ([below](#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline)). |
 

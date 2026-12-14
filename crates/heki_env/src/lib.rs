@@ -740,6 +740,8 @@ pub struct ReadOnlyReturnRule {
     pub name: String,
     pub producers: Vec<String>,
     pub deep: bool,
+    /// The help of every `MUT202` report of this contract, before heki's own.
+    pub message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
