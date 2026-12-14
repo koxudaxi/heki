@@ -910,6 +910,36 @@ pub fn state_writes(
     out
 }
 
+/// The lazy initialization branches of the function of `shape` that no run on a built instance
+/// takes ([`crate::guards::lazy_init_branches`]), as the edges from each test to the block only
+/// its "unset" outcome leads to: a `None` or presence test of an attribute of the instance a
+/// method runs on, where `holds_value` says what the attribute holds is never `None` (the
+/// types leave `None` out) and every instance holds it once built
+/// ([`crate::resolver::ProjectDecls::held_once_built`]). Code that also runs while the
+/// instance is built may take them: the caller asks only for code that does not.
+pub fn untaken_lazy_inits(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    holds_value: impl Fn(&StateKey) -> bool,
+) -> Vec<(BlockId, BlockId)> {
+    use crate::guards::Unset;
+    let held = |obj: VarId, attr: &str| match receiver(tcx, shape, types, obj) {
+        Some(Receiver::Instance(class)) => {
+            let state = StateKey::Attr {
+                class: class.clone(),
+                attr: attr.to_owned(),
+            };
+            holds_value(&state) && tcx.project.held_once_built(&class, attr)
+        }
+        _ => false,
+    };
+    (crate::guards::lazy_init_branches(shape).into_iter())
+        .filter(|b| matches!(b.unset, Unset::None | Unset::Missing) && held(b.obj, &b.attr))
+        .map(|b| (b.test, b.init))
+        .collect()
+}
+
 /// Whether `var` is a thread lock: typed as an instance of a catalog class flagged
 /// `sync_lock_or_tx`. A variable a closure reads is typed so when the enclosing function binds it
 /// to one and no nested scope rebinds it.

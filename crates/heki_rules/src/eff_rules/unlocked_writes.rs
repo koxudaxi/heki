@@ -1231,7 +1231,7 @@ pub(super) fn run(
         let types = tcx.infer(f);
         let live = ownership::Live::of(f, &defs);
         let shape = FnShape::new(f);
-        let writes: Vec<(StateWrite, Vec<(&StateKey, &Guard)>)> =
+        let mut writes: Vec<(StateWrite, Vec<(&StateKey, &Guard)>)> =
             guarded::state_writes(&tcx, &shape, &types, &live)
                 .into_iter()
                 .map(|w| {
@@ -1244,6 +1244,20 @@ pub(super) fn run(
                 .collect();
         if writes.is_empty() {
             continue;
+        }
+        // No instance the threads share takes a lazy initialization of an attribute every
+        // built instance holds bound to an object its methods make. Code running while the
+        // instance is built may take it.
+        let untaken = if shared_after.is_some() {
+            Vec::new()
+        } else {
+            guarded::untaken_lazy_inits(&tcx, &shape, &types, |state| {
+                view.holds.get(state) == Some(&Holds::Own)
+            })
+        };
+        if !untaken.is_empty() {
+            let live = live.without(f, untaken);
+            writes.retain(|(w, _)| live.block(w.at.0));
         }
         let mut runs = view.runs(&key);
         if shared_after.is_some() {

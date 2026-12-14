@@ -10,9 +10,10 @@
 //! What another module stores into them through a receiver whose type the inference knows is
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
+use super::init_containers::Paths;
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ConstructionFacts, ConstructionSite,
-    HookSite, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
+    HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
     StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
     Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
     kept_in_declarations, of_any_class, own_class_swap, self_aliases,
@@ -200,6 +201,21 @@ const PAST_GUARD_UNNAMED_KEY: &str = "~~";
 /// dash, which no fqn starts with.
 fn untyped_deleted_key(attr: &str) -> String {
     format!("-{attr}")
+}
+
+/// The methods that decide what an instance pickle or `copy` rebuilds holds
+/// ([`ProjectDecls::held_once_built`]).
+const RESTORE_HOOKS: [&str; 4] = [
+    "__getstate__",
+    "__setstate__",
+    "__reduce__",
+    "__reduce_ex__",
+];
+
+/// The key an answer of [`ProjectDecls::attr_deleted`] notes: the class after an exclamation
+/// mark, which no fqn starts with.
+fn deleted_attrs_key(class: &str) -> String {
+    format!("!{class}")
 }
 
 /// The key an answer of [`ProjectDecls::global_stored_any_module`] notes: the name after a
@@ -788,6 +804,7 @@ struct Foreign {
     untyped_unnamed: bool,
     untyped_unnamed_past_guard: bool,
     untyped_deleted: BTreeSet<String>,
+    deleted_attrs: BTreeMap<String, BTreeSet<String>>,
     any_module_globals: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
     unnamed_on_classes: BTreeSet<String>,
@@ -871,6 +888,7 @@ impl Foreign {
             untyped_unnamed: self.untyped_unnamed,
             untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
             untyped_deleted: self.untyped_deleted,
+            deleted_attrs: self.deleted_attrs,
             any_module_globals: self.any_module_globals,
             on_classes: self.on_classes,
             unnamed_on_classes: self.unnamed_on_classes,
@@ -885,6 +903,7 @@ impl Foreign {
             && out.through_globals.is_empty()
             && !out.untyped_unnamed
             && out.untyped_deleted.is_empty()
+            && out.deleted_attrs.is_empty()
             && out.any_module_globals.is_empty()
             && out.on_classes.is_empty()
             && out.unnamed_on_classes.is_empty()
@@ -4138,6 +4157,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     None => return self.unnamed(out, obj, None, name, Unnamed::Delete),
                 },
             };
+            let deleted = out.foreign.deleted_attrs.entry(class.clone()).or_default();
+            deleted.extend(attrs.iter().map(|attr| (*attr).to_owned()));
             for attr in attrs {
                 let binds = match self.class_may_bind(&instances, attr) {
                     Some(binds) => binds,
@@ -4685,7 +4706,14 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             .then(|| self_of(cx, f))
             .flatten()
             .filter(|_| f.owner_class_qualname.is_some());
-        for inst in insts(f) {
+        let constructing = f.name == "__init__" || f.name == "__post_init__";
+        // Past the budget no store is known to run on every path.
+        let paths = (constructing && selfs.is_some())
+            .then(|| Paths::of(&shape, &budget).map(Some).open_means(None))
+            .flatten();
+        for (b, i, inst) in (f.blocks.iter())
+            .flat_map(|bb| (bb.insts.iter().enumerate()).map(move |(i, inst)| (bb.id, i, inst)))
+        {
             let Some(AttrOp::Store { obj, name, .. }) = attr_op(&inst.kind, |v| vals.get(&v), key)
             else {
                 continue;
@@ -4693,6 +4721,12 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             if own.contains(&obj) {
                 continue;
             }
+            let always = match (&name, &paths) {
+                (AttrName::Named(attr), Some(p)) if p.on_every_return((b, i)) => {
+                    Some(attr.to_string())
+                }
+                _ => None,
+            };
             let names: Vec<String> = match name {
                 AttrName::Named(attr) => vec![attr.to_string()],
                 AttrName::OneOf(attrs) => attrs.iter().map(|a| a.to_string()).collect(),
@@ -4700,7 +4734,11 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             };
             let receiver = match &selfs {
                 Some((class, selfs)) if selfs.contains(&obj) => {
-                    if f.name == "__init__" || f.name == "__post_init__" {
+                    if constructing {
+                        if let Some(attr) = always {
+                            let key = format!("{class}.{}", f.name);
+                            facts.init_always.entry(key).or_default().insert(attr);
+                        }
                         let init = facts.init.entry((*class).to_owned()).or_default();
                         init.extend(names);
                         continue;
@@ -5414,6 +5452,9 @@ pub(super) struct Elsewhere {
     /// The attributes some module deletes through such a receiver
     /// ([`StoresElsewhere::untyped_deleted`]).
     untyped_deleted: FxHashSet<String>,
+    /// By the canonical project class, the attributes some module deletes through a receiver
+    /// of the class ([`StoresElsewhere::deleted_attrs`]).
+    deleted_attrs: FxHashMap<String, FxHashSet<String>>,
     /// The names some module stores by name through a value that may be any module
     /// ([`StoresElsewhere::any_module_globals`]).
     any_module_globals: FxHashSet<String>,
@@ -5566,6 +5607,8 @@ impl Elsewhere {
         }
         let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
+        let deleted_attrs = changed_keys(&self.deleted_attrs, &after.deleted_attrs);
+        out.extend(deleted_attrs.into_iter().map(|c| deleted_attrs_key(c)));
         let any_module = (self.any_module_globals).symmetric_difference(&after.any_module_globals);
         out.extend(any_module.map(|name| any_module_key(name)));
         let on_classes = changed_keys(&self.on_classes, &after.on_classes);
@@ -5658,6 +5701,10 @@ impl ProjectDecls {
             out.untyped_unnamed_past_guard |= stores.untyped_unnamed_past_guard;
             out.untyped_deleted
                 .extend(stores.untyped_deleted.iter().cloned());
+            for (class, attrs) in &stores.deleted_attrs {
+                let deleted = out.deleted_attrs.entry(self.canonical(class)).or_default();
+                deleted.extend(attrs.iter().cloned());
+            }
             out.any_module_globals
                 .extend(stores.any_module_globals.iter().cloned());
             let by = Asker::of(m.test_module);
@@ -6060,6 +6107,13 @@ impl ProjectDecls {
         self.elsewhere.untyped_deleted.contains(attr)
     }
 
+    /// Whether some module deletes `attr` by name through a receiver of the canonical project
+    /// class `class` ([`StoresElsewhere::deleted_attrs`]), whatever the class binds.
+    pub(super) fn attr_deleted(&self, class: &str, attr: &str) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &deleted_attrs_key(class)));
+        (self.elsewhere.deleted_attrs.get(class)).is_some_and(|attrs| attrs.contains(attr))
+    }
+
     /// Whether some module whose store the code `asker` names sees ([`seen_by`]) may store `name`
     /// through a receiver that may be a class object ([`StoresElsewhere::on_classes`]): under
     /// `name` itself, or under a name built at run time that starts and ends as `name` does, with
@@ -6366,6 +6420,101 @@ impl ProjectDecls {
                 || (hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
                 || (family.iter()).filter_map(|c| self.class(c)).any(binds)
         })
+    }
+
+    /// Whether every instance of the project class `class` holds its own `attr` once its
+    /// construction has returned, bound by no store heki sees bind `None`: `getattr(obj, "attr",
+    /// None)` gives the attribute and `hasattr(obj, "attr")` is true on it. What the stores
+    /// bind is the caller's to tell, as the types leave `None` out. Over the classes of its
+    /// family ([`Self::instance_family`]):
+    /// - the stores are through `self` in a method of the class, none of a value that may be
+    ///   `None`, and the class annotates no type allowing `None` (`ClassDecl::unowned_attrs`), no
+    ///   other module stores it, and no module stores it through a receiver of no class heki
+    ///   knows.
+    /// - no module deletes it by name ([`Self::attr_deleted`], [`Self::attr_deleted_untyped`]),
+    ///   stores or deletes names heki cannot read, or binds it at class level (`_conn = None` in
+    ///   the body), and no property has the name.
+    ///
+    /// And the construction of the class and of each of its project subclasses binds it. Along
+    /// the MRO, the first `__init__` that does not leave construction to the next class
+    /// (`ClassDecl::init_step`) is of a project class and stores it on every path to a `return`
+    /// ([`ConstructionFacts::init_always`]). An `__init__` calling `super().__init__()`
+    /// that stores it on every path is enough. One a dataclass generates binds the attribute
+    /// when the first `__post_init__` along the MRO stores it on every path. No class of the MRO
+    /// defines a hook that decides what a restore by pickle or `copy` holds (`__getstate__`,
+    /// `__setstate__`, `__reduce__`, `__reduce_ex__`, a `copyreg` registration), and no call in
+    /// the class's module makes an instance through `__new__` without storing it
+    /// ([`ConstructionSite`]).
+    pub(crate) fn held_once_built(&self, class: &str, attr: &str) -> bool {
+        self.read(|k| k.note(KeyKind::PropertyName, attr));
+        let open = self.property_names.contains(attr)
+            || self.attr_stored_untyped(attr)
+            || self.attr_deleted_untyped(attr);
+        let class = self.canonical(class);
+        let plain = |c: &String| {
+            self.class(c).is_some_and(|decl| {
+                !self.stores_any_attr(c, decl)
+                    && decl
+                        .unowned_attrs
+                        .binary_search_by(|a| (**a).cmp(attr))
+                        .is_err()
+                    && !self.attr_stored_elsewhere(c, attr)
+                    && !self.attr_deleted(c, attr)
+                    && self.class_binding(c, attr) == ClassBinding::None
+            })
+        };
+        // Whether the method `method` of the class `c` stores it on every path.
+        let always = |c: &str, method: &str| {
+            (self.split_module(c))
+                .and_then(|(m, qualname)| {
+                    let facts = m.construction.as_deref()?;
+                    facts.init_always.get(&format!("{qualname}.{method}"))
+                })
+                .is_some_and(|a| a.contains(attr))
+        };
+        // Whether the module of `c` makes an instance of it through `__new__` without storing it.
+        let made_without = |c: &str| {
+            (self.split_module(c))
+                .and_then(|(m, _)| m.construction.as_deref())
+                .is_some_and(|facts| {
+                    (facts.sites.iter())
+                        .any(|s| &*s.class == c && !s.stores.iter().any(|a| &**a == attr))
+                })
+        };
+        let built_with = |instance: &String| {
+            let mro = self.mro(instance);
+            let classes: Vec<(&String, Option<&ClassDecl>)> = (mro.iter())
+                .filter(|c| *c != "builtins.object")
+                .map(|c| (c, self.class(c)))
+                .collect();
+            let restores = |d: &ClassDecl| RESTORE_HOOKS.iter().any(|h| d.members.contains(*h));
+            if classes.iter().any(|(_, d)| d.is_some_and(restores))
+                || self.copy_registered(instance)
+                || made_without(instance)
+            {
+                return false;
+            }
+            for (c, d) in &classes {
+                // The `__init__` of a class outside the project may do anything.
+                match d.map_or(Some(InitStep::Open), |d| d.init_step.as_deref().copied()) {
+                    None => {}
+                    Some(InitStep::NamesInit) if !always(c, "__init__") => {}
+                    Some(InitStep::Own | InitStep::NamesInit) => return always(c, "__init__"),
+                    Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => {
+                        let post_init = (classes.iter())
+                            .find(|(_, d)| d.is_some_and(|d| d.members.contains("__post_init__")));
+                        return post_init.is_some_and(|(c, _)| always(c, "__post_init__"));
+                    }
+                    Some(InitStep::Open) => return false,
+                }
+            }
+            false
+        };
+        !open
+            && self.instance_family(&class).iter().all(plain)
+            && std::iter::once(class.clone())
+                .chain(self.subclasses_of(&class, Asker::Tests))
+                .all(|c| built_with(&c))
     }
 
     /// The join of what the code of the project stores in `attr` of the instances of the

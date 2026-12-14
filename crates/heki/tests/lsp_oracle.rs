@@ -1660,6 +1660,12 @@ const LOCKED_INIT: &str = "from pkg.locked_base import Counter\n\n\nclass Starte
 // state holding its lock there, which replaces `release` without calling it.
 const CLAIM_BASE: &str = "import threading\n\n\nclass Claim:\n    def __init__(self):\n        self.held = False\n\n    def start(self):\n        def renew():\n            self.command()\n\n        threading.Thread(target=renew).start()\n\n    def command(self):\n        return 0\n\n    def release(self):\n        self.held = False\n";
 const CLAIM_LOCKED: &str = "import threading\n\nfrom pkg.claim_base import Claim\n\n\nclass LockedClaim(Claim):\n    def __init__(self):\n        super().__init__()\n        self._lock = threading.Lock()\n\n    def command(self):\n        with self._lock:\n            self.held = True\n        return 0\n\n    def release(self):\n        with self._lock:\n            self.held = False\n";
+// A lazy initialization of an attribute the constructor binds to a dict, and a subclass in
+// another module whose constructor calls the base class's or skips it.
+const PENDING_BASE: &str = "import threading\n\n\nclass Pending:\n    def __init__(self):\n        self._lock = threading.Lock()\n        self._pending = {}\n        threading.Thread(target=self.finish).start()\n\n    def reserve(self):\n        pending = getattr(self, \"_pending\", None)\n        if pending is None:\n            pending = {}\n            self._pending = pending\n\n    def finish(self):\n        with self._lock:\n            self._pending[\"k\"] = \"done\"\n";
+const PENDING_SUB: &str = "import threading\n\nfrom pkg.pending_base import Pending\n\n\nclass Fresh(Pending):\n    def __init__(self):\n        self._lock = threading.Lock()\n";
+// A function of a module outside the class family deleting the attribute.
+const PENDING_EXPIRE: &str = "from pkg.pending_base import Pending\n\n\ndef expire(entry: Pending):\n    del entry._pending\n";
 const LOCKED_USE_HELD: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self._acquire()\n        self.count = 0\n        self._give()\n";
 // A module list one module appends to holding a lock and another clears holding none; a third
 // module runs the appending function, directly or on a thread.
@@ -11981,7 +11987,10 @@ fn steps_eff115() -> Vec<Step> {
 /// lock, a lock of its own, or none, from a module handing it to a process or calling it, and
 /// from whether the base class's method a subclass's constructor calls starts the thread before
 /// the constructor's write. Whether a claim's unlocked write is reported comes from a subclass
-/// in another module that replaces the writing method or calls it through `super()`.
+/// in another module that replaces the writing method or calls it through `super()`. Whether a
+/// lazy initialization of an attribute the constructor binds is reported comes from a subclass
+/// in another module whose constructor skips the base class's or calls it, and from a function
+/// of a third module deleting the attribute.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -12051,6 +12060,10 @@ fn steps_eff117() -> Vec<Step> {
     let kept_unstarted = kept.replace(
         "        self._t.start()\n",
         "        self._t.daemon = True\n",
+    );
+    let pending_chained = PENDING_SUB.replace(
+        "        self._lock = threading.Lock()\n",
+        "        super().__init__()\n",
     );
     let claim_super = CLAIM_LOCKED.replace(
         "        with self._lock:\n            self.held = False\n",
@@ -12401,6 +12414,40 @@ fn steps_eff117() -> Vec<Step> {
             vec![save("pkg/claim_locked.py", CLAIM_LOCKED)],
         )
         .absent(&[("pkg/claim_base.py", "EFF117")]),
+        Step::new(
+            "a lazy initialization of an attribute every built instance holds",
+            vec![Action::Create(
+                "pkg/pending_base.py",
+                PENDING_BASE.to_owned(),
+            )],
+        )
+        .absent(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "a subclass in another module builds its instances without the base constructor",
+            vec![Action::Create("pkg/pending_sub.py", PENDING_SUB.to_owned())],
+        )
+        .present(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "its constructor calls the base class's through `super()`",
+            vec![save("pkg/pending_sub.py", &pending_chained)],
+        )
+        .absent(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "a function of a third module deletes the attribute of an instance of the base class",
+            vec![Action::Create(
+                "pkg/pending_expire.py",
+                PENDING_EXPIRE.to_owned(),
+            )],
+        )
+        .present(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "the function reads the attribute instead",
+            vec![save(
+                "pkg/pending_expire.py",
+                &PENDING_EXPIRE.replace("del entry._pending", "print(entry._pending)"),
+            )],
+        )
+        .absent(&[("pkg/pending_base.py", "EFF117")]),
     ]
 }
 

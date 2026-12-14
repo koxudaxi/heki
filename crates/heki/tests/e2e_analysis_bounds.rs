@@ -7656,6 +7656,56 @@ fn calls_under_many_locks_keep_a_few_each() {
     assert_eq!(reported, ["C.reset"]);
 }
 
+/// Thousands of lazy initializations in one method, each of an attribute the constructor binds
+/// to a dict that a thread changes holding the lock: the lazy branches are found in one pass over
+/// the method and the blocks a run reaches are walked once without them, so the work grows with
+/// the branches. None of their writes is reported, and an unconditional store is.
+#[test]
+fn many_lazy_initializations_of_held_attributes_walk_the_blocks_once() {
+    let n = 2_000;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self._lock = threading.Lock()".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self.a{i} = {{}}")));
+        lines.extend(
+            [
+                "",
+                "    def start(self):",
+                "        threading.Thread(target=self._tick).start()",
+                "",
+                "    def _tick(self):",
+                "        with self._lock:",
+            ]
+            .map(str::to_owned),
+        );
+        lines.extend((0..n).map(|i| format!("            self.a{i}[\"k\"] = 1")));
+        lines.extend(["", "    def ensure(self):"].map(str::to_owned));
+        for i in 0..n {
+            lines.push(format!("        if getattr(self, \"a{i}\", None) is None:"));
+            lines.push(format!("            self.a{i} = {{}}"));
+        }
+        lines.extend(["", "    def reset(self):", "        self.a0 = {}"].map(str::to_owned));
+        let p = Project::new(&format!("bounds_lazy_held_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["C.reset"]);
+}
+
 /// A module binding thousands of `threading.Condition`s, each made on a lock the module binds
 /// once: the lock of each condition is looked up in an index of the module's stores built once,
 /// not found by a scan of them per condition. No walk counts the scan: the least time of three
