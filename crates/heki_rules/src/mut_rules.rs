@@ -18,10 +18,10 @@ use heki_effect::{
     AccessKind, ArgOrigin, Asker, AttrKeyPath, BoundCallee, CacheEvent, CacheFlow, CallHop,
     CallSite, CallTarget, CallbackBinding, Callee, Construction, ContractClass, ContractSharing,
     DeclKeys, Delivery, ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey,
-    GetterPosition, ITEMS_ATTR, ProjectDecls, ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite,
-    Shared, SiteRole, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook,
-    WriteKind, attr_writes, container_call_receiver, initializes_own_self, is_initializer,
-    self_attr_writes,
+    GetterPosition, ITEMS_ATTR, ProjectDecls, ProjectIndex, ResultCache, ReturnStep,
+    ReturnsHolding, SelfAttrWrite, Shared, SiteRole, TypeCtx, TypedFieldReadSite,
+    TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
+    container_call_receiver, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
@@ -314,6 +314,8 @@ fn stale_writes<'m, 'a>(
             continue;
         }
         let p_name = p.name();
+        // By caller, the helpers it calls holding a value of the property it computed again.
+        let mut recomputed_calls: FxHashMap<&FuncKey, FxHashSet<&FuncKey>> = FxHashMap::default();
         let mut reads_by_receiver: FxHashMap<String, FxHashSet<&str>> = FxHashMap::default();
         let mut reads: BTreeMap<&str, Vec<&Option<String>>> = BTreeMap::new();
         for r in &ps.reads_self_attrs {
@@ -355,14 +357,20 @@ fn stale_writes<'m, 'a>(
             let Some(local) = local_summary(index, m) else {
                 continue;
             };
-            // A private helper whose every caller invalidates the property whenever it returns is
-            // covered.
+            // A private helper whose every caller invalidates the property whenever it returns,
+            // and calls it holding no value it computed again after its removal that stays to a
+            // return, is covered.
             let covered_by_callers = is_private(m.name())
                 && index.reverse_call_graph.get(&m.key).is_some_and(|callers| {
                     !callers.is_empty()
                         && callers.iter().all(|c| {
                             (index.summary(c))
                                 .is_some_and(|cs| cs.invalidates_cached_on_every_return(p_name))
+                                && !(recomputed_calls.entry(c))
+                                    .or_insert_with(|| {
+                                        called_holding_recomputed(index, sites, c, p_name)
+                                    })
+                                    .contains(&m.key)
                         })
                 });
             if covered_by_callers {
@@ -692,7 +700,8 @@ struct CacheEvents {
     /// `del self.prop` (also `delattr`), removing `"prop"` from `self.__dict__` (`pop`, `del`,
     /// `clear`), and calls on `self` of methods that invalidate it, whenever they return, on some
     /// paths only, or where heki cannot tell, as the rule reads it ([`OpenCall`],
-    /// [`ProjectIndex::self_call_keeps_cached`]); `self.prop`, and
+    /// [`ProjectIndex::self_call_leaves_cached`]), with what they may compute again after the
+    /// removal ([`Recomputed`]); `self.prop`, and
     /// calls on `self` of methods whose summary reads it, which may also change what the getter
     /// reads ([`Point::CallReads`]); `self.prop = v` and the stores in
     /// `self.__dict__` that may put a value under `prop` ([`CacheEvent::StoresEntry`],
@@ -718,10 +727,12 @@ struct CacheEvents {
 /// instruction that does several counts as the first of them here.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Point {
-    Invalidates,
+    /// A removal of the entry, or a `self` call of a method that removes it whenever it
+    /// returns, which may leave a value it computed again after the removal.
+    Invalidates(Recomputed),
     /// A `self` call of a method that invalidates the property on some paths only: the entry
-    /// may hold what it held, or nothing.
-    MayInvalidate,
+    /// may hold what it held, or nothing, or what the method computed again.
+    MayInvalidate(Recomputed),
     Reads,
     /// A `self` call of a method that reads the property and invalidates it nowhere: it may
     /// compute the value, and then, as any call, change what the getter reads.
@@ -730,6 +741,29 @@ enum Point {
     /// A write of another attribute of `self`, a store or removal under another name in
     /// `self.__dict__`, or a project call: what the getter reads may change.
     Changes,
+}
+
+/// What a `self` call that removes the entry may leave of a value its method computed or
+/// stored after the removal ([`heki_effect::ReturnsHolding`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Recomputed {
+    computed: bool,
+    changed: bool,
+    stored: bool,
+}
+
+impl Recomputed {
+    /// `holding` with the values the call may leave.
+    fn added_to(self, holding: Holding) -> Holding {
+        [
+            (self.computed, Holds::Computed),
+            (self.changed, Holds::Changed),
+            (self.stored, Holds::Stored),
+        ]
+        .into_iter()
+        .filter(|(may, _)| *may)
+        .fold(holding, |holding, (_, holds)| holding.with(holds))
+    }
 }
 
 /// What the entry of the cached property holds along one path ([`CacheEvents`]).
@@ -785,13 +819,16 @@ impl Holding {
         Self::ALL.into_iter().filter(move |h| self.has(*h))
     }
 
-    /// What the entry may hold after `point`: an invalidation leaves nothing, a read computes a
-    /// value where nothing is there, a store may add one, and a change makes a value computed
-    /// in the method one the getter may no longer compute.
+    /// What the entry may hold after `point`: an invalidation leaves nothing (or what the
+    /// method it calls computed again), a read computes a value where nothing is there, a store
+    /// may add one, and a change makes a value computed in the method one the getter may no
+    /// longer compute.
     fn after(self, point: Point) -> Self {
         match point {
-            Point::Invalidates => Self::of(Holds::Nothing),
-            Point::MayInvalidate => self.after(Point::Changes).with(Holds::Nothing),
+            Point::Invalidates(again) => again.added_to(Self::of(Holds::Nothing)),
+            Point::MayInvalidate(again) => {
+                again.added_to(self.after(Point::Changes).with(Holds::Nothing))
+            }
             Point::Reads if self.has(Holds::Nothing) => {
                 self.without(Holds::Nothing).with(Holds::Computed)
             }
@@ -834,7 +871,7 @@ enum Cover {
 }
 
 /// What a `self` call that invalidates the property somewhere does when heki cannot tell whether
-/// it may return with the entry held ([`ProjectIndex::self_call_keeps_cached`] open), as each
+/// it may return with the entry held ([`ProjectIndex::self_call_leaves_cached`] open), as each
 /// rule reads [`CacheEvents`].
 #[derive(Clone, Copy)]
 enum OpenCall {
@@ -845,24 +882,12 @@ enum OpenCall {
 }
 
 /// What the `self` calls at one span do to the property ([`CacheEvents::of`]).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct SelfCallDoes {
     invalidates: bool,
-    /// Whether it may return with the entry held ([`ProjectIndex::self_call_keeps_cached`]),
-    /// `None` when heki cannot tell.
-    keeps: Option<bool>,
+    /// What the entry may hold once it returns ([`ProjectIndex::self_call_leaves_cached`]).
+    leaves: ReturnsHolding,
     reads: bool,
-}
-
-impl Default for SelfCallDoes {
-    /// No call: nothing done, and nothing kept that a call at the span would not keep.
-    fn default() -> Self {
-        Self {
-            invalidates: false,
-            keeps: Some(false),
-            reads: false,
-        }
-    }
 }
 
 impl CacheEvents {
@@ -891,13 +916,9 @@ impl CacheEvents {
         for site in own_sites.filter(|site| site.recv_is_self) {
             let callees = site.project_callees().iter();
             let does = self_calls.entry(site.span).or_default();
-            // The sites of one span (a `finally` body built once per way out of its `try`) keep
-            // the entry when one may, and are open when one is and none may.
-            does.keeps = match (does.keeps, index.self_call_keeps_cached(site, prop)) {
-                (Some(true), _) | (_, Answer::Known(true)) => Some(true),
-                (None, _) | (_, Answer::Open) => None,
-                (Some(false), Answer::Known(false)) => Some(false),
-            };
+            // The sites of one span (a `finally` body built once per way out of its `try`) leave
+            // what any of them may.
+            does.leaves = does.leaves.join(index.self_call_leaves_cached(site, prop));
             for s in callees.filter_map(|bc| index.summary(&bc.callee)) {
                 does.invalidates |= invalidates(s, prop);
                 does.reads |= s.reads_self_attrs.iter().any(|r| r.attr == prop);
@@ -929,25 +950,32 @@ impl CacheEvents {
             for &(index, event) in &block.events {
                 let point = match event {
                     CacheEvent::DeleteAttr(name) | CacheEvent::RemoveEntry(name) => {
-                        Some(named(name, Point::Invalidates))
+                        Some(named(name, Point::Invalidates(Recomputed::default())))
                     }
                     CacheEvent::LoadAttr(name, _) => {
                         (flow.name(name) == prop).then_some(Point::Reads)
                     }
-                    CacheEvent::ClearDict => Some(Point::Invalidates),
+                    CacheEvent::ClearDict => Some(Point::Invalidates(Recomputed::default())),
                     CacheEvent::StoresEntry(name) => Some(named(name, Point::Stores)),
                     CacheEvent::StoresAnyEntry => Some(Point::Stores),
                     CacheEvent::SelfCall(span) => Some(match self_call(span) {
                         SelfCallDoes {
                             invalidates: true,
-                            keeps,
+                            leaves,
                             ..
-                        } => match (keeps, open_call) {
-                            (Some(false), _) | (None, OpenCall::Invalidates) => Point::Invalidates,
-                            (Some(true), _) | (None, OpenCall::MayInvalidate) => {
-                                Point::MayInvalidate
+                        } => {
+                            let again = Recomputed {
+                                computed: leaves.computed,
+                                changed: leaves.changed,
+                                stored: leaves.stored,
+                            };
+                            let open_keeps = matches!(open_call, OpenCall::MayInvalidate);
+                            if leaves.kept || (leaves.open && open_keeps) {
+                                Point::MayInvalidate(again)
+                            } else {
+                                Point::Invalidates(again)
                             }
-                        },
+                        }
                         SelfCallDoes { reads: true, .. } => Point::CallReads,
                         SelfCallDoes { .. } => Point::Changes,
                     }),
@@ -996,7 +1024,10 @@ impl CacheEvents {
         let n = flow.blocks.len();
         let invalidates: Vec<bool> = (0..n)
             .map(|i| {
-                self.points[i].iter().any(|(_, p)| *p == Point::Invalidates) || self.on_entry[i].0
+                self.points[i]
+                    .iter()
+                    .any(|(_, p)| matches!(p, Point::Invalidates(_)))
+                    || self.on_entry[i].0
             })
             .collect();
         let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -1094,13 +1125,20 @@ impl CacheEvents {
     /// Raising paths carry no obligation (as for `MUT208`), and a loop that never returns adds
     /// none.
     fn invalidated_after(&self, flow: &CacheFlow, block: BlockId, index: u32) -> bool {
-        let b = &flow.blocks[block.0 as usize];
         let mut later = self.points[block.0 as usize]
             .iter()
             .filter(|(i, _)| *i > index);
+        later.any(|(_, p)| matches!(p, Point::Invalidates(_)))
+            || self.covered_after_block(flow, block)
+    }
+
+    /// Every normal path from the end of `block` to a return passes an invalidation: it does
+    /// not return, and each successor is covered or reached along an edge that lacks the entry.
+    fn covered_after_block(&self, flow: &CacheFlow, block: BlockId) -> bool {
+        let b = &flow.blocks[block.0 as usize];
         let covered =
             |s: &BlockId| self.covered[s.0 as usize] || self.lacks(block.0 as usize, s.0 as usize);
-        later.any(|(_, p)| *p == Point::Invalidates) || (!b.returns && b.succs.iter().all(covered))
+        !b.returns && b.succs.iter().all(covered)
     }
 
     /// Whether the edge from `block` to `succ` is one along which the entry is absent.
@@ -1116,6 +1154,39 @@ impl CacheEvents {
             .fold(self.at_start[i], |at, (_, p)| at.after(*p))
     }
 
+    /// The `self` calls of `block` (by span) where the entry may hold a value the method
+    /// computed after removing it ([`Holds::Computed`], [`Holds::Changed`]), with a path from the
+    /// call to a return that passes no invalidation ([`Self::invalidated_after`]), in one pass
+    /// over the block.
+    fn calls_holding_recomputed<'f>(
+        &'f self,
+        flow: &'f CacheFlow,
+        block: BlockId,
+    ) -> impl Iterator<Item = Span> + 'f {
+        let i = block.0 as usize;
+        let last_invalidation = (self.points[i].iter())
+            .filter(|(_, p)| matches!(p, Point::Invalidates(_)))
+            .map(|(at, _)| *at)
+            .max();
+        let covered_after = self.covered_after_block(flow, block);
+        let mut points = self.points[i].iter().peekable();
+        let mut at = self.at_start[i];
+        flow.blocks[i]
+            .events
+            .iter()
+            .filter_map(move |&(index, event)| {
+                let CacheEvent::SelfCall(span) = event else {
+                    return None;
+                };
+                while let Some(&(_, p)) = points.next_if(|(p_at, _)| *p_at < index) {
+                    at = at.after(p);
+                }
+                let recomputed = at.has(Holds::Computed) || at.has(Holds::Changed);
+                let invalidated = covered_after || last_invalidation.is_some_and(|l| l > index);
+                (recomputed && !invalidated).then_some(span)
+            })
+    }
+
     /// [`Self::holding_before`] at each read point of `block`, by instruction index, in one pass.
     fn holding_at_reads(&self, block: BlockId) -> Vec<(u32, Holding)> {
         let i = block.0 as usize;
@@ -1129,6 +1200,43 @@ impl CacheEvents {
         }
         out
     }
+}
+
+/// The project callees the method `caller` calls on `self` where the entry of the cached
+/// property `prop` may hold a value the caller computed after removing it ([`Holds::Computed`],
+/// [`Holds::Changed`]), with a path from the call to a return that passes no invalidation: a
+/// write of such a callee leaves that value stale when the caller returns.
+fn called_holding_recomputed<'a>(
+    index: &'a ProjectIndex,
+    sites: &std::cell::OnceCell<SitesByCaller<'a>>,
+    caller: &FuncKey,
+    prop: &str,
+) -> FxHashSet<&'a FuncKey> {
+    let called = |path| {
+        let flows = (index
+            .files
+            .get(path)
+            .and_then(|f| f.cache_flows.get(caller)))
+        .into_iter();
+        let mut spans: FxHashSet<Span> = FxHashSet::default();
+        for flow in flows.flatten() {
+            let method = (path, caller);
+            let events = CacheEvents::of(index, sites, method, flow, prop, OpenCall::Invalidates);
+            for b in 0..flow.blocks.len() {
+                let b = BlockId(u32::try_from(b).unwrap_or(u32::MAX));
+                spans.extend(events.calls_holding_recomputed(flow, b));
+            }
+        }
+        let own_sites = (sites
+            .get_or_init(|| crate::sites_by_caller(index))
+            .get(caller))
+        .into_iter()
+        .flatten()
+        .filter(|(p, site)| *p == path && site.recv_is_self && spans.contains(&site.span));
+        (own_sites.flat_map(|(_, site)| site.project_callees().iter().map(|bc| &bc.callee)))
+            .collect()
+    };
+    index.file_of(caller).map(called).unwrap_or_default()
 }
 
 fn filter1_init(m: &Method<'_>, init_called: &FxHashSet<FuncKey>) -> bool {

@@ -1491,17 +1491,14 @@ pub struct KeptFacts {
     /// nothing; over several targets, what every one reads).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
-    /// The names among [`EffectSummary::invalidates_cached`] whose entry the function may leave
-    /// in its own instance's `__dict__` when it returns normally (`*`: every name), as its cache
-    /// flows decide once the facts of the `self` methods it calls are known: some path on which
-    /// it returns passes no removal under the name, no `self.__dict__.clear()`, no other call,
-    /// and only `self` calls that may return with the entry held themselves
-    /// ([`cache_flow::returns_keeping`]). A removal that raised counts: it raises only when the
-    /// entry is absent. Where the flow cannot tell (no flow, a call of the function's own
-    /// call-graph component, a spent budget), the name is left out: the function then counts as
-    /// removing the entry whenever it returns.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub returns_keeping_cached: BTreeSet<String>,
+    /// By name among [`EffectSummary::invalidates_cached`] (`*`: every name, of which only
+    /// [`ReturnsHolding::kept`] and [`ReturnsHolding::open`] are kept), what the entry in the
+    /// function's own instance's `__dict__` may hold when it returns normally, as its cache flows
+    /// decide once the facts of the `self` methods it calls are known
+    /// ([`cache_flow::returns_keeping`]). A name left out holds nothing at any normal return, as
+    /// does every name of a function without cache flows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub returns_holding_cached: BTreeMap<String, ReturnsHolding>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
     /// remove or replace, on any object, itself or through the calls it makes
     /// ([`KeptRemoval`]).
@@ -1512,6 +1509,58 @@ pub struct KeptFacts {
     /// one by its name only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_cache: Option<ListedCache>,
+}
+
+/// What the entry of a cached property in a function's own instance may hold when the function
+/// returns normally, one flag per way ([`KeptFacts::returns_holding_cached`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnsHolding {
+    /// The value it held when the function was called: some path on which the function returns
+    /// passes no removal under the name, no `self.__dict__.clear()`, no project call on another
+    /// receiver, and only `self` calls that may return with the entry kept themselves. A removal
+    /// that raised counts as passed: it raises only when the entry is absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+    /// A value the getter computed after the function removed the entry (a read of it, or a
+    /// `self` call returning one), with no write or call since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computed: bool,
+    /// Such a value with a write or call since, which may have changed what the getter reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// A value a store under the name put there after the removal (`self.prop = v`,
+    /// `self.__dict__["prop"] = v`, `self.__dict__.update(other)`), which no getter computed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored: bool,
+    /// heki cannot tell whether the value from before the call is kept on some path: it passes a
+    /// `self` call whose targets heki cannot list, one whose facts do not hold for the caller's
+    /// instance (one a decorator may replace, a static method), or one whose own answer is open.
+    /// Each use states what it takes it for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+impl ReturnsHolding {
+    /// Holding what it held: a function that removes no entry under the name.
+    pub const KEPT: Self = Self {
+        kept: true,
+        computed: false,
+        changed: false,
+        stored: false,
+        open: false,
+    };
+
+    /// What either may hold.
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
+        Self {
+            kept: self.kept || other.kept,
+            computed: self.computed || other.computed,
+            changed: self.changed || other.changed,
+            stored: self.stored || other.stored,
+            open: self.open || other.open,
+        }
+    }
 }
 
 /// Unified interprocedural summary propagated bottom-up over Tarjan SCCs.
@@ -2371,18 +2420,34 @@ impl EffectSummary {
 
     /// Whether the function removes the entry of the cached property `prop` from its own
     /// instance ([`Self::invalidates_cached`]), and no path on which it returns normally is known
-    /// to leave it there ([`KeptFacts::returns_keeping_cached`]).
+    /// to keep the value that was there ([`ReturnsHolding::kept`]). A value the function computes
+    /// again after its removal is not one from before its call (its callers read it from
+    /// [`Self::returns_holding_cached`]), and where heki cannot tell, the function counts as
+    /// removing the entry, as `MUT101` takes an undecided call.
     pub fn invalidates_cached_on_every_return(&self, prop: &str) -> bool {
-        !self.may_return_holding_cached(prop)
+        !self.returns_holding_cached(prop).kept
     }
 
-    /// Whether the function may return normally with its own instance still holding the entry
-    /// of the cached property `prop`: it removes no entry named so, or one of the paths on which
-    /// it returns leaves it ([`KeptFacts::returns_keeping_cached`]).
-    pub fn may_return_holding_cached(&self, prop: &str) -> bool {
+    /// What the entry of the cached property `prop` in the function's own instance may hold
+    /// when it returns normally ([`KeptFacts::returns_holding_cached`]): what it held when the
+    /// function removes no entry named so.
+    pub fn returns_holding_cached(&self, prop: &str) -> ReturnsHolding {
         let named = |set: &BTreeSet<String>| set.contains(prop) || set.contains("*");
-        !named(&self.invalidates_cached)
-            || (self.kept.as_ref()).is_some_and(|k| named(&k.returns_keeping_cached))
+        if !named(&self.invalidates_cached) {
+            return ReturnsHolding::KEPT;
+        }
+        let of = |name: &str| {
+            (self.kept.as_ref())
+                .and_then(|k| k.returns_holding_cached.get(name).copied())
+                .unwrap_or_default()
+        };
+        let every = of("*");
+        ReturnsHolding {
+            kept: every.kept,
+            open: every.open,
+            ..ReturnsHolding::default()
+        }
+        .join(of(prop))
     }
 
     /// [`KeptFacts::removes_kept`] (nothing while the facts are not computed).

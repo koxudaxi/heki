@@ -235,9 +235,15 @@ It does not report:
   test fails the instance holds none. A test of another name or of anything else counts as any
   condition. An invalidation under a
   condition, such as `if clear:`, leaves the other path stale and is reported, also in a `self`
-  method that removes the entry on some paths only (`self.maybe_clear(force)`).
+  method that removes the entry on some paths only (`self.maybe_clear(force)`). A `self` method
+  that removes the entry and then reads the property (`self.__dict__.pop("prop", None)`, then
+  `return self.prop`) returns holding the value it computed: a write after the call is
+  reported. One that stores a value under the name after the removal returns holding a value no
+  getter computed, and the write after the call is reported, heuristic.
 - private helpers whose every caller invalidates the property on every path on which it
-  returns normally.
+  returns normally, unless a caller calls the helper holding a value it computed again after
+  its removal (a read after `self.__dict__.pop("prop", None)`), with no invalidation after the
+  call on some path.
 - lazy initialization: a write where a `None` / falsy test of the attribute found it unset
   (`if self._conn is None: self._conn = connect()`, also in a `@property` getter, and the test may
   be of `getattr(self, "_conn", None)` or `hasattr(self, "_conn")`, or the write in the
