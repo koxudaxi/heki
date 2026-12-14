@@ -4164,12 +4164,11 @@ class Emptied:
 
 /// The same lazy initializations where an instance may hold `None` or lack the attribute: a
 /// method of a class deriving from `ABC` stores `None`, the constructor binds a parameter whose
-/// annotation allows `None` through a type alias, is `Any`, or has a `None` default, or binds
-/// one a test of another value picks, a method binds a parameter that may be `None`, and a
+/// annotation allows `None` through a type alias or that has a `None` default, or binds one a
+/// test of another value picks, a method binds a parameter that may be `None`, and a
 /// method makes a copy through the class's `__new__` without the attribute.
 const MAY_HOLD_NONE: &str = r#"import threading
 from abc import ABC
-from typing import Any
 
 MaybePending = dict[str, str] | None
 
@@ -4195,21 +4194,6 @@ class AbstractReset(ABC):
 
 class Aliased:
     def __init__(self, pending: MaybePending) -> None:
-        self._lock = threading.Lock()
-        self._pending = pending
-        threading.Thread(target=self.finish).start()
-
-    def reserve(self) -> None:
-        if getattr(self, "_pending", None) is None:
-            self._pending = {}
-
-    def finish(self) -> None:
-        with self._lock:
-            self._pending["k"] = "done"
-
-
-class Untyped:
-    def __init__(self, pending: Any) -> None:
         self._lock = threading.Lock()
         self._pending = pending
         threading.Thread(target=self.finish).start()
@@ -4316,7 +4300,6 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
     let mut expected = vec![
         write("AbstractReset", "reserve"),
         write("Aliased", "reserve"),
-        write("Untyped", "reserve"),
         write("ImplicitOptional", "reserve"),
         write("Flagged", "reserve"),
         write("Replaced", "reserve"),

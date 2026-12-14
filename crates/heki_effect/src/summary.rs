@@ -13131,11 +13131,13 @@ impl<'a> Extractor<'a> {
         }
         let root = self.shape.copy_root(var);
         let set = match self.shape.def(root) {
-            Def::Phi(b, i) => (self.f.block(b).phis[i as usize].incoming.iter()).all(|&(pred, v)| {
-                self.made_here(v, callees)
-                    || self.typed_set(v)
-                    || guards::tested_set_on(self.shape, pred, b, v)
-            }),
+            Def::Phi(b, i) => {
+                (self.f.block(b).phis[i as usize].incoming.iter()).all(|&(pred, v)| {
+                    self.made_here(v, callees)
+                        || self.typed_set(v)
+                        || guards::tested_set_on(self.shape, pred, b, v)
+                })
+            }
             _ => self.typed_set(root),
         };
         if set {
