@@ -38,8 +38,10 @@
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
 //! same shape `SCALE` times smaller in the same test. Counts do not depend on the machine's
 //! speed or load, so they are compared exactly: the steps grow at most about linearly, and no
-//! owner spends its budget on the full shape unless the test names it. The only time limit is
-//! `common::HANG`, past which a run has hung.
+//! owner spends its budget on the full shape unless the test names it. The few shapes whose
+//! work no walk counts yet are timed, each side the least time of three runs
+//! (`common::least_time`): load on the host makes a run slower, never faster. Past `common::HANG`
+//! a run has hung.
 
 mod common;
 
@@ -121,6 +123,9 @@ fn check(p: &Project) -> Vec<Value> {
 #[derive(Debug, Default, Clone, Copy)]
 struct Steps {
     taken: u64,
+    /// How many budgets the owner made: one per question, for an owner that makes a budget each
+    /// time it decides something.
+    budgets: u64,
     /// The sum of the budgets' limits (an unmetered budget counts what it took).
     limits: u64,
     spent: bool,
@@ -156,6 +161,7 @@ fn walk_steps(path: &Path) -> StepsByOwner {
         for key in [(owner.clone(), None), (owner, Some(function))] {
             let steps = out.entry(key).or_default();
             steps.taken += taken;
+            steps.budgets += 1;
             steps.limits += limit;
             steps.spent |= r["spent"].as_bool().unwrap();
         }
@@ -233,6 +239,26 @@ fn past_budgets<T>(
         "the owners spending their budgets on the full shape"
     );
     diags
+}
+
+/// What `timed` (a result and the time it took) gives at the sizes `small` and `large`, after
+/// checking that the least time of three runs at `large` stays below 30 times that at `small`,
+/// plus 5 s for the fixed cost of a run ([`common::least_time`]): for the work of a shape that
+/// no walk counts. Ten times the size takes about ten times as long where the work is linear,
+/// and a hundred times where it is quadratic.
+fn timed_linear<T: PartialEq + std::fmt::Debug>(
+    small: usize,
+    large: usize,
+    timed: impl Fn(usize) -> (T, std::time::Duration),
+) -> (T, T) {
+    let (small_out, small_time) = common::least_time(|| timed(small));
+    let limit = small_time * 30 + std::time::Duration::from_secs(5);
+    let (large_out, large_time) = common::least_time_below(limit, || timed(large));
+    assert!(
+        large_time < limit,
+        "{small_time:?} at size {small}, {large_time:?} at size {large}"
+    );
+    (small_out, large_out)
 }
 
 /// A loop over a worklist that tests its item against `checks` classes, each test followed by
@@ -7561,8 +7587,9 @@ fn calls_under_many_locks_keep_a_few_each() {
 
 /// A module binding thousands of `threading.Condition`s, each made on a lock the module binds
 /// once: the lock of each condition is looked up in an index of the module's stores built once,
-/// not found by a scan of them per condition. Timed against the same module binding locks only,
-/// which a scan per condition would leave quadratically behind.
+/// not found by a scan of them per condition. No walk counts the scan: the least time of three
+/// runs is compared with that of the same module binding locks only, which a scan per condition
+/// would leave quadratically behind.
 #[test]
 fn many_module_conditions_index_the_stores_once() {
     let n = 6_000;
@@ -7577,19 +7604,20 @@ fn many_module_conditions_index_the_stores_once() {
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
         )
         .write("m.py", &source);
-        let started = std::time::Instant::now();
-        let (code, stdout, stderr) = p.check(&["--no-cache", "--select", "EFF117", "."]);
+        let ((code, stdout, stderr), took) =
+            common::timed(|| p.check(&["--no-cache", "--select", "EFF117", "."]));
         assert_eq!(code, 0, "{stdout}{stderr}");
-        started.elapsed()
+        ((), took)
     };
-    let locks = timed("bounds_module_locks", &|_| "threading.Lock()".to_owned());
-    let conditions = timed("bounds_module_conditions", &|i| {
-        format!("threading.Condition(_L{i})")
+    let ((), locks) =
+        common::least_time(|| timed("bounds_module_locks", &|_| "threading.Lock()".to_owned()));
+    let limit = locks * 3 / 2 + std::time::Duration::from_secs(1);
+    let ((), conditions) = common::least_time_below(limit, || {
+        timed("bounds_module_conditions", &|i| {
+            format!("threading.Condition(_L{i})")
+        })
     });
-    assert!(
-        conditions < locks * 3 / 2 + std::time::Duration::from_secs(1),
-        "{locks:?} {conditions:?}"
-    );
+    assert!(conditions < limit, "{locks:?} {conditions:?}");
 }
 
 /// `n` attributes a thread writes holding a lock; a method taking the lock through a helper,
@@ -8491,38 +8519,32 @@ fn many_sort_key_decorators_share_the_enclosing_scope_walk_budget() {
     assert_eq!(set_order_outputs("nested_key_decorators", 256, source), 0);
 }
 
-/// One lambda of ten thousand calls ending with its parameter, the key of ten thousand sorts
-/// written: whether it tells every pair apart is decided once for the closure.
+/// One lambda of ten thousand calls ending with its parameter, the key of five thousand sorts
+/// written (fewer than the IR budget of their function models): whether it tells every pair
+/// apart is decided once for the closure, on one budget of `EFF112 total key` with a tenth of
+/// the sorts as with all of them, where deciding it per sort reads the ten thousand calls per
+/// sort.
 #[test]
 fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
-    const N: usize = 10_000;
-    let name = "bounds_order_reused_key";
-    let source = |n: usize| {
+    const SORTS: usize = 5_000;
+    let source = |sorts: usize| {
         let mut lines = vec![SET_ORDER_HEAD.to_owned()];
         lines.push("def keyed(table: dict[str, int], path: Path) -> None:".to_owned());
-        let calls = vec!["len(n)"; n].join(", ");
+        let calls = vec!["len(n)"; 10_000].join(", ");
         lines.push(format!("    key = lambda n: ({calls}, n)"));
         let sort = "    path.write_text(json.dumps(sorted(names(table), key=key)))";
-        lines.extend((0..n).map(|_| sort.to_owned()));
+        lines.extend((0..sorts).map(|_| sort.to_owned()));
         lines.join("\n") + "\n"
     };
-    // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly.
-    let timed = |n: usize| {
-        let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.check(&["--output-format", "json"]);
-        let elapsed = started.elapsed();
-        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let decided = |sorts: usize| {
+        let name = format!("bounds_order_reused_key_{sorts}");
+        let p = module_project(&name, EFF112_CONFIG, &source(sorts));
+        let (diags, steps) = check_counted_with(&p, &["--heuristic"]);
         let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
-        (found, elapsed)
+        let key = steps.get(&("EFF112 total key".to_owned(), None));
+        (found, key.map_or(0, |s| s.budgets))
     };
-    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
-    assert_eq!((small_found, found), (0, 0));
+    assert_eq!((decided(SORTS / 10), decided(SORTS)), ((0, 1), (0, 1)));
 }
 
 /// One sort key of a thousand conditional branches, each a tuple holding the element, the key of
@@ -8589,22 +8611,14 @@ fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
         lines.extend((0..n).map(|_| "        print(p.name)".to_owned()));
         lines.join("\n") + "\n"
     };
-    // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly.
-    let timed = |n: usize| {
+    // The walk budgets do not count this loop: it is timed.
+    let (small_found, found) = timed_linear(N / 10, N, |n| {
         let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.check(&["--output-format", "json"]);
-        let elapsed = started.elapsed();
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
         let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
-        (found, elapsed)
-    };
-    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
+        (found, took)
+    });
     assert_eq!((small_found, found), (1, 1));
 }
 
@@ -8659,26 +8673,19 @@ fn reads_of_thousands_of_attributes_of_one_name_look_up_their_classes() {
         }
         lines.join("\n") + "\n"
     };
-    // The walk budgets do not count this loop: the time of ten times the size grows about
-    // linearly.
-    let timed = |n: usize| {
+    // The walk budgets do not count this loop: it is timed.
+    let (small_found, found) = timed_linear(N / 10, N, |n| {
         let p = Project::new(&format!("{name}_{n}"));
         p.write("pyproject.toml", EFF112_CONFIG);
         for m in 0..n / 100 {
             p.write(&format!("m{m}.py"), &source(100));
         }
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.check(&["--select", "EFF112", "--output-format", "json"]);
-        let elapsed = started.elapsed();
+        let ((_, stdout, _), took) =
+            common::timed(|| p.check(&["--select", "EFF112", "--output-format", "json"]));
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
         let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
-        (found, elapsed)
-    };
-    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
+        (found, took)
+    });
     assert_eq!((small_found, found), (N / 10, N));
 }
 
@@ -11577,13 +11584,8 @@ fn baseline_round(pairs: usize) -> (usize, std::time::Duration) {
 #[test]
 fn many_import_cycle_groups_match_the_baseline_in_linear_time() {
     let pairs = 16_384;
-    let (small_entries, small) = baseline_round(pairs / SCALE);
-    let (entries, large) = baseline_round(pairs);
+    let (small_entries, entries) = timed_linear(pairs / SCALE, pairs, baseline_round);
     assert_eq!((small_entries, entries), (pairs / SCALE, pairs));
-    assert!(
-        large < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {large:?}"
-    );
 }
 
 /// The modules of package `f` in a ring, each importing a name from the next before it binds
@@ -15902,17 +15904,17 @@ fn doubling_base_arguments_past_the_limit_give_no_mro_row() {
             i - 1
         ));
     }
-    let started = std::time::Instant::now();
     let typing =
         "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
-    let rows = library_rows(
-        "reader_doubling_bases",
-        &[
-            ("typing".to_owned(), typing.to_owned()),
-            ("m".to_owned(), source),
-        ],
-    );
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let modules = [
+        ("typing".to_owned(), typing.to_owned()),
+        ("m".to_owned(), source),
+    ];
+    let limit = std::time::Duration::from_secs(10);
+    let (rows, took) = common::least_time_below(limit, || {
+        common::timed(|| library_rows("reader_doubling_bases", &modules))
+    });
+    assert!(took < limit, "{took:?}");
     let mro = |i: usize| rows.iter().any(|r| r.starts_with(&format!("C\tm.C{i}\t")));
     assert!(mro(2));
     assert!(!mro(12) && !mro(30), "{rows:?}");
@@ -15937,17 +15939,17 @@ fn aliases_each_repeating_the_one_before_give_no_type_past_the_limit() {
     }
     source.push_str("class Small(Base[A1]): ...\nclass Huge(Base[A6]): ...\n");
     source.push_str("def small() -> A1: ...\ndef huge() -> A6: ...\n");
-    let started = std::time::Instant::now();
     let typing =
         "class _SpecialForm: ...\nGeneric: _SpecialForm\ndef TypeVar(name: str) -> object: ...\n";
-    let rows = library_rows(
-        "reader_alias_products",
-        &[
-            ("typing".to_owned(), typing.to_owned()),
-            ("m".to_owned(), source),
-        ],
-    );
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let modules = [
+        ("typing".to_owned(), typing.to_owned()),
+        ("m".to_owned(), source),
+    ];
+    let limit = std::time::Duration::from_secs(10);
+    let (rows, took) = common::least_time_below(limit, || {
+        common::timed(|| library_rows("reader_alias_products", &modules))
+    });
+    assert!(took < limit, "{took:?}");
     let small = format!("builtins.tuple[{}]", vec!["builtins.int"; 32].join(", "));
     assert!(
         rows.contains(&format!("F\tm.small\tf\t{small}")),
@@ -16006,18 +16008,12 @@ fn a_ten_thousand_class_stub_module_is_read_linearly() {
         }
         vec![("m".to_owned(), source)]
     };
-    let timed = |name: &str, n: usize| {
-        let started = std::time::Instant::now();
-        let rows = library_rows(name, &module(n));
-        (rows.len(), started.elapsed())
-    };
-    let (small_rows, small) = timed("reader_classes_small", 1_000);
-    let (big_rows, big) = timed("reader_classes_big", 10_000);
+    let (small_rows, big_rows) = timed_linear(1_000, 10_000, |n| {
+        let modules = module(n);
+        let (rows, took) = common::timed(|| library_rows(&format!("reader_classes_{n}"), &modules));
+        (rows.len(), took)
+    });
     assert_eq!(big_rows - 2, 10 * (small_rows - 2));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
 }
 
 /// A hierarchy `depth` classes deep under `OrderedDict`, each class defining a method of its
@@ -16210,26 +16206,19 @@ fn many_registries(classes: usize) -> (String, String) {
 
 /// The tables naming a method through its class are looked up by the method's name and the
 /// class of each call's receiver, once per receiver class, and a call on a union resolves each
-/// member once: trying every table at every call grows with the calls times the tables. The walk budgets do not count the lookup, so the time
-/// of ten times the size grows about linearly, as in the source-rows shape.
+/// member once: trying every table at every call grows with the calls times the tables. The walk
+/// budgets do not count the lookup, so it is timed ([`timed_linear`]).
 #[test]
 fn many_method_tables_are_looked_up_by_the_receivers_class() {
     const N: usize = 2000;
-    let timed = |n: usize| {
+    let (small_found, found) = timed_linear(N / 10, N, |n| {
         let (config, source) = many_registries(n);
         let p = module_project(&format!("bounds_method_tables_{n}"), &config, &source);
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.check(&["--output-format", "json"]);
-        let elapsed = started.elapsed();
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
         let found = (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step");
-        (found, elapsed)
-    };
-    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
-    assert!(
-        big < small * 30 + std::time::Duration::from_secs(5),
-        "{small:?} {big:?}"
-    );
+        (found, took)
+    });
     assert!(small_found && found);
 }
 
@@ -17484,8 +17473,9 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
 /// the definitions a range reaches once per allow table: in a module of 5,000 functions, each
 /// below a module-level range and holding a linter comment, the table adds a fraction of the
 /// time of the run without it, where judging each comment against every function multiplied it
-/// by seven. The module stays well inside the lowering budget of a module body, past which its
-/// later functions would be left out.
+/// by seven. No walk counts the sweep: each side is the least time of three runs. The module
+/// stays well inside the lowering budget of a module body, past which its later functions would
+/// be left out.
 #[test]
 fn inline_suppression_scopes_take_linear_time() {
     const TABLE: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"linters\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m.<module>\"]\ntools = [\"ruff\"]\n";
@@ -17502,20 +17492,19 @@ fn inline_suppression_scopes_take_linear_time() {
             &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n{table}"),
         )
         .write("m.py", &source);
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+        let ((_, stdout, _), took) =
+            common::timed(|| p.heki(&["check", "--output-format", "json"]));
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-        (diags.len(), started.elapsed())
+        (diags.len(), took)
     };
-    let (_, without) = timed("bounds_inline_scopes_without", "");
-    let (reports, with) = timed("bounds_inline_scopes_with", TABLE);
+    let (_, without) = common::least_time(|| timed("bounds_inline_scopes_without", ""));
+    let limit = without * 3 + std::time::Duration::from_secs(1);
+    let (reports, with) =
+        common::least_time_below(limit, || timed("bounds_inline_scopes_with", TABLE));
     // Each range reaches the function below it, which `<module>` does not hold, and each
     // `# noqa` is denied.
     assert_eq!(reports, 10_000);
-    assert!(
-        with < without * 3 + std::time::Duration::from_secs(1),
-        "{without:?} {with:?}"
-    );
+    assert!(with < limit, "{without:?} {with:?}");
     // A pylint range in a block of the module body ends with the block: one sweep pairs the
     // ranges with the blocks, and no range reaches the function below its block.
     const PYLINT: &str = "\n[tool.heki.lint.inline-suppressions]\ndeny = [\"pylint\"]\n\n[[tool.heki.lint.inline-suppressions.allow]]\nscopes = [\"m.<module>\"]\ntools = [\"pylint\"]\n";
@@ -17532,18 +17521,17 @@ fn inline_suppression_scopes_take_linear_time() {
             &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = []\n{table}"),
         )
         .write("m.py", &source);
-        let started = std::time::Instant::now();
-        let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+        let ((_, stdout, _), took) =
+            common::timed(|| p.heki(&["check", "--output-format", "json"]));
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-        (diags.len(), started.elapsed())
+        (diags.len(), took)
     };
-    let (_, without) = in_blocks("bounds_inline_blocks_without", "");
-    let (reports, with) = in_blocks("bounds_inline_blocks_with", PYLINT);
+    let (_, without) = common::least_time(|| in_blocks("bounds_inline_blocks_without", ""));
+    let limit = without * 3 + std::time::Duration::from_secs(1);
+    let (reports, with) =
+        common::least_time_below(limit, || in_blocks("bounds_inline_blocks_with", PYLINT));
     assert_eq!(reports, 0);
-    assert!(
-        with < without * 3 + std::time::Duration::from_secs(1),
-        "{without:?} {with:?}"
-    );
+    assert!(with < limit, "{without:?} {with:?}");
 }
 
 /// All pops of the loop item share one body scan. A constant key

@@ -7,6 +7,7 @@ mod common;
 
 use common::Project;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const MODEL: &str = "\
 class Model:
@@ -238,24 +239,26 @@ fn many_entries(name: &str, entries: usize, included: bool) -> Project {
     p
 }
 
-/// The seconds `heki check` takes on the project.
-fn seconds(p: &Project) -> f64 {
-    let started = std::time::Instant::now();
-    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+fn check_time(p: &Project) -> ((), Duration) {
+    let ((_, stdout, stderr), took) = common::timed(|| p.check(&["--select", "MUT201"]));
     assert!(!stderr.contains("error:"), "{stdout}{stderr}");
-    started.elapsed().as_secs_f64()
+    ((), took)
 }
 
+/// No walk counts the places loaded: each size is the least time of three runs.
 #[test]
 fn loading_the_places_of_many_entries_takes_linear_time() {
     for included in [false, true] {
-        let small = seconds(&many_entries("locations_scale_small", 5_000, included));
-        let large = seconds(&many_entries("locations_scale_large", 40_000, included));
+        let small = many_entries("locations_scale_small", 5_000, included);
+        let large = many_entries("locations_scale_large", 40_000, included);
+        let ((), small) = common::least_time(|| check_time(&small));
         // Eight times the entries: linear growth is about 8, quadratic about 64. The floor keeps
         // a fast small run from making the ratio noisy.
+        let limit = small.max(Duration::from_millis(250)) * 24;
+        let ((), large) = common::least_time_below(limit, || check_time(&large));
         assert!(
-            large < 24.0 * small.max(0.25),
-            "included {included}: {small:.2}s for 5000 entries, {large:.2}s for 40000"
+            large < limit,
+            "included {included}: {small:?} for 5000 entries, {large:?} for 40000"
         );
     }
 }
