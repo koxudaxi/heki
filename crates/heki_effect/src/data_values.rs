@@ -18,10 +18,10 @@
 //!   `frozenset()`, `dict()`); `==`, `!=`, `in`, and `not in` against anything but a constant
 //!   that cannot merge with a boolean (`x == 200`, `x in ("a", "b")`) or a value whose type
 //!   holds no boolean and no number (a `frozenset` of strings); and a truthiness test (`if v`,
-//!   `not v`, `v or d`, `bool(v)`). A hashing or equality site whose operand an
-//!   `isinstance(v, bool)` or `type(v)` test reaches on every path (a test in a dominating
-//!   block) keeps the kinds apart and is no site, and so is any site whose operand's type there
-//!   ([`crate::infer::Inferred::ty_in`]) cannot meet the other kind or be a falsy scalar.
+//!   `not v`, `v or d`, `bool(v)`). A site whose operand an `isinstance(v, bool)` or `type(v)`
+//!   test reaches on every path (a test in a dominating block) keeps the kinds apart and is no
+//!   site, and so is a site whose operand's type there ([`crate::infer::Inferred::ty_in`])
+//!   cannot meet the other kind or be a falsy scalar.
 //!
 //! Each function keeps, IR-free, the ends each source reaches ([`DataValueFacts::flows`]).
 //! Propagation resolves them against the callees' facts into how the function returns data
@@ -350,6 +350,21 @@ pub enum SiteKind {
     Truth,
 }
 
+/// What a site's value meets: a value of the kinds `kinds`, compared with the value itself or,
+/// for the right side of `in`, with its items.
+#[derive(Clone, Copy)]
+struct Meets {
+    kinds: JsonKinds,
+    items: bool,
+}
+
+impl Meets {
+    const ANY: Meets = Meets {
+        kinds: JsonKinds::ANY,
+        items: false,
+    };
+}
+
 /// What a value of a type may be among the JSON values that merge: a boolean, a number (`1` and
 /// `True` merge), and a falsy scalar (`false`, `0`, `""`, which a truthiness test reads as
 /// absent). A container is none of them, but its items may be the first two. A value of no known
@@ -614,9 +629,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// The tests of a value's kind: `isinstance(v, bool)` (or a tuple naming `bool`) and
-    /// `type(v)` compared with `is` or `==` (`type(a) is type(b)` tests both), and with `is not`
-    /// or `!=` where the comparison is false: on entry to the block its branch takes then
-    /// (`None`), as in `type(v) is not int or v != 1`.
+    /// `type(v)` compared with `is` or `==`. A comparison of two values' types
+    /// (`type(a) is type(b)`, testing both) counts where it is true, and one with `is not` or `!=`
+    /// where it is false: on entry to the block its branch takes then (`None`), as in
+    /// `type(v) is not int or v != 1`.
     fn kind_tests(&self) -> Vec<(VarId, BlockId, Option<usize>)> {
         let mut out = Vec::new();
         for bb in &self.input.f.blocks {
@@ -631,26 +647,33 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     {
                         [Some(args[0]), None]
                     }
-                    InstKind::Compare {
-                        op: CompareOpKind::Is | CompareOpKind::Eq,
-                        lhs,
-                        rhs,
-                        ..
-                    } => [self.type_of_call(*lhs), self.type_of_call(*rhs)],
-                    InstKind::Compare {
-                        dst,
-                        op: CompareOpKind::IsNot | CompareOpKind::NotEq,
-                        lhs,
-                        rhs,
-                    } => match bb.terminator {
-                        Terminator::Branch { cond, else_bb, .. }
-                            if cond == *dst && self.input.shape.preds(else_bb) == [bb.id] =>
-                        {
-                            at = (else_bb, None);
-                            [self.type_of_call(*lhs), self.type_of_call(*rhs)]
+                    InstKind::Compare { dst, op, lhs, rhs } => {
+                        let tested = [self.type_of_call(*lhs), self.type_of_call(*rhs)];
+                        let holds = match op {
+                            CompareOpKind::IsNot | CompareOpKind::NotEq => Some(false),
+                            CompareOpKind::Is | CompareOpKind::Eq
+                                if tested.iter().all(Option::is_some) =>
+                            {
+                                Some(true)
+                            }
+                            CompareOpKind::Is | CompareOpKind::Eq => None,
+                            _ => continue,
+                        };
+                        match (holds, &bb.terminator) {
+                            (None, _) => tested,
+                            (Some(holds), Terminator::Branch { cond, then_bb, else_bb })
+                                if cond == dst =>
+                            {
+                                let entry = if holds { *then_bb } else { *else_bb };
+                                if self.input.shape.preds(entry) != [bb.id] {
+                                    continue;
+                                }
+                                at = (entry, None);
+                                tested
+                            }
+                            (Some(_), _) => continue,
                         }
-                        _ => [None, None],
-                    },
+                    }
                     _ => [None, None],
                 };
                 for v in tested.into_iter().flatten() {
@@ -674,20 +697,20 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// Whether the site at `at` cannot merge the kinds of `v`, where it meets a value of the kinds
-    /// `meets` (any for a set, a dict key, or a cache). The type `v` has there
+    /// Whether the site at `at` cannot merge the kinds of `v`, where it (or its items, for the
+    /// right side of `in`) meets a value of the kinds `meets` (any for a set, a dict key, or a
+    /// cache). A kind test of `v` says nothing of its items. The type `v` has there
     /// ([`crate::infer::Inferred::ty_in`], narrowed by `isinstance`, class, sequence, and mapping
     /// patterns) decides it: a boolean meeting no number and a number meeting no boolean never
     /// merge, and a truthiness test needs a falsy scalar. A test of the value's kind on every path
-    /// keeps a hashing or equality site apart too.
-    fn kept_apart(&self, v: VarId, at: (BlockId, usize), site: SiteKind, meets: JsonKinds) -> bool {
+    /// keeps the kinds apart too.
+    fn kept_apart(&self, v: VarId, at: (BlockId, usize), site: SiteKind, meets: Meets) -> bool {
         let kinds = JsonKinds::of(self.input.inferred.ty_in(at.0, v));
-        match site {
-            SiteKind::Truth => !kinds.falsy,
-            SiteKind::Hashed | SiteKind::Compared { .. } => {
-                !kinds.merges_with(meets) || self.kind_tested(v, at)
-            }
-        }
+        let merges = match site {
+            SiteKind::Truth => kinds.falsy,
+            SiteKind::Hashed | SiteKind::Compared { .. } => kinds.merges_with(meets.kinds),
+        };
+        !merges || (!meets.items && self.kind_tested(v, at))
     }
 
     /// The list and tuple displays holding the class of a value or its name
@@ -878,7 +901,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         site: SiteKind,
         kind: ValueKind,
     ) -> Option<Step> {
-        self.site_meeting(v, at, span, site, kind, JsonKinds::ANY)
+        self.site_meeting(v, at, span, site, kind, Meets::ANY)
     }
 
     /// [`Self::site`] where the value meets one of the kinds `meets`.
@@ -889,7 +912,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         span: Span,
         site: SiteKind,
         kind: ValueKind,
-        meets: JsonKinds,
+        meets: Meets,
     ) -> Option<Step> {
         (!self.kept_apart(v, at, site, meets)).then_some({
             Step::End(DataEnd::Site(DataSite {
@@ -985,9 +1008,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     CompareOpKind::In | CompareOpKind::NotIn => true,
                     _ => false,
                 };
-                let meets = JsonKinds::of(self.input.inferred.ty_in(at.0, other));
-                if compared && let Some(literal) = self.may_merge(other, meets) {
+                let kinds = JsonKinds::of(self.input.inferred.ty_in(at.0, other));
+                if compared && let Some(literal) = self.may_merge(other, kinds) {
                     let site = SiteKind::Compared { literal };
+                    let items = matches!(op, CompareOpKind::In | CompareOpKind::NotIn) && *rhs == v;
+                    let meets = Meets { kinds, items };
                     out.extend(self.site_meeting(v, at, span, site, kind, meets));
                 }
             }

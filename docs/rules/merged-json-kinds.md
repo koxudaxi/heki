@@ -56,7 +56,9 @@ It does not report:
   declared `str` or `bytes`, a module's `frozenset` of strings).
 - a value whose kind an `isinstance(v, bool)` or `type(v)` test reads on every path into the
   site, also in the same condition (`isinstance(a, bool) == isinstance(b, bool) and a == b`,
-  `type(v) is not int or v != VERSION`).
+  `type(v) is not int or v != VERSION`). `type(a) is type(b)` counts where it is true and
+  `type(v) is not int` where it is false. A test of a list's kind says nothing of its items
+  (`True in flags`).
 - a value whose type at the site, as declared (`name: str`) or narrowed by `isinstance` or a
   class pattern (`case str() as name`), holds no boolean and no number, or that is compared
   only with values of its own kind (a value narrowed to `bool` compared with `False`).
