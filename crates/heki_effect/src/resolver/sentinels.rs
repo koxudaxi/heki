@@ -704,31 +704,22 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
     out
 }
 
-/// [`ModuleDecls::table_registers`]: the classes whose own `def register`, with the functions
-/// nested in it, makes no call but of builtins (`raise KeyError(name)`), as one filling a dict
-/// does.
+/// [`ModuleDecls::table_registers`]: the classes whose own `def register`, decorated with no
+/// more than `classmethod` or `staticmethod`, with the functions nested in it, makes no call
+/// but of builtins (`raise KeyError(name)`), as one filling a dict does.
 fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
     let (mut own, mut calling) = (BTreeSet::new(), BTreeSet::new());
     for f in &input.ir.functions {
         let mut around = std::iter::successors(Some(f), |g| Some(input.ir.function(g.enclosing?)));
-        let Some(class) = around.find_map(|g| {
+        let Some((def, class)) = around.find_map(|g| {
             let class = g.owner_class_qualname.as_ref()?;
-            (g.qualname.strip_prefix(class.as_str()) == Some(".register")).then_some(class)
+            (g.qualname.strip_prefix(class.as_str()) == Some(".register")).then_some((g, class))
         }) else {
             continue;
         };
-        let reads = (f.scope_id)
-            .and_then(|id| {
-                input
-                    .semantic
-                    .scopes
-                    .get(id.0 as usize)
-                    .filter(|s| s.id == id)
-            })
-            .map_or(&[][..], |s| &s.reads[..]);
-        let builtin = |name: &str| {
-            (reads.iter()).any(|(n, how)| n == name && *how == NameResolution::Builtin)
-        };
+        // A decorator may replace the method (a wrapper that registers the class too).
+        let replaced =
+            (def.decorators.iter()).any(|d| !matches!(d.as_str(), "classmethod" | "staticmethod"));
         let shape = FnShape::new(f);
         let calls = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
             InstKind::Call {
@@ -736,13 +727,14 @@ fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<Str
                 ..
             } => !matches!(
                 shape.inst(shape.copy_root(*callee)).map(|i| &i.kind),
-                Some(InstKind::LoadGlobal { name, .. }) if builtin(name)
+                Some(InstKind::LoadGlobal { name, is_lazy_import: false, .. })
+                    if decls.reads_builtin(name)
             ),
             InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
             _ => false,
         });
         let class = format!("{}.{class}", decls.module_name);
-        if calls {
+        if replaced || calls {
             calling.insert(class.clone());
         }
         own.insert(class);
