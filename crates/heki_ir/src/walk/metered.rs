@@ -17,15 +17,15 @@ use std::collections::{BTreeMap, HashMap, HashSet, btree_map, hash_map};
 use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 use std::ops::{Index, RangeBounds};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// The entries the tables of one index handed out, counted while
 /// [`record_steps`](super::record_steps) is on. Declared with [`tally!`](crate::tally).
 pub struct Tally {
     name: &'static str,
-    /// This tally's slot in the counts of every thread, `usize::MAX` until its first count.
-    slot: AtomicUsize,
+    /// This tally's slot in the counts of every thread, taken on its first count.
+    slot: OnceLock<usize>,
 }
 
 /// The most tallies a run can count.
@@ -53,7 +53,7 @@ impl Tally {
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
-            slot: AtomicUsize::new(usize::MAX),
+            slot: OnceLock::new(),
         }
     }
 
@@ -67,28 +67,22 @@ impl Tally {
     }
 
     fn count_recorded(&'static self, n: usize) {
-        let slot = self.slot();
+        let slot = *self.slot.get_or_init(|| self.register());
         COUNTS.with(|counts| {
             let count = &counts[slot];
             count.store(count.load(Ordering::Relaxed) + n as u64, Ordering::Relaxed);
         });
     }
 
-    fn slot(&'static self) -> usize {
-        let slot = self.slot.load(Ordering::Acquire);
-        if slot != usize::MAX {
-            return slot;
-        }
+    /// A new slot for this tally, which [`recorded_tallies`] reads by it.
+    fn register(&'static self) -> usize {
         let mut tallies = TALLIES.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = self.slot.load(Ordering::Acquire);
-        if slot != usize::MAX {
-            return slot;
-        }
-        let slot = tallies.len();
-        assert!(slot < MAX_TALLIES, "more than {MAX_TALLIES} tallies");
+        assert!(
+            tallies.len() < MAX_TALLIES,
+            "more than {MAX_TALLIES} tallies"
+        );
         tallies.push(self);
-        self.slot.store(slot, Ordering::Release);
-        slot
+        tallies.len() - 1
     }
 }
 
@@ -140,8 +134,8 @@ macro_rules! tally {
 
 /// A table of a project-wide index, whose reads and writes count into the tally `T`: a lookup,
 /// an insert, or a removal one entry, an iteration one per entry it yields, a whole-table
-/// operation (a comparison, `retain`, serializing) one per entry it holds. `len` and
-/// `is_empty` count nothing.
+/// operation (a clone, a comparison, serializing, `clear`) one per entry it holds. `len` counts
+/// nothing.
 #[derive(Debug)]
 pub struct Metered<C, T> {
     table: C,
