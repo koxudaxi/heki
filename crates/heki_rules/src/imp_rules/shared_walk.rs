@@ -31,9 +31,19 @@ pub(super) struct SharedWalk {
     steps: Vec<Vec<(Hop, u32)>>,
     /// The nodes the walk past an importer's own imports reports ([`Run::breaks_past`]).
     targets: Vec<u32>,
-    /// By node, each target it leads to (its index in `targets`) with the fewest steps there,
-    /// by target.
-    distances: Vec<Vec<(u32, u32)>>,
+    /// By node, each target it leads to, by target.
+    toward: Vec<Vec<Toward>>,
+}
+
+/// A target a node leads to ([`SharedWalk::toward`]).
+#[derive(Clone, Copy)]
+struct Toward {
+    /// Its index in [`SharedWalk::targets`].
+    target: u32,
+    /// The fewest steps from the node to it.
+    distance: u32,
+    /// The place in the node's steps of the first step one nearer to it (none at the target).
+    step: u32,
 }
 
 impl SharedWalk {
@@ -73,10 +83,15 @@ impl SharedWalk {
                     .collect()
             })
             .collect();
-        let mut listing: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        // By node, the nodes with a step into it, each with the place of its first such step: a
+        // module importing another in many places lists it once.
+        let mut listing: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nodes.len()];
         for (k, steps) in steps.iter().enumerate() {
-            for &(_, w) in steps {
-                listing[w as usize].push(k as u32);
+            for (i, &(_, w)) in steps.iter().enumerate() {
+                let before = &mut listing[w as usize];
+                if before.last().is_none_or(|&(p, _)| p as usize != k) {
+                    before.push((k as u32, i as u32));
+                }
             }
         }
         let targets: Vec<u32> = (0..nodes.len() as u32)
@@ -85,9 +100,11 @@ impl SharedWalk {
                 !holders.of_every(k) && run.breaks_past(c, k)
             })
             .collect();
-        let mut distances: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nodes.len()];
-        // By node, its distance to the target walked from, until the next target.
-        let mut distance: Vec<u32> = vec![u32::MAX; nodes.len()];
+        let mut toward: Vec<Vec<Toward>> = vec![Vec::new(); nodes.len()];
+        // By node, its distance to the target walked from and the place of its first step one
+        // nearer, until the next target. Every node one step farther is found from the nodes
+        // before it, all of which the walk takes first.
+        let mut distance: Vec<(u32, u32)> = vec![(u32::MAX, u32::MAX); nodes.len()];
         let mut touched: Vec<u32> = Vec::new();
         // A walk past the budget leaves some module without its distances: each importer then
         // walks on its own.
@@ -98,26 +115,41 @@ impl SharedWalk {
             }
             touched
                 .drain(..)
-                .for_each(|k| distance[k as usize] = u32::MAX);
-            distance[target as usize] = 0;
+                .for_each(|k| distance[k as usize] = (u32::MAX, u32::MAX));
+            distance[target as usize] = (0, u32::MAX);
             touched.push(target);
             open = reach_breadth_first::<_, ()>(
                 budget,
                 [target],
                 |k, next| {
-                    let at = distance[k as usize];
-                    distances[k as usize].push((t as u32, at));
-                    for &w in &listing[k as usize] {
-                        if distance[w as usize] == u32::MAX {
-                            distance[w as usize] = at + 1;
-                            touched.push(w);
+                    let (at, step) = distance[k as usize];
+                    let target = t as u32;
+                    toward[k as usize].push(Toward {
+                        target,
+                        distance: at,
+                        step,
+                    });
+                    // The walk back takes a step for each module listing this one, too: past
+                    // the budget, it ends at the next.
+                    let before = &listing[k as usize];
+                    if !budget.take(before.len()) {
+                        return;
+                    }
+                    for &(p, i) in before {
+                        let (d, first) = &mut distance[p as usize];
+                        if *d == u32::MAX {
+                            (*d, *first) = (at + 1, i);
+                            touched.push(p);
+                        } else if *d == at + 1 {
+                            *first = (*first).min(i);
                         }
-                        next.push(w);
+                        next.push(p);
                     }
                 },
                 |_| Visit::Expand,
             )
-            .is_open();
+            .is_open()
+                || budget.spent();
         }
         if open {
             return None;
@@ -127,15 +159,17 @@ impl SharedWalk {
             node_of,
             steps,
             targets,
-            distances,
+            toward,
         })
     }
 
-    /// The fewest steps from node `k` to target `t`.
-    fn distance(&self, k: u32, t: u32) -> Option<u32> {
-        let found = &self.distances[k as usize];
-        let at = found.binary_search_by_key(&t, |&(t, _)| t).ok()?;
-        Some(found[at].1)
+    /// What node `k` knows of target `t`, when it leads there.
+    fn toward(&self, k: u32, t: u32) -> Option<Toward> {
+        let found = &self.toward[k as usize];
+        let at = found
+            .binary_search_by_key(&t, |toward| toward.target)
+            .ok()?;
+        Some(found[at])
     }
 
     /// Judge contract `c` in `run` on the importer `m` as its walk ([`Run::walk`]) does, its
@@ -156,45 +190,46 @@ impl SharedWalk {
         let importer = ModuleRef::Project(m);
         let held = |k: u32| graph.holds(self.nodes[k as usize], m);
         let start = self.node_of[&importer];
-        // The importer's steps, each with its place in the list: what its own walk takes first.
+        // The importer's first step into each module, with its place in the list: what its own
+        // walk takes first.
+        let mut listed: FxHashSet<u32> = FxHashSet::default();
         let own: Vec<(usize, Hop, u32)> = (self.steps[start as usize].iter().enumerate())
-            .filter(|&(_, &(_, w))| !held(w))
+            .filter(|&(_, &(_, w))| !held(w) && listed.insert(w))
             .map(|(i, &(hop, w))| (i, hop, w))
             .collect();
-        // The fewest steps from the importer to each target it leads to.
-        let mut fewest: FxHashMap<u32, u32> = FxHashMap::default();
-        for &(_, _, w) in &own {
-            for &(t, d) in &self.distances[w as usize] {
-                let fewest = fewest.entry(t).or_insert(d + 1);
-                *fewest = (*fewest).min(d + 1);
+        // The fewest steps from the importer to each target it leads to, with the first of its
+        // steps one nearer.
+        let mut fewest: FxHashMap<u32, (u32, usize)> = FxHashMap::default();
+        for (o, &(_, _, w)) in own.iter().enumerate() {
+            for toward in &self.toward[w as usize] {
+                let found = (toward.distance + 1, o);
+                let fewest = fewest.entry(toward.target).or_insert(found);
+                *fewest = (*fewest).min(found);
             }
         }
         // Each module the importer's walk reaches that it judges.
-        let mut reached: Vec<Reached> = Vec::new();
-        let mut listed: FxHashSet<u32> = FxHashSet::default();
-        for &(i, hop, w) in &own {
-            if listed.insert(w) {
+        let mut reached: Vec<Reached> = (own.iter())
+            .map(|&(i, hop, w)| {
                 let module = self.nodes[w as usize];
-                let (places, hops) = (vec![i], vec![(hop, module)]);
-                reached.push(Reached {
+                Reached {
                     distance: 1,
-                    places,
+                    places: vec![i],
                     module,
-                    hops,
-                });
-            }
-        }
-        let mut targets: Vec<(u32, u32)> = fewest.into_iter().collect();
-        targets.sort_unstable();
+                    hops: vec![(hop, module)],
+                }
+            })
+            .collect();
+        let mut targets: Vec<(u32, (u32, usize))> = fewest.into_iter().collect();
+        targets.sort_unstable_by_key(|&(t, _)| t);
         // The modules the chains pass, the importer's own steps first.
         let mut passed = listed.clone();
-        for (t, distance) in targets {
+        for (t, (distance, o)) in targets {
             // A walk enters no module holding its importer, so a target holding it is not
             // reached, and a target one step away is among the importer's own steps.
             if distance == 1 || held(self.targets[t as usize]) {
                 continue;
             }
-            let Some(chain) = self.chain(&own, (t, distance), &held, &mut passed) else {
+            let Some(chain) = self.chain(own[o], (t, distance), &held, &mut passed) else {
                 return run.walk(c, m, budget, None, findings);
             };
             reached.push(chain);
@@ -222,35 +257,32 @@ impl SharedWalk {
         true
     }
 
-    /// Target `t`, `d` steps away from the importer whose steps are `own`, with the chain of the
+    /// Target `t`, `d` steps away from the importer whose first step one nearer to it is `first`
+    /// (its place in the importer's steps, its hop and the node it enters), with the chain of the
     /// importer's walk to it: from each module on, the first step one nearer to it, each module
     /// it passes added to `passed`. `None` when it enters a module `held` (the importer or a
     /// package of it): no chain of the importer's walk.
     fn chain(
         &self,
-        own: &[(usize, Hop, u32)],
+        (i, hop, first): (usize, Hop, u32),
         (t, d): (u32, u32),
         held: &dyn Fn(u32) -> bool,
         passed: &mut FxHashSet<u32>,
     ) -> Option<Reached> {
-        let nearer = |k: u32, from: u32| self.distance(k, t) == Some(from - 1);
-        let &(i, hop, mut at) = (own.iter())
-            .find(|&&(_, _, w)| nearer(w, d))
-            .expect("an importer leading to a target has a step one nearer");
-        let (mut places, mut hops) = (vec![i], vec![(hop, self.nodes[at as usize])]);
+        let (mut places, mut hops) = (vec![i], vec![(hop, self.nodes[first as usize])]);
         let target = self.targets[t as usize];
+        let mut at = first;
         while at != target {
-            let from = self
-                .distance(at, t)
+            let toward = self
+                .toward(at, t)
                 .expect("a module of a chain leads to its target");
-            let (i, &(hop, w)) = (self.steps[at as usize].iter().enumerate())
-                .find(|&(_, &(_, w))| nearer(w, from))
-                .expect("a module leading to a target has a step one nearer");
+            let step = toward.step as usize;
+            let (hop, w) = self.steps[at as usize][step];
             if held(w) {
                 return None;
             }
             passed.insert(w);
-            places.push(i);
+            places.push(step);
             hops.push((hop, self.nodes[w as usize]));
             at = w;
         }

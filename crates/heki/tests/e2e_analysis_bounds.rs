@@ -12251,6 +12251,33 @@ fn the_walks_judging_the_allowances_of_an_import_contract_share_one_budget() {
     assert_eq!(import_reports_by_file(&diags).len(), modules);
 }
 
+/// A module importing another in many places is one step back into it: thousands of functions
+/// of the importer each import the same registry, whose functions each import a module the
+/// contract forbids. The walk back from each forbidden module counts every module listing the
+/// one it reaches, and the importer reaches the registry once.
+#[test]
+fn the_walks_back_from_the_reported_modules_take_a_module_imported_many_times_once() {
+    let modules = 2_000;
+    let diags = check_linear(modules, |n| {
+        let p = Project::new("bounds_import_registry");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-vendor\"\nimporters = [\"wrappers\"]\nforbidden-imports = [\"vendor*\"]\nreach = \"all\"\n",
+        );
+        let wrappers: String = (0..n)
+            .map(|i| format!("def load_{i}():\n    import registry\n\n    return registry\n\n\n"))
+            .collect();
+        let registry: String = (0..n)
+            .map(|i| format!("def load_{i}():\n    import vendor{i}\n\n    return vendor{i}\n\n\n"))
+            .collect();
+        p.write("wrappers.py", &wrappers);
+        p.write("registry.py", &registry);
+        p
+    });
+    let reports = diags.iter().filter(|d| d["rule_code"] == "IMP201").count();
+    assert_eq!(reports, modules);
+}
+
 /// The walks back from the modules a contract reports, one from each, share one budget: the head
 /// of a long chain of imports, under a contract forbidding every module of the chain, would walk
 /// back from each over the chain before it. Past it, each importer walks on its own, and the head

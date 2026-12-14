@@ -895,7 +895,8 @@ fn a_contract_whose_walks_stop_early_warns() {
         )
     };
     // A contract walking no chain of imports gives no such warning.
-    let direct = "[[tool.heki.import-boundaries]]\nimporters = [\"c.m0\"]\nforbidden-imports = [\"os\"]\n";
+    let direct =
+        "[[tool.heki.import-boundaries]]\nimporters = [\"c.m0\"]\nforbidden-imports = [\"os\"]\n";
     let both = format!("{}\n{direct}", contract("name = \"no-json\"\n"));
     let p = import_chain_under("imp_reach_budget", 400, &both);
     let (code, _, err) = p.check(&["--output-format", "json"]);
