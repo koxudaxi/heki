@@ -18,13 +18,14 @@ of wrappers, property getters, and recursion. The rule runs when such a contract
 The results of `functools.lru_cache` / `functools.cache` functions are checked without
 configuration by `MUT114` (`cached-result-mutation`). A producer may be such a function, or one
 that keeps its results in a memo it fills itself. Where this rule runs on a file, a change of
-what it returns is reported here in place of `MUT114`. The report has the tier `MUT114` would
-give it, so it is exact where that one would be, and it fails the run and is as severe as the
-`MUT114` report would be, also under `fail = false`. Where this rule does not run on a file (not
-selected, ignored, or ignored for the file), `MUT114` reports the change as with no contract, and
-so it does for a change below the result that a contract without `deep = true` leaves out. A
-value that is a producer's on some paths and another function's cached result on others is
-reported under both rules.
+what it returns is reported here in place of `MUT114`. Where `MUT114` runs too, the report has
+the tier `MUT114` gives it, so it is exact where that one is, and it fails the run and is as
+severe as the `MUT114` report, also under `fail = false`. A comment that suppresses this report
+but not `MUT114` on its line shows the `MUT114` report. Where this rule does not run on a file
+(not selected, ignored, or ignored for the file), `MUT114` reports the change as with no
+contract, and so it does for a change below the result that a contract without `deep = true`
+leaves out. A value that is the result of a producer keeping no cache on some paths and a cached
+function's result on others is reported under both rules.
 
 A call of an `operator.attrgetter` or `itemgetter` object reads what its names or keys read. With
 `deep = true`, if `root.child` returns the producer's result, appending to

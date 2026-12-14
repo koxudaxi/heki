@@ -117,11 +117,12 @@ return annotation naming the kind, and a call that may run a function heki does 
 a method called on a value typed by a protocol whose one implementer in the project is cached. A
 cached or memo function named as a producer of a `readonly-returns` contract reports under
 `MUT202` instead where that rule runs on the file. The `MUT202` report keeps the tier, the
-severity, and the failing of the run this rule's report would have, also under the contract's
-`fail = false`. Where `MUT202` does not run on the file, and for a change below the result that a
+severity, and the failing of the run this rule's report has, also under the contract's
+`fail = false`, and a comment that suppresses `MUT202` but not this rule on the line shows this
+rule's report. Where `MUT202` does not run on the file, and for a change below the result that a
 contract without `deep = true` leaves out, this rule reports the change as with no contract. A
-function that returns a contract producer's value on some paths and a cached one on others hands
-out both: a change of what it returns is reported under each rule.
+function that returns the value of a contract producer keeping no cache on some paths and a
+cached one on others hands out both: a change of what it returns is reported under each rule.
 
 Mutations through attributes, subscripts, container methods, in-place operators, and helpers
 that mutate their argument are followed for the heuristic reports, with the same container
