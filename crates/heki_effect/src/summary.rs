@@ -6994,7 +6994,12 @@ impl<'a> Extractor<'a> {
         let mut nodes = ownership::OriginNodes::default();
         // Whether a run can go on from the block `from` to `to`, by the edges it can take (a
         // store reaches the returns after it). The blocks that reach a return are kept per
-        // return block: a function has few returns of stored values and many stores.
+        // return block, within the size of the function's origin walks: past it a store counts
+        // for every return, as it did before.
+        let reach_budget = ORIGIN_STEPS_PER_SOURCE_BYTE
+            * f.span.end.saturating_sub(f.span.start) as usize
+            + MIN_ORIGIN_STEPS;
+        let reach_spent = std::cell::Cell::new(0usize);
         let preds: OnceCell<FxHashMap<BlockId, Vec<BlockId>>> = OnceCell::new();
         let reached: RefCell<FxHashMap<BlockId, FxHashSet<BlockId>>> = RefCell::default();
         let reaches = |from: BlockId, to: BlockId| {
@@ -7012,8 +7017,11 @@ impl<'a> Extractor<'a> {
                 }
                 preds
             });
+            let mut reached = reached.borrow_mut();
+            if !reached.contains_key(&to) && reach_spent.get() > reach_budget {
+                return true;
+            }
             reached
-                .borrow_mut()
                 .entry(to)
                 .or_insert_with(|| {
                     let mut seen = FxHashSet::from_iter([to]);
@@ -7025,6 +7033,7 @@ impl<'a> Extractor<'a> {
                             }
                         }
                     }
+                    reach_spent.set(reach_spent.get() + seen.len());
                     seen
                 })
                 .contains(&from)
