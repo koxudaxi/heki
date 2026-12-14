@@ -280,10 +280,10 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
     ) {
         let method =
             matches!(tag, "F" | "P") && matches!(value.split('\t').next(), Some("m" | "c"));
-        if method || tag == "R" {
-            if let Some((class, _)) = name.rsplit_once('.') {
-                self.classes.insert(own(class));
-            }
+        if (method || tag == "R")
+            && let Some((class, _)) = name.rsplit_once('.')
+        {
+            self.classes.insert(own(class));
         }
     }
 
