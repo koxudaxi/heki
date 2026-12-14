@@ -657,6 +657,22 @@ fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
         first,
         "error: contracts/a.toml:3:12: invalid `allowed-callers` in [call-owners-defaults]: a function table does not take `attributes`, a key of attribute tables"
     );
+    // The arrow shorthand in a group of an included file, used in an import boundary's
+    // `exclude`, which takes module patterns and import pair tables.
+    let p = toml_project(
+        "locations_group_error_arrow",
+        "include = [\"contracts/a.toml\"]\n",
+        &[(
+            "contracts/a.toml",
+            "# one\n\n[groups]\npairs = [\"pkg.cli -> pkg.db\"]\n\n[[import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nexclude = [\"@pairs\"]\n",
+        )],
+    );
+    let (first, quoted) = configuration_error(&p);
+    assert_eq!(
+        first,
+        "error: contracts/a.toml:4:10: invalid `exclude` in [[import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed: write the pair as a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`"
+    );
+    assert!(quoted.starts_with("pairs = "), "{quoted}");
 }
 
 #[test]

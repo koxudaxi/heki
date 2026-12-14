@@ -1149,7 +1149,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
 
 /// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
 /// `entries`, said at the group's entry, as the folded text has no place: a selector table
-/// where the key takes none, or a table the key's list does not take.
+/// where the key takes none, or a table or string the key's list does not take.
 fn taken(
     files: &[File],
     kind: &str,
@@ -1167,9 +1167,11 @@ fn taken(
         return Err(files[entry.file].error(entry.offset, problem));
     }
     for entry in entries {
-        if let Some(Err(message)) =
-            (entry.table.as_ref()).map(|t| selector::check_table(kind, key, t))
-        {
+        let checked = match &entry.table {
+            Some(t) => selector::check_table(kind, key, t),
+            None => selector::check_pattern(kind, key, &entry.text),
+        };
+        if let Err(message) = checked {
             return Err(files[entry.file].value_error(entry.offset, (table, key), message));
         }
     }

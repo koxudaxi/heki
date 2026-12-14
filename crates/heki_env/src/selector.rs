@@ -165,9 +165,20 @@ pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Res
         }
         Some(Kind::Function) => function_table(table).map(drop),
         Some(Kind::Attribute) => attribute_table(table).map(drop),
-        None => PAIR_LISTS.contains(&(contract, key))
+        None => PAIR_LISTS
+            .contains(&(contract, key))
             .then_some(table)
             .map_or(Ok(()), |t| pair_table(t).map(drop)),
+    }
+}
+
+/// Why the string `pattern`, an entry of the key `key` of a `contract` table (or its defaults
+/// table), is not taken: it is the arrow shorthand of an import pair, and the key takes import
+/// pair tables. `Ok` for every other string.
+pub(crate) fn check_pattern(contract: &str, key: &str, pattern: &str) -> Result<(), String> {
+    match pattern.split_once("->") {
+        Some(sides) if PAIR_LISTS.contains(&(contract, key)) => Err(removed_arrow(pattern, sides)),
+        _ => Ok(()),
     }
 }
 

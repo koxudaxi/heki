@@ -938,7 +938,7 @@ fn removed_contract_keys_say_what_to_write() {
         // A group's arrow is said at the group's entry.
         (
             "[tool.heki.groups]\npairs = [\"pkg.cli -> pkg.db\"]\n\n[[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.cli\"]\nexclude = [\"@pairs\"]\n",
-            "error: pyproject.toml:5:12: invalid `exclude` in [[tool.heki.import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed: write the pair as a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`",
+            "error: pyproject.toml:5:10: invalid `exclude` in [[tool.heki.import-boundaries]]: the arrow shorthand `pkg.cli -> pkg.db` is removed: write the pair as a table, `{ importer = \"pkg.cli\", imported = \"pkg.db\" }`",
             "  = help: `exclude` takes an array".to_owned(),
             docs("configuration/#import-boundaries"),
             "",
