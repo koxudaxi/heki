@@ -1281,24 +1281,28 @@ fn call_leaves(
     name: Option<&str>,
     in_scc: &dyn Fn(&FuncKey) -> bool,
 ) -> CallLeaves {
-    if name.is_some_and(|n| crate::param_naming_entry(n).is_some()) {
-        if !call_leaves(index, site, None, in_scc).removes {
-            return CallLeaves::KEEPS;
+    let leaves = |name| {
+        if site.recv_is_self {
+            self_call_leaves(index, site, name, in_scc)
+        } else {
+            handed_call_leaves(index, site, name, in_scc)
         }
-        let may_remain = ReturnsHolding {
-            may_remain: true,
-            ..ReturnsHolding::default()
-        };
-        CallLeaves {
-            holding: may_remain,
-            raised: may_remain,
-            removes: true,
-            reads: false,
-        }
-    } else if site.recv_is_self {
-        self_call_leaves(index, site, name, in_scc)
-    } else {
-        handed_call_leaves(index, site, name, in_scc)
+    };
+    if !name.is_some_and(|n| crate::param_naming_entry(n).is_some()) {
+        return leaves(name);
+    }
+    if !leaves(None).removes {
+        return CallLeaves::KEEPS;
+    }
+    let may_remain = ReturnsHolding {
+        may_remain: true,
+        ..ReturnsHolding::default()
+    };
+    CallLeaves {
+        holding: may_remain,
+        raised: may_remain,
+        removes: true,
+        reads: false,
     }
 }
 
