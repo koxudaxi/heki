@@ -68,9 +68,11 @@ set that a cached function returned:
   line, through assignments, with no copy. A call through a name bound once to a bound method
   (`translate = self.parts`, then `translate(v)`) is the call of the method on its receiver. A
   subscript `rows[key]`, and `itemgetter(key)(rows)`, is the call `rows.__getitem__(key)` of the
-  method the class of `rows` defines. An item a `match` pattern takes counts as no such call: a
-  sequence pattern without `*_` unpacks `rows`, as `first, _ = rows` does, and a mapping pattern
-  reads a value by `rows.get(key, default)`.
+  method the class of `rows` defines. So is an item a sequence pattern with `*_` takes
+  (`case [first, *_]:`), and a value a mapping pattern takes when the class takes `get` from
+  `Mapping`, whose `get` subscripts the object. A sequence pattern without `*_` unpacks `rows`,
+  as `first, _ = rows` does, and a mapping pattern over a class with its own `get`, or a `dict`
+  subclass, reads the value without that call.
 - that function is every implementation the call can run: the receiver is not typed by a
   protocol, no base class heki knows nothing of may define the method, every member of a union
   resolves, and the project binds no name the call goes through to another object.
@@ -106,9 +108,9 @@ that mutate their argument are followed for the heuristic reports, with the same
 methods, copies, and memo fills as `MUT202` (`readonly-return-mutation`).
 A subscript `rows[key]` of an object whose class defines `__getitem__` gives what that method
 returns, as `rows.__getitem__(key)` does, with the tier of that call. An item a `match` pattern
-takes (`case [first, _]:`, `case {"key": value}:`) gives it too, heuristic: Python unpacks the
-subject of a sequence pattern without `*_` by iterating it, and reads a mapping pattern's value
-by the subject's `get`, which runs `__getitem__` only when the class takes `get` from `Mapping`.
+takes (`case [first, _]:`, `case {"key": value}:`) gives it too, heuristic where Python takes it
+without that call: it unpacks the subject of a sequence pattern without `*_` by iterating it,
+and reads a mapping pattern's value by the subject's `get`.
 In `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`, a thread calls
 `row.__getitem__("id")`. If this method changes the cached row, heki reports the change
 as heuristic. A process worker changes a copy.
