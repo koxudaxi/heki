@@ -421,9 +421,14 @@ fn stale_cache_entries_name_the_cached_property() {
 
 /// `heki check --baseline base.toml --update-baseline`, then the written file.
 fn record(p: &Project) -> String {
-    let (code, _, stderr) = p.heki(&["check", "--baseline", "base.toml", "--update-baseline"]);
+    record_in(p, "base.toml")
+}
+
+/// `heki check --baseline <file> --update-baseline`, then the written file.
+fn record_in(p: &Project, file: &str) -> String {
+    let (code, _, stderr) = p.heki(&["check", "--baseline", file, "--update-baseline"]);
     assert_eq!(code, 0, "{stderr}");
-    p.read("base.toml")
+    p.read(file)
 }
 
 /// A project of `pkg/store.py`, `pkg/api.py` and the contracts `contracts`, selecting `code`.
@@ -597,18 +602,8 @@ fn a_read_through_a_helper_is_keyed_as_the_same_read_in_its_caller() {
         "MUT203",
         "[[tool.heki.read-owners]]\nname = \"guard\"\ntargets = [\"pkg.store.Store._items\"]\nallowed-readers = [\"pkg.store.*\"]\n",
         SUBCLASSES,
-        &direct("Local | Remote"),
+        &helper("Local"),
     );
-    let written = record(&p);
-    assert!(
-        written.contains(
-            "qualname = \"show\", target = \"pkg.store.Local._items|pkg.store.Remote._items\", heuristic = 1,"
-        ),
-        "{written}"
-    );
-    p.write("pkg/api.py", &helper("Local | Remote"));
-    assert_eq!(record(&p), written);
-    p.write("pkg/api.py", &helper("Local"));
     let local = record(&p);
     assert!(
         local.contains("qualname = \"show\", target = \"pkg.store.Local._items\", heuristic = 1,"),
@@ -623,6 +618,15 @@ fn a_read_through_a_helper_is_keyed_as_the_same_read_in_its_caller() {
         ),
         "{output}"
     );
+    let through_helper = record_in(&p, "helper.toml");
+    assert!(
+        through_helper.contains(
+            "qualname = \"show\", target = \"pkg.store.Local._items|pkg.store.Remote._items\", heuristic = 1,"
+        ),
+        "{through_helper}"
+    );
+    p.write("pkg/api.py", &direct("Local | Remote"));
+    assert_eq!(record_in(&p, "direct.toml"), through_helper);
 }
 
 /// Constructions in a private helper are keyed as the same constructions made in its caller: by
@@ -645,20 +649,8 @@ fn constructions_through_a_helper_are_keyed_by_the_class_each_constructs() {
         "MUT204",
         "[[tool.heki.call-owners]]\nname = \"guard\"\ntargets = [\"pkg.store.Store\"]\nallowed-callers = [\"pkg.store.*\"]\n",
         SUBCLASSES,
-        &direct("Remote"),
+        &helper("Local"),
     );
-    let written = record(&p);
-    for class in ["Local", "Remote"] {
-        assert!(
-            written.contains(&format!(
-                "qualname = \"build\", target = \"pkg.store.{class}\", heuristic = 1,"
-            )),
-            "{written}"
-        );
-    }
-    p.write("pkg/api.py", &helper("Remote"));
-    assert_eq!(record(&p), written);
-    p.write("pkg/api.py", &helper("Local"));
     let local = record(&p);
     assert!(
         local.contains(
@@ -675,4 +667,15 @@ fn constructions_through_a_helper_are_keyed_by_the_class_each_constructs() {
         ),
         "{output}"
     );
+    let through_helper = record_in(&p, "helper.toml");
+    for class in ["Local", "Remote"] {
+        assert!(
+            through_helper.contains(&format!(
+                "qualname = \"build\", target = \"pkg.store.{class}\", heuristic = 1,"
+            )),
+            "{through_helper}"
+        );
+    }
+    p.write("pkg/api.py", &direct("Remote"));
+    assert_eq!(record_in(&p, "direct.toml"), through_helper);
 }
