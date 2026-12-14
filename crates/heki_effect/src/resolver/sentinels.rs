@@ -706,14 +706,16 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
 
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
-/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. The
-/// `cls` of a class method (`cls.register(C)`) names the method's class. Another receiver heki
-/// names no global or attribute chain for (a local) is not read.
+/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
+/// receiver heki names no global or attribute chain for (a local, `self`) is not read, but for
+/// the `cls` of a class method (`cls.register(C)`), whose class comes second
+/// ([`ModuleDecls::cls_registrations`]).
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut through_cls = BTreeSet::new();
     for (qualname, class) in &decls.classes {
         for dec in &class.decorators {
             if let Some(receiver) = dec.head.strip_suffix(".register") {
@@ -743,15 +745,9 @@ pub(super) fn abc_registrations(
             })
             .collect();
         let dotted = |var: VarId| dotted_name(&shape, &stored_as, var, decls);
-        let own_class = (f.owner_class_qualname.as_ref())
+        let cls = (f.params.first())
             .filter(|_| f.has_decorator(&["classmethod"]))
-            .and_then(|class| Some((f.params.first()?.var, class)));
-        let receiver_of = |var: VarId| match own_class {
-            Some((cls, class)) if shape.copy_root(var) == cls => {
-                Some(format!("{}.{class}", decls.module_name))
-            }
-            _ => dotted(var),
-        };
+            .map(|p| p.var);
         let called: FxHashSet<VarId> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| match &i.kind {
                 InstKind::Call {
@@ -778,7 +774,15 @@ pub(super) fn abc_registrations(
             let (receiver, args) = match &inst.kind {
                 InstKind::MethodCall {
                     recv, method, args, ..
-                } if method == "register" => (receiver_of(*recv), args),
+                } if method == "register" => {
+                    if let Some(class) = f.owner_class_qualname.as_ref()
+                        && cls == Some(shape.copy_root(*recv))
+                    {
+                        through_cls.insert(format!("{}.{class}", decls.module_name));
+                        continue;
+                    }
+                    (dotted(*recv), args)
+                }
                 InstKind::Call {
                     callee_var: Some(callee),
                     args,
@@ -797,7 +801,7 @@ pub(super) fn abc_registrations(
             out.entry(receiver).or_default().insert(class);
         }
     }
-    out
+    (out, through_cls)
 }
 
 /// The receivers (`collections.abc.Mapping`) of the `register` methods the module-level `name`

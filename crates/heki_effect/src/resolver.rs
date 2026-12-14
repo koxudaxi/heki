@@ -2628,6 +2628,10 @@ pub struct ModuleDecls {
     /// for a class heki cannot name ([`ProjectDecls::implementers`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub abc_registrations: BTreeMap<String, BTreeSet<String>>,
+    /// The classes whose class methods register a class with `cls` (`cls.register(plugin)`),
+    /// by fqn: a call through the class or a subclass registers with that class.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cls_registrations: BTreeSet<String>,
     /// What the module binds its globals to (in its body, and in functions declaring them
     /// `global`), for the globals one binding of which is a queue: the join of every binding
     /// (`crate::capacity`). Any other global has an unknown capacity.
@@ -9000,28 +9004,37 @@ impl ProjectDecls {
 
     /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
     /// a class not deriving from them. It passes the classes registered with the class or with
-    /// a subclass (`ModuleDecls::abc_registrations`, where the class registered with may be an
-    /// ABC: one [`Self::nominal_classes`] leaves to `type` runs its own `register`), and those
-    /// a `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
+    /// a subclass (`ModuleDecls::abc_registrations`, and through `cls` with a class or any
+    /// subclass, `ModuleDecls::cls_registrations`, where the class may be an ABC: one
+    /// [`Self::nominal_classes`] leaves to `type` runs its own `register`), and those a
+    /// `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
     /// registered with or taking a hook is one, with the project classes along its MRO.
     fn open_instance_tests(&self) -> FxHashSet<String> {
+        let abc =
+            |r: &String| self.is_project_class(r) && !self.nominal_classes(std::slice::from_ref(r));
+        let with_subclasses = |class: String| {
+            let below = self.subclasses_of(&class, Asker::Tests);
+            std::iter::once(class).chain(below)
+        };
         let registered = (self.modules.values())
             .flat_map(|m| m.abc_registrations.keys())
             .map(|r| self.canonical(r))
-            .filter(|r| self.is_project_class(r) && !self.nominal_classes(std::slice::from_ref(r)));
+            .filter(abc);
+        let through_cls = (self.modules.values())
+            .flat_map(|m| &m.cls_registrations)
+            .map(|r| self.canonical(r))
+            .filter(abc)
+            .flat_map(with_subclasses);
         let hooked = (self.modules.values()).flat_map(|m| {
             (m.classes.iter())
                 .filter(|(_, d)| d.members.contains("__subclasshook__"))
                 .map(|(qualname, _)| format!("{}.{qualname}", m.module_name))
         });
-        let hooked: Vec<String> = hooked
-            .flat_map(|class| {
-                let below = self.subclasses_of(&class, Asker::Tests);
-                std::iter::once(class).chain(below)
-            })
+        let seeds: Vec<String> = (registered.chain(through_cls))
+            .chain(hooked.flat_map(with_subclasses))
             .collect();
         let mut out = FxHashSet::default();
-        for class in registered.chain(hooked) {
+        for class in seeds {
             let along = self.mro(&class);
             out.extend(along.iter().filter(|c| self.is_project_class(c)).cloned());
         }
@@ -13158,7 +13171,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
-    decls.abc_registrations = sentinels::abc_registrations(input, &decls);
+    (decls.abc_registrations, decls.cls_registrations) =
+        sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);
     getattr_exports::record(input, &mut decls, kb);
     decls
@@ -17675,6 +17689,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     object_sentinels: BTreeSet::new(),
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
+    cls_registrations: BTreeSet::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
     sparse: None,
