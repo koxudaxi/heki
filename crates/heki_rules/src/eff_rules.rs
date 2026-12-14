@@ -3732,6 +3732,10 @@ impl<'a> Reach<'a> {
         // The classes this search binds to helpers' parameters, and the methods it resolves
         // on them, in proportion to the project's callers.
         let receiver_steps = Budget::of_graph("eff_rules::Reach::parameter_methods", sites.len());
+        // The states the search visits, a node per function, facts, place, and receiver classes.
+        // Unmetered: the search reports what it reaches. Counted for `--walk-steps`, since a state
+        // whose classes resolve no method takes no step of `receiver_steps`.
+        let states = Budget::unmetered("eff_rules::Reach::states");
         if matches!(reach.root, RootCode::Whole) {
             index_of
                 .plain
@@ -3741,6 +3745,7 @@ impl<'a> Reach<'a> {
         let mut bodies: Vec<bool> = Vec::new();
         let mut i = 0;
         while i < reach.nodes.len() {
+            states.take(1);
             let (func, facts) = (reach.nodes[i].0.clone(), reach.nodes[i].1);
             // The node runs the function's own body, or only what its returned object hands out
             // (the `Return` sites of the object its calls return).
