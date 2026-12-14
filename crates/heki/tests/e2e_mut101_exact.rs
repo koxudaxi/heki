@@ -2780,6 +2780,45 @@ fn a_function_handing_the_instance_on_removes_the_entry_its_callee_removes() {
     );
 }
 
+/// A function handed the instance that removes the entry and then raises (`read_text` of a
+/// missing file) leaves no value to a handler of the method that called it through a `self`
+/// call: the read in `refresh`'s handler is not reported.
+const RAISED_AFTER_THE_REMOVAL: &str = r#"from functools import cached_property
+
+def reset(obj):
+    obj.__dict__.pop("data", None)
+    obj.raw = obj.path.read_text()
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return self.path.name
+
+    def change(self, path):
+        self.path = path
+
+    def refresh(self):
+        try:
+            self.reload()
+        except FileNotFoundError:
+            return self.data
+
+    def reload(self):
+        reset(self)
+"#;
+
+#[test]
+fn a_function_handed_the_instance_that_raises_after_its_removal_leaves_no_value() {
+    let p = project(
+        "mut111_handed_removal_raised_after",
+        RAISED_AFTER_THE_REMOVAL,
+    );
+    assert_eq!(tiers(&p), vec![report("MUT101", 16, true)]);
+}
+
 /// Definitions of one function under `if` and `else` with other literal defaults: a call
 /// leaving the argument out may remove either entry, and the read after it is heuristic. A call
 /// passing the name removes it under both.
