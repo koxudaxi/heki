@@ -8426,7 +8426,8 @@ impl<'a> Extractor<'a> {
             is_async: false,
             ..
         } = kind
-            && let Some(InstKind::MakeIter { iterable, .. }) = self.shape.inst(*iter).map(|i| &i.kind)
+            && let Some(InstKind::MakeIter { iterable, .. }) =
+                self.shape.inst(*iter).map(|i| &i.kind)
             && self.cx.may_iterate_by_subscript(self.val(*iterable))
         {
             return Some(heki_ir::SpecialMethods {

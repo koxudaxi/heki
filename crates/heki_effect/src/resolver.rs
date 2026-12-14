@@ -18542,7 +18542,9 @@ impl<'a> TypeCtx<'a> {
     /// when its instance is of exactly that class, whatever a subclass binds.
     pub(crate) fn may_iterate_by_subscript(&self, obj: Option<&Val>) -> bool {
         match obj.map(Val::closed) {
-            Some(Val::Union(members)) => members.iter().any(|c| self.class_iterates_by_subscript(c)),
+            Some(Val::Union(members)) => {
+                members.iter().any(|c| self.class_iterates_by_subscript(c))
+            }
             Some(Val::Inst(class, _)) => self.class_iterates_by_subscript(class),
             _ => false,
         }
