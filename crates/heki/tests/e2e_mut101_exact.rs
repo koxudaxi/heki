@@ -2819,6 +2819,59 @@ fn a_function_handed_the_instance_that_raises_after_its_removal_leaves_no_value(
     assert_eq!(tiers(&p), vec![report("MUT101", 16, true)]);
 }
 
+/// A function that removes the entry under its parameter's name and, later, under its own name
+/// (`refresh(self, "summary")`): each spelling is followed on its own, and the value the
+/// `getattr` computes in between is gone again after the call. The write after it is reported
+/// for `summary` as heuristic, and for `data`, which the call does not remove, as exact.
+const TWO_SPELLINGS: &str = r#"from functools import cached_property
+
+
+def refresh(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    value = getattr(obj, name)
+    obj.__dict__.pop("summary", None)
+    return value
+
+
+class Report:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    @cached_property
+    def summary(self):
+        return str(self.raw)
+
+    def reload_summary(self, raw):
+        refresh(self, "summary")
+        self.raw = raw
+
+    def reload_data(self, raw):
+        refresh(self)
+        self.raw = raw
+
+    def read_summary(self):
+        refresh(self, "summary")
+        return self.summary
+"#;
+
+#[test]
+fn an_entry_removed_under_two_spellings_is_open_after_the_call() {
+    let p = project("mut111_handed_removal_two_spellings", TWO_SPELLINGS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 25, true),
+            report("MUT101", 25, false),
+            report("MUT101", 29, true),
+            report("MUT111", 33, false),
+        ]
+    );
+}
+
 /// Definitions of one function under `if` and `else` with other literal defaults: a call
 /// leaving the argument out may remove either entry, and the read after it is heuristic. A call
 /// passing the name removes it under both.
