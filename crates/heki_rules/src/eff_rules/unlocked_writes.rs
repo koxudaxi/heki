@@ -31,8 +31,8 @@ use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
 use heki_effect::guarded::{
-    self, After, AfterStarts, Conditions, FoundDead, LockKey, LockPoints, OneThread, StateKey,
-    StateWrite, WriteKind, Written,
+    self, After, AfterStarts, Conditions, FoundDead, LockKey, LockPoints, OneThread, SelfBinding,
+    StateKey, StateWrite, WriteKind, Written,
 };
 use heki_effect::{
     Asker, CallSite, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff,
@@ -137,6 +137,10 @@ pub enum Holds {
     Own,
     /// Possibly an object handed in (a parameter, a global), which other objects can hold.
     Handed,
+    /// As [`Self::Handed`], but never `None`: the methods bind it through `self` only to objects
+    /// they make and values they keep from being `None` ([`guarded::SelfBinding::Set`]), and the
+    /// class body does not bind it before a constructor does.
+    NeverNone,
     /// The class's: its body binds the name, and no constructor binds it through `self`, so
     /// `self.<name>` reads the object every instance shares.
     Class,
@@ -673,8 +677,8 @@ impl GuardedView {
 }
 
 /// The bindings of an attribute by the class of the method: whether it is a constructor, and
-/// whether every binding there is an object the method makes.
-type Bindings = BTreeMap<String, Vec<(bool, bool)>>;
+/// the weakest of what the bindings there hold.
+type Bindings = BTreeMap<String, Vec<(bool, SelfBinding)>>;
 
 /// [`GuardedView::holds`]: for each guarded attribute of an instance, from the bindings the
 /// methods of its class, its bases, and its subclasses make through `self`
@@ -695,11 +699,11 @@ fn holds(
             let Some((class, _)) = key.qualname.rsplit_once('.') else {
                 continue;
             };
-            for (attr, &made) in &facts.self_stores {
+            for (attr, &binding) in &facts.self_stores {
                 if let Some((attr, _)) = by_attr.get_key_value(attr) {
                     let class = format!("{}.{class}", key.module);
                     (stored.entry(attr).or_default().entry(class).or_default())
-                        .push((is_constructor(key), made));
+                        .push((is_constructor(key), binding));
                 }
             }
         }
@@ -715,10 +719,11 @@ fn holds(
             continue;
         };
         let mro = decls.mro_of(class);
-        let stores: Vec<(&String, bool, bool)> = (stores.get(attr.as_str()).into_iter())
+        let stores: Vec<(&String, bool, SelfBinding)> = (stores.get(attr.as_str()).into_iter())
             .flat_map(|(by_class, lineage)| {
-                (lineage.related(class, &mro).into_iter())
-                    .flat_map(|c| by_class[c].iter().map(move |&(ctor, made)| (c, ctor, made)))
+                (lineage.related(class, &mro).into_iter()).flat_map(|c| {
+                    (by_class[c].iter()).map(move |&(ctor, binding)| (c, ctor, binding))
+                })
             })
             .collect();
         let in_constructor =
@@ -727,10 +732,13 @@ fn holds(
             (decls.class_decl(c))
                 .is_some_and(|d| d.body_attrs.binary_search_by(|a| (**a).cmp(attr)).is_ok())
         });
+        let weakest = stores.iter().map(|&(.., binding)| binding).min();
         let holds = if in_body && !in_constructor {
             Holds::Class
-        } else if !stores.is_empty() && stores.iter().all(|(.., made)| *made) {
+        } else if weakest == Some(SelfBinding::Made) {
             Holds::Own
+        } else if weakest == Some(SelfBinding::Set) {
+            Holds::NeverNone
         } else {
             continue;
         };
@@ -1246,13 +1254,13 @@ pub(super) fn run(
             continue;
         }
         // No instance the threads share takes a lazy initialization of an attribute every
-        // built instance holds bound to an object its methods make. Code running while the
+        // built instance holds bound to a value that is never `None`. Code running while the
         // instance is built may take it.
         let untaken = if shared_after.is_some() {
             Vec::new()
         } else {
             guarded::untaken_lazy_inits(&tcx, &shape, &types, |state| {
-                view.holds.get(state) == Some(&Holds::Own)
+                matches!(view.holds.get(state), Some(Holds::Own | Holds::NeverNone))
             })
         };
         if !untaken.is_empty() {

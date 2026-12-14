@@ -606,13 +606,28 @@ pub struct GuardFacts {
     /// makes every value it returns true (`return self._t is not None and self._t.is_alive()`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_alive: Option<StateKey>,
-    /// The attributes a method binds through `self`, each with whether every such binding is
-    /// an object the method makes itself (a new container, an instance a class call makes).
+    /// The attributes a method binds through `self`, each with the weakest of what those
+    /// bindings hold ([`SelfBinding`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub self_stores: BTreeMap<String, bool>,
+    pub self_stores: BTreeMap<String, SelfBinding>,
     /// The function's own thread starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_starts: Vec<ThreadStart>,
+}
+
+/// What a binding of an attribute through `self` holds ([`GuardFacts::self_stores`]), from the
+/// weakest kind to the strongest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SelfBinding {
+    /// Any value, `None` too.
+    Any,
+    /// A value that is never `None`: a parameter whose annotation names one class and leaves
+    /// `None` out, with no `None` default, or a join of such values and objects the method makes,
+    /// each taken where a test of it finds it set (`given or {}`, the fall-through past
+    /// `if given is None: given = {}`).
+    Set,
+    /// An object the method makes itself (a new container, an instance a class call makes).
+    Made,
 }
 
 impl GuardFacts {

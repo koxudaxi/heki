@@ -4931,7 +4931,8 @@ impl ReadOnlyAttr {
 
 /// The bases outside the project that define no attribute of their subclasses' instances: a
 /// read-only view may have them ([`ProjectDecls::is_readonly_view`]), and reading an attribute
-/// every object has finds it past them ([`ProjectDecls::object_attr_read_runs_no_code`]).
+/// every object has finds it past them ([`ProjectDecls::object_attr_read_runs_no_code`]), as
+/// does the lookup of a class-level binding ([`ProjectDecls::class_binding`]).
 const NO_ATTRIBUTE_BASES: &[&str] = &[
     "object",
     "builtins.object",
@@ -11020,8 +11021,10 @@ impl ProjectDecls {
     /// when the first class along the MRO binding it does so in its body to a project class or
     /// to a `staticmethod` of a name (an instance reads either as it is), and
     /// [`ClassBinding::Unknown`] for any other binding (a function, which an instance reads as
-    /// a bound method; a constant; a call), past a base outside the project or a metaclass heki
-    /// does not know, and for a `__dunder__` name, which `object` may hold. A store on a class
+    /// a bound method; a constant; a call), past a base outside the project other than one
+    /// defining no attribute of its instances ([`NO_ATTRIBUTE_BASES`]: `abc.ABC`, `Generic`,
+    /// `Protocol`) or a metaclass heki does not know, and for a `__dunder__` name, which
+    /// `object` may hold. A store on a class
     /// object (`C.attr = v`, `cls.attr = v`) goes through a receiver of no class heki knows,
     /// which leaves the attribute open wherever it is read ([`Self::attr_stored_untyped`]).
     pub(crate) fn class_binding(&self, class: &str, attr: &str) -> ClassBinding {
@@ -11032,9 +11035,16 @@ impl ProjectDecls {
         }
         for c in self.mro(&class).iter().filter(|c| *c != "builtins.object") {
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            let Some(decl) = self.class(c).filter(|d| !d.custom_metaclass) else {
+            let Some(decl) = self.class(c) else {
+                // A base defining no attribute of its instances binds no name but dunder ones.
+                if NO_ATTRIBUTE_BASES.contains(&c.as_str()) {
+                    continue;
+                }
                 return ClassBinding::Unknown;
             };
+            if decl.custom_metaclass {
+                return ClassBinding::Unknown;
+            }
             if !decl.body_binds(attr) {
                 continue;
             }

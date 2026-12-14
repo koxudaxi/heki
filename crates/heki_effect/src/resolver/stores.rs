@@ -4619,8 +4619,9 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
         let vals = types.vals();
         let def = |v: VarId| shape.inst(v);
         let key = |v: VarId| key_name(cx, f, v, &def, &vals);
+        // A class object: `cls`, `type(self)`, or a class by its name (`Pool`, `object`).
         let class_of = |v: VarId| match types.ty(v) {
-            Some(Ty::Class(c)) => Some(cx.project.canonical(c)),
+            Some(Ty::Class(c) | Ty::Ref(c)) => Some(cx.project.canonical(c)),
             _ => None,
         };
         let budget = Budget::of_function("construction sites", f);
