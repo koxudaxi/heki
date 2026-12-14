@@ -115,6 +115,18 @@ pub struct ConfigSources {
     /// Where each `lambda-parameters` table is defined, in configuration order: those of the
     /// main file, then those of each included file.
     lambda_tables: Vec<DefinedAt>,
+    /// The defaults tables of every file, each as a contract of its kind, read by
+    /// [`HekiConfig::defaults_tables`].
+    defaults: Option<Box<WrittenDefaults>>,
+}
+
+/// The defaults tables of every file in file order, as the `[[kind]]` tables of one text
+/// with their groups written out, and where they and their entries are written, by kind and
+/// position among the defaults tables of the kind.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WrittenDefaults {
+    text: String,
+    sources: ConfigSources,
 }
 
 impl ConfigSources {
@@ -161,6 +173,13 @@ impl ConfigSources {
         let contract = self.contracts.get(&(kind.to_owned(), table))?;
         let (_, entries) = contract.subjects.iter().find(|(k, _)| k == key)?;
         Some(entries)
+    }
+
+    /// The defaults tables of every file and where they are written, as [`HekiConfig`] holds
+    /// contracts: the text of their tables and their places.
+    pub(crate) fn defaults(&self) -> Option<(&str, &ConfigSources)> {
+        let written = self.defaults.as_deref()?;
+        Some((&written.text, &written.sources))
     }
 
     /// The text of the entry at `position` of the key `key` of that contract, and where it is
@@ -644,7 +663,8 @@ struct Settings {
     tables: Vec<Vec<Table>>,
     /// Where each table of `tables` is written.
     origins: Vec<Vec<Origin>>,
-    defaults: Vec<Option<Table>>,
+    /// By kind, the defaults table and where it is written.
+    defaults: Vec<Option<(Table, Origin)>>,
     groups: Vec<Group>,
     /// Where each `lambda-parameters` table of the file starts, in its order.
     lambda_tables: Vec<Option<usize>>,
@@ -779,11 +799,12 @@ fn settings_of(index: usize, file: &File) -> Settings {
         .map(|kind| {
             let key = format!("{kind}{SUFFIX}");
             let t = value?.get(&key)?.as_table()?;
-            Some(table_of(
-                index,
-                t,
-                edit.and_then(|e| e.get(&key)?.as_table_like()),
-            ))
+            let written = edit.and_then(|e| tables_at(e.get(&key)?).into_iter().next());
+            let origin = Origin {
+                file: index,
+                offset: written.and_then(|(_, offset)| offset),
+            };
+            Some((table_of(index, t, written.map(|(t, _)| t)), origin))
         })
         .collect();
     let groups = edit.and_then(|e| e.get(GROUPS)?.as_table_like());
@@ -1088,6 +1109,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         origins,
         mut subjects,
         main_defaults,
+        every_defaults,
         used,
     } = merge(files, &settings, &groups)?;
     let kinds = HekiConfig::CONTRACT_KEYS;
@@ -1106,6 +1128,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         places: BTreeMap::new(),
         contracts: BTreeMap::new(),
         lambda_tables: Vec::new(),
+        defaults: None,
     };
     let defined = Defined {
         files,
@@ -1119,25 +1142,18 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         .collect();
     for (k, tables) in merged.iter().enumerate() {
         for (i, (table, origin)) in tables.iter().zip(&origins[k]).enumerate() {
-            let mut places = defined.contract(table, origin);
-            places.subjects = std::mem::take(&mut subjects[k][i]);
-            sources.contracts.insert((kinds[k].to_owned(), i), places);
             for (key, field) in table {
-                let Field::List(entries) = field else {
-                    continue;
-                };
-                taken(files, kinds[k], kinds[k], key, entries)?;
-                let places: Vec<Option<EntryPlace>> = entries
-                    .iter()
-                    .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
-                    .collect();
-                if places.iter().any(Option::is_some) {
-                    sources
-                        .places
-                        .insert((kinds[k].to_owned(), i, key.clone()), places);
+                if let Field::List(entries) = field {
+                    taken(files, kinds[k], kinds[k], key, entries)?;
                 }
             }
+            let mut places = defined.contract(table, origin);
+            places.subjects = std::mem::take(&mut subjects[k][i]);
+            sources.place_contract((kinds[k], i), table, places, &defined);
         }
+    }
+    if every_defaults.iter().any(|tables| !tables.is_empty()) {
+        sources.defaults = Some(Box::new(written_defaults(&every_defaults, &defined)));
     }
     let folds = files.len() > 1
         || settings.iter().any(|s| {
@@ -1145,6 +1161,47 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         });
     let text = folds.then(|| written_out(files, &merged, &main_defaults));
     Ok(Folded { text, sources })
+}
+
+impl ConfigSources {
+    /// Record `places`, where the table `table` at `at` (its kind and position) and its entries
+    /// are written, and the places of the entries it takes from an included file or a group.
+    fn place_contract(
+        &mut self,
+        (kind, position): (&str, usize),
+        table: &Table,
+        places: ContractPlaces,
+        defined: &Defined<'_>,
+    ) {
+        self.contracts.insert((kind.to_owned(), position), places);
+        for (key, entries) in table.iter().filter_map(|(k, f)| Some((k, f.entries()?))) {
+            let places: Vec<Option<EntryPlace>> = entries
+                .iter()
+                .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
+                .collect();
+            if places.iter().any(Option::is_some) {
+                (self.places).insert((kind.to_owned(), position, key.clone()), places);
+            }
+        }
+    }
+}
+
+/// The defaults tables `every` (by kind, in file order) as the contracts of one text, and where
+/// they and their entries are written.
+fn written_defaults(every: &[Vec<(Table, Origin)>], defined: &Defined<'_>) -> WrittenDefaults {
+    let mut sources = ConfigSources::default();
+    let mut doc = toml::Table::new();
+    for (kind, tables) in HekiConfig::CONTRACT_KEYS.iter().zip(every) {
+        for (i, (table, origin)) in tables.iter().enumerate() {
+            sources.place_contract((kind, i), table, defined.contract(table, origin), defined);
+        }
+        let tables = tables.iter().map(|(t, _)| toml::Value::Table(value_of(t)));
+        doc.insert((*kind).to_owned(), toml::Value::Array(tables.collect()));
+    }
+    WrittenDefaults {
+        text: toml::to_string(&doc).expect("a configuration table serializes"),
+        sources,
+    }
 }
 
 /// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
@@ -1189,6 +1246,9 @@ struct Merged {
     subjects: Vec<Vec<Subjects>>,
     /// By kind, the main file's defaults table with its lists written out.
     main_defaults: Vec<Option<Defaults>>,
+    /// By kind, the defaults table of each file that has one, with its lists written out, and
+    /// where it is written.
+    every_defaults: Vec<Vec<(Table, Origin)>>,
     /// The groups a table uses.
     used: BTreeSet<usize>,
 }
@@ -1201,7 +1261,9 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     let mut defaults: Vec<Vec<Option<Defaults>>> = Vec::new();
     for s in settings {
         let of_file = (s.defaults.iter().zip(kinds).map(|(table, kind)| {
-            let Some(table) = table else { return Ok(None) };
+            let Some((table, _)) = table else {
+                return Ok(None);
+            };
             let keys = table.iter().map(|(key, field)| {
                 let mut used = BTreeSet::new();
                 let field = groups.expand_field(files, field, &mut used)?;
@@ -1227,7 +1289,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                 let written = (crate::subject_keys(kinds[k]).iter())
                     .filter_map(|&key| {
                         let field = table.get(key).or_else(|| {
-                            raw_defaults.into_iter().flatten().find_map(|d| d.get(key))
+                            raw_defaults.into_iter().flatten().find_map(|(d, _)| d.get(key))
                         });
                         let texts = field?.entries()?.iter().map(|e| e.text.clone()).collect();
                         Some((key.to_owned(), texts))
@@ -1252,12 +1314,22 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
             }
         }
     }
+    let mut every_defaults: Vec<Vec<(Table, Origin)>> = vec![Vec::new(); kinds.len()];
+    for (of_file, s) in defaults.iter().zip(settings) {
+        for ((every, table), written) in every_defaults.iter_mut().zip(of_file).zip(&s.defaults) {
+            if let (Some(table), Some((_, origin))) = (table, written) {
+                let fields = table.iter().map(|(k, (field, _))| (k.clone(), field.clone()));
+                every.push((fields.collect(), origin.clone()));
+            }
+        }
+    }
     let main_defaults = defaults.swap_remove(0);
     Ok(Merged {
         tables: merged,
         origins,
         subjects,
         main_defaults,
+        every_defaults,
         used,
     })
 }

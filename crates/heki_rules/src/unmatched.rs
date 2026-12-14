@@ -2413,9 +2413,9 @@ fn selector_table(modules: &str, names: &[&str]) -> String {
 /// The key of the scopes of the allow tables of `lint.inline-suppressions`.
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
-/// Every entry of the contracts of `config`, and every scope of its inline-suppression allow
-/// tables, written in an [`OldForm`], each written place once: a scope once for each table.
-/// The names inside a selector table count too ([`Key::written`]).
+/// Every entry of the contracts of `config` and of its defaults tables, and every scope of its
+/// inline-suppression allow tables, written in an [`OldForm`], each written place once: a scope
+/// once for each table. The names inside a selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
     let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
@@ -2433,7 +2433,14 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             });
         }
     };
-    for key in judged_keys(config, None) {
+    // A defaults table is read as a contract that takes every key from it, so an entry every
+    // contract sets the key over is found too. An entry a contract takes from it has the same
+    // place, and is pushed once.
+    let defaults = config.defaults_tables();
+    for (tables, key) in [config, &defaults]
+        .into_iter()
+        .flat_map(|tables| judged_keys(tables, None).into_iter().map(move |k| (tables, k)))
+    {
         let (kind, name) = (key.kind(), key.key());
         for written in key.written() {
             let form = match written.table {
@@ -2459,7 +2466,7 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             let Some(form) = form else {
                 continue;
             };
-            let (sources, position) = (&config.sources, written.position);
+            let (sources, position) = (&tables.sources, written.position);
             let place = (sources.place(kind, key.index, name, position))
                 .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
                 .cloned();

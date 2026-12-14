@@ -1351,26 +1351,6 @@ pub enum RuleConfigError {
         class: String,
         module: String,
     },
-    /// A mode key of a contract with a value that heki now spells another way
-    /// ([`heki_env::modes::RENAMED_MODES`]).
-    #[error("`{key}` value `{value}` in {section} `{contract}` is renamed")]
-    RenamedMode {
-        section: &'static str,
-        contract: String,
-        key: &'static str,
-        value: &'static str,
-        now: &'static str,
-    },
-    /// A mode key of a contract (`fresh-objects`, `unresolved`) with an unknown value.
-    #[error("unknown `{key}` value `{value}` in {section} `{contract}` (expected {expected})")]
-    UnknownMode {
-        section: &'static str,
-        contract: String,
-        key: &'static str,
-        value: String,
-        expected: &'static str,
-        values: &'static [&'static str],
-    },
     /// A module pattern of an import contract naming a group heki does not know.
     #[error(
         "unknown group `{pattern}` in {context} (expected `<stdlib>`, `<project>`, `<third-party>`, or `<private>`)"
@@ -1533,14 +1513,6 @@ impl Explain for RuleConfigError {
             Self::LambdaTypeNamesNoClass { passed_to, class, .. } => (
                 problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
                 in_table("lambda-parameters", passed_to, Some("classes"), Some(class)),
-            ),
-            Self::RenamedMode { section, contract, key, value, now } => (
-                problem.help(format!("`\"{value}\"` is now `\"{now}\"`, which counts the same uses")),
-                in_table(section, contract, Some(key), Some(value)),
-            ),
-            Self::UnknownMode { section, contract, key, value, values, .. } => (
-                problem.did_you_mean(near(value, values)),
-                in_table(section, contract, Some(key), Some(value)),
             ),
             Self::UnknownValue { table, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),
