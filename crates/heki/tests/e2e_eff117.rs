@@ -4017,3 +4017,312 @@ fn a_lazy_initialization_of_an_attribute_every_built_instance_holds_is_not_repor
     expected.sort();
     assert_eq!(found(&diags), expected, "{diags:#?}");
 }
+
+/// Lazy initializations of an attribute every built instance holds bound to a value that is
+/// never `None`: the class derives from a base that binds no name (`ABC`, `Generic`, a protocol
+/// of the project), or the constructor binds a parameter annotated with a class, or a value a
+/// test finds set (`given or {}`, `given if given is not None else {}`, the fall-through past
+/// `if given is None: given = {}` or `if not given: given = {}`).
+const HELD_GIVEN: &str = r#"import threading
+from abc import ABC
+from typing import Generic, Protocol, TypeVar
+
+T = TypeVar("T")
+
+
+class Abstract(ABC):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self, key: str) -> None:
+        pending = getattr(self, "_pending", None)
+        if pending is None:
+            pending = {}
+            self._pending = pending
+        with self._lock:
+            pending[key] = "x"
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Boxed(Generic[T]):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Sink(Protocol):
+    def finish(self) -> None: ...
+
+
+class Worker(Sink):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Typed:
+    def __init__(self, pending: dict[str, str]) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Defaulted:
+    def __init__(self, pending: dict[str, str] | None = None) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending or {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Unless:
+    def __init__(self, pending: dict[str, str] | None = None) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending if pending is not None else {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Filled:
+    def __init__(self, pending: dict[str, str] | None = None) -> None:
+        self._lock = threading.Lock()
+        if pending is None:
+            pending = {}
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Emptied:
+    def __init__(self, pending: dict[str, str] | None = None) -> None:
+        self._lock = threading.Lock()
+        if not pending:
+            pending = {}
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+"#;
+
+/// The same lazy initializations where an instance may hold `None` or lack the attribute: a
+/// method of a class deriving from `ABC` stores `None`, the constructor binds a parameter whose
+/// annotation allows `None` through a type alias, is `Any`, or has a `None` default, or binds
+/// one a test of another value picks, a method binds a parameter that may be `None`, and a
+/// method makes a copy through the class's `__new__` without the attribute.
+const MAY_HOLD_NONE: &str = r#"import threading
+from abc import ABC
+from typing import Any
+
+MaybePending = dict[str, str] | None
+
+
+class AbstractReset(ABC):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+    def close(self) -> None:
+        with self._lock:
+            self._pending = None
+
+
+class Aliased:
+    def __init__(self, pending: MaybePending) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Untyped:
+    def __init__(self, pending: Any) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class ImplicitOptional:
+    def __init__(self, pending: dict[str, str] = None) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Flagged:
+    def __init__(self, pending: dict[str, str] | None, keep: bool) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending if keep else {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+
+class Replaced:
+    def __init__(self, pending: dict[str, str]) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+    def replace(self, pending: dict[str, str] | None) -> None:
+        self._pending = pending
+
+
+class Copied:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, str] = {}
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = {}
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending["k"] = "done"
+
+    def copy(self) -> "Copied":
+        other = Copied.__new__(Copied)
+        other._lock = threading.Lock()
+        return other
+"#;
+
+#[test]
+fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_not_reported() {
+    let p = Project::new("eff117_held_given");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/given.py", HELD_GIVEN)
+        .write("pkg/maybe.py", MAY_HOLD_NONE);
+    let diags = diagnostics(&p, SELECT);
+    let write = |class: &str, method: &str| {
+        d(
+            "pkg/maybe.py",
+            line_along(
+                MAY_HOLD_NONE,
+                &[
+                    &format!("class {class}"),
+                    &format!("def {method}"),
+                    "self._pending = ",
+                ],
+            ),
+            &format!("{class}.{method}"),
+            "self._pending->self._lock",
+        )
+    };
+    let mut expected = vec![
+        write("AbstractReset", "reserve"),
+        write("Aliased", "reserve"),
+        write("Untyped", "reserve"),
+        write("ImplicitOptional", "reserve"),
+        write("Flagged", "reserve"),
+        write("Replaced", "reserve"),
+        write("Replaced", "replace"),
+        write("Copied", "reserve"),
+    ];
+    expected.sort();
+    assert_eq!(found(&diags), expected, "{diags:#?}");
+}

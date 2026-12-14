@@ -11989,8 +11989,9 @@ fn steps_eff115() -> Vec<Step> {
 /// the constructor's write. Whether a claim's unlocked write is reported comes from a subclass
 /// in another module that replaces the writing method or calls it through `super()`. Whether a
 /// lazy initialization of an attribute the constructor binds is reported comes from a subclass
-/// in another module whose constructor skips the base class's or calls it, and from a function
-/// of a third module deleting the attribute.
+/// in another module whose constructor skips the base class's or calls it, or binds a parameter
+/// whose annotation allows `None` or not, and from a function of a third module deleting the
+/// attribute.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -12064,6 +12065,10 @@ fn steps_eff117() -> Vec<Step> {
     let pending_chained = PENDING_SUB.replace(
         "        self._lock = threading.Lock()\n",
         "        super().__init__()\n",
+    );
+    let pending_given = PENDING_SUB.replace(
+        "    def __init__(self):\n        self._lock = threading.Lock()\n",
+        "    def __init__(self, given: dict[str, str] | None):\n        super().__init__()\n        self._pending = given\n",
     );
     let claim_super = CLAIM_LOCKED.replace(
         "        with self._lock:\n            self.held = False\n",
@@ -12445,6 +12450,19 @@ fn steps_eff117() -> Vec<Step> {
             vec![save(
                 "pkg/pending_expire.py",
                 &PENDING_EXPIRE.replace("del entry._pending", "print(entry._pending)"),
+            )],
+        )
+        .absent(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "the subclass's constructor binds a parameter that may be `None`",
+            vec![save("pkg/pending_sub.py", &pending_given)],
+        )
+        .present(&[("pkg/pending_base.py", "EFF117")]),
+        Step::new(
+            "the parameter's annotation leaves `None` out",
+            vec![save(
+                "pkg/pending_sub.py",
+                &pending_given.replace("dict[str, str] | None", "dict[str, str]"),
             )],
         )
         .absent(&[("pkg/pending_base.py", "EFF117")]),

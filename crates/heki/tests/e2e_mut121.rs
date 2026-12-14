@@ -1,6 +1,8 @@
 //! `MUT121` (`restored-attribute-unset`) end to end: the request's toy (a `__getstate__` that
 //! filters the namespace with no `__setstate__`, a `__setstate__` that sets one attribute of
-//! two, and a `cls.__new__(cls)` constructor that leaves one out), a subclass of a base with the
+//! two, and a `cls.__new__(cls)` constructor that leaves one out), copies made through
+//! `Snapshot.__new__(Snapshot)` in an instance method and `object.__new__(Blank)` in a function
+//! of the module (one that sets every attribute is not reported), a subclass of a base with the
 //! restore path, a class with `__deepcopy__` (the claim names pickle only), and one class per
 //! premise taken away: a later setter, a `copyreg` registration, `__reduce__`, `hasattr` and
 //! `except` guards, an escape into a call, an external base, a metaclass, `__getattr__`, a
@@ -765,6 +767,49 @@ class UpdatedAndSet:
     def use(self) -> None:
         with self._lock:
             pass
+
+
+class Snapshot:
+    """A copy an instance method makes through the class's own `__new__`: reported."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def copy(self) -> "Snapshot":
+        new = Snapshot.__new__(Snapshot)
+        return new
+
+    def size(self) -> int:
+        return len(self.items)  # MUT121
+
+
+class Blank:
+    """An instance a function of the module makes through `object.__new__`: reported."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def size(self) -> int:
+        return len(self.items)  # MUT121
+
+
+def blank() -> Blank:
+    return object.__new__(Blank)
+
+
+class Duplicate:
+    """A copy through the class's own `__new__` that sets every attribute: not reported."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    def copy(self) -> "Duplicate":
+        new = Duplicate.__new__(Duplicate)
+        new.items = list(self.items)
+        return new
+
+    def size(self) -> int:
+        return len(self.items)
 "#;
 
 /// A serializer and a lazy module in another module of the project: both store under a name heki
