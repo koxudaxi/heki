@@ -680,6 +680,10 @@ def first(xs):
 
 def fresh():
     return []
+
+
+def drop(store, name="view"):
+    store.__dict__.pop(name, None)
 "#;
 
 fn facts_project(name: &str) -> Project {
@@ -773,6 +777,10 @@ fn changes_of_self_through_calls_and_handed_attributes() {
         forget["purity"]["because"],
         serde_json::json!(["changes_self"])
     );
+    // A function removes the entries of the instance it is handed, here under the name its
+    // parameter takes, which only a call names.
+    let drop = report(&p, "drop");
+    assert_eq!(drop["changes"]["invalidates"], serde_json::json!([]));
     let view = report(&p, "Store.view");
     assert_eq!(view["function"]["kind"], "cached_property");
     assert_eq!(view["returns"]["self_attrs"], serde_json::json!(["items"]));
