@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
@@ -974,6 +975,63 @@ def getter_cached_row_tp(rows: _RowCache) -> None:
 def getter_new_row_tn(rows: _NewRows) -> None:
     # MUST NOT report MUT114: `itemgetter` runs a `__getitem__` that builds a new list
     itemgetter("user")(rows).append("extra")
+
+
+class _ParsedRows(Sequence[list[str]]):
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+        self._cache: dict[int, list[str]] = {}
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def __iter__(self) -> Iterator[list[str]]:
+        return (line.split(",") for line in self.lines)
+
+    def __getitem__(self, index: int) -> list[str]:
+        if index not in self._cache:
+            self._cache[index] = self.lines[index].split(",")
+        return self._cache[index]
+
+
+def pattern_wildcard_row_tp(rows: _ParsedRows) -> None:
+    # EXPECT: MUT114 (with `*_` the pattern reads the item by the `__getitem__` that keeps it)
+    match rows:
+        case [first, *_]:
+            first.append("corrupted")
+
+
+def pattern_unpacked_row_tn(rows: _ParsedRows) -> None:
+    # MUST NOT report MUT114: without `*_` the pattern iterates the rows, which builds new lists
+    match rows:
+        case [first, _]:
+            first.append("total")
+
+
+class _Labels:
+    def __init__(self) -> None:
+        self.by_group: dict[str, list[str]] = {}
+
+    def tags(self, group: str) -> list[str]:
+        return self.by_group.setdefault(group, [])
+
+
+class _CachedLabels:
+    @lru_cache(maxsize=32)
+    def tags(self, group: str) -> list[str]:
+        return [group]
+
+
+def lambda_kept_default_tp(default: _CachedLabels, draft: _Labels, other: _Labels) -> None:
+    # EXPECT: MUT114 (`dst` keeps its default, the cached labels, beside `src=`)
+    add = lambda dst=default, src=draft: dst.tags("new").extend(src.tags("new"))
+    add(src=other)
+
+
+def lambda_passed_default_tn(draft: _Labels, default: _CachedLabels, other: _CachedLabels) -> None:
+    # MUST NOT report MUT114: `dst` keeps its default, the draft, beside `src=`
+    add = lambda dst=draft, src=default: dst.tags("new").extend(src.tags("new"))
+    add(src=other)
 
 
 # ==============================================================================
