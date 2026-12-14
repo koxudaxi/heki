@@ -8981,8 +8981,8 @@ impl ProjectDecls {
 
     /// The project classes a value of one of `roots` may be in the code `asker` names
     /// ([`Self::own_value_classes`]), and, with `registered`, those of the classes registered
-    /// with one of them or with one of those. One walk visits each class at most twice: as one whose values it lists (a root
-    /// or a registered class) and as a member.
+    /// with one of them or with one of those. One walk visits each class at most twice: as one
+    /// whose values it lists (a root or a registered class) and as a member.
     fn members_from(
         &self,
         roots: impl Iterator<Item = String>,
