@@ -872,6 +872,13 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::class_binding`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_deleted: BTreeSet<String>,
+    /// The attributes, by the fqn of the class, it deletes by name through a receiver heki
+    /// types as a project class, of its own module too (`del self.conn`,
+    /// `self.__dict__.pop("conn", None)`, `delattr(other, "conn")` with `other: Pool`), whatever
+    /// the classes bind at class level: an instance may lack them afterwards
+    /// ([`ProjectDecls::held_once_built`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_attrs: BTreeMap<String, BTreeSet<String>>,
     /// The names it stores by name through a value that may be any module (`m.stdout = x`,
     /// `setattr(m, "modules", x)` with `m` a `types.ModuleType` or `sys.modules[name]`): a
     /// global of a module heki does not name, which may rebind that variable of a module outside
@@ -1682,11 +1689,11 @@ pub struct ConstructionFacts {
     /// A store into the object of a construction site is the site's own ([`ConstructionSite`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub later: BTreeMap<String, BTreeSet<String>>,
-    /// The attributes the module's code deletes, by the class of the receiver as in `later`,
-    /// through `self` in any method too: an instance may lack them once built
-    /// ([`ProjectDecls::held_once_built`]).
+    /// By the qualname of an `__init__` or `__post_init__` (`Pool.__init__`), the attributes
+    /// it stores through `self` under their own name on every path to a `return`: the
+    /// instance holds them when it returns ([`ProjectDecls::held_once_built`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deleted: BTreeMap<String, BTreeSet<String>>,
+    pub init_always: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A call making an instance of a project class without its `__init__`, and what the function

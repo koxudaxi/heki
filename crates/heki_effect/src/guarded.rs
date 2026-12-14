@@ -913,10 +913,10 @@ pub fn state_writes(
 /// The lazy initialization branches of the function of `shape` that no run on a built instance
 /// takes ([`crate::guards::lazy_init_branches`]), as the edges from each test to the block only
 /// its "unset" outcome leads to: a `None` or presence test of an attribute of the instance a
-/// method runs on, where every instance holds the attribute once built
-/// ([`crate::resolver::ProjectDecls::held_once_built`]) and `holds_value` says what it holds is
-/// never `None` (the types leave `None` out). A run inside the construction may take one, but
-/// writes there share nothing yet.
+/// method runs on, where `holds_value` says what the attribute holds is never `None` (the
+/// types leave `None` out) and every instance holds it once built
+/// ([`crate::resolver::ProjectDecls::held_once_built`]). Code that also runs while the
+/// instance is built may take them: the caller asks only for code that does not.
 pub fn untaken_lazy_inits(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
@@ -926,11 +926,11 @@ pub fn untaken_lazy_inits(
     use crate::guards::Unset;
     let held = |obj: VarId, attr: &str| match receiver(tcx, shape, types, obj) {
         Some(Receiver::Instance(class)) => {
-            tcx.project.held_once_built(&class, attr)
-                && holds_value(&StateKey::Attr {
-                    class,
-                    attr: attr.to_owned(),
-                })
+            let state = StateKey::Attr {
+                class: class.clone(),
+                attr: attr.to_owned(),
+            };
+            holds_value(&state) && tcx.project.held_once_built(&class, attr)
         }
         _ => false,
     };
