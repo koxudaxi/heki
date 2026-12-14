@@ -1770,6 +1770,11 @@ const COPY_USER: &str = "import copy\n\nfrom pkg.copied_node import Node\n\n\nde
 const COPY_HELPER: &str = "def grow(rows):\n    return len(rows)\n";
 const COPY_HELPER_GROWING: &str = "def grow(rows):\n    rows.append(1)\n";
 const COPY_HANDED: &str = "from pkg.copy_helper import grow\n\n\ndef handed(options: dict[str, list[int]]) -> None:\n    result = dict(options)\n    grow(result[\"rows\"])\n";
+// A helper in another module handed a slice: it changes the elements as it iterates them, as a
+// loop over the slice would, or changes the first one.
+const SPLIT_MARK: &str = "def mark(leaves):\n    for leaf in leaves:\n        leaf.done = True\n";
+const SPLIT_MARK_FIRST: &str = "def mark(leaves):\n    leaves[0].done = True\n";
+const SPLIT_USER: &str = "from pkg.split_mark import mark\n\n\nclass Leaf:\n    def __init__(self) -> None:\n        self.done = False\n\n\ndef split(leaves: list[Leaf], at: int) -> None:\n    mark(leaves[at:])\n";
 // A copy hook bound on the copied class after its body, from another module, and a decorator of
 // another module that reads the class or binds a copy hook on it.
 const COPY_PATCH: &str = "from pkg.copied_node import Node\n\n\ndef _copy(self):\n    return self\n\n\nNode.__copy__ = _copy\n";
@@ -1995,6 +2000,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/copy_user.py", COPY_USER),
         ("pkg/copy_helper.py", COPY_HELPER),
         ("pkg/copy_handed.py", COPY_HANDED),
+        ("pkg/split_mark.py", SPLIT_MARK),
+        ("pkg/split_user.py", SPLIT_USER),
         ("pkg/nodes.py", NODES),
         ("pkg/announce.py", ANNOUNCE),
         ("pkg/dials.py", DIALS),
@@ -10388,6 +10395,16 @@ fn steps_mut115() -> Vec<Step> {
             vec![save("pkg/copy_helper.py", COPY_HELPER)],
         )
         .absent(&[("pkg/copy_handed.py", "MUT115")]),
+        Step::new(
+            "the helper handed a slice changes its first element",
+            vec![save("pkg/split_mark.py", SPLIT_MARK_FIRST)],
+        )
+        .present(&[("pkg/split_user.py", "MUT115")]),
+        Step::new(
+            "the helper changes each element as it iterates the slice again",
+            vec![save("pkg/split_mark.py", SPLIT_MARK)],
+        )
+        .absent(&[("pkg/split_user.py", "MUT115")]),
         Step::new(
             "a new module binds a `__copy__` on the copied class after its body: the claim is open",
             vec![Action::Create("pkg/copy_patch.py", COPY_PATCH.to_owned())],

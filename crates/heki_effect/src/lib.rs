@@ -1694,6 +1694,16 @@ pub struct EffectSummary {
     /// ([`Contracts::ownership`]).
     #[serde(default, skip_serializing_if = "no_params")]
     pub entry_change_params: u64,
+    /// Parameters (bit `i`) an object of which, held as an item or an element (the
+    /// [`ELEMENTS_PATH`] of `changed_param_attrs`), the function changes after reaching it other
+    /// than by iterating the parameter itself, in its body or through its calls: an item it
+    /// indexes or looks up (`p[0].name = v`, `p.get(k).append(v)`, a helper handed `p[0]`), or
+    /// an element of a view (`for v in p.values(): v.clear()`). Without the bit, every such
+    /// change is of an element an iteration over the parameter yields (`for x in p: x.done =
+    /// True`), or below one: a loop over a copy of the container changes those on purpose
+    /// (`MUT115`).
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub indexed_element_params: u64,
     /// `param index -> paths` of `mutated_param_paths` that every change, in the function and
     /// through its calls, only fills a memo or initializes lazily
     /// ([`cache_flow::SelfAttrWrite::fills_memo`], `lazy_init`): an in-place change of an
@@ -3180,6 +3190,13 @@ impl EffectSummary {
         self.changes_param_paths(p, |path| path != ELEMENTS_PATH)
     }
 
+    /// Whether the objects parameter `p` holds as items or elements that the function changes
+    /// are only those an iteration over the parameter yields, or below them
+    /// ([`Self::indexed_element_params`]).
+    pub fn changes_only_iterated_elements(&self, p: u8) -> bool {
+        (self.indexed_element_params.checked_shr(p.into())).is_some_and(|rest| rest & 1 == 0)
+    }
+
     /// The project classes of the object a call binds to the function's parameter `p` as
     /// `origin` ([`ArgOrigin::instance_classes`]) when the function does not type that parameter
     /// itself ([`Self::typed_params`]): what the function does to the object there, it does to an
@@ -3356,6 +3373,11 @@ pub struct RareOrigin {
     /// ties to no project class. Only with an ownership contract.
     #[serde(default, skip_serializing_if = "no_params")]
     pub param_entries: u64,
+    /// The [`Self::param_elements`] parameters (bit `i`) whose items the argument may be, or be
+    /// below, reached other than by iterating the parameter itself (`p[0]`, `p.get(k)`): a
+    /// change of the argument is an [`EffectSummary::indexed_element_params`] change of theirs.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub indexed_params: u64,
     /// A shallow copy of caller parameter `i` itself (`None`) or of its attribute `a`
     /// (`dict(p)`, `copy.copy(p.a)`): it shares the objects below its top level with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3404,6 +3426,7 @@ static NO_RARE_ORIGIN: RareOrigin = RareOrigin {
     param_slot: None,
     param_elements: Vec::new(),
     param_entries: 0,
+    indexed_params: 0,
     param_copy: None,
     self_attr: None,
     typed_field: None,

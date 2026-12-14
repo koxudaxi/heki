@@ -3250,8 +3250,15 @@ fn add_param_changes(
     }
     let memos = facts.memo_param_paths.as_deref().and_then(|m| m.get(&i));
     let memo = |path: &String| memos.is_some_and(|m| m.contains(path));
+    let bit = |p: u8| 1u64.checked_shl(u32::from(p)).unwrap_or(0);
+    // The items the callee changes without iterating its parameter are those of the caller's
+    // parameter it is, or of the one it is a shallow copy of.
+    let indexed = !facts.changes_only_iterated_elements(i);
     match &o.param {
         Some((p, None)) => {
+            if indexed {
+                t.indexed_element_params |= bit(*p);
+            }
             for path in paths {
                 t.note_keyed_param_change(*p, path.clone(), memo(path), facts.store_keys(i));
             }
@@ -3279,6 +3286,7 @@ fn add_param_changes(
     t.entry_change_params |= entry_changes_at_call(o, i, paths, callee, facts);
     // The callee's parameter is an object the caller's parameter holds as an item or an
     // element, or one below it: any change of it is a change below that parameter.
+    t.indexed_element_params |= o.rare().indexed_params;
     for (p, path) in &o.rare().param_elements {
         t.note_param_change(*p, path.clone(), paths.iter().all(memo));
         t.changed_param_attrs
@@ -3290,6 +3298,9 @@ fn add_param_changes(
     // level with it.
     let below = facts.changed_param_attrs.get(&i);
     if let (Some((p, copied)), Some(attrs)) = (copy_shares(o, below.is_some()), below) {
+        if indexed && copied.is_none() {
+            t.indexed_element_params |= bit(*p);
+        }
         for attr in attrs {
             let path = copied.clone().unwrap_or_else(|| attr.clone());
             t.note_param_change(*p, path.clone(), memo(attr));

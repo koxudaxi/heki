@@ -2701,3 +2701,198 @@ def by_positions(rows, positions):
         "{diags:#?}"
     );
 }
+
+/// Helpers handed a copy of the caller's list: one that changes each element as it iterates
+/// them (in another module, through a keyword, as a method, through a helper of its own, or
+/// handing its parameter or a copy of it on) changes them as a loop over the copy would, on
+/// purpose. One that indexes an element, iterates an item, iterates a view, or does both is
+/// reported, and so is a part of the copy handed over.
+const ITERATING_HELPERS: &str = r#"class Leaf:
+    def __init__(self) -> None:
+        self.orphaned = False
+        self.tags: list[str] = []
+
+
+def mark(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+
+
+def mark_rest(leaves: list[Leaf]) -> None:
+    for leaf in leaves[1:]:
+        leaf.orphaned = True
+
+
+def touch(leaf: Leaf) -> None:
+    leaf.tags.append("x")
+
+
+def touch_each(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        touch(leaf)
+
+
+def forward(leaves: list[Leaf]) -> None:
+    mark(leaves)
+
+
+def forward_copy(leaves: list[Leaf]) -> None:
+    mark(list(leaves))
+
+
+def first(leaves: list[Leaf]) -> None:
+    leaves[0].orphaned = True
+
+
+def first_touch(leaves: list[Leaf]) -> None:
+    touch(leaves[0])
+
+
+def forward_first(leaves: list[Leaf]) -> None:
+    first(leaves)
+
+
+def forward_copy_first(leaves: list[Leaf]) -> None:
+    first(list(leaves))
+
+
+def both(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    leaves[-1].tags.append("last")
+
+
+def nested(groups: list[list[Leaf]]) -> None:
+    for leaf in groups[0]:
+        leaf.orphaned = True
+
+
+def mark_values(leaves: dict[str, Leaf]) -> None:
+    for leaf in leaves.values():
+        leaf.orphaned = True
+
+
+class Splitter:
+    def mark(self, leaves: list[Leaf]) -> None:
+        for leaf in leaves:
+            leaf.orphaned = True
+"#;
+
+const ITERATING_CALLERS: &str = r#"from pkg.leaves import (
+    Leaf,
+    Splitter,
+    both,
+    first,
+    first_touch,
+    forward,
+    forward_copy,
+    forward_copy_first,
+    forward_first,
+    mark,
+    mark_rest,
+    mark_values,
+    nested,
+    touch_each,
+)
+
+
+def sliced(leaves: list[Leaf], at: int) -> None:
+    mark(leaves[at:])
+
+
+def listed(leaves: list[Leaf]) -> None:
+    mark(list(leaves))
+
+
+def by_keyword(leaves: list[Leaf], at: int) -> None:
+    mark(leaves=leaves[at:])
+
+
+def rest(leaves: list[Leaf], at: int) -> None:
+    mark_rest(leaves[at:])
+
+
+def each_touched(leaves: list[Leaf], at: int) -> None:
+    touch_each(leaves[at:])
+
+
+def forwarded(leaves: list[Leaf], at: int) -> None:
+    forward(leaves[at:])
+
+
+def forwarded_copy(leaves: list[Leaf], at: int) -> None:
+    forward_copy(leaves[at:])
+
+
+def by_method(splitter: Splitter, leaves: list[Leaf], at: int) -> None:
+    splitter.mark(leaves[at:])
+
+
+def trailing(leaves: list[Leaf], at: int) -> None:
+    rest = leaves[at:]
+    if not rest:
+        return
+    mark(rest)
+
+
+def first_of(leaves: list[Leaf], at: int) -> None:
+    first(leaves[at:])
+
+
+def first_touched(leaves: list[Leaf], at: int) -> None:
+    first_touch(leaves[at:])
+
+
+def forwarded_first(leaves: list[Leaf], at: int) -> None:
+    forward_first(leaves[at:])
+
+
+def forwarded_copy_first(leaves: list[Leaf], at: int) -> None:
+    forward_copy_first(leaves[at:])
+
+
+def both_of(leaves: list[Leaf], at: int) -> None:
+    both(leaves[at:])
+
+
+def nested_of(groups: list[list[Leaf]], at: int) -> None:
+    nested(groups[at:])
+
+
+def values_of(leaves: dict[str, Leaf]) -> None:
+    mark_values(dict(leaves))
+
+
+def part_of(groups: dict[str, list[Leaf]]) -> dict[str, list[Leaf]]:
+    copied = dict(groups)
+    mark(copied["k"])
+    return copied
+"#;
+
+#[test]
+fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
+    let p = Project::new("mut115_iterating_helpers");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/leaves.py", ITERATING_HELPERS)
+        .write("pkg/callers.py", ITERATING_CALLERS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/leaves.py"),
+        vec![(47, false)],
+        "{diags:#?}"
+    );
+    assert_eq!(
+        claims(&diags, "pkg/callers.py"),
+        vec![
+            (59, false),
+            (63, false),
+            (67, false),
+            (71, false),
+            (75, false),
+            (79, false),
+            (83, false),
+            (88, false)
+        ],
+        "{diags:#?}"
+    );
+}

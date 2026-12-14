@@ -1423,9 +1423,13 @@ impl<'a> Mut202Fn<'a> {
                 let changes_below = |copy: &CopySite<'_>| {
                     facts_run.iter().any(|f| {
                         f.changed_param_attrs.get(&p).is_some_and(|attrs| {
+                            // The elements the helper changes as it iterates the copy are those
+                            // a loop over the copy changes on purpose ([`Self::copies_below`]).
                             let shared: BTreeSet<String> = (attrs.iter())
                                 .filter(|a| match a.as_str() {
-                                    heki_effect::ELEMENTS_PATH => true,
+                                    heki_effect::ELEMENTS_PATH => {
+                                        !f.changes_only_iterated_elements(p)
+                                    }
                                     attr => {
                                         copy.shares_attributes()
                                             && !self.rebound_before(
