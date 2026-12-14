@@ -10254,19 +10254,19 @@ impl<'a> Extractor<'a> {
         let mut joined: FxHashMap<Span, Option<FxHashSet<FuncKey>>> = FxHashMap::default();
         for ((span, _), at) in copies {
             let first = self.callees.get(&at[0]);
-            let complete = at.iter().all(|p| self.targets_complete_at(*p));
-            if complete && at.iter().all(|p| self.callees.get(p) == first) {
+            let complete = at.iter().filter(|p| self.targets_complete_at(**p)).count();
+            // No copy's site claims anything where none has complete targets (the iteration of a
+            // call's result, at the call's place), and copies that agree claim what each does.
+            let same = || at.iter().all(|p| self.callees.get(p) == first);
+            if complete == 0 || (complete == at.len() && same()) {
                 continue;
             }
-            let union = complete.then(|| {
-                at.iter().try_fold(FxHashSet::default(), |mut all, p| {
-                    match self.callees.get(p) {
-                        Some(Callee::Project(keys, _)) => {
-                            all.extend(keys.iter().cloned());
-                            Some(all)
-                        }
-                        _ => None,
-                    }
+            let union = (complete == at.len()).then(|| {
+                let projects = (at.iter())
+                    .map(|p| self.callees.get(p).cloned().and_then(Callee::into_project));
+                projects.try_fold(FxHashSet::default(), |mut all, keys| {
+                    all.extend(keys?.0);
+                    Some(all)
                 })
             });
             let slot = joined

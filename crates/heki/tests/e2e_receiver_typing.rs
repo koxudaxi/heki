@@ -1261,6 +1261,19 @@ async def kept_on_every_way(jobs: dict[str, Job], key: str):
         job.close()
 
 
+def pending():
+    sleep(1)
+    return ["done"]
+
+
+async def iterated_on_every_way(work):
+    try:
+        await work()
+    finally:
+        for item in pending():
+            print(item)
+
+
 async def rebound_to_a_subclass(job: Job | None):
     try:
         if job is None:
@@ -1276,7 +1289,8 @@ async def rebound_to_a_subclass(job: Job | None):
 /// it to the stored job on the other ways), the call in the `finally` body may run
 /// `NullJob.close`, which does not wait, and reading `job.status` may run no getter: heuristic.
 /// Where every way out holds the stored job, or one way rebinds it to a `Backup` whose `close`
-/// waits too, the call runs a `close` that waits, exact.
+/// waits too, the call runs a `close` that waits, exact, as a call whose result a `finally` body
+/// iterates is.
 #[test]
 fn a_finally_body_joins_the_job_of_every_way_out() {
     let p = Project::new("finally_jobs");
@@ -1293,6 +1307,7 @@ fn a_finally_body_joins_the_job_of_every_way_out() {
         ("rebound_on_break", "EFF101 [heuristic]"),
         ("rebound_status", "EFF101 [heuristic]"),
         ("kept_on_every_way", "EFF101"),
+        ("iterated_on_every_way", "EFF101"),
         ("rebound_to_a_subclass", "EFF101"),
     ]
     .into_iter()
