@@ -2172,6 +2172,47 @@ fn a_lambda_passed_through_a_conditional_expression_is_a_passed_lambda() {
     );
 }
 
+/// The annotation `recommend` advises for a lambda joined by a conditional expression applies: the
+/// lambda passed through the join to a typed callable parameter has a class for its parameter and
+/// is no longer listed, and the one passed to an untyped parameter keeps its reason.
+#[test]
+fn a_joined_lambda_is_typed_by_the_callable_parameter_it_is_passed_to() {
+    let p = Project::new("recommend_lambda_joined_typed");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/m.py",
+        "from collections.abc import Callable\n\n\n\
+         class Job:\n    def trace(self):\n        return 1\n\n    def run(self):\n        return 2\n\n\n\
+         def typed(callback: Callable[[Job], int]):\n    return callback(Job())\n\n\n\
+         def untyped(callback):\n    return callback\n\n\n\
+         def passed(debug: bool):\n    callback = (lambda x: x.trace()) if debug else (lambda x: x.run())\n    \
+         return typed(callback)\n\n\n\
+         def passed_untyped(debug: bool):\n    callback = (lambda y: y.trace()) if debug else (lambda y: y.run())\n    \
+         return untyped(callback)\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let reasons: Vec<(&str, &str, &str)> = report["blind_spots"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["function"].as_str().unwrap().ends_with("<lambda>"))
+        .map(|g| {
+            (
+                g["function"].as_str().unwrap(),
+                g["reason"].as_str().unwrap(),
+                g["parameter"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [(
+            "pkg.m.passed_untyped.<locals>.<lambda>",
+            "lambda-parameter",
+            "y"
+        )]
+    );
+}
+
 /// A subdirectory application whose directories are imported as top-level packages.
 fn subdirectory_app(name: &str) -> Project {
     let p = Project::new(name);

@@ -10673,7 +10673,7 @@ fn the_trial_of_library_names_without_an_entry_tries_a_bounded_number() {
 /// One function handing `n` callbacks to a call, each a conditional expression of two lambdas
 /// that call a method of their parameter: every lambda is an argument through the join of its
 /// branches, whatever the number of lambdas of the function. The decision is one walk over the
-/// copies and joins of one function, bounded by its budget (`lambdas::is_call_argument`).
+/// copies and joins of one function, bounded by its budget (`lambdas::reaching`).
 #[test]
 fn lambdas_passed_through_many_joins_are_decided_per_function() {
     let n = 500;
@@ -10693,6 +10693,58 @@ fn lambdas_passed_through_many_joins_are_decided_per_function() {
         "{:#}",
         report["blind_spots"]["totals"]
     );
+}
+
+/// The same function with a callable parameter annotated `Callable[[Job], int]`: each lambda of
+/// the joins takes the class `Job` from it, so none is left unresolved, whatever the number of
+/// lambdas (`lambdas::reaching` again, from the uses of the function's lambdas).
+#[test]
+fn lambdas_joined_many_times_are_typed_by_the_callable_parameter() {
+    let n = 500;
+    let mut source = String::from(
+        "from collections.abc import Callable\n\n\nclass Job:\n    def run(self):\n        return 1\n\n    def go(self):\n        return 2\n\n\n\
+         def register(callback: Callable[[Job], int]):\n    return callback\n\n\ndef f(flag):\n",
+    );
+    for i in 0..n {
+        source += &format!(
+            "    c{i} = (lambda x: x.run()) if flag else (lambda x: x.go())\n    register(c{i})\n"
+        );
+    }
+    let p = Project::new("bounds_recommend_joined_typed_lambdas");
+    p.write("m.py", &source);
+    let report = recommend(&p);
+    assert_eq!(
+        report["blind_spots"]["totals"]["unresolved_by_reason"],
+        json!({}),
+        "{:#}",
+        report["blind_spots"]["totals"]
+    );
+}
+
+/// One function chaining `n` lambdas through joins (`g = (lambda ...) if flag else g`) and
+/// returning the last: a walk from each lambda crosses every join after it, so the function's
+/// budget runs out before the walks of the first ones end. A lambda whose walk ran out of steps
+/// may be passed anywhere (`lambdas::reaching`), so it is not reported as passed to nothing:
+/// only the lambdas whose walks ended are.
+#[test]
+fn lambdas_chained_through_more_joins_than_the_budget_covers_count_as_passed() {
+    let n = 1000;
+    let mut source = String::from("def f(flag):\n    g = lambda x: x.go()\n");
+    for _ in 0..n {
+        source += "    g = (lambda x: x.go()) if flag else g\n";
+    }
+    source += "    return g\n";
+    let p = Project::new("bounds_recommend_chained_lambdas");
+    p.write("m.py", &source);
+    let report = recommend(&p);
+    let by_reason = &report["blind_spots"]["totals"]["unresolved_by_reason"];
+    let count = |reason: &str| by_reason[reason].as_u64().unwrap_or(0);
+    let (passed, unpassed) = (
+        count("lambda-parameter"),
+        count("unpassed-lambda-parameter"),
+    );
+    assert!(passed > 0 && unpassed > 0, "{by_reason:#}");
+    assert_eq!(passed + unpassed, n + 1, "{by_reason:#}");
 }
 
 /// A file of 5,000 lines with 200 groups, every twentieth changing a fact: the annotation trial

@@ -639,6 +639,73 @@ from pkg.model import PassSpec
 PASSES = (PassSpec(\"lam\", run=lambda parser: print(parser.results)),)
 ";
 
+const JOINED: &str = "\
+from collections.abc import Callable
+
+from pkg.model import Parser, PassSpec
+
+
+def register(callback: Callable[[Parser], None]) -> None:
+    callback(Parser())
+
+
+def by_annotation(debug: bool) -> None:
+    callback = (lambda parser: print(parser.results)) if debug else (lambda parser: print(parser.config))
+    register(callback)
+
+
+def named(parser: Parser) -> None:
+    print(parser.results)
+
+
+def by_mixed(debug: bool) -> None:
+    callback = (lambda parser: print(parser.config)) if debug else named
+    register(callback)
+
+
+def by_table(debug: bool) -> PassSpec[Parser]:
+    run = (lambda parser: print(parser.results)) if debug else (lambda parser: print(parser.config))
+    return PassSpec(\"joined\", run=run)
+";
+
+/// A lambda that reaches a call through a conditional expression is the argument of the call: the
+/// annotation of the callable's parameter (`Callable[[Parser], None]`) and a `lambda-parameters`
+/// table type its parameter as they type a lambda passed directly, so the read of `results` in
+/// either lambda is judged. The lambda reading the allowed `config` is not reported, and a named function joined with
+/// a lambda (`by_mixed`) is still a scope.
+#[test]
+fn a_lambda_joined_by_a_conditional_expression_is_typed_by_the_parameter_it_is_passed_to() {
+    let p = project(
+        "call_argument_scopes_joined",
+        "[{ passed-to = \"pkg.joined.register\", parameter = \"callback\" }, { passed-to = \"pkg.model.PassSpec\", parameter = \"run\" }]",
+        &[("pkg/joined.py", JOINED)],
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        vec![
+            report("pkg/joined.py", "by_annotation.<locals>.<lambda>"),
+            report("pkg/joined.py", "by_table.<locals>.<lambda>"),
+            report("pkg/joined.py", "named"),
+        ],
+        "{warnings:?}"
+    );
+    // Without the tables, the annotation alone types the lambda passed to `register`.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [{ passed-to = \"pkg.joined.register\", parameter = \"callback\" }]\nforbid-reads = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n",
+    );
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        vec![
+            report("pkg/joined.py", "by_annotation.<locals>.<lambda>"),
+            report("pkg/joined.py", "named"),
+        ],
+        "{warnings:?}"
+    );
+}
+
 /// A `lambda-parameters` table types the lambdas of a boundary that takes its read entries from
 /// the defaults table, and a boundary over a named function beside it is judged as before.
 #[test]
