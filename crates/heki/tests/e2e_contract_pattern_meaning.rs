@@ -1507,7 +1507,7 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
     let error: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(
         error["error"]["entries"][0]["differs"],
-        "also names the methods when `Store` is a class: `exclude = [\"M.Store.?*\"]` in the table, once for the module `M` of each such class with methods, keeps the class body only"
+        "also names the methods when `Store` is a class: `exclude = [\"M.Store.?*\"]` in the table, once for the module `M` of each such class, keeps the class body only"
     );
     // A class defined in a function has no form: the entry is left to its rule's error.
     let (_, stderr, _) = check_config(&p, &owners("\"pkg.store:make.<locals>.Local\""), "concise");

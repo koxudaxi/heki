@@ -2864,7 +2864,7 @@ fn dotted_name(entry: &str, reading: Reading) -> Option<NewForm> {
         _ if reading.function_tables() => match reading == Reading::Code && !nested && literal {
             true => {
                 let differs = format!(
-                    "also names the methods when `{stem}` is a class: `exclude = [\"M.{stem}.?*\"]` in the table, once for the module `M` of each such class with methods, keeps the class body only"
+                    "also names the methods when `{stem}` is a class: `exclude = [\"M.{stem}.?*\"]` in the table, once for the module `M` of each such class, keeps the class body only"
                 );
                 NewForm::differing(kind, vec![table], differs)
             }
