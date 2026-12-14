@@ -33,6 +33,40 @@ impl PassedLambda {
     }
 }
 
+/// Whether the lambda `id` is an argument of a call in the function that makes it, itself or
+/// through copies. A lambda that is not (returned, stored, called in place) is passed to no
+/// callable, so neither the callable's parameter nor a `lambda-parameters` table can type it.
+pub fn is_call_argument(ir: &heki_ir::ModuleIr, id: FunctionId) -> bool {
+    ir.functions.iter().any(|f| {
+        let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+        let mut made: FxHashSet<VarId> = FxHashSet::default();
+        for inst in insts() {
+            match &inst.kind {
+                InstKind::MakeClosure {
+                    dst,
+                    func_id: Some(made_id),
+                    ..
+                } if *made_id == id => {
+                    made.insert(*dst);
+                }
+                InstKind::Copy { dst, src } if made.contains(src) => {
+                    made.insert(*dst);
+                }
+                _ => {}
+            }
+        }
+        !made.is_empty()
+            && insts().any(|inst| match &inst.kind {
+                InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
+                    (args.iter())
+                        .chain(kwargs.iter().map(|(_, v)| v))
+                        .any(|v| made.contains(v))
+                }
+                _ => false,
+            })
+    })
+}
+
 /// The fqns of the callables the passed-to tables `scopes` name.
 pub fn passed_callees<'s>(
     project: &ProjectDecls,

@@ -2065,7 +2065,8 @@ fn calls_heki_does_not_resolve_are_listed_with_why() {
 
 /// A lambda's parameter cannot be annotated: a call on it is `lambda-parameter`, whose advice
 /// names the callable the lambda is passed to and the `lambda-parameters` table, and it is no
-/// part of the "annotate the parameters" count.
+/// part of the "annotate the parameters" count. A lambda that is passed to no call is
+/// `unpassed-lambda-parameter`: the advice is a named function.
 #[test]
 fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
     let p = Project::new("recommend_lambda_parameter");
@@ -2074,7 +2075,8 @@ fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
         "from collections.abc import Callable\nfrom dataclasses import dataclass\n\n\n\
          @dataclass(frozen=True)\nclass Loose:\n    when: Callable[..., bool]\n\n\n\
          def table():\n    return (Loose(lambda q: q.go()),)\n\n\n\
-         def named(q):\n    return q.go()\n",
+         def named(q):\n    return q.go()\n\n\n\
+         def factory():\n    return lambda r: r.go()\n",
     );
     let (_, report, _) = recommend_json(&p, &[]);
     let blind = &report["blind_spots"];
@@ -2093,19 +2095,35 @@ fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
     assert_eq!(
         reasons,
         [
+            (
+                "pkg.m.factory.<locals>.<lambda>",
+                "unpassed-lambda-parameter",
+                "r"
+            ),
             ("pkg.m.named", "unannotated-parameter", "q"),
             ("pkg.m.table.<locals>.<lambda>", "lambda-parameter", "q"),
         ]
     );
     assert_eq!(
         blind["totals"]["unresolved_by_reason"],
-        json!({"unannotated-parameter": 1, "lambda-parameter": 1})
+        json!({
+            "unannotated-parameter": 1,
+            "lambda-parameter": 1,
+            "unpassed-lambda-parameter": 1
+        })
     );
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         out.contains(
             "parameter `q` of a lambda has no class: type the parameter of the callable the \
              lambda is passed to, or name its classes in a `lambda-parameters` table (go)"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "parameter `r` of a lambda that is passed to no call has no class: use a named \
+             function with an annotated parameter (go)"
         ),
         "{out}"
     );
