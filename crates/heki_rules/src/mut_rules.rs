@@ -4677,7 +4677,7 @@ fn named_writes<'c>(
                         chain,
                     );
                 };
-                let group = (owner, contract, k, named.clone());
+                let group = ((owner, contract, k), member.as_str());
                 groups.report(reports, group, (key.fqn(), a.span), walk, add);
             }
         }
@@ -7500,13 +7500,15 @@ impl DelegatedReport {
 }
 
 /// The reports of the accesses of one function, by groups of accesses that [`delegated_reports`]
-/// reports at the same places (the same object parameters, allowance, and family, and one target
-/// and member named): the walk runs once per group, and a report at a call site stands for the
-/// sites of every access of its group, so the work grows with the accesses plus the reports, not
-/// with their product. The generator expressions of a function share one qualname, and so one
-/// key whose every call site runs the accesses of all of them.
+/// reports at the same places (the same object parameters, allowance, and family, and one target)
+/// and that reach the same member ([`Diagnostic::reached`]): the walk runs once per group, and a
+/// report at a call site stands for the sites of every access of its group, so the work grows
+/// with the accesses plus the reports, not with their product, and a report through a helper
+/// reaches what the same accesses reach where they are made. The generator expressions of a
+/// function share one qualname, and so one key whose every call site runs the accesses of all of
+/// them.
 pub(crate) struct AccessGroups<K> {
-    groups: FxHashMap<K, AccessGroup>,
+    groups: FxHashMap<(K, String), AccessGroup>,
 }
 
 struct AccessGroup {
@@ -7523,17 +7525,18 @@ impl<K: Eq + std::hash::Hash> AccessGroups<K> {
         }
     }
 
-    /// Report the access at `site` of the group `key`, whose reports `walk` finds for its first
-    /// access: `add` adds a report found there, standing for `sites`.
+    /// Report the access at `site` of the group `key` reaching `reached` (the member as the code
+    /// names it), whose reports `walk` finds for its first access: `add` adds a report found
+    /// there, standing for `sites`.
     pub(crate) fn report<'u, R: Ord>(
         &mut self,
         reports: &mut MergedReports<'u, R>,
-        key: K,
+        key: (K, &str),
         site: SiteId,
         walk: impl FnOnce() -> Vec<DelegatedReport>,
         mut add: impl FnMut(&mut MergedReports<'u, R>, &DelegatedReport, Sites),
     ) {
-        match self.groups.entry(key) {
+        match self.groups.entry((key.0, key.1.to_owned())) {
             Entry::Occupied(group) => {
                 let group = group.get();
                 reports.add_to_group(group.sites, site.clone());
@@ -7747,7 +7750,7 @@ pub(crate) fn mut203<'c>(
                     };
                     add_read_report(cx, reports, rule, &made, r, sites);
                 };
-                let group = (owner, read.obj_params, contract, k, named.clone());
+                let group = ((owner, read.obj_params, contract, k), member.as_str());
                 groups.report(&mut reports, group, (reader.clone(), read.span), walk, add);
             }
         }
@@ -7790,7 +7793,7 @@ pub(crate) fn mut203<'c>(
                             };
                             add_read_report(cx, reports, rule, &read, r, sites);
                         };
-                    let group = (owner, 0, contract, k, named.clone());
+                    let group = ((owner, 0, contract, k), member.as_str());
                     groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
                 }
             }

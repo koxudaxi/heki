@@ -564,3 +564,113 @@ fn a_version_7_entry_of_two_contracts_with_one_target_counts_once() {
         "{written}"
     );
 }
+
+/// `heki check --baseline base.toml --output-format concise`: its exit code and stderr.
+fn check_baseline(p: &Project) -> (i32, String) {
+    let (code, stdout, stderr) = p.heki(&[
+        "check",
+        "--baseline",
+        "base.toml",
+        "--output-format",
+        "concise",
+    ]);
+    (code, format!("{stdout}{stderr}"))
+}
+
+/// A read in a private helper is keyed as the same read made in its caller: by every member its
+/// receiver may reach, so a helper whose receiver's union grows reads a new member.
+#[test]
+fn a_read_through_a_helper_is_keyed_as_the_same_read_in_its_caller() {
+    let helper = |types: &str| {
+        format!(
+            "from pkg.store import Local, Remote\n\n\ndef _items(s: {types}) -> list[str]:\n    return s._items\n\n\n\
+             def show(s: {types}) -> list[str]:\n    return _items(s)\n"
+        )
+    };
+    let direct = |types: &str| {
+        format!(
+            "from pkg.store import Local, Remote\n\n\ndef show(s: {types}) -> list[str]:\n    return s._items\n"
+        )
+    };
+    let p = union_project(
+        "reached_helper_read",
+        "MUT203",
+        "[[tool.heki.read-owners]]\nname = \"guard\"\ntargets = [\"pkg.store.Store._items\"]\nallowed-readers = [\"pkg.store.*\"]\n",
+        SUBCLASSES,
+        &direct("Local | Remote"),
+    );
+    let written = record(&p);
+    assert!(
+        written.contains(
+            "qualname = \"show\", target = \"pkg.store.Local._items|pkg.store.Remote._items\", heuristic = 1,"
+        ),
+        "{written}"
+    );
+    p.write("pkg/api.py", &helper("Local | Remote"));
+    assert_eq!(record(&p), written);
+    p.write("pkg/api.py", &helper("Local"));
+    let local = record(&p);
+    assert!(
+        local.contains("qualname = \"show\", target = \"pkg.store.Local._items\", heuristic = 1,"),
+        "{local}"
+    );
+    p.write("pkg/api.py", &helper("Local | Remote"));
+    let (code, output) = check_baseline(&p);
+    assert_eq!(code, 1, "{output}");
+    assert!(
+        output.contains(
+            "baseline entry pkg/api.py::show MUT203 `pkg.store.Local._items|pkg.store.Remote._items` allows 0 site(s), found 1"
+        ),
+        "{output}"
+    );
+}
+
+/// Constructions in a private helper are keyed as the same constructions made in its caller: by
+/// the class each constructs, so a helper constructing another subclass of a target is new.
+#[test]
+fn constructions_through_a_helper_are_keyed_by_the_class_each_constructs() {
+    let helper = |second: &str| {
+        format!(
+            "from pkg.store import Local, Remote, Store\n\n\ndef _pair() -> tuple[Store, Store]:\n    return Local(), {second}()\n\n\n\
+             def build() -> tuple[Store, Store]:\n    return _pair()\n"
+        )
+    };
+    let direct = |second: &str| {
+        format!(
+            "from pkg.store import Local, Remote, Store\n\n\ndef build() -> tuple[Store, Store]:\n    return Local(), {second}()\n"
+        )
+    };
+    let p = union_project(
+        "reached_helper_constructions",
+        "MUT204",
+        "[[tool.heki.call-owners]]\nname = \"guard\"\ntargets = [\"pkg.store.Store\"]\nallowed-callers = [\"pkg.store.*\"]\n",
+        SUBCLASSES,
+        &direct("Remote"),
+    );
+    let written = record(&p);
+    for class in ["Local", "Remote"] {
+        assert!(
+            written.contains(&format!(
+                "qualname = \"build\", target = \"pkg.store.{class}\", heuristic = 1,"
+            )),
+            "{written}"
+        );
+    }
+    p.write("pkg/api.py", &helper("Remote"));
+    assert_eq!(record(&p), written);
+    p.write("pkg/api.py", &helper("Local"));
+    let local = record(&p);
+    assert!(
+        local.contains("qualname = \"build\", target = \"pkg.store.Local\", count = 2, heuristic = 2,"),
+        "{local}"
+    );
+    p.write("pkg/api.py", &helper("Remote"));
+    let (code, output) = check_baseline(&p);
+    assert_eq!(code, 1, "{output}");
+    assert!(
+        output.contains(
+            "baseline entry pkg/api.py::build MUT204 `pkg.store.Remote` allows 0 site(s), found 1"
+        ),
+        "{output}"
+    );
+}

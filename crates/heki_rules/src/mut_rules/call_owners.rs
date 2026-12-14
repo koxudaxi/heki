@@ -1000,13 +1000,8 @@ pub(crate) fn mut204<'c>(
                             add_call_report(cx, reports, rule, &call, r, sites);
                         };
                     let access = (
-                        owner,
-                        obj,
-                        looked_up,
-                        c,
-                        family_id,
-                        target.clone(),
-                        called.clone(),
+                        (owner, obj, looked_up, c, family_id, target.clone(), called.clone()),
+                        reached.as_str(),
                     );
                     let site_id = (caller.clone(), site.span);
                     access_groups.report(&mut reports, access, site_id, walk, add);
@@ -1064,7 +1059,7 @@ pub(crate) fn mut204<'c>(
                     add_call_report(cx, reports, rule, &call, r, sites);
                 };
                 let site_id = (key.fqn(), a.span);
-                let group = (owner, c, t, called.clone());
+                let group = ((owner, c, t), a.name.as_str());
                 access_groups.report(&mut reports, group, site_id, walk, add);
             }
         }
