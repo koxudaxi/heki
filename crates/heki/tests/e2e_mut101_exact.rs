@@ -2888,6 +2888,62 @@ fn an_entry_removed_under_two_spellings_is_open_after_the_call() {
     );
 }
 
+/// Two parameters naming the same entry (`self._invalidate("summary")` with
+/// `dependent="summary"`) are two spellings too: the path that skips the second removal is one
+/// the first already took, so the read after the call is heuristic, through a `self` call and
+/// through a function handed the instance alike.
+const TWO_PARAMETERS: &str = r#"from functools import cached_property
+
+
+def drop_both(obj, name, dependent="summary"):
+    obj.__dict__.pop(name, None)
+    if dependent != name:
+        obj.__dict__.pop(dependent, None)
+
+
+class Report:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def summary(self):
+        return str(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def _invalidate(self, name, dependent="summary"):
+        self.__dict__.pop(name, None)
+        if dependent != name:
+            self.__dict__.pop(dependent, None)
+
+    def refresh(self):
+        self._invalidate("summary")
+        return self.summary
+
+    def refresh_handed(self):
+        drop_both(self, "summary")
+        return self.summary
+
+    def update_handed(self, raw):
+        drop_both(self, "summary")
+        self.raw = raw
+"#;
+
+#[test]
+fn two_parameters_naming_the_entry_leave_it_open_after_the_call() {
+    let p = project("mut111_handed_removal_two_parameters", TWO_PARAMETERS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 19, true),
+            report("MUT111", 28, false),
+            report("MUT111", 32, false),
+            report("MUT101", 36, false),
+        ]
+    );
+}
+
 /// Definitions of one function under `if` and `else` with other literal defaults: a call
 /// leaving the argument out may remove either entry, and the read after it is heuristic. A call
 /// passing the name removes it under both.
