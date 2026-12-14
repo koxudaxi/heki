@@ -1075,7 +1075,8 @@ fn entries_of_one_of_two_boundaries_without_a_name_in_an_older_file_are_recorded
 fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both() {
     // Two boundaries without a name both forbid `Store.save` in `page`: an older heki gave the
     // two reports one key, its entry naming both positions. Each boundary has a name now, so
-    // each has a report and a key, and the entry passes to both with its group.
+    // each has a report and a key, and the entry passes to both with its group. The entry of a
+    // named boundary that is gone moves nowhere.
     let inner = "[[tool.heki.effect-boundaries]]\nscopes = [\"pkg.render.page\"]\nforbid-calls = [\"Store.save\"]\n";
     let p = boundary_project(
         "up_two_boundaries_one_call",
@@ -1088,6 +1089,11 @@ fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both()
             &[
                 page_entry(":", "load", ", contracts = [1], group = \"legacy\""),
                 page_entry(":", "save", ", contracts = [1, 2], group = \"legacy\""),
+                page_entry(
+                    "old:",
+                    "save",
+                    ", contracts = [\"old\"], group = \"legacy\"",
+                ),
             ],
         ),
     );
@@ -1095,6 +1101,10 @@ fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both()
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         flat(&stderr).contains("re-keyed, target changed: EFF201 3\n"),
+        "{stderr}"
+    );
+    assert!(
+        flat(&stderr).contains("removed, matched no report: EFF201 1\n"),
         "{stderr}"
     );
     assert!(!stderr.contains("recorded"), "{stderr}");
@@ -1116,7 +1126,8 @@ fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both()
 fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
     // An older heki read `pkg.*:LIMIT` and keyed its reports by that text. The table that writes
     // it now is the target of the reports, and both entries of `gate`, a target apart from both
-    // new keys, pass to the table that writes their own name.
+    // new keys, pass to the table that writes their own name. The entry of a name the code no
+    // longer reads moves nowhere.
     let p = Project::new("up_names_tables");
     let table = |name: &str| format!("{{ modules = [\"pkg.*\"], names = [\"{name}\"] }}");
     p.write(
@@ -1145,7 +1156,11 @@ fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
         "base.toml",
         &baseline(
             "version = 7\nwritten-by = \"0.28.0\"",
-            &[entry("\"pkg.*:LIMIT\""), entry("\"pkg.*:REGISTRY\"")],
+            &[
+                entry("\"pkg.*:GONE\""),
+                entry("\"pkg.*:LIMIT\""),
+                entry("\"pkg.*:REGISTRY\""),
+            ],
         ),
     );
     let (code, stdout, stderr) = upgrade(&p, &[]);
@@ -1154,12 +1169,17 @@ fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
         flat(&stderr).contains("re-keyed, target changed: MUT203 2\n"),
         "{stderr}"
     );
+    assert!(
+        flat(&stderr).contains("removed, matched no report: MUT203 1\n"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("recorded"), "{stderr}");
     let written = p.read("base.toml");
+    let quoted = |name: &str| format!("\"{}\"", table(name).replace('"', "\\\""));
     let expected = format!(
         "{}{}]\n",
-        entry(&format!("'{}'", table("LIMIT"))),
-        entry(&format!("'{}'", table("REGISTRY")))
+        entry(&quoted("LIMIT")),
+        entry(&quoted("REGISTRY"))
     );
     assert!(written.ends_with(&expected), "{written}");
     let (code, stderr) = check(&p);
