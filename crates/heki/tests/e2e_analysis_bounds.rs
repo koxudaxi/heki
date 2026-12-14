@@ -13676,11 +13676,12 @@ forbid-writes = ['m.Parser.results["locked"]']
     assert_eq!(targets, [(line, r#"gate:m.Parser.results["locked"]"#)]);
 }
 
-/// A helper typed with the base of `n` generated subclasses stores under the key it is passed,
-/// twelve times in each subclass's `load` and in each of `n` functions handed the base. Each key
-/// pairs with the class of its object, which may be of the store's class, and each object passed
-/// as the base may be of the subclass the second boundary names: the class hierarchy is read once
-/// per class for the check, not once per pair or call.
+/// A helper typed with the base of `n` generated subclasses, and of a chain of `n` more, stores
+/// under the key it is passed, twelve times in each subclass's `load` and in each of `n` functions
+/// handed the base. Each key pairs with the class of its object, which may be of the store's
+/// class, and each object passed as the base may be of the subclass the second boundary names:
+/// the class hierarchy is read once per class for the check, not once per pair or call, and the
+/// subclasses down the chain share their bases.
 #[test]
 fn keyed_stores_of_many_subclasses_read_each_class_family_once() {
     let reports = check_linear(512, |n| {
@@ -13723,6 +13724,10 @@ forbid-writes = ['m.Model7.fields["id"]']
         for i in 0..n {
             source.push_str(&format!("\ndef fill{i}(m: Model, row):\n"));
             source.push_str(&stores(i, "m", "    "));
+        }
+        source.push_str("\nclass Deep0(Model):\n    pass\n");
+        for i in 1..n {
+            source.push_str(&format!("\nclass Deep{i}(Deep{}):\n    pass\n", i - 1));
         }
         p.write("m.py", &source);
         p

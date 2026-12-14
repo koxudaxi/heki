@@ -1436,13 +1436,13 @@ struct Boundary {
 /// object's class and the class of a typed site, and every followed call of the class it passes.
 /// A family of thousands of generated subclasses would otherwise be listed again for each.
 struct ClassFamilies {
-    /// By the class of a typed site: each class an instance of it may also be an instance of, the
-    /// MRO of the class and of each of its project subclasses ([`Self::share_instances`]).
+    /// By the class of a typed site: each class an instance of it may also be an instance of, in
+    /// the MRO of the class or of one of its project subclasses ([`Self::share_instances`]).
     instances: RefCell<FxHashMap<String, FxHashSet<String>>>,
     /// By class: whether a target of the contract names one of its project subclasses
     /// ([`Self::names_subclass`]).
     named_below: RefCell<FxHashMap<String, bool>>,
-    /// A step for each class these answers read the MRO or the name of.
+    /// A step for each class these answers take into a family or read the name of.
     steps: Budget,
 }
 
@@ -1462,10 +1462,20 @@ impl ClassFamilies {
         if let Some(kept) = self.instances.borrow().get(class) {
             return kept.contains(&other);
         }
-        let mut instances = FxHashSet::default();
-        for c in std::iter::once(class.to_owned()).chain(decls.subclasses_of(class, Asker::Tests)) {
-            self.steps.take(1);
-            instances.extend(decls.mro_of(&c));
+        // An MRO holds every class its bases' MROs hold, so the family's MROs together hold the
+        // family and the MRO of each base outside it. Each class is taken once: the subclasses of
+        // a deep chain share their bases.
+        let family: Vec<String> = std::iter::once(class.to_owned())
+            .chain(decls.subclasses_of(class, Asker::Tests))
+            .collect();
+        self.steps.take(family.len());
+        let mut instances: FxHashSet<String> = family.iter().map(|c| decls.canonical(c)).collect();
+        for base in family.iter().flat_map(|c| decls.direct_bases(c)) {
+            if !instances.contains(&base) {
+                let mro = decls.mro_of(&base);
+                self.steps.take(mro.len());
+                instances.extend(mro);
+            }
         }
         let shared = instances.contains(&other);
         self.instances
@@ -3334,7 +3344,7 @@ fn object_classes(
             // An object passed as a base of a named class may be an instance of the named one.
             let relevant = protocol.is_some()
                 || named(class)
-                || b.families.names_subclass(cx.decls, class, &named);
+                || b.families.names_subclass(cx.decls, class, named);
             let object = if relevant {
                 PassedObject::Class {
                     name: Rc::from(class.as_str()),
