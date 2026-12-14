@@ -17851,9 +17851,10 @@ fn retries_checking_the_class_take_steps_linear_in_the_function() {
                 "    try:\n        parse(xs)\n    except Exception as error:\n        if not isinstance(error, {class}):\n            raise\n        parse(xs, strict=False)\n"
             )
         };
-        let mut src = format!("{RETRIED_PARSE}def load(xs):\n");
+        let mut src =
+            format!("{RETRIED_PARSE}class Other(Exception):\n    pass\n\n\ndef load(xs):\n");
         for _ in 0..n {
-            src.push_str(&retry("KeyError"));
+            src.push_str(&retry("Other"));
         }
         src.push_str(&retry("Bad"));
         let p = Project::new(&format!("bounds_retry_by_class_{n}"));
@@ -17862,7 +17863,7 @@ fn retries_checking_the_class_take_steps_linear_in_the_function() {
     };
     let diags = past_budgets(1_000, &[], shape, eff124_counted);
     let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
-    assert_eq!(lines, [&json!(12 + 6 * 1_000 + 6)], "{diags:#?}");
+    assert_eq!(lines, [&json!(16 + 6 * 1_000 + 6)], "{diags:#?}");
 }
 
 /// `heki check --select EFF124` of `p`, with the steps of its walks.

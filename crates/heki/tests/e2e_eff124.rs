@@ -924,9 +924,14 @@ fn a_clause_running_the_call_again_for_some_classes_counts_those() {
 }
 
 /// Checks that do not rule the class out: a retry in a `try` inside the clause, which a failed
-/// lookup enters, an alias of the class (`socket.timeout`), a subclass of a library class a call
-/// may raise (`OSError(errno.ETIMEDOUT, ...)` is a `TimeoutError`), and a guard of a protocol.
-const OPEN_CHECKS: &str = r#"import socket
+/// lookup enters, library classes (`socket.timeout` and `asyncio.TimeoutError` name
+/// `TimeoutError`), a subclass of a library class a call may raise (`OSError(errno.ETIMEDOUT,
+/// ...)` is a `TimeoutError`), a guard of a protocol, an ABC a class is registered with, and a
+/// builtin class a class defined on one platform derives from.
+const OPEN_CHECKS: &str = r#"import asyncio
+import socket
+import sys
+from abc import ABC
 from typing import Protocol, TypeGuard
 
 
@@ -1006,6 +1011,55 @@ def enqueue(job: str, busy: bool) -> None:
         except Exception as error:
             if not can_retry(error):
                 raise
+
+
+def wait(data: str) -> None:
+    try:
+        send(data)
+    except Exception as error:
+        if isinstance(error, asyncio.TimeoutError):
+            send(data, backup=True)
+
+
+class Transient(ABC):
+    pass
+
+
+Transient.register(TimeoutError)
+
+
+def push(data: str) -> None:
+    try:
+        send(data)
+    except OSError as error:
+        if not isinstance(error, Transient):
+            raise
+        send(data, backup=True)
+
+
+if sys.platform == "linux":
+
+    class Stalled(TimeoutError):
+        pass
+
+else:
+
+    class Stalled(Exception):
+        pass
+
+
+def write(data: str, backup: bool = False) -> None:
+    print("writing", data)
+    if not backup:
+        raise Stalled(data)
+
+
+def save(data: str) -> None:
+    try:
+        write(data)
+    except Exception as error:
+        if isinstance(error, TimeoutError):
+            write(data, backup=True)
 "#;
 
 #[test]
@@ -1015,10 +1069,13 @@ fn checks_that_do_not_rule_the_class_out_keep_the_report() {
     p.write("pkg/__init__.py", "");
     p.write("pkg/checks.py", OPEN_CHECKS);
     let expected = [
-        "pkg/checks.py:20: This second attempt of `fetch` over the same input may repeat what the call at line 14 changed before it raised `ConnectionError`: the output",
-        "pkg/checks.py:35: This second attempt of `send` over the same input may repeat what the call at line 31 changed before it raised `TimeoutError`: the output",
-        "pkg/checks.py:52: This second attempt of `connect` over the same input may repeat what the call at line 48 changed before it raised `OSError`: the output",
-        "pkg/checks.py:77: This retried call of `submit` may repeat in its next iteration what it changed before it raised `Busy`: the output",
+        "pkg/checks.py:107: This second attempt of `send` over the same input may repeat what the call at line 103 changed before it raised `TimeoutError`: the output",
+        "pkg/checks.py:132: This second attempt of `write` over the same input may repeat what the call at line 129 changed before it raised `Stalled`: the output",
+        "pkg/checks.py:23: This second attempt of `fetch` over the same input may repeat what the call at line 17 changed before it raised `ConnectionError`: the output",
+        "pkg/checks.py:38: This second attempt of `send` over the same input may repeat what the call at line 34 changed before it raised `TimeoutError`: the output",
+        "pkg/checks.py:55: This second attempt of `connect` over the same input may repeat what the call at line 51 changed before it raised `OSError`: the output",
+        "pkg/checks.py:80: This retried call of `submit` may repeat in its next iteration what it changed before it raised `Busy`: the output",
+        "pkg/checks.py:91: This second attempt of `send` over the same input may repeat what the call at line 88 changed before it raised `TimeoutError`: the output",
     ];
     assert_eq!(reports(&p), expected);
 }

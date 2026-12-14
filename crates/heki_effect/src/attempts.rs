@@ -30,7 +30,6 @@
 //! between two places spend a budget of their own ([`Values::attr_stored_between`]): past it an
 //! attribute read twice holds no object both reads share, and the rest of the rule goes on.
 
-use crate::exc_classes::ExcClasses;
 use crate::handlers::{Clause, clause_chain, dispatch_blocks, with_exit};
 use crate::infer::Inferred;
 use crate::{TypeCtx, Val};
@@ -751,12 +750,10 @@ impl Attempt<'_> {
             return Answer::Known(true);
         };
         let types = flow.types_in(tcx);
-        let classes = ExcClasses::new(tcx.project, tcx.kb.stubs());
         let here = |b: BlockId| {
             types.ty_in(b, caught).is_none_or(|t| {
                 let members = t.members();
-                members.is_empty()
-                    || (members.iter()).any(|o| may_be_instance(&classes, tcx, mro, &o.class))
+                members.is_empty() || (members.iter()).any(|o| may_be_instance(tcx, mro, &o.class))
             })
         };
         match shape.innermost_index(self.first.block) {
@@ -781,22 +778,19 @@ impl Attempt<'_> {
 }
 
 /// Whether an exception of the class whose MRO is `mro` may be an instance of the class `class`
-/// (by fqn). It surely is not when heki places `class` ([`ExcClasses::mro`], which reads an
-/// alias such as `socket.timeout` as the class it names), and `class` is not on `mro`, does not
-/// derive from the exception's class, and is no protocol, which a class matches by its
-/// members. A raise of a library class may make an instance of a subclass
-/// (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`), so a subclass may pass.
-fn may_be_instance(
-    classes: &ExcClasses<'_>,
-    tcx: &TypeCtx<'_>,
-    mro: &[String],
-    class: &str,
-) -> bool {
-    classes.mro(class).is_none_or(|own| {
-        tcx.project.is_protocol(class)
-            || own.first().is_some_and(|c| mro.contains(c))
-            || mro.first().is_some_and(|raised| own.contains(raised))
-    })
+/// (by fqn). It surely is not when the MRO alone decides an `isinstance` test of `class` (a
+/// project class with no metaclass, ABC or protocol on its MRO,
+/// [`crate::ProjectDecls::nominal_classes`]), `class` is not on `mro`, and `class` does not
+/// derive from the exception's class, whose raise may make an instance of a subclass
+/// (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`). A library class decides nothing:
+/// on some Python versions it is another class's alias (`asyncio.TimeoutError`).
+fn may_be_instance(tcx: &TypeCtx<'_>, mro: &[String], class: &str) -> bool {
+    let project = tcx.project;
+    mro.iter().any(|c| c == class)
+        || !project.nominal_classes(&[class.to_owned()])
+        || mro
+            .first()
+            .is_some_and(|raised| project.derives_from(class, raised))
 }
 
 /// The second attempts in the function of `shape`, whose values are `flow`. `callee` gives what
