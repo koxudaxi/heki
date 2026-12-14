@@ -226,7 +226,8 @@ impl WithExit<'_> {
     /// The classes each `contextlib.suppress(...)` manager of the statement takes, by fqn
     /// ([`class_named`]), one list per manager: `None` for a class heki cannot name, and for
     /// every argument from a `*` one on. Python tests the exception against them as an `except`
-    /// clause of those classes would. The other managers are taken to let it through.
+    /// clause of those classes would, a tuple of classes included. The other managers are taken
+    /// to let it through.
     pub fn suppressed(
         &self,
         shape: &FnShape<'_>,
@@ -257,11 +258,16 @@ impl WithExit<'_> {
             };
             (callee.as_deref() == Some("contextlib.suppress")).then(|| {
                 let known = star_from.map_or(args.len(), usize::from);
+                let named = |class: VarId| class_named(shape, tcx, decls, at, class);
                 (args.iter().enumerate())
-                    .map(|(i, &class)| {
-                        (i < known)
-                            .then(|| class_named(shape, tcx, decls, at, class))
-                            .flatten()
+                    .flat_map(|(i, &arg)| match defined_in(shape, at, arg) {
+                        _ if i >= known => vec![None],
+                        Some(InstKind::AllocBuiltin {
+                            kind: BuiltinKind::Tuple,
+                            elems,
+                            ..
+                        }) => elems.iter().map(|&class| named(class)).collect(),
+                        _ => vec![named(arg)],
                     })
                     .collect()
             })

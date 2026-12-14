@@ -34,8 +34,8 @@ use crate::handlers::{
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join};
-use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Visit, reach};
+use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator, VarId};
 use heki_kb::{ExecEffectKind, RaisesOn, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -868,11 +868,13 @@ pub struct LocalRaises<'a, 'f> {
     steps: Budget,
 }
 
-/// The clauses of `f`, by span, whose body raises their exception again: a `raise` of the value
-/// the clause binds, or a bare `raise` whose innermost clause around it is the clause (a bare
-/// `raise` in a clause nested in it raises that clause's exception). One pass over the blocks,
-/// then one sweep over the clauses and bare raises by start, whatever number of clauses ask.
-fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
+/// The clauses of the function of `shape`, by span, that raise their exception again: a `raise`
+/// of the value the clause binds ([`raised_values`]), or a bare `raise` whose innermost clause
+/// around it is the clause (a bare `raise` in a clause nested in it raises that clause's
+/// exception). One pass over the blocks, then one sweep over the clauses and bare raises by
+/// start, whatever number of clauses ask.
+fn reraising_clauses(shape: &FnShape<'_>, steps: &Budget) -> FxHashSet<(u32, u32)> {
+    let f = shape.f;
     steps.take(f.blocks.len());
     let mut clauses: Vec<(u32, u32)> = Vec::new();
     let mut caught: FxHashMap<heki_ir::VarId, (u32, u32)> = FxHashMap::default();
@@ -894,8 +896,7 @@ fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
             _ => {}
         }
     }
-    let mut out: FxHashSet<(u32, u32)> = values
-        .iter()
+    let mut out: FxHashSet<(u32, u32)> = (raised_values(shape, steps, values).iter())
         .filter_map(|v| caught.get(v))
         .copied()
         .collect();
@@ -915,6 +916,40 @@ fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
         out.extend(stack.last().copied());
     }
     out
+}
+
+/// The values the `raise` statements raising `values` may raise: each of them, and what it is
+/// made from when it is the same exception by another name. A copy, a phi (an exception a clause
+/// stores and the function raises after its loop of attempts), and `e.with_traceback(tb)`,
+/// which returns `e`. One walk over the values for every `raise` of the function. Past the
+/// budget, only the values as the statements name them.
+fn raised_values(shape: &FnShape<'_>, steps: &Budget, values: Vec<VarId>) -> FxHashSet<VarId> {
+    let mut raised = FxHashSet::default();
+    let walked = reach(
+        steps,
+        values.iter().copied(),
+        |v, next| match shape.def(v) {
+            Def::Phi(b, i) => {
+                let phi = &shape.f.block(b).phis[i as usize];
+                next.extend(phi.incoming.iter().map(|&(_, v)| v));
+            }
+            Def::Inst(..) => match shape.inst(v).map(|i| &i.kind) {
+                Some(InstKind::Copy { src, .. }) => next.push(*src),
+                Some(InstKind::MethodCall { recv, method, .. }) if method == "with_traceback" => {
+                    next.push(*recv);
+                }
+                _ => {}
+            },
+            Def::Param | Def::None => {}
+        },
+        |v| {
+            raised.insert(v);
+            Visit::<()>::Expand
+        },
+    );
+    walked
+        .map(|_| raised)
+        .open_means(values.into_iter().collect())
 }
 
 /// The block raising the exception again (`raise` with no value) with the lowest id among
@@ -946,7 +981,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             again: Closure::new(),
             budget: Budget::of_function("raises::raised_again", shape.f),
             levels: RefCell::default(),
-            reraising: reraising_clauses(shape.f, &steps),
+            reraising: reraising_clauses(shape, &steps),
             steps,
         }
     }
