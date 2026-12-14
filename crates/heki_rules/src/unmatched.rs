@@ -2575,7 +2575,7 @@ fn with_class_bodies(form: NewForm, entry: &str) -> NewForm {
         "also checks the class bodies, which the colon form left out: `{{ modules = [\"{module}\"], names = [\"C\"], exclude = [\"{module}.C.?*\"] }}` in the table's `exclude` leaves out the body of a class `C` and keeps its methods{of}"
     );
     let differs = match form.differs {
-        Some(nested) => format!("{differs}. It {nested}"),
+        Some(nested) => format!("{differs}, and {nested}"),
         None => differs,
     };
     NewForm::differing(form.kind, form.instead, differs)

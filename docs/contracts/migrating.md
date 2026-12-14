@@ -137,7 +137,7 @@ how it differs after the form.
 
 | Written before | Where | Write now |
 | -------------- | ----- | --------- |
-| `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name`. In a list of code, such as `allowed-writers`, a class `module.Class` also allows its methods, which `module:Class` left out ([one class body](#class-names-and-exclude)). |
+| `module:name` | every key, such as `targets`, `scopes`, `allowed-writers`, `guarded-by`, `forbidden-imports` and the scopes of `lint.inline-suppressions` | `module.name`. In a list of code a class named this way also allows its methods, which the colon form left out ([one class body](#class-names-and-exclude)). |
 | `module:<module>` | a list of code, such as `scopes` and `allowed-writers` | `module.<module>` |
 | `module:*` | a list of code, such as `allowed-writers` and the scopes of `lint.inline-suppressions` | `module` |
 | `module:*` | `scopes` and `allow-calls`, where it left the module body out but not the code nested in it | `{ modules = ["module"], exclude = ["module.<module>"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it. In scopes they check the class bodies too, which `module:*` left out ([one class body out](#class-names-and-exclude)). |

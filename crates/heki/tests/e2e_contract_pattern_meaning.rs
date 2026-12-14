@@ -383,13 +383,17 @@ fn json_lists_every_removed_entry() {
     let mut module_star = entry(
         scopes,
         "shop:*",
-        &[
-            "{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }",
-            "shop.<module>.<locals>.*",
-        ],
+        &["{ modules = [\"shop\"], exclude = [\"shop.<module>\"] }"],
         3,
     );
-    module_star["differs"] = "also checks the class bodies, which the colon form left out: `{ modules = [\"shop\"], names = [\"C\"], exclude = [\"shop.C.?*\"] }` in the table's `exclude` leaves out the body of a class `C` and keeps its methods".into();
+    module_star["differs"] = "also checks the class bodies, which the colon form left out: `{ modules = [\"shop\"], names = [\"C\"], exclude = [\"shop.C.?*\"] }` in the table's `exclude` leaves out the body of a class `C` and keeps its methods, and leaves out the code nested in the module body (a lambda it passes) with the body: add `shop.<module>.<locals>.*` when the module body has some, for an entry naming no code is an error under `unmatched-contract-entries = \"error\"`".into();
+    let mut save = entry(
+        writers,
+        "shop.core.store:Store.save",
+        &["shop.core.store.Store.save"],
+        9,
+    );
+    save["differs"] = "also allows the methods when `Store.save` is a class: `{ modules = [\"shop.core.store\"], names = [\"Store.save\"], exclude = [\"shop.core.store.Store.save.?*\"] }` keeps the class body only".into();
     assert_eq!(
         error["error"]["entries"],
         serde_json::json!([
@@ -413,12 +417,7 @@ fn json_lists_every_removed_entry() {
                 &["shop.core.store.reset.*"],
                 9
             ),
-            entry(
-                writers,
-                "shop.core.store:Store.save",
-                &["shop.core.store.Store.save"],
-                9
-            ),
+            save,
             entry(writers, "shop.web{,.*}:*", &["shop.web.*"], 9),
             entry(inline, "shop.web:*", &["shop.web"], 16),
             entry(inline, "shop.web:*", &["shop.web"], 20),
@@ -437,7 +436,7 @@ fn json_lists_every_removed_entry() {
         [
             "`module:name` is written `module.name`",
             "`module:*` in a list of code is written `module`",
-            "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }` and `module.<module>.<locals>.*`",
+            "`module:*` in `scopes` and `allow-calls`, which left the module body out but not the code nested in it, is written `{ modules = [\"module\"], exclude = [\"module.<module>\"] }`, and `module.<module>.<locals>.*` too when the module body has code nested in it",
             "`module:*` in the other keys is written as what it named there: `module.?*`, the names `module` binds, or a table of its functions or classes",
             "`name{,.*}` is written `name.*`",
             "`--output-format json` lists every entry with how it is written now",
@@ -1058,7 +1057,8 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
             &["app.sub.mod.below"],
             &[],
             Some(&["app/sub/mod.py:15 below.<locals>.nested"]),
-            false,
+            // The note about a class: the error cannot tell a class from a function.
+            true,
         ),
         // callers module:name{,.*}
         (
@@ -1143,25 +1143,19 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
         (
             callees("\"app.sub.*:*\""),
             "app.sub.*:*",
-            &[
-                "{ modules = [\"app.sub.?*\"], exclude = [\"<module>\"] }",
-                "app.sub.*.<module>.<locals>.*",
-            ],
+            &["{ modules = [\"app.sub.?*\"], exclude = [\"<module>\"] }"],
             &[
                 "app/user.py:20 calls_reexport_root",
                 "app/user.py:32 calls_definition",
             ],
             None,
-            false,
+            true,
         ),
         // callees glob module:*
         (
             callees("\"app.su?:*\""),
             "app.su?:*",
-            &[
-                "{ modules = [\"app.su?\"], exclude = [\"<module>\"] }",
-                "app.su?.<module>.<locals>.*",
-            ],
+            &["{ modules = [\"app.su?\"], exclude = [\"<module>\"] }"],
             &[
                 "app/user.py:20 calls_reexport_root",
                 "app/user.py:24 calls_below",
@@ -1169,7 +1163,7 @@ fn a_removed_form_is_written_as_what_selects_the_same_code() {
                 "app/user.py:32 calls_definition",
             ],
             None,
-            false,
+            true,
         ),
         // forbid-calls module:glob
         (
@@ -1470,7 +1464,12 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
             "{{ modules = [\"pkg.store\"], names = [\"{class}\"], exclude = [\"pkg.store.{class}.?*\"] }}"
         )
     };
-    let methods = ["pkg/store.py:9 Store.flush", "pkg/store.py:24 run"];
+    let methods = [
+        "pkg/store.py:4 Store.Inner.go",
+        "pkg/store.py:9 Store.flush",
+        "pkg/store.py:15 make.<locals>.Local.f",
+        "pkg/store.py:24 run",
+    ];
     // A class, a nested class, a module-level alias of a class, a function.
     for old in ["Store", "Store.Inner", "Alias", "make"] {
         let entry = format!("pkg.store:{old}");
@@ -1478,7 +1477,10 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
         assert_eq!(code, 2, "{entry}: {stdout}");
         let error: Value = serde_json::from_str(&stdout).unwrap();
         let removed = &error["error"]["entries"][0];
-        assert_eq!(removed["instead"], serde_json::json!([format!("pkg.store.{old}")]));
+        assert_eq!(
+            removed["instead"],
+            serde_json::json!([format!("pkg.store.{old}")])
+        );
         assert_eq!(
             removed["differs"],
             format!(
@@ -1493,7 +1495,10 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
     // The dotted name allows the methods too.
     assert_eq!(
         rows_of(&p, &owners("\"pkg.store.Store\"")),
-        ["pkg/store.py:24 run"]
+        [
+            "pkg/store.py:15 make.<locals>.Local.f",
+            "pkg/store.py:24 run"
+        ]
     );
     // A class defined in a function has no form: the entry is left to its rule's error.
     let (_, stderr, _) = check_config(&p, &owners("\"pkg.store:make.<locals>.Local\""), "concise");
@@ -1507,7 +1512,8 @@ fn a_class_in_a_list_of_code_is_written_with_a_note_that_its_methods_are_in() {
 #[test]
 fn the_nested_scopes_of_a_module_body_are_a_note_not_an_entry() {
     let p = Project::new("pattern_meaning_locals_note");
-    p.write("pkg/__init__.py", "").write("pkg/store.py", "X = 1\n");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", "def f() -> None:\n    pass\n");
     let config = |scopes: &str| {
         format!(
             "[lint]\nselect = [\"EFF201\"]\nunmatched-contract-entries = \"error\"\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [{scopes}]\nforbid = [\"reads-environment\"]\n"
@@ -1520,14 +1526,22 @@ fn the_nested_scopes_of_a_module_body_are_a_note_not_an_entry() {
     let table = "{ modules = [\"pkg.store\"], exclude = [\"pkg.store.<module>\"] }";
     assert_eq!(removed["instead"], serde_json::json!([table]));
     assert!(
-        removed["differs"].as_str().unwrap().contains(
-            "add `pkg.store.<module>.<locals>.*` when the module body has some"
-        ),
+        removed["differs"]
+            .as_str()
+            .unwrap()
+            .contains("add `pkg.store.<module>.<locals>.*` when the module body has some"),
         "{removed}"
     );
-    // The entries the error writes are taken as they are: no entry names nothing.
+    // The table alone is taken as it is, while the entry of the note names nothing here.
     let (code, stderr, stdout) = check_config(&p, &config(table), "concise");
     assert_eq!(code, 0, "{stdout}{stderr}");
+    let with = format!("{table}, \"pkg.store.<module>.<locals>.*\"");
+    let (code, stderr, _) = check_config(&p, &config(&with), "concise");
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("names no module, class, or function"),
+        "{stderr}"
+    );
 }
 
 /// An EFF201 report of a read of the environment at `path:line` in `qualname`.
