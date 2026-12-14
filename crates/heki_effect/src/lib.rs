@@ -3535,9 +3535,10 @@ pub struct CallSite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_flows: Option<Box<Vec<readonly::ItemFlow>>>,
     /// For a method an instruction runs implicitly: how the instruction's value comes from the
-    /// method's result (a getter of one name or key gives its last lookup's result, or a field
-    /// stored below a property's result). `None` when the value is not that result: a getter of
-    /// several names or keys builds a new tuple.
+    /// method's result. A subscript and a getter of one key give its `__getitem__`'s result. A
+    /// getter of one name gives its last lookup's result, and what is below an earlier lookup's
+    /// result (`attrgetter("a.b")(obj)` takes from what `obj.a` returns what `.b` reads). `None`
+    /// when the value is not that result: a getter of several names or keys builds a new tuple.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gives: Option<ReturnStep>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
@@ -3766,28 +3767,7 @@ pub enum CallbackBinding {
     Getter {
         /// A later component of a dotted name runs on the preceding result.
         on_argument: bool,
-        /// The lookup supplying one element of a getter's result tuple.
-        tuple: Option<GetterPosition>,
     },
-}
-
-/// Positions count every requested name or key, even those without a project call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GetterPosition {
-    pub index: u8,
-    pub len: u8,
-    /// The dotted name continues through plain fields below the lookup's result.
-    pub stored_field: bool,
-}
-
-impl GetterPosition {
-    fn of(index: usize, len: usize) -> Option<Self> {
-        (2..=readonly::MAX_ITEMS).contains(&len).then_some(Self {
-            index: index as u8,
-            len: len as u8,
-            stored_field: false,
-        })
-    }
 }
 
 /// How an API runs a callable it is handed ([`CallSite::runner`]).

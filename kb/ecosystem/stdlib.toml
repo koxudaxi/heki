@@ -4663,15 +4663,15 @@ values = [{ arg = 0, methods = ["*"] }]
 symbol = "builtins.object.__getattribute__"
 values = [{ arg = 0, methods = ["*"] }]
 
-# A getter object reads what it names of its argument: `attrgetter("a")(obj)` runs `getattr(obj,
-# "a")`, `itemgetter(k)(obj)` runs `obj[k]`.
+# A getter object reads what it names of its argument and returns it: `attrgetter("a")(obj)` runs
+# `getattr(obj, "a")`, `itemgetter(k)(obj)` runs `obj[k]`.
 [[invokes]]
 symbol = "operator.attrgetter.__call__"
-values = [{ arg = 0, methods = ["*"] }]
+values = [{ arg = 0, methods = ["*"], returns_read = true }]
 
 [[invokes]]
 symbol = "operator.itemgetter.__call__"
-values = [{ arg = 0, methods = ["__getitem__", "__class_getitem__", "__missing__"] }]
+values = [{ arg = 0, methods = ["__getitem__", "__class_getitem__", "__missing__"], returns_read = true }]
 
 [[invokes]]
 symbol = "builtins.object.__init__"

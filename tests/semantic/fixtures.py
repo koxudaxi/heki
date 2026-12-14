@@ -745,13 +745,13 @@ class _Schemas:
 
 
 def getter_shared_schema_tp(schemas: _Schemas) -> None:
-    # EXPECT: MUT114 (the first property gives the cached dictionary)
-    attrgetter("shared", "fresh")(schemas)[0].clear()
+    # EXPECT: MUT114 (the property gives the cached dictionary)
+    attrgetter("shared")(schemas).clear()
 
 
 def getter_fresh_schema_tn(schemas: _Schemas) -> None:
-    # MUST NOT report MUT114: the second property builds a new dictionary
-    attrgetter("shared", "fresh")(schemas)[1].clear()
+    # MUST NOT report MUT114: the property builds a new dictionary
+    attrgetter("fresh")(schemas).clear()
 
 
 class _CountingRow:
@@ -798,6 +798,16 @@ def subscript_cached_row_tp(rows: _RowCache) -> None:
 def subscript_new_row_tn(rows: _NewRows) -> None:
     # MUST NOT report MUT114: `__getitem__` builds a new list for each subscript
     rows["user"].append("extra")
+
+
+def getter_cached_row_tp(rows: _RowCache) -> None:
+    # EXPECT: MUT114 (`itemgetter` runs the `__getitem__` that hands out the kept list)
+    itemgetter("user")(rows).append("corrupted")
+
+
+def getter_new_row_tn(rows: _NewRows) -> None:
+    # MUST NOT report MUT114: `itemgetter` runs a `__getitem__` that builds a new list
+    itemgetter("user")(rows).append("extra")
 
 
 # ==============================================================================

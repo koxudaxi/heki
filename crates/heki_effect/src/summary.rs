@@ -47,13 +47,12 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
     CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, Construction,
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
-    FileSummary, FuncKey, GetterPosition, GuardSubject, HandedBy, HandedCallable, HandedOn,
-    HandedState, HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven,
-    ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner,
-    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
-    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
-    WriteKind,
+    FileSummary, FuncKey, GuardSubject, HandedBy, HandedCallable, HandedOn, HandedState,
+    HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
+    MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
+    ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
+    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
+    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassOwner, PassedFunctions};
 use heki_ast::{Place, Span};
@@ -678,7 +677,6 @@ enum ImplicitMethod {
         receiver: Option<GetterReceiver>,
         /// [`CallSite::gives`].
         gives: Option<ReturnStep>,
-        tuple: Option<GetterPosition>,
         is_awaited: bool,
         callback: Option<Box<GetterRun>>,
         /// A subscript always supplies a key, even when its value is unknown.
@@ -8402,7 +8400,6 @@ impl<'a> Extractor<'a> {
                     callee,
                     receiver,
                     gives,
-                    tuple,
                     is_awaited,
                     callback,
                     key,
@@ -8411,7 +8408,6 @@ impl<'a> Extractor<'a> {
                     calls.push(ImplicitCall {
                         getter: Some(CallbackBinding::Getter {
                             on_argument: recv_var.is_some(),
-                            tuple,
                         }),
                         gives,
                         value,
@@ -8541,7 +8537,6 @@ impl<'a> Extractor<'a> {
             position: Some(position),
             binding: CallbackBinding::Getter {
                 on_argument: receiver.is_some() || callback.per_item.is_some(),
-                tuple: None,
             },
         });
         current.per_item = callback.per_item.map(Box::new);
@@ -12229,19 +12224,18 @@ impl<'a> Extractor<'a> {
             .cx
             .special_method_targets(&val, heki_ir::SpecialMethods::SUBSCRIPT)
         {
-            let mut run = |fact: heki_kb::ArgFact, tuple| {
+            let mut run = |fact: heki_kb::ArgFact| {
                 self.pending_methods.push(ImplicitMethod::Getter {
                     callee: callee.clone(),
                     receiver: receiver.clone(),
                     gives,
-                    tuple,
                     is_awaited,
                     callback: callback.map(|c| Box::new(c.clone())),
                     key: Some(Box::new(fact)),
                 });
             };
             if let Some(keys) = keys {
-                for (position, key) in keys.iter().enumerate() {
+                for key in keys {
                     use heki_kb::LiteralValue;
                     let literal = match key {
                         LiteralValue::Bool(b) => ConstLiteral::Bool(*b),
@@ -12249,13 +12243,10 @@ impl<'a> Extractor<'a> {
                         LiteralValue::Float(f) => ConstLiteral::Float(f.to_string()),
                         LiteralValue::Str(s) => ConstLiteral::Str(s.clone()),
                     };
-                    run(
-                        guards::literal_fact(&literal).unwrap_or_default(),
-                        GetterPosition::of(position, keys.len()),
-                    );
+                    run(guards::literal_fact(&literal).unwrap_or_default());
                 }
             } else {
-                run(heki_kb::ArgFact::default(), None);
+                run(heki_kb::ArgFact::default());
             }
         }
         if let Some(symbol) = self.subscript_symbol(Some(&val)) {
@@ -12263,7 +12254,6 @@ impl<'a> Extractor<'a> {
                 callee: Callee::External(symbol),
                 receiver,
                 gives,
-                tuple: None,
                 is_awaited,
                 callback: callback.map(|c| Box::new(c.clone())),
                 key: None,
@@ -12309,12 +12299,13 @@ impl<'a> Extractor<'a> {
             self.computed_read(&owner, ReadKind::GetAttr, span);
             return;
         };
-        for (position, path) in paths.iter().enumerate() {
-            let slot = GetterPosition::of(position, paths.len());
-            let follow_fields = callback.is_none() && (paths.len() == 1 || slot.is_some());
+        // One name gives what its last lookup returns, and what is below the result of an
+        // earlier one, as `obj.a.b` takes it from what `obj.a` returns. Several names build a new
+        // tuple.
+        let single = paths.len() == 1;
+        for path in paths {
             let mut on = first.clone();
             let mut stored = true;
-            let mut source = None;
             for (index, name) in path.iter().enumerate() {
                 let owner = self.read_owner(&on);
                 self.typed_read(owner, name, ReadKind::GetAttr, span);
@@ -12335,38 +12326,24 @@ impl<'a> Extractor<'a> {
                         on.receiver(None)
                     };
                     let terminal = index + 1 == path.len();
-                    let result = paths.len() == 1 && terminal;
-                    // A later property can construct a fresh value. Only the last one
-                    // can supply a result reached through plain fields.
-                    source = (follow_fields && !terminal).then_some(self.pending_methods.len());
+                    let step = if terminal {
+                        ReturnStep::ITSELF
+                    } else {
+                        ReturnStep::ELEMENT
+                    };
                     self.pending_methods.push(ImplicitMethod::Getter {
                         callee,
                         receiver,
-                        gives: result.then_some(ReturnStep::ITSELF),
-                        tuple: slot.filter(|_| terminal),
-                        is_awaited: is_awaited && result,
+                        gives: single.then_some(step),
+                        is_awaited: is_awaited && single && terminal,
                         callback: callback.map(|c| Box::new(c.clone())),
                         key: None,
                     });
                     stored = false;
                 } else if stored && index + 1 < path.len() {
                     stored = ty.is_some_and(|ty| self.stored_field(ty, name));
-                } else if source.is_some() && !ty.is_some_and(|ty| self.stored_field(ty, name)) {
-                    source = None;
                 }
                 on = ReadOn::Typed(ty.and_then(|t| self.cx.attribute_ty(t, name)));
-            }
-            if let Some(i) = source
-                && let ImplicitMethod::Getter { gives, tuple, .. } = &mut self.pending_methods[i]
-            {
-                if let Some(at) = slot {
-                    *tuple = Some(GetterPosition {
-                        stored_field: true,
-                        ..at
-                    });
-                } else {
-                    *gives = Some(ReturnStep::ELEMENT);
-                }
             }
         }
     }

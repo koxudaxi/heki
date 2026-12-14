@@ -15474,25 +15474,11 @@ fn names_to_take_through_many_copies_take_linear_steps() {
 /// exit the argument does not rule out returns, `forward_nine`). A function returning its own
 /// value inside a tuple converges, and both positions keep the cached value.
 const RETURNED_POSITIONS: &str = r#"from functools import cache
-from operator import attrgetter
 
 
 @cache
 def table(key):
     return {key: []}
-
-
-class Row:
-    label: str
-
-    @property
-    def values(self):
-        return table(0)
-
-
-def by_name(row: Row):
-    attrgetter("label", "label", "label", "label", "label", "label", "label", "values")(row)[7].clear()  # reported
-    attrgetter("label", "label", "label", "label", "label", "label", "label", "label", "values")(row)[8].clear()
 
 
 def eight(key, flag):

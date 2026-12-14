@@ -18092,6 +18092,19 @@ impl<'a> TypeCtx<'a> {
                 let recv = val(read.obj);
                 matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(recv, &read.attr, &keys))
             }
+            InstKind::Call {
+                callee_var: Some(getter),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } if kwargs.is_empty()
+                && let [obj] = args.as_slice()
+                && let Some(complete) =
+                    self.getter_call_complete(*getter, *obj, shape, types, &val) =>
+            {
+                complete
+            }
             InstKind::Call { callee_var, .. } => {
                 let value = callee_var.and_then(&val);
                 let callee = self.resolve_call(value);
@@ -18101,12 +18114,103 @@ impl<'a> TypeCtx<'a> {
             InstKind::MakeGenExpr {
                 func_id: Some(_), ..
             } => true,
-            // A subscript of an object the code names (`numpy.r_[...]`) runs the library's
-            // `__getitem__`, unless the project binds the name to another object.
-            InstKind::SubscriptLoad { obj, .. } => {
-                matches!(val(*obj), Some(Val::Ref(fqn)) if !self.project.call_rebound(fqn, self.asker()))
+            // An unpacking (`a, b = obj`, lowered to subscripts) runs `__iter__` when the class of
+            // `obj` has one, which the targets of a subscript leave out.
+            InstKind::SubscriptLoad {
+                dst, obj, index, ..
+            } => {
+                let unpacks = (shape.inst(*dst))
+                    .is_some_and(|i| crate::consumption::is_unpacking(shape, *index, i.span));
+                !unpacks && self.subscript_targets_complete(val(*obj))
             }
             _ => false,
+        }
+    }
+
+    /// A subscript of an object the code names (`numpy.r_[...]`) runs the library's
+    /// `__getitem__`, unless the project binds the name to another object. A subscript of an
+    /// instance whose class has a project `__getitem__` runs what the method's own call
+    /// `obj.__getitem__(key)` runs ([`Self::method_targets_complete`]). Python looks the method up
+    /// on the class alone, and so does the call unless the instance holds a value of the name,
+    /// which leaves the call open: the call's targets are every one the subscript can run when
+    /// they are every one the call can.
+    fn subscript_targets_complete(&self, obj: Option<&Val>) -> bool {
+        if let Some(Val::Ref(fqn)) = obj {
+            return !self.project.call_rebound(fqn, self.asker());
+        }
+        let callee = self.resolve_method(obj, "__getitem__");
+        matches!(callee, Callee::Project(..))
+            && self.method_targets_complete(obj, "__getitem__", &callee)
+    }
+
+    /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
+    /// the one argument `obj` runs what the reads it makes run: an item read what a subscript of
+    /// `obj` runs, a read of one name what that attribute read runs. `None` for a call of no
+    /// getter, and for a getter of one name that runs no property getter, which runs the
+    /// library's code alone. A dotted name or several names read objects no variable holds, so
+    /// what they run stays open, as it does for a getter whose name is not read here
+    /// ([`Self::getter_name`]).
+    fn getter_call_complete<'v>(
+        &self,
+        getter: VarId,
+        obj: VarId,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> Option<bool> {
+        let Callee::External(symbol) = self.resolve_call(val(getter)) else {
+            return None;
+        };
+        if Getter::class_called(&symbol)? == Getter::ITEMS {
+            return Some(self.subscript_targets_complete(val(obj)));
+        }
+        let Some(name) = self.getter_name(getter, shape, types, val) else {
+            return Some(false);
+        };
+        let getters = self.resolve_attr_load(val(obj), &name)?;
+        Some(
+            matches!(getters, Callee::Project(keys, _) if self.getter_targets_complete(val(obj), &name, &keys)),
+        )
+    }
+
+    /// The one name an `attrgetter` object of one plain name reads, when a call in the function of
+    /// `shape` makes it of constants (neither class takes a keyword, and what `*` unpacks is no
+    /// constant heki reads). A getter held elsewhere (a module global, an attribute, a parameter)
+    /// leaves what its call runs open.
+    fn getter_name<'v>(
+        &self,
+        getter: VarId,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> Option<String> {
+        let def = |v: VarId| shape.inst(v);
+        let made = match def(shape.copy_root(getter)).map(|i| &i.kind) {
+            Some(InstKind::Call {
+                callee_var: Some(class),
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) if kwargs.is_empty()
+                && let Some(Val::Ref(class)) = val(*class)
+                && Getter::is_class(class) =>
+            {
+                let names = args.iter().map(|a| {
+                    (self.str_constant_with(*a, &def, types)).map(heki_kb::LiteralValue::Str)
+                });
+                Getter::made(class, names)?
+            }
+            _ => return None,
+        };
+        match &made {
+            Getter::Attrs(paths)
+                if let [path] = paths.as_slice()
+                    && let [name] = path.as_slice() =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
         }
     }
 

@@ -3050,12 +3050,13 @@ app/settings.py:12:5: MUT114 (cached-result-mutation) [error] `debug_settings` c
 
 Such a report is exact when every return of the memo function hands out what a builtin `dict` holds under one key when it returns, and its return annotation names `list`, `dict`, or `set`. It is heuristic when some return hands out a value the memo may not hold (a new object returned without storing it, a default of `.get`), removes or changes the entry before it returns, or keeps the memo in a class attribute. A memo that clears or drops the key before every read keeps nothing and gives no report. The name decides because the code does not: a get-or-create registry of the same shape whose dict is named otherwise (`_sessions`, `_BY_NAME`) is not taken for a cache.
 
-A subscript `rows[key]` of an object whose class defines `__getitem__` reads what that method returns, as `rows.__getitem__(key)` does. A `__getitem__` that fills a memo gives heuristic reports for changes of what it hands out, because which implementation a subscript runs is not established.
+A subscript `rows[key]` of an object whose class defines `__getitem__` reads what that method returns, as `rows.__getitem__(key)` does, with the tier of that call.
 
-A call such as `shared, fresh = attrgetter("values", "fresh")(row)` selects two
-attributes. When only `values` returns a cached list and `fresh` builds a new one,
-`MUT114` reports an append to `shared` and allows an append to `fresh`.
-For `itemgetter` with several keys, each position likewise keeps the result for its own key.
+A call of an `operator.attrgetter` or `itemgetter` object reads what its names or keys read, with
+the tier of the plain read: `attrgetter("values")(row)` is `row.values`, `itemgetter("a")(rows)` is
+`rows["a"]`, and `itemgetter("hosts")(load_config())` changes what the cached dict holds, as
+`load_config()["hosts"]` does. With several names or keys the getter returns a new tuple, whose
+items are followed only as values below the getter's argument.
 
 An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a memo. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
 
@@ -3064,14 +3065,9 @@ An exact `MUT114` report is an error, so it fails the run. A heuristic one fails
 For a value that is shared without a cache, name its producers in a `readonly-returns` contract, with `deep = true` to cover what is below the result. `MUT202` reports a change of what a producer returned, directly or through the functions that return it. Tier: heuristic, contract ([`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/)).
 
 Suppose `root.child` is a property that returns a shared object. With `deep = true`,
-`attrgetter("child.items")(root).append(1)` changes the list stored on that object.
-`MUT202` follows the stored field through the dotted lookup. A property that creates
-a new list for each call gives the caller a separate list.
-A subscript `row["a"]` reads what the `__getitem__` of `row`'s class returns, as its call does, and keeps the origin of each position of a tuple it returns.
-When a getter selects several fields, `MUT202` checks the one the caller uses.
-For example, `attrgetter("child.items", "child.fresh")(root)[0]` still reaches
-the shared list. If an `itemgetter` lookup returns a pair, a second index selects
-the member of that pair.
+`root.child.items.append(1)` changes the list stored on that object, and so does
+`attrgetter("child.items")(root).append(1)`: a dotted getter reads what the attribute chain reads.
+A subscript `row["a"]` reads what the `__getitem__` of `row`'s class returns, as its call does, and keeps the origin of each position of a tuple it returns. `itemgetter("a")(row)` reads the same.
 
 ```toml
 # heki.toml

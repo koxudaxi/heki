@@ -1676,8 +1676,9 @@ def fresh_slice(rows: Fresh):
 /// value is what the method returns. A memo the method fills hands the object it keeps for a key
 /// to every later subscript with that key, read directly, through a local, through a function
 /// returning the subscript, or on `self` inside the class, as a call of a method filling the same
-/// memo does. Which implementation a subscript runs is not established, so each claim is
-/// heuristic. A `__getitem__` building a new list hands out nothing shared, for a key or a slice.
+/// memo does. Each claim is heuristic, as the method's own call would be: the memos hand out a
+/// value of no annotated container kind, or an instance of a class, or through another function.
+/// A `__getitem__` building a new list hands out nothing shared, for a key or a slice.
 #[test]
 fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
     let p = Project::new("mut114_subscript_getitem");

@@ -354,7 +354,8 @@ pub enum Derivation {
 /// which its summary says (`EffectSummary::returns_protected`), not its name. A `dict` built
 /// from a mapping and other arguments (`own_items`: `dict(m, k=v)`) holds their values under
 /// their keys, so it is not followed, as a dict display with entries of its own is not
-/// ([`display_copies`]).
+/// ([`display_copies`]). A call the catalog says returns what it reads of its first argument
+/// (`returns_read`: `itemgetter(k)(obj)` is `obj[k]`) gives an element of it.
 pub fn call_derivation(
     method: Option<&str>,
     callee: &Callee,
@@ -368,6 +369,13 @@ pub fn call_derivation(
     };
     if method.is_none() && own_items && matches!(symbol, "builtins.dict" | "builtins.frozendict") {
         return None;
+    }
+    let reads_operand = method.is_none()
+        && (kb.invoked(symbol).into_iter())
+            .flat_map(|i| &i.values)
+            .any(|v| v.returns_read && v.names(Some(0), None));
+    if reads_operand {
+        return Some(Derivation::Step(ReturnStep::ELEMENT));
     }
     let catalogued = kb.lookup(symbol).and_then(|e| e.copy_sanitizer);
     let copies_by_name =

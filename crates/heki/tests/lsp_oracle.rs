@@ -5105,9 +5105,9 @@ fn steps_stdlib_inherited_members() -> Vec<Step> {
 fn steps_getter_constants() -> Vec<Step> {
     const MODEL: &str = "class Node:\n    flag: bool\n    size: int\n";
     const ROW: &str = "class Row:\n    def __getitem__(self, key):\n        return key\n";
-    const PAIR: &str = "from operator import attrgetter\n\nPAIR = attrgetter('fresh', 'values')\n";
+    const FIELD: &str = "from operator import attrgetter\n\nFIELD = attrgetter('fresh')\n";
     const PICK: &str = r#"from functools import cache
-from pkg.getter_pair import PAIR
+from pkg.getter_field import FIELD
 
 @cache
 def shared() -> list:
@@ -5123,7 +5123,7 @@ class Row:
         return []
 
 def update(row: Row):
-    PAIR(row)[0].append(1)
+    FIELD(row).append(1)
 "#;
     const WORKER: &str = "from concurrent.futures import ThreadPoolExecutor\nfrom functools import cache\nfrom operator import itemgetter\nfrom pkg.getter_row import Row\n\n@cache\ndef row() -> Row:\n    return Row()\n\ndef read(pool: ThreadPoolExecutor):\n    return pool.submit(itemgetter('a'), row())\n";
     const KEYS: &str = "from operator import attrgetter\n\nKEY = attrgetter(\"flag\")\n";
@@ -5222,31 +5222,32 @@ class Holder:
         )
         .reported("pkg/getter_worker.py", &[]),
         Step::new(
-            "a caller changes the fresh member of a getter tuple",
+            "a caller changes the fresh list a getter held in another module reads",
             vec![
-                Action::Create("pkg/getter_pair.py", PAIR.to_owned()),
+                Action::Create("pkg/getter_field.py", FIELD.to_owned()),
                 Action::Create("pkg/getter_pick.py", PICK.to_owned()),
             ],
         )
         .reported("pkg/getter_pick.py", &[]),
         Step::new(
-            "the cached list moves to the position the caller changes",
+            "the getter comes to read the cached list",
             vec![save(
-                "pkg/getter_pair.py",
-                &PAIR.replace("'fresh', 'values'", "'values', 'fresh'"),
+                "pkg/getter_field.py",
+                &FIELD.replace("'fresh'", "'values'"),
             )],
         )
         .present(&[("pkg/getter_pick.py", "MUT114")]),
         Step::new(
-            "the getter selects the fresh list first again",
-            vec![save("pkg/getter_pair.py", PAIR)],
+            "the getter reads the fresh list again",
+            vec![save("pkg/getter_field.py", FIELD)],
         )
         .reported("pkg/getter_pick.py", &[]),
     ]
 }
 
-/// A cached property below a plain field is held on an existing object. An
-/// edit can make the intermediate field a property that returns a fresh one.
+/// A cached property below a plain field is held on an existing object. An edit can make the
+/// intermediate field a property that returns a fresh one. A dotted getter changes what is below
+/// the value a property gives while that property returns the producer's value.
 fn steps_getter_receivers() -> Vec<Step> {
     const STORED: &str = r#"from functools import cached_property
 import requests
@@ -5261,10 +5262,13 @@ class Holder:
 class Row:
     inner: Holder
 
+def shared_row() -> Row:
+    return Row()
+
 class Root:
-    @cached_property
+    @property
     def row(self) -> Row:
-        return Row()
+        return shared_row()
 "#;
     const USE: &str = r#"from operator import attrgetter
 from pkg.getter_row import Root, Row
@@ -5274,9 +5278,6 @@ def read(rows: list[Row]):
 
 def add(root: Root):
     attrgetter("row.inner.items")(root).append(1)
-
-def add_selected(root: Root):
-    attrgetter("row", "row.inner.items")(root)[1].append(1)
 "#;
     let computed = STORED.replace(
         "inner: Holder",
@@ -5287,23 +5288,36 @@ def add_selected(root: Root):
             "the dotted getter reads a plain field",
             vec![
                 Action::Configure(format!(
-                    "{CONFIG}\n[[tool.heki.readonly-returns]]\nname = \"rows\"\nproducers = [\"pkg.getter_row.Root.row\"]\ndeep = true\n"
+                    "{CONFIG}\n[[tool.heki.readonly-returns]]\nname = \"rows\"\nproducers = [\"pkg.getter_row.shared_row\"]\ndeep = true\n"
                 )),
                 Action::Create("pkg/getter_row.py", STORED.to_owned()),
                 Action::Create("pkg/getter_map.py", USE.to_owned()),
             ],
         )
-        .reported("pkg/getter_map.py", &[(8, "MUT202"), (11, "MUT202")]),
+        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
         Step::new(
             "the field becomes a property that builds a holder",
             vec![save("pkg/getter_row.py", &computed)],
         )
-        .reported("pkg/getter_map.py", &[(5, "EFF102")]),
+        .present(&[("pkg/getter_map.py", "EFF102")]),
         Step::new(
             "the caller reads a plain field again",
             vec![save("pkg/getter_row.py", STORED)],
         )
-        .reported("pkg/getter_map.py", &[(8, "MUT202"), (11, "MUT202")]),
+        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
+        Step::new(
+            "the property stops returning the producer's value",
+            vec![save(
+                "pkg/getter_row.py",
+                &STORED.replace("return shared_row()", "return Row()"),
+            )],
+        )
+        .reported("pkg/getter_map.py", &[]),
+        Step::new(
+            "it returns the producer's value again",
+            vec![save("pkg/getter_row.py", STORED)],
+        )
+        .reported("pkg/getter_map.py", &[(8, "MUT202")]),
     ]
 }
 
@@ -5337,6 +5351,36 @@ fn steps_subscript_memos() -> Vec<Step> {
             vec![save("pkg/subscript_rows.py", ROWS)],
         )
         .reported("pkg/subscript_use.py", &[(6, "MUT114"), (10, "MUT114")]),
+    ]
+}
+
+/// `MUT114` through a subscript and an `itemgetter` call has the tier of the call of the
+/// `__getitem__` they run: exact while the class in another module has no subclass defining its
+/// own, heuristic once a third module adds one, and exact again when it is gone.
+fn steps_subscript_cached_getitem() -> Vec<Step> {
+    const ROWS: &str = "from functools import cache\n\n\nclass Rows:\n    @cache\n    def __getitem__(self, key):\n        return [key]\n";
+    const USE: &str = "from operator import itemgetter\n\nfrom pkg.cached_rows import Rows\n\n\ndef add(rows: Rows):\n    rows[\"a\"].append(1)\n\n\ndef add_by_getter(rows: Rows):\n    itemgetter(\"a\")(rows).append(1)\n";
+    const EMPTY: &str = "from pkg.cached_rows import Rows\n\n\nclass EmptyRows(Rows):\n    def __getitem__(self, key):\n        return []\n";
+    const REPORTED: Reported = &[(7, "MUT114"), (11, "MUT114")];
+    vec![
+        Step::new(
+            "a subscript and a getter run the cached `__getitem__` of a class in another module",
+            vec![
+                Action::Create("pkg/cached_rows.py", ROWS.to_owned()),
+                Action::Create("pkg/cached_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/cached_use.py", REPORTED),
+        Step::new(
+            "a subclass in a third module defines its own `__getitem__`",
+            vec![Action::Create("pkg/cached_empty.py", EMPTY.to_owned())],
+        )
+        .present(&[("pkg/cached_use.py", "MUT114")]),
+        Step::new(
+            "the subclass is gone",
+            vec![Action::Delete("pkg/cached_empty.py")],
+        )
+        .reported("pkg/cached_use.py", REPORTED),
     ]
 }
 
@@ -16303,6 +16347,7 @@ sessions!(editing, Session::start, {
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
+    subscript_cached_getitem: steps_subscript_cached_getitem,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
