@@ -708,10 +708,10 @@ struct CacheEvents {
     /// that may put a value under `prop`, and the writes of other attributes, the stores and
     /// removals under other names, and the other calls.
     steps: Vec<Vec<(u32, EntryStep)>>,
-    /// What the `self` calls at each span leave of the entry
-    /// ([`ProjectIndex::self_call_leaves_cached`], joined over the sites of the span: a `finally`
-    /// body is built once per way out of its `try`), an open answer read as the rule reads it
-    /// ([`OpenCall`]).
+    /// What the `self` calls and the project calls handed the instance at each span leave of the
+    /// entry ([`ProjectIndex::call_leaves_cached`], joined over the sites of the span: a
+    /// `finally` body is built once per way out of its `try`), an open answer read as the rule
+    /// reads it ([`OpenCall`]).
     calls: FxHashMap<Span, CallLeaves>,
     /// Per block, whether every normal path from its start to a return passes an invalidation.
     covered: Vec<bool>,
@@ -760,25 +760,26 @@ impl CacheEvents {
         prop: &str,
         open_call: OpenCall,
     ) -> Self {
-        // What the `self` calls of the method do to the property, by span.
-        let calls_on_self = (flow.blocks.iter().flat_map(|b| &b.events))
-            .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_)));
+        // What the calls of the method do to the property, by span.
+        let calls_made = (flow.blocks.iter().flat_map(|b| &b.events))
+            .any(|(_, event)| matches!(event, CacheEvent::SelfCall(_) | CacheEvent::Calls(_)));
         let mut calls: FxHashMap<Span, CallLeaves> = FxHashMap::default();
-        let own_sites = (calls_on_self
-            .then(|| sites.get_or_init(|| crate::sites_by_caller(index))))
-        .and_then(|sites| sites.get(method))
-        .into_iter()
-        .flatten()
-        .filter(|(p, _)| *p == path)
-        .map(|(_, site)| *site);
-        for site in own_sites.filter(|site| site.recv_is_self) {
+        let own_sites = (calls_made.then(|| sites.get_or_init(|| crate::sites_by_caller(index))))
+            .and_then(|sites| sites.get(method))
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| *p == path)
+            .map(|(_, site)| *site);
+        for site in own_sites.filter(|site| site.recv_is_self || heki_effect::hands_instance(site))
+        {
             let leaves = calls.entry(site.span).or_default();
-            *leaves = leaves.join(index.self_call_leaves_cached(site, prop));
+            *leaves = leaves.join(index.call_leaves_cached(site, prop));
         }
         if matches!(open_call, OpenCall::Invalidates) {
             // An open answer is given only for a call of a method that removes the entry.
             for leaves in calls.values_mut() {
                 leaves.holding.open = false;
+                leaves.raised.open = false;
             }
         }
         // A name the flow does not name sees only what every name sees.
@@ -811,6 +812,7 @@ impl CacheEvents {
         let raised = |at: Holds, step: EntryStep| at.raised(step, |span| out.leaves(span));
         // Open: no value at any block, and no write or read is reported.
         out.at_start = at_block_starts(flow, &flow_steps, Some(name), &budget, after, raised)
+            .map(|holds| holds.at_start)
             .open_means(vec![Holds::default(); n]);
         out
     }

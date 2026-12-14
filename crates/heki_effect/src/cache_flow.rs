@@ -883,16 +883,18 @@ pub struct FlowBlock {
     pub succs: Vec<BlockId>,
     /// The block ends in `return`.
     pub returns: bool,
-    /// Where an exception raised in the block continues.
+    /// Where an exception raised in the block continues (`None`: it leaves the method).
     pub exc_target: Option<BlockId>,
-    /// Where an exception may leave the block for [`Self::exc_target`], each as the index of
-    /// the first instruction it has not run, in order: an instruction that may raise (a call
-    /// also the one after it, as it may raise after doing part of what it does), the block's end
-    /// for a `raise`, and the instruction after a removal of an entry (`del self.<name>`, a
-    /// removal from `self.__dict__`), which raises only when the entry is absent, so that the
-    /// entry is gone after it either way. Loading the instance's own `__dict__` does not raise:
-    /// the class keeps its cached values there. Of points with no event or write of the method
-    /// between them, only the first is kept: the entry holds the same at each.
+    /// Where an exception may leave the block for [`Self::exc_target`], or the method where the
+    /// block has none, each as the index of the first instruction it has not run, in order: an
+    /// instruction that may raise (a call also the one after it, as it may raise after doing
+    /// part of what it does, and a `self` call only that one: what its method may hold where it
+    /// raises covers a raise before its first instruction), the block's end for a `raise`, and
+    /// the instruction after a removal of an entry (`del self.<name>`, a removal from
+    /// `self.__dict__`), which raises only when the entry is absent, so that the entry is gone
+    /// after it either way. Loading the instance's own `__dict__` does not raise: the class
+    /// keeps its cached values there. Of points with no event or write of the method between
+    /// them, only the first is kept: the entry holds the same at each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<u32>,
     pub events: Vec<(u32, CacheEvent)>,
@@ -1290,13 +1292,16 @@ enum OwnRemoval {
     All,
 }
 
-/// What the `self` calls at one span leave of the entry of a cached property in the caller's
-/// instance (`callgraph::self_call_leaves`), as the walk of a cache flow reads them
-/// ([`Holds::after`]): in [`returns_keeping`], and in `MUT101` and `MUT111`.
+/// What the calls at one span leave of the entry of a cached property in the caller's instance
+/// (`callgraph::call_leaves`): the `self` calls, and the project calls handed the instance
+/// ([`EntryStep::Calls`]), as the walk of a cache flow reads them ([`Holds::after`]): in
+/// [`returns_keeping`], and in `MUT101` and `MUT111`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CallLeaves {
     /// What the targets may return holding, joined.
     pub holding: ReturnsHolding,
+    /// What the targets may hold where they raise, joined ([`raised_call`]).
+    pub raised: ReturnsHolding,
     /// Some callee removes the entry on some path: nothing may be there after the call.
     pub removes: bool,
     /// Some callee reads the property, which computes the value where the entry is absent.
@@ -1304,9 +1309,11 @@ pub struct CallLeaves {
 }
 
 impl CallLeaves {
-    /// What a call of a method that removes no entry leaves: the entry as it was.
+    /// What a call of a method that removes no entry leaves: the entry as it was, where it
+    /// returns and where it raises.
     pub const KEEPS: Self = Self {
         holding: ReturnsHolding::KEPT,
+        raised: ReturnsHolding::KEPT,
         removes: false,
         reads: false,
     };
@@ -1315,6 +1322,7 @@ impl CallLeaves {
     pub fn join(self, other: Self) -> Self {
         Self {
             holding: self.holding.join(other.holding),
+            raised: self.raised.join(other.raised),
             removes: self.removes || other.removes,
             reads: self.reads || other.reads,
         }
@@ -1477,7 +1485,7 @@ impl Holds {
     pub fn after(self, step: EntryStep, leaves: impl Fn(Span) -> CallLeaves) -> Self {
         match step {
             EntryStep::Removes => self.map(|_| Self::of(Hold::Absent)),
-            EntryStep::SelfCall(span) => {
+            EntryStep::SelfCall(span) | EntryStep::Calls(span) => {
                 let leaves = leaves(span);
                 self.map(|h| after_call(h, leaves))
             }
@@ -1489,7 +1497,7 @@ impl Holds {
     }
 
     /// What the entry may hold where an exception from `step` goes, `step` having raised partway:
-    /// a `self` call may leave what its targets may hold at any point ([`raised_call`]). Any
+    /// a `self` call leaves what its targets may hold where they raise ([`raised_call`]). Any
     /// other step leaves what it leaves after it: a removal raises only when the entry is
     /// absent, and the others raise before they change it (the state before them is taken
     /// at their own index).
@@ -1525,27 +1533,28 @@ fn after_call(held: Hold, leaves: CallLeaves) -> Holds {
     ])
 }
 
-/// What the entry under one name may hold where a `self` call that leaves `leaves` raised
-/// partway, along a path holding `held` before it: what its targets may hold at any point, as far
-/// as their facts tell. That is what was there, also changed by writes and calls done, nothing
-/// where a target removes the entry, a value computed where one reads the property (also changed
-/// since), a value stored where one stores under the name, and what a normal return leaves (an
-/// open value where heki cannot tell).
+/// What the entry under one name may hold where a `self` call that leaves `leaves` raised,
+/// along a path holding `held` before it: what its targets may hold where they raise
+/// ([`CallLeaves::raised`]). Where that is the value from before the call, it is what was there,
+/// also changed by writes and calls done before the raise, and computed where a target reads the
+/// property, also changed since. Nothing may be there where a target removes the entry, and an
+/// open answer leaves the value from before open.
 fn raised_call(held: Hold, leaves: CallLeaves) -> Holds {
-    let read = leaves.reads.then(|| held.read());
+    let raised = leaves.raised;
+    let read = (raised.kept && leaves.reads).then(|| held.read());
     Holds::of_each([
-        (true, held),
-        (true, held.changed()),
-        (leaves.removes, Hold::Absent),
-        (leaves.reads && leaves.removes, Hold::Computed),
-        (leaves.reads && leaves.removes, Hold::Changed),
-        (leaves.holding.stored, Hold::Stored),
+        (raised.kept, held),
+        (raised.kept, held.changed()),
+        (raised.open, held.opened()),
+        (raised.open || leaves.removes, Hold::Absent),
+        (raised.computed, Hold::Computed),
+        (raised.changed, Hold::Changed),
+        (raised.stored, Hold::Stored),
     ])
     .join(Holds::of_each(
         read.into_iter()
             .flat_map(|r| [(true, r), (true, r.changed())]),
     ))
-    .join(after_call(held, leaves))
 }
 
 /// What one instruction of a cache flow does to the entry under one name: the first of what
@@ -1564,11 +1573,14 @@ pub enum EntryStep {
     /// A store in `self.__dict__` under keys heki cannot list: it may put a value under the
     /// name, or not.
     StoresAny,
+    /// A project call on another receiver or the getter of another property
+    /// ([`CacheEvent::Calls`]): one handed the instance, whose targets remove the entry of the
+    /// parameter they bind it to, removes it ([`CallLeaves`]), and any other changes what the
+    /// getter reads, as [`Self::Changes`].
+    Calls(Span),
     /// Anything else that may change what the getter reads: a write of another attribute, a
     /// store or removal under another name, a removal that may be another object's
-    /// ([`CacheEvent::MayRemove`]), a project call on another receiver or the getter of another
-    /// property ([`CacheEvent::Calls`]), and code heki cannot follow
-    /// ([`CacheEvent::MayRemoveAny`]).
+    /// ([`CacheEvent::MayRemove`]), and code heki cannot follow ([`CacheEvent::MayRemoveAny`]).
     Changes,
 }
 
@@ -1583,16 +1595,17 @@ impl EntryStep {
             Self::Reads => 2,
             Self::Stores => 3,
             Self::StoresAny => 4,
-            Self::Changes => 5,
+            Self::Calls(_) => 5,
+            Self::Changes => 6,
         }
     }
 
-    /// The step `self` covers a write before it with: a removal, or a `self` call that removes
-    /// the entry whenever it returns ([`CallLeaves::removes_on_every_return`]).
+    /// The step `self` covers a write before it with: a removal, or a call that removes the
+    /// entry whenever it returns ([`CallLeaves::removes_on_every_return`]).
     pub fn removes_on_every_path(self, leaves: impl Fn(Span) -> CallLeaves) -> bool {
         match self {
             Self::Removes => true,
-            Self::SelfCall(span) => leaves(span).removes_on_every_return(),
+            Self::SelfCall(span) | Self::Calls(span) => leaves(span).removes_on_every_return(),
             _ => false,
         }
     }
@@ -1625,6 +1638,7 @@ impl FlowItem {
             Self::Event(CacheEvent::StoresEntry(n)) if name == Some(n) => EntryStep::Stores,
             Self::Event(CacheEvent::StoresAnyEntry) => EntryStep::StoresAny,
             Self::Event(CacheEvent::SelfCall(span)) => EntryStep::SelfCall(span),
+            Self::Event(CacheEvent::Calls(span)) => EntryStep::Calls(span),
             Self::Write { attr, stores } if name == Some(attr) => {
                 return stores.then_some(EntryStep::Stores);
             }
@@ -1633,8 +1647,7 @@ impl FlowItem {
                 | CacheEvent::RemoveEntry(_)
                 | CacheEvent::StoresEntry(_)
                 | CacheEvent::MayRemove(_)
-                | CacheEvent::MayRemoveAny
-                | CacheEvent::Calls(_),
+                | CacheEvent::MayRemoveAny,
             )
             | Self::Write { .. } => EntryStep::Changes,
         })
@@ -1727,11 +1740,12 @@ fn entering(block: &FlowBlock, name: Option<u32>, at: Holds) -> Holds {
 
 /// Carries `at`, what the entry under one name holds where `block` starts, through its steps
 /// (`steps`, [`FlowSteps::of_block`]) with `after`, and returns what it holds at the block's end.
-/// `enter` is called with the block's handler and what the entry may hold at the points an
-/// exception may leave the block from ([`FlowBlock::raises`]: after the steps before each,
-/// the step right before it as it is where it raised partway, `raised`), and with each successor
-/// and what it holds at the block's end (nothing along `lacks_to`, the edge along which the
-/// entry is absent: [`FlowBlock::lacks_along`]).
+/// `enter` is called with where an exception goes from the block (its handler, `None` where it
+/// leaves the method) and what the entry may hold at the points an exception may leave the block
+/// from ([`FlowBlock::raises`]: after the steps before each, the step right before it as it is
+/// where it raised partway, `raised`), and with each successor and what it holds at the block's
+/// end (nothing along `lacks_to`, the edge along which the entry is absent:
+/// [`FlowBlock::lacks_along`]).
 fn through_block(
     block: &FlowBlock,
     steps: impl Iterator<Item = (u32, EntryStep)>,
@@ -1739,39 +1753,48 @@ fn through_block(
     after: impl Fn(Holds, EntryStep) -> Holds,
     raised: impl Fn(Holds, EntryStep) -> Holds,
     lacks_to: Option<BlockId>,
-    mut enter: impl FnMut(BlockId, Holds),
+    mut enter: impl FnMut(Option<BlockId>, Holds),
 ) -> Holds {
     let mut at = at;
     let mut steps = steps.peekable();
-    if let Some(handler) = block.exc_target {
-        let mut caught = Holds::default();
-        for &point in &block.raises {
-            while let Some((index, step)) = steps.next_if(|(i, _)| *i < point) {
-                if index.saturating_add(1) == point {
-                    caught = caught.join(raised(at, step));
-                }
-                at = after(at, step);
+    let mut caught = Holds::default();
+    for &point in &block.raises {
+        while let Some((index, step)) = steps.next_if(|(i, _)| *i < point) {
+            if index.saturating_add(1) == point {
+                caught = caught.join(raised(at, step));
             }
-            caught = caught.join(at);
+            at = after(at, step);
         }
-        enter(handler, caught);
+        caught = caught.join(at);
+    }
+    if !block.raises.is_empty() {
+        enter(block.exc_target, caught);
     }
     let at = steps.fold(at, |at, (_, step)| after(at, step));
     for &succ in &block.succs {
         if lacks_to == Some(succ) {
-            enter(succ, after(at, EntryStep::Removes));
+            enter(Some(succ), after(at, EntryStep::Removes));
         } else {
-            enter(succ, at);
+            enter(Some(succ), at);
         }
     }
     at
 }
 
+/// What the entry under one name may hold in a cache flow ([`at_block_starts`]).
+pub struct FlowHolds {
+    /// Per block, what it may hold where the block starts. A block no path enters holds
+    /// nothing.
+    pub at_start: Vec<Holds>,
+    /// What it may hold where an exception leaves the method.
+    pub at_raise: Holds,
+}
+
 /// What the entry under `name` may hold where each block of `flow` starts (`steps`, its steps),
-/// as the method's start holds the value from before ([`Hold::Kept`]): a reach over `(block,
-/// what the entry holds at its start)`, each pair carried through the block ([`through_block`]),
-/// each visit of a block paying for its events and writes. Open when the budget runs out: the
-/// blocks a path not walked enters may hold more.
+/// and where an exception leaves the method, as the method's start holds the value from before
+/// ([`Hold::Kept`]): a reach over `(block, what the entry holds at its start)`, each pair carried
+/// through the block ([`through_block`]), each visit of a block paying for its events and
+/// writes. Open when the budget runs out: the blocks a path not walked enters may hold more.
 pub fn at_block_starts(
     flow: &CacheFlow,
     steps: &FlowSteps,
@@ -1779,12 +1802,13 @@ pub fn at_block_starts(
     budget: &Budget,
     after: impl Fn(Holds, EntryStep) -> Holds,
     raised: impl Fn(Holds, EntryStep) -> Holds,
-) -> Answer<Vec<Holds>> {
+) -> Answer<FlowHolds> {
     // A walk after the budget ran out builds nothing: the names of one flow share it.
     if budget.spent() {
         return Answer::Open;
     }
     let mut at_start = vec![Holds::default(); flow.blocks.len()];
+    let mut at_raise = Holds::default();
     let starts: Vec<(usize, Hold)> = (flow.blocks.first().into_iter())
         .flat_map(|first| entering(first, name, Holds::of(Hold::Kept)).each())
         .map(|h| (0, h))
@@ -1796,7 +1820,11 @@ pub fn at_block_starts(
     let next = |(b, held): (usize, Hold), out: &mut Vec<(usize, Hold)>| {
         let block = &flow.blocks[b];
         let _ = budget.take(steps.len(b));
-        let enter = |s: BlockId, at: Holds| {
+        let enter = |s: Option<BlockId>, at: Holds| {
+            let Some(s) = s else {
+                at_raise = at_raise.join(at);
+                return;
+            };
             let s = s.0 as usize;
             let entered = flow.blocks.get(s).into_iter();
             out.extend(entered.flat_map(|b| entering(b, name, at).each().map(move |h| (s, h))));
@@ -1816,16 +1844,17 @@ pub fn at_block_starts(
         at_start[b] = at_start[b].with(held);
         Visit::<()>::Expand
     });
-    walked.map(|_| at_start)
+    walked.map(|_| FlowHolds { at_start, at_raise })
 }
 
-/// [`crate::KeptFacts::returns_holding_cached`] of a method from its cache flow: for each name
-/// (`*`: every name, only [`ReturnsHolding::kept`] and [`ReturnsHolding::open`]), what the entry
-/// may hold at a normal return, from what it holds where each block starts
-/// ([`at_block_starts`]) carried to the block's return. The value held when the method was
+/// [`crate::KeptFacts::returns_holding_cached`] and [`crate::KeptFacts::raises_holding_cached`]
+/// of a method from its cache flow: for each name (`*`: every name, only
+/// [`ReturnsHolding::kept`] and [`ReturnsHolding::open`]), what the entry may hold at a normal
+/// return, from what it holds where each block starts ([`at_block_starts`]) carried to the
+/// block's return, and where an exception leaves the method. The value held when the method was
 /// called stays along a path that passes no removal under the name and no
-/// `self.__dict__.clear()`, and only `self` calls that may return with it kept (`call_leaves`,
-/// `None`: with every entry kept), as `MUT101` and `MUT111` read the same steps
+/// `self.__dict__.clear()`, and only calls that may return with it kept (`call_leaves`, `None`:
+/// with every entry kept), as `MUT101` and `MUT111` read the same steps
 /// ([`FlowSteps::of_block`]). Each name the method removes itself (and each it may remove from
 /// another object) and each of `also` (those it removes through its calls) is decided on its
 /// own, and so are the names it reads when it clears its namespace, itself or through a call
@@ -1837,7 +1866,7 @@ pub(crate) fn returns_keeping<'a>(
     also: impl IntoIterator<Item = &'a str>,
     every: bool,
     call_leaves: impl Fn(Span, Option<&str>) -> CallLeaves,
-) -> BTreeMap<String, ReturnsHolding> {
+) -> BTreeMap<String, Holding> {
     let steps = FlowSteps::of(flow);
     let mut names: BTreeSet<u32> = BTreeSet::new();
     let mut read: FxHashSet<u32> = FxHashSet::default();
@@ -1877,7 +1906,7 @@ pub(crate) fn returns_keeping<'a>(
         Some(name) => name.as_str(),
         None => extra[n as usize - flow.names.len()],
     };
-    let mut out: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
+    let mut out: BTreeMap<String, Holding> = BTreeMap::new();
     for name in names.into_iter().map(Some).chain([None]) {
         // What the `self` calls at a span leave, once per span.
         let leaves: RefCell<FxHashMap<Span, CallLeaves>> = RefCell::default();
@@ -1893,34 +1922,58 @@ pub(crate) fn returns_keeping<'a>(
         let after = |at: Holds, step: EntryStep| followed(at.after(step, leaves_at));
         let raised = |at: Holds, step: EntryStep| followed(at.raised(step, leaves_at));
         let held = match at_block_starts(flow, &steps, name, budget, after, raised) {
-            Answer::Known(at_start) => {
+            Answer::Known(holds) => {
                 let mut at_return = Holds::default();
                 for (b, block) in flow.blocks.iter().enumerate() {
-                    if block.returns && at_start[b] != Holds::default() {
+                    if block.returns && holds.at_start[b] != Holds::default() {
                         let end = (steps.of_block(b, name))
-                            .fold(at_start[b], |at, (_, step)| after(at, step));
+                            .fold(holds.at_start[b], |at, (_, step)| after(at, step));
                         at_return = at_return.join(end);
                     }
                 }
-                ReturnsHolding {
-                    kept: at_return.has(Hold::Kept),
-                    computed: at_return.has(Hold::Computed),
-                    changed: at_return.has(Hold::Changed),
-                    stored: at_return.has(Hold::Stored),
-                    open: at_return.has(Hold::Open),
+                Holding {
+                    returns: ReturnsHolding::of(at_return),
+                    raises: ReturnsHolding::of(holds.at_raise),
                 }
             }
-            // An undecided walk establishes no removal, nor any value at a return.
-            Answer::Open => ReturnsHolding {
-                open: true,
-                ..ReturnsHolding::default()
-            },
+            // An undecided walk establishes no removal, nor any value at a return or a raise.
+            Answer::Open => {
+                let open = ReturnsHolding {
+                    open: true,
+                    ..ReturnsHolding::default()
+                };
+                Holding {
+                    returns: open,
+                    raises: open,
+                }
+            }
         };
-        if held != ReturnsHolding::default() {
+        if held != Holding::default() {
             out.insert(name.map_or("*", name_of).to_owned(), held);
         }
     }
     out
+}
+
+/// What the entry under one name may hold where a method returns normally and where an exception
+/// leaves it ([`returns_keeping`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Holding {
+    pub returns: ReturnsHolding,
+    pub raises: ReturnsHolding,
+}
+
+impl ReturnsHolding {
+    /// The ways `holds` names.
+    fn of(holds: Holds) -> Self {
+        Self {
+            kept: holds.has(Hold::Kept),
+            computed: holds.has(Hold::Computed),
+            changed: holds.has(Hold::Changed),
+            stored: holds.has(Hold::Stored),
+            open: holds.has(Hold::Open),
+        }
+    }
 }
 
 /// The variables of `f` that are its `self` (its first parameter, through copies).
@@ -2829,8 +2882,7 @@ fn flow_blocks(
         for (index, inst) in bb.insts.iter().enumerate() {
             let at = u32::try_from(index).unwrap_or(u32::MAX);
             kept_events(bb.id, at, names, &mut events);
-            let raises_from = bb.exc_target.is_some()
-                && inst.kind.may_raise()
+            let raises_from = inst.kind.may_raise()
                 && namespace_load(&inst.kind, |v| types.get(&v))
                     .is_none_or(|(_, obj)| !self_vars.contains(&obj));
             // `getattr(self, "data")` calls the getter as `self.data` does: a read, whose getter
@@ -2857,7 +2909,8 @@ fn flow_blocks(
             };
             if raises_from {
                 // A removal raises only when the entry is absent: it is gone after it either
-                // way. A call may raise after doing part of what it does, or before.
+                // way. A call may raise after doing part of what it does, or before: for a
+                // `self` call, its method's facts of where it raises tell both.
                 let removes = matches!(
                     event,
                     Some(
@@ -2870,7 +2923,7 @@ fn flow_blocks(
                     inst.kind,
                     InstKind::MethodCall { .. } | InstKind::Call { .. }
                 );
-                if !removes {
+                if !removes && !self_call {
                     raises.push(at);
                 }
                 if removes || calls {
@@ -2898,7 +2951,7 @@ fn flow_blocks(
         // The block's end (a branch's truth test, a `raise`) is a point past its instructions.
         let end = u32::try_from(bb.insts.len()).unwrap_or(u32::MAX);
         kept_events(bb.id, end, names, &mut events);
-        if bb.exc_target.is_some() && matches!(bb.terminator, Terminator::Raise(_)) {
+        if matches!(bb.terminator, Terminator::Raise(_)) {
             raises.push(end.saturating_add(1));
         }
         // The index keeps the flow for the whole run: no room for more events.

@@ -2357,6 +2357,82 @@ fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fre
     );
 }
 
+/// A function the method hands its instance to that removes the entry of its parameter
+/// (`invalidate(self)`) removes the entry as the method's own removal does: the read after
+/// `refresh` is fresh on both of its paths, and a write before such a call is covered (`move`). A
+/// function that keeps the entry (`show(self)`) leaves the value from before: the read after
+/// `shown` stays reported, and so does the write before it (`move_shown`).
+const HANDED_REMOVALS: &str = r#"from functools import cached_property
+
+
+def invalidate(obj):
+    obj.__dict__.pop("data", None)
+
+
+def show(obj):
+    print(obj.path)
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def refresh(self, path):
+        if path is None:
+            invalidate(self)
+        else:
+            self.path = path
+            self.__dict__.pop("data", None)
+
+    def fresh(self, path=None):
+        self.refresh(path)
+        return self.data
+
+    def shown(self, path):
+        if path is None:
+            show(self)
+        else:
+            self.path = path
+            self.__dict__.pop("data", None)
+
+    def stale(self, path=None):
+        self.shown(path)
+        return self.data
+
+    def move(self, path, force):
+        if force:
+            self.__dict__.pop("data", None)
+        self.path = path
+        invalidate(self)
+
+    def move_shown(self, path, force):
+        if force:
+            self.__dict__.pop("data", None)
+        self.path = path
+        show(self)
+"#;
+
+#[test]
+fn a_function_handed_the_instance_that_removes_the_entry_removes_it() {
+    let p = project("mut111_handed_removals", HANDED_REMOVALS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 22, true),
+            report("MUT111", 44, true),
+            report("MUT101", 55, false),
+        ]
+    );
+}
+
 /// A deletion of the entry under a test that finds it there, `"data" in self.__dict__` or `in
 /// vars(self)` (or an early return where `not in` finds it missing), invalidates the property on
 /// every path: where the test fails no value is cached. `delattr` and `object.__delattr__` with
@@ -3132,7 +3208,9 @@ fn reads_after_calls_that_remove_the_entry_on_some_paths_stay_reported() {
 /// before to the handler, and returns with it when the handler ends: the read after `reset` is
 /// reported. A call that reads the property and then raises (`validate_and_clear`) may leave the
 /// value it computed in the handler, where a write leaves it stale and a read gets it: both are
-/// reported, heuristic.
+/// reported, heuristic. One whose method raises only after its removal (`Reloaded._reload`,
+/// where reading the file fails) brings nothing to the handler: neither its write nor the read
+/// after `_refresh` is reported.
 const RAISED_BEFORE_THE_REMOVAL: &str = r#"from functools import cached_property
 
 
@@ -3185,6 +3263,33 @@ class Checked:
         except ValueError:
             self.path = "fallback"
             return self.data
+
+
+class Reloaded:
+    def __init__(self, path):
+        self.path = path
+        self.raw = "{}"
+
+    @cached_property
+    def data(self):
+        return self.raw.strip()
+
+    def set_raw(self, raw):
+        self.raw = raw
+
+    def _reload(self):
+        self.__dict__.pop("data", None)
+        self.raw = self.path.read_text()
+
+    def _refresh(self):
+        try:
+            self._reload()
+        except FileNotFoundError:
+            self.raw = "{}"
+
+    def value(self):
+        self._refresh()
+        return self.data
 "#;
 
 #[test]
@@ -3201,15 +3306,19 @@ fn a_call_that_raises_before_its_removal_brings_the_value_to_the_handler() {
             report("MUT111", 42, false),
             report("MUT101", 51, false),
             report("MUT111", 52, false),
+            report("MUT101", 65, true),
         ]
     );
 }
 
 /// A method the class body defines under an `if`, once removing the entry and once doing
 /// nothing: a call may run either, so the read after it may find the value from before. One
-/// whose other definition only raises (`Strict`) removes the entry whenever a call returns.
+/// whose other definition only raises (`Strict`) removes the entry whenever a call returns, and
+/// so does one whose other definition is a stub under `if TYPE_CHECKING:` (`Typed`), which no
+/// call runs.
 const REMOVED_BY_ONE_DEFINITION: &str = r#"import os
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 
 class Config:
@@ -3258,6 +3367,30 @@ class Strict:
     else:
         def reset(self):
             raise NotImplementedError("reload is off")
+
+
+class Typed:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def set_path(self, path):
+        self.path = path
+
+    def view(self, path):
+        self.reset(path=path)
+        return self.data
+
+    if TYPE_CHECKING:
+        def reset(self, *, path: str) -> None: ...
+    else:
+        def reset(self, **options):
+            self.__dict__.update(options)
+            self.__dict__.pop("data", None)
 "#;
 
 #[test]
@@ -3269,9 +3402,10 @@ fn a_call_of_a_method_defined_twice_removes_the_entry_only_where_both_do() {
     assert_eq!(
         tiers(&p),
         vec![
-            report("MUT101", 15, true),
-            report("MUT111", 19, true),
-            report("MUT101", 39, true),
+            report("MUT101", 16, true),
+            report("MUT111", 20, true),
+            report("MUT101", 40, true),
+            report("MUT101", 64, true),
         ]
     );
 }

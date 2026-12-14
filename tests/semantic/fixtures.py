@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import overload
+from typing import TYPE_CHECKING, overload
 
 
 # ==============================================================================
@@ -342,6 +342,99 @@ class Refreshed:
         self.__dict__.pop("config", None)
         # MUST NOT report MUT111: `getattr` runs the getter after the pop, as `self.config` does
         return getattr(self, "config")
+
+
+
+def drop_config(holder: Handed) -> None:
+    holder.__dict__.pop("config", None)
+
+
+def show_config(holder: Handed) -> None:
+    print(holder.path)
+
+
+class Handed:
+    def __init__(self, path: str, source: str) -> None:
+        self.path = path
+        self.source = source
+
+    @cached_property
+    def config(self) -> str:
+        return "loaded:" + self.path
+
+    def set_path(self, path: str) -> None:
+        # EXPECT: MUT101 (the cached config keeps the old path)
+        self.path = path
+
+    def refresh(self, path: str | None) -> None:
+        if path is None:
+            drop_config(self)
+        else:
+            self.path = path
+            self.__dict__.pop("config", None)
+
+    def refreshed(self, path: str | None) -> str:
+        self.refresh(path)
+        # MUST NOT report MUT111: `drop_config` removes the entry of the instance it is handed
+        return self.config
+
+    def shown(self, path: str | None) -> None:
+        if path is None:
+            show_config(self)
+        else:
+            self.path = path
+            self.__dict__.pop("config", None)
+
+    def stale(self, path: str | None) -> str:
+        self.shown(path)
+        # EXPECT: MUT111 (`show_config` keeps the value `set_path` left stale)
+        return self.config
+
+    def _load(self) -> None:
+        self.__dict__.pop("config", None)
+        with open(self.source) as f:
+            self.path = f.read()
+
+    def load(self) -> None:
+        try:
+            self._load()
+        except OSError:
+            # MUST NOT report MUT101: `_load` removes the entry before anything in it can raise
+            self.path = "default"
+
+    def loaded(self) -> str:
+        self.load()
+        # MUST NOT report MUT111: `load` removes the entry on every path
+        return self.config
+
+    def _load_late(self) -> None:
+        with open(self.source) as f:
+            self.path = f.read()
+        self.__dict__.pop("config", None)
+
+    def load_late(self) -> None:
+        try:
+            self._load_late()
+        except OSError:
+            # EXPECT: MUT101 (opening the file may fail before `_load_late` removes the entry)
+            self.path = "default"
+
+    def loaded_late(self) -> str:
+        self.load_late()
+        # EXPECT: MUT111 (`load_late` returns with the value from before where opening failed)
+        return self.config
+
+    if TYPE_CHECKING:
+        def reset(self, *, path: str) -> None: ...
+    else:
+        def reset(self, **options: str) -> None:
+            self.__dict__.update(options)
+            self.__dict__.pop("config", None)
+
+    def replaced(self, path: str) -> str:
+        self.reset(path=path)
+        # MUST NOT report MUT111: the stub under `TYPE_CHECKING` never runs
+        return self.config
 
 
 class Invalidated:

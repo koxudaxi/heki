@@ -1528,6 +1528,39 @@ const RELOAD_READER: &str = "from pkg.reset_base import Base\n\n\nclass Reloader
 const PRIME_BASE_HELPER: &str =
     "\n    def prime(self, value: str) -> None:\n        self.primed = value\n";
 const PRIME_CHILD: &str = "from pkg.reset_base import Base\n\n\nclass Primed(Base):\n    def load(self, path: str, value: str) -> None:\n        self.prime(value)\n        self.path = path\n";
+/// [`RESET_BASE`] with a stub of `reset()` under `if TYPE_CHECKING:` beside the definition that
+/// runs.
+fn reset_with_typed_stub() -> String {
+    let typed = "    if TYPE_CHECKING:\n\n        def reset(self, force: bool = ...) -> None: ...\n\n    else:\n\n        def reset(self, force: bool = True) -> None:\n            self.__dict__.pop(\"config\", None)\n";
+    let once = "    def reset(self, force: bool = True) -> None:\n        self.__dict__.pop(\"config\", None)\n";
+    format!(
+        "from typing import TYPE_CHECKING\n{}",
+        RESET_BASE.replace(once, typed)
+    )
+}
+/// A subclass in another file that catches what the base-class `reset()` raises before it reads
+/// the property (`MUT101` in the handler, `MUT111` after the call).
+const RESET_CATCHER: &str = "from pkg.reset_base import Base\n\n\nclass Catcher(Base):\n    def reload(self) -> None:\n        try:\n            self.reset()\n        except OSError:\n            self.path = \"default\"\n\n    def fresh(self) -> str:\n        self.reload()\n        return self.config\n";
+/// The base class of the end of the kept-values steps, its `reset()` checking the file before
+/// (or after) it removes the entry.
+fn reset_checking(after: bool) -> String {
+    let pop = "        self.__dict__.pop(\"config\", None)\n";
+    let stat = "        os.stat(self.path)\n";
+    let body = if after {
+        format!("{pop}{stat}")
+    } else {
+        format!("{stat}{pop}")
+    };
+    format!(
+        "import os\n{}{REBASE_BASE_HELPER}{PRIME_BASE_HELPER}",
+        RESET_BASE.replace(pop, &body)
+    )
+}
+/// A function of another file that removes the entry of the instance it is handed, and a subclass
+/// whose method removes the entry itself on one branch and through that function on the other
+/// before a read (`MUT111`).
+const DROP_HELPER: &str = "def drop(obj) -> None:\n    obj.__dict__.pop(\"config\", None)\n";
+const DROP_READER: &str = "from pkg.drop_helper import drop\nfrom pkg.reset_base import Base\n\n\nclass Dropper(Base):\n    def refresh(self, path: str | None) -> None:\n        if path is None:\n            drop(self)\n        else:\n            self.path = path\n            self.__dict__.pop(\"config\", None)\n\n    def fresh(self, path: str | None = None) -> str:\n        self.refresh(path)\n        return self.config\n";
 
 // A dict built in a set's order in one module and written in another (`EFF112`): the builder
 // sorts and stops, the writer sorts the keys and stops.
@@ -2320,7 +2353,10 @@ impl Step {
 /// (`KeptFacts::returns_holding_cached`), called by a writer or before a read, and a reader in
 /// another file that calls a private base-class writer holding a value it computed again, and a
 /// base-class helper that stores a value under the property's name, called before a write in
-/// another file.
+/// another file. The base-class `reset()` may have a stub under `if TYPE_CHECKING:`, which no
+/// call runs, and may raise before or after its removal into a handler in another file
+/// (`KeptFacts::raises_holding_cached`), and a function of another file handed the instance
+/// removes its entry as the method's own removal does.
 fn steps_kept_values() -> Vec<Step> {
     const BOTH: &[(&str, &str)] = &[
         ("pkg/kept_holder.py", "MUT101"),
@@ -2512,6 +2548,11 @@ fn steps_kept_values() -> Vec<Step> {
         )
         .absent(&[("pkg/reset_reader.py", "MUT111")]),
         Step::new(
+            "the other definition is a stub under `if TYPE_CHECKING:`, which no call runs",
+            vec![save("pkg/reset_base.py", &reset_with_typed_stub())],
+        )
+        .absent(&[("pkg/reset_reader.py", "MUT111")]),
+        Step::new(
             "the reset reads the property again after the removal, and the reader writes the path \
              after calling it: the read after the write gets the value computed before it",
             vec![
@@ -2596,6 +2637,57 @@ fn steps_kept_values() -> Vec<Step> {
             )],
         )
         .present(&[("pkg/prime_child.py", "MUT101")]),
+        Step::new(
+            "a subclass in another file catches what the reset raises, and the reset removes the \
+             entry before anything in it can raise",
+            vec![
+                save("pkg/reset_base.py", &reset_checking(true)),
+                Action::Create("pkg/reset_catcher.py", RESET_CATCHER.to_owned()),
+            ],
+        )
+        .absent(&[
+            ("pkg/reset_catcher.py", "MUT101"),
+            ("pkg/reset_catcher.py", "MUT111"),
+        ]),
+        Step::new(
+            "the reset checks the file before it removes the entry: where the check fails, the \
+             handler and the read after the call find the value from before",
+            vec![save("pkg/reset_base.py", &reset_checking(false))],
+        )
+        .present(&[
+            ("pkg/reset_catcher.py", "MUT101"),
+            ("pkg/reset_catcher.py", "MUT111"),
+        ]),
+        Step::new(
+            "the reset removes the entry first again",
+            vec![save("pkg/reset_base.py", &reset_checking(true))],
+        )
+        .absent(&[
+            ("pkg/reset_catcher.py", "MUT101"),
+            ("pkg/reset_catcher.py", "MUT111"),
+        ]),
+        Step::new(
+            "a subclass's method removes the entry itself on one branch and through a function of \
+             another file it hands the instance to on the other, then reads the property",
+            vec![
+                Action::Create("pkg/drop_helper.py", DROP_HELPER.to_owned()),
+                Action::Create("pkg/drop_reader.py", DROP_READER.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/drop_reader.py", "MUT111")]),
+        Step::new(
+            "the function only reads the instance: the read may find the value from before",
+            vec![save(
+                "pkg/drop_helper.py",
+                "def drop(obj) -> None:\n    print(obj.path)\n",
+            )],
+        )
+        .present(&[("pkg/drop_reader.py", "MUT111")]),
+        Step::new(
+            "the function removes the entry again",
+            vec![save("pkg/drop_helper.py", DROP_HELPER)],
+        )
+        .absent(&[("pkg/drop_reader.py", "MUT111")]),
     ]
 }
 

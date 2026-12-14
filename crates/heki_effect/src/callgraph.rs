@@ -1186,17 +1186,18 @@ fn returns_keeping_through_self_calls(
     let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if site.recv_is_self && site.caller == *func {
+        if site.caller == *func && (site.recv_is_self || hands_instance(site)) {
             by_span.entry(site.span).or_default().push(site);
         }
     }
     let mut holding: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
+    let mut raising: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
     // A function that removes no entry leaves each one held, whatever its flows say.
     if !s.invalidates_cached.is_empty() {
         let call_leaves = |span: Span, name: Option<&str>| {
             by_span.get(&span).map_or(CallLeaves::KEEPS, |sites| {
                 (sites.iter())
-                    .map(|site| self_call_leaves(index, site, name, in_scc))
+                    .map(|site| call_leaves(index, site, name, in_scc))
                     .fold(CallLeaves::default(), CallLeaves::join)
             })
         };
@@ -1209,14 +1210,19 @@ fn returns_keeping_through_self_calls(
                 .filter(|name| *name != "*");
             for (name, held) in cache_flow::returns_keeping(flow, &budget, also, every, call_leaves)
             {
-                let joined = holding.entry(name).or_default();
-                *joined = joined.join(held);
+                for (into, held) in [(&mut holding, held.returns), (&mut raising, held.raises)] {
+                    if held != ReturnsHolding::default() {
+                        let joined = into.entry(name.clone()).or_default();
+                        *joined = joined.join(held);
+                    }
+                }
             }
         }
     }
     let mut targets: FxHashSet<*const EffectSummary> = FxHashSet::default();
     let own = flows.iter().flat_map(CacheFlow::stored_names);
     let through_calls = (by_span.values().flatten())
+        .filter(|site| site.recv_is_self)
         .filter_map(|site| self_call_targets(index, site, in_scc))
         .flatten()
         .flatten()
@@ -1244,18 +1250,38 @@ fn returns_keeping_through_self_calls(
     if !holding.is_empty() {
         s.kept_mut().returns_holding_cached = holding;
     }
+    if !raising.is_empty() {
+        s.kept_mut().raises_holding_cached = raising;
+    }
+}
+
+/// What the call `site` leaves of the entry of the cached property `name` in the caller's
+/// instance (`None`: of every entry at once): a `self` call as its targets' facts tell
+/// ([`self_call_leaves`]), and a project call handed the instance as [`handed_call_leaves`].
+fn call_leaves(
+    index: &ProjectIndex,
+    site: &CallSite,
+    name: Option<&str>,
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+) -> CallLeaves {
+    if site.recv_is_self {
+        self_call_leaves(index, site, name, in_scc)
+    } else {
+        handed_call_leaves(index, site, name)
+    }
 }
 
 /// What the `self` call `site` leaves of the entry of the cached property `name` in the caller's
 /// instance (`None`: of every entry at once, [`ReturnsHolding::kept`] and
 /// [`ReturnsHolding::open`] only): what each of its targets ([`self_call_targets`]) may return
-/// holding ([`EffectSummary::returns_holding_cached`]), joined, and whether some callee heki
-/// sees removes the entry or reads the property (a target a decorator may replace included).
-/// Open where some callee removes the entry and heki cannot list the targets or one has no facts
-/// that hold for the caller's instance: a call whose callees remove the entry nowhere keeps it, as
-/// any call. A callee of `in_scc`, the caller's own call-graph component whose facts are not final
-/// yet, counts as removing the entry whenever it returns: of a recursion that ends, the calls
-/// that return are those of the paths that do.
+/// holding ([`EffectSummary::returns_holding_cached`]) and may hold where it raises
+/// ([`EffectSummary::raises_holding_cached`]), joined, and whether some callee heki sees removes
+/// the entry or reads the property (a target a decorator may replace included). Open where some
+/// callee removes the entry and heki cannot list the targets or one has no facts that hold for
+/// the caller's instance: a call whose callees remove the entry nowhere keeps it, as any call. A
+/// callee of `in_scc`, the caller's own call-graph component whose facts are not final yet,
+/// counts as removing the entry whenever it returns: of a recursion that ends, the calls that
+/// return are those of the paths that do. Where such a call raises, heki cannot tell.
 fn self_call_leaves(
     index: &ProjectIndex,
     site: &CallSite,
@@ -1283,18 +1309,84 @@ fn self_call_leaves(
             .copied()
             .unwrap_or_default(),
     };
+    let raised = |t: &EffectSummary| match name {
+        Some(name) => t.raises_holding_cached(name),
+        None if t.invalidates_cached.is_empty() => ReturnsHolding::KEPT,
+        None => (t.kept.as_ref())
+            .and_then(|k| k.raises_holding_cached.get("*"))
+            .copied()
+            .unwrap_or_default(),
+    };
     // A call whose callees remove the entry nowhere keeps it, as any call.
     let known = ReturnsHolding {
         kept: !removes,
         open: unknown && removes && !cyclic,
         ..ReturnsHolding::default()
     };
+    let known_raised = ReturnsHolding {
+        kept: !removes,
+        open: unknown && removes,
+        ..ReturnsHolding::default()
+    };
+    let targets: Vec<&EffectSummary> = targets.into_iter().flatten().flatten().collect();
     CallLeaves {
-        holding: (targets.into_iter().flatten().flatten())
+        holding: (targets.iter().copied())
             .map(holding)
             .fold(known, ReturnsHolding::join),
+        raised: (targets.iter().copied())
+            .map(raised)
+            .fold(known_raised, ReturnsHolding::join),
         removes,
         reads,
+    }
+}
+
+/// Whether the call `site` of a method hands the method's own instance (its first parameter as
+/// itself) to a project callee.
+pub fn hands_instance(site: &CallSite) -> bool {
+    (site.project_callees().iter())
+        .any(|bc| (bc.params.iter()).any(|arg| arg.param == Some((0, None))))
+}
+
+/// What a project call on another receiver leaves of the entry of the cached property `name` in
+/// the caller's instance (`None`: of every entry at once): where it is handed the instance and
+/// every target it can run changes the parameter it binds it to under the name (under some
+/// name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may remove the
+/// value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a removal from
+/// `obj.__dict__` do, nothing is there after the call, as after the method's own removal. Any
+/// other call leaves the entry as it was, changed.
+fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>) -> CallLeaves {
+    let removes_handed = |bc: &BoundCallee| {
+        let handed = (bc.params.iter().zip(0u8..)).filter(|(arg, _)| arg.param == Some((0, None)));
+        index.summary(&bc.callee).is_some_and(|callee| {
+            let removed = callee.removes_kept();
+            let named = |path: &String| {
+                name.map_or(!path.contains(['.', '[', '*']) && !path.is_empty(), |n| {
+                    path == n
+                }) && removed.removes(path)
+            };
+            runs_at_call(callee, site)
+                && handed.clone().any(|(_, i)| {
+                    (callee.mutated_param_paths.get(&i))
+                        .is_some_and(|paths| paths.iter().any(named))
+                })
+        })
+    };
+    let callees = site.project_callees();
+    let removes = site.complete
+        && site.role == SiteRole::Call
+        && site.runner == Runner::Caller
+        && !callees.is_empty()
+        && callees.iter().all(removes_handed);
+    if removes {
+        CallLeaves {
+            holding: ReturnsHolding::default(),
+            raised: ReturnsHolding::KEPT,
+            removes: true,
+            reads: false,
+        }
+    } else {
+        CallLeaves::KEEPS
     }
 }
 
@@ -1335,13 +1427,14 @@ fn self_call_targets<'i>(
 }
 
 impl ProjectIndex {
-    /// What the `self` call `site` leaves of the entry of the cached property `prop` in the
-    /// instance ([`self_call_leaves`]): what its targets may return holding
+    /// What the call `site` leaves of the entry of the cached property `prop` in the instance
+    /// ([`call_leaves`]): for a `self` call, what its targets may return holding
     /// ([`ReturnsHolding::kept`] when one removes no entry named so or keeps it on some path,
-    /// [`ReturnsHolding::open`] when heki cannot tell), and whether a callee removes the entry or
-    /// reads the property.
-    pub fn self_call_leaves_cached(&self, site: &CallSite, prop: &str) -> CallLeaves {
-        self_call_leaves(self, site, Some(prop), &|_| false)
+    /// [`ReturnsHolding::open`] when heki cannot tell) and hold where they raise, and whether a
+    /// callee removes the entry or reads the property. A project call handed the instance whose
+    /// targets remove the entry of the parameter they bind it to removes it.
+    pub fn call_leaves_cached(&self, site: &CallSite, prop: &str) -> CallLeaves {
+        call_leaves(self, site, Some(prop), &|_| false)
     }
 }
 
