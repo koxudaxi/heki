@@ -421,6 +421,33 @@ class Handed:
         # MUST NOT report MUT111: the stub under `TYPE_CHECKING` never runs
         return self.config
 
+    def reset_by_helper(self) -> None:
+        drop_config(self)
+
+    def fresh_by_helper(self) -> str:
+        self.reset_by_helper()
+        # MUST NOT report MUT111: `drop_config` removes the entry of the instance it is handed
+        return self.config
+
+    def fresh_by_name(self) -> str:
+        drop_config(self, "config")
+        # MUST NOT report MUT111: the call passes the name `drop_config` removes the entry under
+        return self.config
+
+    def fresh_if_forced(self, force: bool) -> str:
+        drop_config_if(self, force)
+        # EXPECT: MUT111 (where `force` is false the value `set_path` left stale is still there)
+        return self.config
+
+
+def drop_config(holder: Handed, name: str = "config") -> None:
+    holder.__dict__.pop(name, None)
+
+
+def drop_config_if(holder: Handed, force: bool) -> None:
+    if force:
+        holder.__dict__.pop("config", None)
+
 
 def drop_settings(holder: Dropped, *, force: bool = False) -> None:
     if force:

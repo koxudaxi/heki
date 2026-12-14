@@ -1013,7 +1013,7 @@ impl CacheFlow {
             matches!(b.terminator, Terminator::Raise(_))
                 || b.insts.iter().any(|i| i.kind.may_raise())
         });
-        (is_method(f) && (returns || raises)).then(|| Self {
+        ((is_method(f) || is_plain_function(f)) && (returns || raises)).then(|| Self {
             names: Vec::new(),
             writes: Vec::new(),
             blocks: vec![FlowBlock {
@@ -1034,11 +1034,13 @@ impl CacheFlow {
     }
 }
 
-/// The `MUT101` facts of `f` (`None` for a function that is no method, or that writes no `self`
-/// attribute, removes or stores no entry of its own instance's `__dict__`, and makes no `self`
-/// call). `sites` are the function's call sites, `types` its inferred values, and
-/// `kept` the points of it that may remove a kept value (`None` unless
-/// [`crate::OptInFacts::kept_values`]).
+/// The `MUT101` facts of `f` (`None` for a method that writes no `self` attribute, removes or
+/// stores no entry of its own instance's `__dict__`, makes no `self` call, and hands its instance
+/// to no project function while `kept` is known, and for a function defined outside a class
+/// that neither removes an entry of the object its first parameter binds, its own instance, nor
+/// hands that object on to a project function while `kept` is known). `sites` are
+/// the function's call sites, `types` its inferred values, and `kept` the points of it that may
+/// remove a kept value (`None` unless [`crate::OptInFacts::kept_values`]).
 pub(crate) fn cache_flow(
     shape: &FnShape<'_>,
     key: &FuncKey,
@@ -1048,18 +1050,26 @@ pub(crate) fn cache_flow(
     kept: Option<&[KeptPoint]>,
 ) -> Option<CacheFlow> {
     let f = shape.f;
-    if !is_method(f) {
-        return None;
-    }
-    let writes = attr_write_ops(shape, &self_objects(f), &[]);
     let own = OwnInstance::of(f, types);
-    // A `self` call may remove an entry: a read after it computes the value again.
-    let calls_on_self = || sites.iter().any(|s| s.recv_is_self && &s.caller == key);
-    if writes.is_empty()
-        && !own.removes_an_entry(f, key_names(shape, tcx, types))
-        && !calls_on_self()
-        && !own.stores_an_entry(tcx, shape)
-    {
+    let removes = || own.removes_an_entry(f, key_names(shape, tcx, types));
+    // A `self` call may remove an entry, and so may a project function handed the instance:
+    // a read after it computes the value again.
+    let calls = || {
+        (sites.iter()).any(|s| {
+            &s.caller == key
+                && (s.recv_is_self || (kept.is_some() && crate::callgraph::hands_instance(s)))
+        })
+    };
+    let writes = if is_method(f) {
+        attr_write_ops(shape, &self_objects(f), &[])
+    } else if is_plain_function(f) && (removes() || calls()) {
+        // A helper handed an instance (`invalidate(self)`), which may hand it on in turn: what
+        // its callers read of it is what it leaves of the entries of that instance.
+        attr_write_ops(shape, &self_objects(f), &[])
+    } else {
+        return None;
+    };
+    if writes.is_empty() && !removes() && !calls() && !own.stores_an_entry(tcx, shape) {
         return None;
     }
     let mut names = Names::default();
@@ -1086,6 +1096,12 @@ pub(crate) fn cache_flow(
 /// Whether `f` is a method a class body defines, which may have a cache flow ([`cache_flow`]).
 pub(crate) fn is_method(f: &IrFunction) -> bool {
     !f.is_class_body && !f.is_module_body && f.owner_class_qualname.is_some()
+}
+
+/// Whether `f` is a function defined outside a class, whose own instance is the object its
+/// first parameter binds ([`crate::EffectSummary::invalidates_cached`]).
+pub(crate) fn is_plain_function(f: &IrFunction) -> bool {
+    !f.is_class_body && !f.is_module_body && f.owner_class_qualname.is_none()
 }
 
 impl KeptWrite {
@@ -1188,11 +1204,20 @@ impl<'t> OwnInstance<'t> {
     /// and `object.__getattribute__(self, name)` (`Some(None)`: under a name heki cannot read).
     /// The namespace itself (`self.__dict__`) is no attribute a property reads.
     fn read_of<'k>(&self, shape: &FnShape<'k>, kind: &'k InstKind) -> Option<Option<&'k str>> {
-        let name = match kind {
-            InstKind::AttrLoad { obj, attr, .. } => self
-                .self_vars
-                .contains(obj)
-                .then_some(Some(attr.as_str()))?,
+        let name = match self.read_target(kind)? {
+            Ok(attr) => Some(attr),
+            Err(key) => shape.str_const(key),
+        };
+        (name != Some("__dict__")).then_some(name)
+    }
+
+    /// The attribute of the instance `kind` reads ([`Self::read_of`]): its name, or the variable
+    /// holding the name a call passes.
+    fn read_target<'k>(&self, kind: &'k InstKind) -> Option<Result<&'k str, VarId>> {
+        match kind {
+            InstKind::AttrLoad { obj, attr, .. } => {
+                self.self_vars.contains(obj).then_some(Ok(attr.as_str()))
+            }
             _ => {
                 let fqns = [
                     "builtins.getattr",
@@ -1201,12 +1226,9 @@ impl<'t> OwnInstance<'t> {
                 ];
                 let (_, _, args) = plain_call(kind, &fqns, |v| self.types.get(&v))?;
                 let (obj, key) = args.first().zip(args.get(1))?;
-                self.self_vars
-                    .contains(obj)
-                    .then(|| shape.str_const(*key))?
+                self.self_vars.contains(obj).then_some(Err(*key))
             }
-        };
-        (name != Some("__dict__")).then_some(name)
+        }
     }
 
     /// What `kind` removes from the instance's `__dict__`: the entry of a name, however the
@@ -1246,6 +1268,41 @@ impl<'t> OwnInstance<'t> {
                 }
                 _ => None,
             },
+            _ => None,
+        }
+    }
+
+    /// The successor of the branch `bb` ends with that only a `None` instance enters (the true
+    /// side of `obj is None`, the false side of `obj is not None`): a method's `self` is never
+    /// `None`, nor the instance a call hands a function's first parameter, which the facts of its
+    /// own instance are read for ([`crate::EffectSummary::invalidates_cached`]).
+    fn none_side(&self, shape: &FnShape<'_>, bb: &heki_ir::BasicBlock) -> Option<BlockId> {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = &bb.terminator
+        else {
+            return None;
+        };
+        let InstKind::Compare { op, lhs, rhs, .. } = &shape.inst(shape.copy_root(*cond))?.kind
+        else {
+            return None;
+        };
+        let none = |v: VarId| {
+            matches!(
+                shape.inst(shape.copy_root(v)).map(|i| &i.kind),
+                Some(InstKind::Const {
+                    literal: ConstLiteral::None,
+                    ..
+                })
+            )
+        };
+        let instance = |v: &VarId| self.self_vars.contains(v);
+        let tests = (instance(lhs) && none(*rhs)) || (instance(rhs) && none(*lhs));
+        match op {
+            CompareOpKind::Is if tests => Some(*then_bb),
+            CompareOpKind::IsNot if tests => Some(*else_bb),
             _ => None,
         }
     }
@@ -2870,18 +2927,25 @@ fn first_raise_of_each_run(blocks: &mut [FlowBlock], writes: &[SelfAttrWrite]) {
     }
 }
 
-/// The name a variable holding a key names: a string literal or a `Final` string constant.
+/// The name a variable holding a key names: a string literal, a `Final` string constant, or a
+/// parameter of the function itself ([`param_named`]).
 fn key_names<'s>(
     shape: &'s FnShape<'_>,
     tcx: &'s TypeCtx<'_>,
     types: &'s FxHashMap<VarId, Val>,
 ) -> impl Fn(VarId) -> Option<String> + 's {
     move |v| {
-        shape
-            .str_const(v)
-            .map(str::to_owned)
+        (shape.str_const(v).map(str::to_owned))
             .or_else(|| tcx.str_constant_in(shape, v, types))
+            .or_else(|| param_named(shape.f, shape.copy_root(v)))
     }
+}
+
+/// [`crate::entry_named_by_param`] of the parameter `v` is, itself: the name a call passes for
+/// it.
+fn param_named(f: &IrFunction, v: VarId) -> Option<String> {
+    let p = (f.params.iter()).position(|p| p.var == v && !p.is_vararg && !p.is_kwarg)?;
+    u8::try_from(p).ok().map(crate::entry_named_by_param)
 }
 
 /// The blocks of `f` (whose variables have the inferred values of `own`) with the points that
@@ -2965,6 +3029,14 @@ fn flow_blocks(
                 InstKind::MethodCall { .. } | InstKind::Call { .. }
             ) && read.is_none()
                 && self_calls.contains(&inst.span);
+            // `getattr(self, name)` with a parameter `name` reads the entry that parameter
+            // names, as a removal under it removes it ([`param_named`]).
+            let read = read
+                .map(str::to_owned)
+                .or_else(|| match own.read_target(&inst.kind) {
+                    Some(Err(key)) => param_named(f, shape.copy_root(key)),
+                    _ => None,
+                });
             let project_call = kept.is_some() && !self_call && project_calls.contains(&inst.span);
             if project_call {
                 events.push((at, CacheEvent::Calls(inst.span)));
@@ -2978,7 +3050,9 @@ fn flow_blocks(
                 }
                 Some(OwnRemoval::All) => Some(CacheEvent::ClearDict),
                 None if self_call => Some(CacheEvent::SelfCall(inst.span)),
-                None => read.map(|name| CacheEvent::LoadAttr(names.index(name), inst.span)),
+                None => {
+                    (read.as_deref()).map(|name| CacheEvent::LoadAttr(names.index(name), inst.span))
+                }
             };
             if raises_from {
                 // A removal raises only when the entry is absent: it is gone after it either
@@ -3045,8 +3119,11 @@ fn flow_blocks(
         }
         // The index keeps the flow for the whole run: no room for more events.
         events.shrink_to_fit();
+        let instance_none = own.none_side(shape, bb);
         blocks[bb.id.0 as usize] = FlowBlock {
-            succs: bb.terminator.successors(),
+            succs: (bb.terminator.successors().into_iter())
+                .filter(|succ| Some(*succ) != instance_none)
+                .collect(),
             returns: matches!(bb.terminator, Terminator::Return(_)),
             exc_target: bb.exc_target,
             raises,

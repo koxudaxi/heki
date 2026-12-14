@@ -1722,7 +1722,10 @@ fn changes(
     Changes {
         params: param_changes,
         self_attrs,
-        invalidates: s.invalidates_cached.iter().cloned().collect(),
+        invalidates: (s.invalidates_cached.iter())
+            .filter(|name| heki_effect::param_naming_entry(name).is_none())
+            .cloned()
+            .collect(),
         class_attrs_needs: class_attrs.is_none().then_some(TYPED_WRITES_NEED),
         class_attrs,
         globals: globals(b, key, s),

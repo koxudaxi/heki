@@ -2357,17 +2357,17 @@ fn a_call_that_removes_the_entry_whenever_it_returns_makes_the_read_after_it_fre
     );
 }
 
-/// A function the method hands its instance to that may remove the entry of its parameter
-/// (`invalidate(self)`) may leave the value from before: no fact tells whether it removes the
-/// entry on every path, or before it raises. The read after `refresh` is heuristic, never exact,
-/// and so are a write before such a call (`move`) and one in a handler the function raises into
-/// (`reload`). A function that keeps the entry (`show(self)`) leaves the value from before: the
-/// read after `shown` stays reported, exact. A method that removes the entry itself on one branch
-/// and hands the instance to such a function on the other (`Matched.refresh`, under `match`) may
-/// leave the value from before too, and no caller takes its call for an invalidation: the write
-/// before the call in `update` and the read after it stay reported, heuristic, the private
-/// writer `_set` its callers do not cover stays reported, exact, and so does the write in the
-/// handler of the private `_reload`, heuristic, where `load_first` may raise before its removal.
+/// A function the method hands its instance to (its first parameter) that removes the entry on
+/// every path on which it returns removes it at the call: `invalidate(self)`, so the read after
+/// `refresh` (`fresh`), a write before the call (`move`) and one in a handler entered after the
+/// removal (`reload`) are not reported, nor are reads after `drop`, which removes the entry under
+/// the name its parameter takes (its default, or the name the call passes), or after
+/// `drop_given`, whose test for `None` the instance never passes. A function that keeps the
+/// entry (`show`) or removes another one (`drop(self, "size")`) leaves the value from before:
+/// those reads stay exact. One that removes it on some paths only (`drop_if`, whose paths turn on
+/// what the call passes) or raises before its removal (`reopen`), and a name heki cannot read
+/// (`drop(self, name)`), leave it open: those reads are heuristic. A `self` method removing the
+/// entry under the name it is passed (`_forget`) decides the reads after its calls the same way.
 const HANDED_REMOVALS: &str = r#"from functools import cached_property
 
 
@@ -2385,14 +2385,41 @@ def reread(obj):
         obj.raw = f.read()
 
 
+def reopen(obj):
+    with open(obj.path) as f:
+        obj.raw = f.read()
+    obj.__dict__.pop("data", None)
+
+
+def drop(obj, name="data"):
+    if name in obj.__dict__:
+        del obj.__dict__[name]
+
+
+def drop_if(obj, force):
+    if force:
+        obj.__dict__.pop("data", None)
+
+
+def drop_given(obj: "Config | None") -> None:
+    if obj is None:
+        return
+    del obj.data
+
+
 class Config:
-    def __init__(self, path):
+    def __init__(self, path, limit=0):
         self.path = path
+        self.limit = limit
 
     @cached_property
     def data(self):
         with open(self.path) as f:
             return f.read()
+
+    @cached_property
+    def size(self):
+        return self.limit * 2
 
     def set_path(self, path):
         self.path = path
@@ -2441,8 +2468,80 @@ class Config:
         except OSError:
             self.path = "default"
 
+    def reset(self):
+        drop(obj=self)
 
-def drop(obj, *, force=False):
+    def after_reset(self):
+        self.reset()
+        return self.data
+
+    def by_name(self):
+        drop(self, "data")
+        return self.data
+
+    def by_other_name(self):
+        drop(self, "size")
+        return self.data
+
+    def by_unread_name(self, name):
+        drop(self, name)
+        return self.data
+
+    def maybe(self, force):
+        drop_if(self, force)
+        return self.data
+
+    def late(self):
+        try:
+            reopen(self)
+        except OSError:
+            return self.data
+        return self.data
+
+    def given(self):
+        drop_given(self)
+        return self.data
+
+    def _forget(self, name):
+        self.__dict__.pop(name, None)
+
+    def forgotten(self):
+        self._forget("data")
+        return self.data
+
+    def forgot_other(self):
+        self._forget("size")
+        return self.data
+"#;
+
+#[test]
+fn a_function_handed_the_instance_removes_the_entry_as_its_paths_do() {
+    let p = project("mut111_handed_removals", HANDED_REMOVALS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 55, true),
+            report("MUT111", 77, true),
+            report("MUT101", 88, false),
+            report("MUT111", 114, true),
+            report("MUT111", 118, false),
+            report("MUT111", 122, false),
+            report("MUT111", 128, false),
+            report("MUT111", 144, true),
+        ]
+    );
+}
+
+/// A method that removes the entry itself on one branch and hands the instance to a function
+/// that removes it on some paths only on the other (`Matched.refresh`, under `match`) may leave
+/// the value from before, and no caller takes its call for an invalidation: the write before the
+/// call in `update` and the read after it stay reported, heuristic, the private writer `_set`
+/// its callers do not cover stays reported, exact, and so does the write in the handler of the
+/// private `_reload`, heuristic, where `load_first` may raise before its removal.
+const MATCHED: &str = r#"from functools import cached_property
+
+
+def drop_forced(obj, *, force=False):
     if force:
         obj.__dict__.pop("data", None)
 
@@ -2466,7 +2565,7 @@ class Matched:
             case None:
                 self.__dict__.pop("data", None)
             case _:
-                drop(self, force=force)
+                drop_forced(self, force=force)
 
     def update(self, path, force=False):
         self.path = path
@@ -2495,22 +2594,494 @@ class Matched:
 "#;
 
 #[test]
-fn a_function_handed_the_instance_that_may_remove_the_entry_may_leave_the_value_from_before() {
-    let p = project("mut111_handed_removals", HANDED_REMOVALS);
+fn a_method_handing_the_instance_on_one_branch_may_leave_the_value_from_before() {
+    let p = project("mut111_handed_removal_matched", MATCHED);
     assert_eq!(
         tiers(&p),
         vec![
-            report("MUT101", 28, true),
-            report("MUT111", 39, false),
-            report("MUT111", 50, true),
-            report("MUT101", 55, false),
-            report("MUT101", 61, false),
-            report("MUT101", 72, false),
-            report("MUT101", 102, false),
-            report("MUT111", 104, false),
-            report("MUT101", 107, true),
-            report("MUT101", 121, false),
+            report("MUT101", 31, false),
+            report("MUT111", 33, false),
+            report("MUT101", 36, true),
+            report("MUT101", 50, false),
         ]
+    );
+}
+
+/// The same through a function of another module, with the name as its default: the read after
+/// `reset` is not reported, and the read after the call naming another entry is.
+#[test]
+fn a_function_of_another_module_handed_the_instance_removes_the_entry() {
+    let p = Project::new("mut111_handed_removal_module");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/cache.py",
+            "def drop_cached(obj, name=\"data\"):\n    if name in obj.__dict__:\n        del obj.__dict__[name]\n",
+        )
+        .write(
+            "pkg/config.py",
+            r#"from functools import cached_property
+
+from pkg.cache import drop_cached
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def set_raw(self, raw):
+        self.raw = raw
+
+    def reset(self):
+        drop_cached(self)
+
+    def read(self):
+        self.reset()
+        return self.data
+
+    def read_other(self):
+        drop_cached(self, "other")
+        return self.data
+"#,
+        );
+    let (code, stdout, stderr) =
+        p.check(&["--select", "MUT101,MUT111", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: Vec<&str> = stdout.lines().filter(|l| l.contains(": MUT1")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/config.py:15:9: MUT101 [error] `Config.set_raw` rebinds `self.raw`, read by `@cached_property` `data`, without invalidating it",
+            "pkg/config.py:26:16: MUT111 [error] `Config.read_other` reads `data`, which `Config.set_raw` can leave stale",
+        ],
+        "{stdout}"
+    );
+}
+
+/// A function that removes the entry under its parameter's name and then reads the attribute
+/// under it (`getattr(obj, name)`) computes the value again: a write after the call leaves it
+/// stale, as after a read in the method itself, and a write before it is covered.
+const REMOVED_AND_READ: &str = r#"from functools import cached_property
+
+
+def refresh(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    return getattr(obj, name)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def _reload(self, name):
+        self.__dict__.pop(name, None)
+        return getattr(self, name)
+
+    def set_refreshed(self, raw):
+        refresh(self)
+        self.raw = raw
+
+    def set_reloaded(self, raw):
+        self._reload("data")
+        self.raw = raw
+
+    def set_dropped(self, raw):
+        self.raw = raw
+        refresh(self)
+"#;
+
+#[test]
+fn a_function_that_removes_the_entry_by_name_and_reads_it_again_leaves_a_value() {
+    let p = project("mut101_handed_removal_read_again", REMOVED_AND_READ);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 23, true), report("MUT101", 27, true)]
+    );
+}
+
+/// A function that hands the instance on to one that removes the entry passes the removal on:
+/// the reads after `apply` and `forget` are not reported. Handing it on with another name, or on
+/// some paths only, leaves the read reported, exact and heuristic.
+const FORWARDED: &str = r#"from functools import cached_property
+
+
+def refresh(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    return getattr(obj, name)
+
+
+def drop(obj, name="data"):
+    obj.__dict__.pop(name, None)
+
+
+def apply(obj):
+    refresh(obj)
+
+
+def forget(obj):
+    drop(obj)
+
+
+def forget_other(obj):
+    drop(obj, "other")
+
+
+def forget_maybe(obj, flag):
+    if flag:
+        drop(obj)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def read(self):
+        apply(self)
+        return self.data
+
+    def read_forgot(self):
+        forget(self)
+        return self.data
+
+    def read_other(self):
+        forget_other(self)
+        return self.data
+
+    def read_maybe(self, flag):
+        forget_maybe(self, flag)
+        return self.data
+"#;
+
+#[test]
+fn a_function_handing_the_instance_on_removes_the_entry_its_callee_removes() {
+    let p = project("mut111_handed_removal_forwarded", FORWARDED);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 39, true),
+            report("MUT111", 51, true),
+            report("MUT111", 55, false),
+        ]
+    );
+}
+
+/// A function handed the instance that removes the entry and then raises (`read_text` of a
+/// missing file) leaves no value to a handler of the method that called it through a `self`
+/// call: the read in `refresh`'s handler is not reported.
+const RAISED_AFTER_THE_REMOVAL: &str = r#"from functools import cached_property
+
+def reset(obj):
+    obj.__dict__.pop("data", None)
+    obj.raw = obj.path.read_text()
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+
+    @cached_property
+    def data(self):
+        return self.path.name
+
+    def change(self, path):
+        self.path = path
+
+    def refresh(self):
+        try:
+            self.reload()
+        except FileNotFoundError:
+            return self.data
+
+    def reload(self):
+        reset(self)
+"#;
+
+#[test]
+fn a_function_handed_the_instance_that_raises_after_its_removal_leaves_no_value() {
+    let p = project(
+        "mut111_handed_removal_raised_after",
+        RAISED_AFTER_THE_REMOVAL,
+    );
+    assert_eq!(tiers(&p), vec![report("MUT101", 16, true)]);
+}
+
+/// A function that removes the entry under its parameter's name and, later, under its own name
+/// (`refresh(self, "summary")`): each spelling is followed on its own, and the value the
+/// `getattr` computes in between is gone again after the call. The write after it is reported
+/// for `summary` as heuristic, and for `data`, which the call does not remove, as exact. The same
+/// with the name the method passes on from its own parameter (`recount(self, key)`): the value
+/// read under the literal name may be the one the removal under the parameter's name drops, so
+/// the write after it is heuristic for both entries.
+const TWO_SPELLINGS: &str = r#"from functools import cached_property
+
+
+def refresh(obj, name="data"):
+    obj.__dict__.pop(name, None)
+    value = getattr(obj, name)
+    obj.__dict__.pop("summary", None)
+    return value
+
+
+class Report:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    @cached_property
+    def summary(self):
+        return str(self.raw)
+
+    def reload_summary(self, raw):
+        refresh(self, "summary")
+        self.raw = raw
+
+    def reload_data(self, raw):
+        refresh(self)
+        self.raw = raw
+
+    def read_summary(self):
+        refresh(self, "summary")
+        return self.summary
+
+    def reload(self, raw, key="summary"):
+        recount(self, key)
+        self.raw = raw
+
+
+def recount(obj, name):
+    obj.__dict__.pop("summary", None)
+    value = obj.summary
+    obj.__dict__.pop(name, None)
+    return value
+"#;
+
+#[test]
+fn an_entry_removed_under_two_spellings_is_open_after_the_call() {
+    let p = project("mut111_handed_removal_two_spellings", TWO_SPELLINGS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 25, true),
+            report("MUT101", 25, false),
+            report("MUT101", 29, true),
+            report("MUT111", 33, false),
+            report("MUT101", 37, false),
+            report("MUT101", 37, false),
+        ]
+    );
+}
+
+/// Two parameters naming the same entry (`self._invalidate("summary")` with
+/// `dependent="summary"`) are two spellings too: the path that skips the second removal is one
+/// the first already took, so the read after the call is heuristic, through a `self` call and
+/// through a function handed the instance alike. A function whose every spelling leaves the
+/// entry absent (`clear_both(self, "summary")`) removes it: the read after it is not reported.
+const TWO_PARAMETERS: &str = r#"from functools import cached_property
+
+
+def drop_both(obj, name, dependent="summary"):
+    obj.__dict__.pop(name, None)
+    if dependent != name:
+        obj.__dict__.pop(dependent, None)
+
+
+class Report:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def summary(self):
+        return str(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def _invalidate(self, name, dependent="summary"):
+        self.__dict__.pop(name, None)
+        if dependent != name:
+            self.__dict__.pop(dependent, None)
+
+    def refresh(self):
+        self._invalidate("summary")
+        return self.summary
+
+    def refresh_handed(self):
+        drop_both(self, "summary")
+        return self.summary
+
+    def update_handed(self, raw):
+        drop_both(self, "summary")
+        self.raw = raw
+
+    def read_cleared(self):
+        clear_both(self, "summary")
+        return self.summary
+
+
+def clear_both(obj, name):
+    obj.__dict__.pop(name, None)
+    obj.__dict__.pop("summary", None)
+"#;
+
+#[test]
+fn two_parameters_naming_the_entry_leave_it_open_after_the_call() {
+    let p = project("mut111_handed_removal_two_parameters", TWO_PARAMETERS);
+    assert_eq!(
+        tiers(&p),
+        vec![
+            report("MUT101", 19, true),
+            report("MUT111", 28, false),
+            report("MUT111", 32, false),
+            report("MUT101", 36, false),
+        ]
+    );
+}
+
+/// A function that removes the entry only under `if obj is not None:` removes it at a call
+/// handing it the instance, which is never `None`: the read and the write after the call are
+/// not reported.
+const NOT_NONE: &str = r#"from functools import cached_property
+
+
+def forget(obj):
+    if obj is not None:
+        obj.__dict__.pop("data", None)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def read(self):
+        forget(self)
+        return self.data
+
+    def set_raw(self, raw):
+        forget(self)
+        self.raw = raw
+"#;
+
+#[test]
+fn a_removal_under_a_test_that_the_instance_is_not_none_removes_the_entry() {
+    let p = project("mut111_handed_removal_not_none", NOT_NONE);
+    assert_eq!(tiers(&p), vec![report("MUT101", 18, true)]);
+}
+
+/// A method that removes the entry under its parameter's name after `self` calls
+/// (`self.reset()`, which removes another entry, and `self.note()`, which removes none): the
+/// calls may not remove the entry the caller names, as it passes the name, and the removal
+/// after them leaves it absent. The reads after `self._forget("summary")` are not reported.
+const NAMED_AFTER_CALLS: &str = r#"from functools import cached_property
+
+
+class Report:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    @cached_property
+    def summary(self):
+        return str(self.raw)
+
+    def update(self, raw):
+        self.raw = raw
+
+    def reset(self):
+        self.__dict__.pop("data", None)
+
+    def note(self):
+        return self.raw
+
+    def _forget(self, name):
+        self.reset()
+        self.note()
+        self.__dict__.pop(name, None)
+
+    def read_summary(self):
+        self._forget("summary")
+        return self.summary
+
+    def read_data(self):
+        self._forget("summary")
+        return self.data
+"#;
+
+#[test]
+fn a_removal_by_the_parameter_s_name_after_self_calls_removes_the_entry() {
+    let p = project("mut111_handed_removal_named_after_calls", NAMED_AFTER_CALLS);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 17, true), report("MUT101", 17, true)]
+    );
+}
+
+/// Definitions of one function under `if` and `else` with other literal defaults: a call
+/// leaving the argument out may remove either entry, and the read after it is heuristic. A call
+/// passing the name removes it under both.
+const DEFAULTS_BY_DEFINITION: &str = r#"import os
+from functools import cached_property
+
+if os.environ.get("RELOAD_DATA"):
+    def refresh(obj, name="data"):
+        obj.__dict__.pop(name, None)
+else:
+    def refresh(obj, name="path"):
+        obj.__dict__.pop(name, None)
+
+
+class Config:
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def data(self):
+        return int(self.raw)
+
+    def set_raw(self, raw):
+        self.raw = raw
+
+    def reload(self):
+        refresh(self)
+        return self.data
+
+    def reload_data(self):
+        refresh(self, "data")
+        return self.data
+"#;
+
+#[test]
+fn definitions_with_other_defaults_leave_the_entry_a_call_removes_open() {
+    let p = project("mut111_handed_removal_defaults", DEFAULTS_BY_DEFINITION);
+    assert_eq!(
+        tiers(&p),
+        vec![report("MUT101", 21, true), report("MUT111", 25, false)]
     );
 }
 

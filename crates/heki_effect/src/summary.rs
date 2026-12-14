@@ -337,13 +337,18 @@ fn extract_module(
     let module_used_environment = used_environment.get();
     // The qualnames defined more than once, whose merged shared state is normalized once.
     let mut merged: FxHashSet<FuncKey> = FxHashSet::default();
-    // The methods with a definition that has no cache flow, with the flow it joins the others'
-    // with ([`cache_flow::CacheFlow::keeping`]).
-    let mut flowless_methods: Vec<(FuncKey, cache_flow::CacheFlow)> = Vec::new();
-    for f in &input.ir.functions {
-        if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
-            continue;
-        }
+    // The functions with a definition that has no cache flow, with the flow it joins the others'
+    // with ([`cache_flow::CacheFlow::keeping`]): only a name defined more than once has others.
+    let summarized = |f: &&IrFunction| {
+        !f.is_class_body && !(is_overload(f) && implemented.contains(func_qualname(f)))
+    };
+    let mut defined: FxHashSet<&str> = FxHashSet::default();
+    let repeated: FxHashSet<&str> = (input.ir.functions.iter().filter(summarized))
+        .map(func_qualname)
+        .filter(|q| !defined.insert(q))
+        .collect();
+    let mut flowless: Vec<(FuncKey, cache_flow::CacheFlow)> = Vec::new();
+    for f in input.ir.functions.iter().filter(summarized) {
         cx.start_function();
         used_environment.set(module_used_environment);
         let key = FuncKey {
@@ -480,8 +485,11 @@ fn extract_module(
         if let Some(flow) = cached {
             summary.lazily_read_self_attrs = flow.lazily_initialized().map(str::to_owned).collect();
             file.cache_flows.entry(key.clone()).or_default().push(flow);
-        } else if runs && let Some(keeping) = cache_flow::CacheFlow::keeping(f) {
-            flowless_methods.push((key.clone(), keeping));
+        } else if runs
+            && repeated.contains(func_qualname(f))
+            && let Some(keeping) = cache_flow::CacheFlow::keeping(f)
+        {
+            flowless.push((key.clone(), keeping));
         }
         // Same qualname defined twice (conditional definitions): its origin nodes follow the
         // first definition's.
@@ -540,9 +548,9 @@ fn extract_module(
             }
         }
     }
-    // A definition of a method with none beside one with a flow (a conditional `def`) keeps
-    // every entry, and the facts of the name join what each definition does.
-    for (key, keeping) in flowless_methods {
+    // A definition with no flow beside one with a flow (a conditional `def`) keeps every entry,
+    // and the facts of the name join what each definition does.
+    for (key, keeping) in flowless {
         if let Some(flows) = file.cache_flows.get_mut(&key) {
             flows.push(keeping);
         }
@@ -4228,10 +4236,14 @@ impl<'a> Extractor<'a> {
     ) {
         let name_param = name_var.and_then(|v| self.exact_param_index(v));
         let computed = |adds| (adds, name_param);
+        let own = removes && self.is_own_instance(owner.is_self, owner.param.as_ref());
         let attrs: Vec<&str> = match name {
             AttrName::Named(attr) => vec![attr],
             AttrName::OneOf(attrs) => attrs.iter().map(String::as_str).collect(),
             _ if removes => {
+                if let Some(p) = name_param.filter(|_| own) {
+                    (self.summary.invalidates_cached).insert(crate::entry_named_by_param(p));
+                }
                 return self.computed_name(&owner, computed(Adds::Nothing), kind, span);
             }
             AttrName::KeyOf(sources) => {
@@ -4243,11 +4255,19 @@ impl<'a> Extractor<'a> {
             }
         };
         for attr in attrs {
-            if removes && owner.is_self {
+            if own {
                 self.summary.invalidates_cached.insert(attr.to_owned());
             }
             self.write_owner_attr(owner.clone(), attr, kind, span);
         }
+    }
+
+    /// Whether the object the variable `is_self` says is `self`, or is the parameter `param`
+    /// gives, is the function's own instance, whose entries [`EffectSummary::invalidates_cached`]
+    /// lists: a method's `self`, or a function's first parameter where the function is defined
+    /// outside a class ([`cache_flow::is_plain_function`]), the instance a call hands it.
+    fn is_own_instance(&self, is_self: bool, param: Option<&(u8, Option<String>)>) -> bool {
+        is_self || (cache_flow::is_plain_function(self.f) && param == Some(&(0, None)))
     }
 
     /// [`Self::memo_fills`]: the writes of the parameters' own attributes that fill a memo or
@@ -7800,7 +7820,7 @@ impl<'a> Extractor<'a> {
                 self.note_escape(*value);
             }
             InstKind::AttrDelete { obj, attr } => {
-                if self.self_vars.contains(obj) {
+                if self.is_own_instance(self.self_vars.contains(obj), self.param_alias.get(obj)) {
                     self.summary.invalidates_cached.insert(attr.clone());
                 }
                 self.write_attr(*obj, attr, WriteKind::AttrDelete, span);
@@ -10132,7 +10152,9 @@ impl<'a> Extractor<'a> {
                     }
                 }
                 ("popitem" | "clear", _) => {
-                    if method == "clear" && owner.is_self {
+                    if method == "clear"
+                        && self.is_own_instance(owner.is_self, owner.param.as_ref())
+                    {
                         self.summary.invalidates_cached.insert("*".to_owned());
                     }
                     self.computed_name(&owner, (Adds::Nothing, None), kind, span);

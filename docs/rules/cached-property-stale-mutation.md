@@ -246,13 +246,27 @@ It does not report:
   condition, such as `if clear:`, leaves the other path stale and is reported, also in a `self`
   method that removes the entry on some paths only (`self.maybe_clear(force)`) or bound to
   several definitions of which one removes nothing (a `def` under `if` in the class body). A
-  stub under `if TYPE_CHECKING:` is no such definition: no call runs it. In a method that
-  removes the entry itself on some path, a call of a function it hands the instance to that may
-  remove the entry of its parameter (`invalidate(self)` with `obj.__dict__.pop("prop", None)` or
-  `del obj.prop`) leaves heki unable to tell whether a value is there after it, or where it
-  raises: a write before it, after it, or in a handler it raises into is heuristic. A `self`
-  call of that method leaves the same: a write before it stays reported, heuristic, and a
-  private writer the method calls is not covered by it. A read of the property computes the value where the entry is absent, as `getattr(self, "prop")`
+  stub under `if TYPE_CHECKING:` is no such definition: no call runs it. A function the method
+  hands its instance to as its first parameter (`invalidate(self)` with
+  `obj.__dict__.pop("prop", None)` or `del obj.prop`) that removes the entry on every path on
+  which it returns removes it at the call, as an inline removal does: also under the name its
+  parameter takes (`obj.__dict__.pop(name, None)`) where the call passes it as a string or
+  leaves its literal default, and with the side of `if obj is None:` the instance never takes
+  left out. One that removes another entry keeps the value, and one that reads the attribute
+  again under the name it removed it by (`getattr(obj, name)` after `pop(name, None)`) computes
+  it, as a read in the method does. Where it removes the entry under its parameter's name and
+  under the literal name too, or under the names of two parameters, heki follows each name
+  apart: a read or a write after the call is heuristic unless each leaves no value. A default
+  only one of several definitions of the function gives (under `if` and `else`) counts as a
+  name heki cannot read. A function that hands the instance on to such a
+  function as its first parameter (`def apply(obj): invalidate(obj)`) removes what that function
+  removes. One that removes it on some paths
+  only (`if force:` may turn on what the call passes) or raises before its removal, a name heki
+  cannot read, and a function that takes the instance in another parameter leave
+  heki unable to tell whether a value is there after the call, or where it raises: a write
+  before it, after it, or in a handler it raises into is heuristic. A `self` call of a method
+  making such a call leaves the same: a write before it stays reported, heuristic, and a private
+  writer the method calls is not covered by it. A read of the property computes the value where the entry is absent, as `getattr(self, "prop")`
   and `hasattr(self, "prop")` do too. A `self` method
   that removes the entry and then reads the property (`self.__dict__.pop("prop", None)`, then
   `return self.prop`) returns holding the value it computed: a write after the call is

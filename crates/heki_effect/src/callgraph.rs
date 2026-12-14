@@ -1150,7 +1150,7 @@ fn must_reads_through_self_calls(
             continue;
         };
         let mut common: Option<BTreeSet<AttrKeyPath>> = None;
-        for callee in targets {
+        for (_, callee) in targets {
             let reads = callee.map(EffectSummary::must_read_self_attrs);
             let reads: BTreeSet<AttrKeyPath> = reads.into_iter().flatten().cloned().collect();
             common = Some(match common {
@@ -1190,6 +1190,17 @@ fn returns_keeping_through_self_calls(
             by_span.entry(site.span).or_default().push(site);
         }
     }
+    // A call handing the instance to a function that removes entries of its own instance
+    // removes them from this one, under the names the call passes ([`handed_call_leaves`]).
+    let handed: Vec<String> = (by_span.values().flatten())
+        .filter(|site| !site.recv_is_self)
+        .flat_map(|site| {
+            (site.project_callees().iter())
+                .filter_map(|bc| Some((bc, instance_facts_at(index, site, bc, in_scc)?)))
+        })
+        .flat_map(|(bc, t)| caller_entry_names(&t.invalidates_cached, bc))
+        .collect();
+    s.invalidates_cached.extend(handed);
     let mut holding: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
     let mut raising: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
     // A function that removes no entry leaves each one held, whatever its flows say.
@@ -1221,15 +1232,17 @@ fn returns_keeping_through_self_calls(
     }
     let mut targets: FxHashSet<*const EffectSummary> = FxHashSet::default();
     let own = flows.iter().flat_map(CacheFlow::stored_names);
+    // An entry a target names by its parameter is one under the name the call passes, which
+    // the call's own removal adds to the names walked above.
     let through_calls = (by_span.values().flatten())
         .filter(|site| site.recv_is_self)
         .filter_map(|site| self_call_targets(index, site, in_scc))
         .flatten()
-        .flatten()
+        .filter_map(|(_, t)| t)
         .filter(|t| targets.insert(std::ptr::from_ref(*t)))
         .filter_map(|t| t.kept.as_deref())
         .flat_map(|k| &k.returns_holding_cached)
-        .filter(|(_, held)| held.stored)
+        .filter(|(name, held)| held.stored && crate::param_naming_entry(name).is_none())
         .map(|(name, _)| name.as_str());
     let walked = |name: &str| name != "*" && s.invalidates_cached.contains(name);
     let size: usize = (flows.iter().flat_map(|f| &f.blocks))
@@ -1258,16 +1271,141 @@ fn returns_keeping_through_self_calls(
 /// What the call `site` leaves of the entry of the cached property `name` in the caller's
 /// instance (`None`: of every entry at once): a `self` call as its targets' facts tell
 /// ([`self_call_leaves`]), and a project call handed the instance as [`handed_call_leaves`].
+/// The entry under the name a parameter of the caller binds
+/// ([`crate::entry_named_by_param`]) is one only the callers that pass the name know: a call
+/// that may remove some entry may remove that one, and the value from before may remain after
+/// it ([`ReturnsHolding::may_remain`]), and any other call keeps it.
 fn call_leaves(
     index: &ProjectIndex,
     site: &CallSite,
     name: Option<&str>,
     in_scc: &dyn Fn(&FuncKey) -> bool,
 ) -> CallLeaves {
-    if site.recv_is_self {
-        self_call_leaves(index, site, name, in_scc)
+    let leaves = |name| {
+        if site.recv_is_self {
+            self_call_leaves(index, site, name, in_scc)
+        } else {
+            handed_call_leaves(index, site, name, in_scc)
+        }
+    };
+    if !name.is_some_and(|n| crate::param_naming_entry(n).is_some()) {
+        return leaves(name);
+    }
+    if !leaves(None).removes {
+        return CallLeaves::KEEPS;
+    }
+    let may_remain = ReturnsHolding {
+        may_remain: true,
+        ..ReturnsHolding::default()
+    };
+    CallLeaves {
+        holding: may_remain,
+        raised: may_remain,
+        removes: true,
+        reads: false,
+    }
+}
+
+/// The caller's name, at the call binding `bc`, of the entry a callee's facts name `name`: the
+/// name itself, or for one the callee names by its parameter ([`crate::entry_named_by_param`])
+/// the string the call passes for it or its literal default (`None` for any other argument,
+/// whose name heki cannot read).
+fn caller_entry_name(name: &str, bc: &BoundCallee) -> Option<String> {
+    match crate::param_naming_entry(name) {
+        None => Some(name.to_owned()),
+        Some(p) => bc.passed_key(p).0,
+    }
+}
+
+/// The names the call binding `bc` makes the caller's [`EffectSummary::invalidates_cached`]
+/// gain from the callee's `names` ([`caller_entry_name`]): an entry under a name heki cannot
+/// read may be any entry, `*`.
+fn caller_entry_names<'n>(
+    names: &'n BTreeSet<String>,
+    bc: &'n BoundCallee,
+) -> impl Iterator<Item = String> + 'n {
+    (names.iter()).map(|k| caller_entry_name(k, bc).unwrap_or_else(|| "*".to_owned()))
+}
+
+/// Whether the callee `t`, called binding `bc`, removes an entry under a name of its parameter
+/// that the call passes in a form heki cannot read ([`caller_entry_name`]).
+fn removes_unread(t: &EffectSummary, bc: &BoundCallee) -> bool {
+    crate::entries_named_by_params(&t.invalidates_cached).any(|(_, p)| bc.passed_key(p).0.is_none())
+}
+
+/// Whether the callee `t`, called binding `bc`, may remove the entry `name` of the instance it
+/// is handed by its facts ([`EffectSummary::invalidates_cached`], each name as the call makes
+/// it, [`caller_entry_name`]): a name heki cannot read may be `name`. `None` asks for some entry.
+fn removes_at_call(t: &EffectSummary, bc: &BoundCallee, name: Option<&str>) -> bool {
+    match name {
+        None => !t.invalidates_cached.is_empty(),
+        Some(name) => {
+            let names = &t.invalidates_cached;
+            names.contains(name)
+                || names.contains("*")
+                || crate::entries_named_by_params(names)
+                    .any(|(_, p)| bc.passed_key(p).0.is_none_or(|n| n == name))
+        }
+    }
+}
+
+/// What the callee `t`, called binding `bc`, may hold in the entry `name` of the instance it is
+/// handed by `facts` ([`EffectSummary::returns_holding_cached`] or
+/// [`EffectSummary::raises_holding_cached`]): under each name it removes by a parameter the
+/// call passes `name` for, joined, and beside a value it may store under `name` where it does
+/// not remove `name` by name too. Where it removes `name` under more than one spelling (its own
+/// and a parameter's, or two parameters'), or also removes an entry under a name heki cannot
+/// read (that name may be `name`), a value may remain there unless every walk says the entry is
+/// absent, with no exact claim on it ([`ReturnsHolding::may_remain`]): no walk sees the removals
+/// under the other spellings.
+fn holding_at_call(
+    t: &EffectSummary,
+    bc: &BoundCallee,
+    name: &str,
+    facts: impl Fn(&EffectSummary, &str) -> ReturnsHolding,
+) -> ReturnsHolding {
+    let own = facts(t, name);
+    let by_name = t.invalidates_cached.contains(name);
+    let mut spellings = usize::from(by_name);
+    let mut unread = false;
+    let mut by_param: Option<ReturnsHolding> = None;
+    for (k, p) in crate::entries_named_by_params(&t.invalidates_cached) {
+        match bc.passed_key(p).0 {
+            Some(n) if n == name => {
+                spellings += 1;
+                by_param = Some(by_param.unwrap_or_default().join(facts(t, k)));
+            }
+            Some(_) => {}
+            None => unread = true,
+        }
+    }
+    // A value one walk leaves may be one another removes after it (`pop(name)`,
+    // `getattr(obj, name)`, then `pop("summary")` passed "summary"), or on a path the other
+    // spelling's removal already took (`if dependent != name:`): only an entry every walk leaves
+    // absent is known.
+    let unsure = |held: ReturnsHolding| {
+        if held.kept || held.computed || held.changed || held.open || held.may_remain {
+            ReturnsHolding {
+                may_remain: true,
+                stored: held.stored,
+                ..ReturnsHolding::default()
+            }
+        } else {
+            held
+        }
+    };
+    let held = match by_param {
+        None => own,
+        Some(held) if by_name || t.invalidates_cached.contains("*") => held.join(own),
+        Some(held) => ReturnsHolding {
+            stored: held.stored || own.stored,
+            ..held
+        },
+    };
+    if unread || spellings > 1 {
+        unsure(held)
     } else {
-        handed_call_leaves(index, site, name)
+        held
     }
 }
 
@@ -1276,12 +1414,13 @@ fn call_leaves(
 /// and [`ReturnsHolding::may_remain`] only): what each of its targets ([`self_call_targets`]) may return
 /// holding ([`EffectSummary::returns_holding_cached`]) and may hold where it raises
 /// ([`EffectSummary::raises_holding_cached`]), joined, and whether some callee heki sees removes
-/// the entry or reads the property (a target a decorator may replace included). Open where some
-/// callee removes the entry and heki cannot list the targets or one has no facts that hold for
-/// the caller's instance: a call whose callees remove the entry nowhere keeps it, as any call. A
-/// callee of `in_scc`, the caller's own call-graph component whose facts are not final yet,
-/// counts as removing the entry whenever it returns: of a recursion that ends, the calls that
-/// return are those of the paths that do. Where such a call raises, heki cannot tell.
+/// the entry or reads the property (a target a decorator may replace included), each name as
+/// the call makes it ([`removes_at_call`], [`holding_at_call`]). Open where some callee removes
+/// the entry and heki cannot list the targets or one has no facts that hold for the caller's
+/// instance: a call whose callees remove the entry nowhere keeps it, as any call. A callee of
+/// `in_scc`, the caller's own call-graph component whose facts are not final yet, counts as
+/// removing the entry whenever it returns: of a recursion that ends, the calls that return are
+/// those of the paths that do. Where such a call raises, heki cannot tell.
 fn self_call_leaves(
     index: &ProjectIndex,
     site: &CallSite,
@@ -1290,34 +1429,16 @@ fn self_call_leaves(
 ) -> CallLeaves {
     let targets = self_call_targets(index, site, in_scc);
     let cyclic = (site.project_callees().iter()).any(|bc| in_scc(&bc.callee));
-    let unknown = (targets.as_ref()).is_none_or(|t| t.iter().any(Option::is_none));
-    let callees = || (site.project_callees().iter()).filter_map(|bc| index.summary(&bc.callee));
-    let (removes, reads) = match name {
-        Some(name) => (
-            callees()
-                .any(|s| s.invalidates_cached.contains(name) || s.invalidates_cached.contains("*")),
-            callees().any(|s| s.reads_self_attrs.iter().any(|r| r.attr == name)),
-        ),
-        None => (callees().any(|s| !s.invalidates_cached.is_empty()), false),
-    };
-    let removes = removes || cyclic;
-    let holding = |t: &EffectSummary| match name {
-        Some(name) => t.returns_holding_cached(name),
-        None if t.invalidates_cached.is_empty() => ReturnsHolding::KEPT,
-        None => (t.kept.as_ref())
-            .and_then(|k| k.returns_holding_cached.get("*"))
-            .copied()
-            .unwrap_or_default(),
-    };
-    let raised = |t: &EffectSummary| match name {
-        Some(name) => t.raises_holding_cached(name),
-        None if t.invalidates_cached.is_empty() => ReturnsHolding::KEPT,
-        None => (t.kept.as_ref())
-            .and_then(|k| k.raises_holding_cached.get("*"))
-            .copied()
-            .unwrap_or_default(),
-    };
-    // A call whose callees remove the entry nowhere keeps it, as any call.
+    let unknown = (targets.as_ref()).is_none_or(|t| t.iter().any(|(_, t)| t.is_none()));
+    let callees =
+        || (site.project_callees().iter()).filter_map(|bc| Some((bc, index.summary(&bc.callee)?)));
+    let removes = callees().any(|(bc, s)| removes_at_call(s, bc, name)) || cyclic;
+    let reads = name.is_some_and(|name| {
+        callees().any(|(_, s)| s.reads_self_attrs.iter().any(|r| r.attr == name))
+    });
+    let targets: Vec<(&BoundCallee, &EffectSummary)> = (targets.into_iter().flatten())
+        .filter_map(|(bc, t)| Some((bc, t?)))
+        .collect();
     let known = ReturnsHolding {
         kept: !removes,
         open: unknown && removes && !cyclic,
@@ -1328,12 +1449,57 @@ fn self_call_leaves(
         open: unknown && removes,
         ..ReturnsHolding::default()
     };
-    let targets: Vec<&EffectSummary> = targets.into_iter().flatten().flatten().collect();
+    leaves_of_targets(&targets, name, (known, known_raised), removes, reads)
+}
+
+/// What a call whose targets heki has the facts of ([`EffectSummary::returns_holding_cached`],
+/// [`EffectSummary::raises_holding_cached`], each called binding its [`BoundCallee`]) leaves of
+/// the entry `name` (`None`: of every entry at once): what each may return holding and hold
+/// where it raises, joined with `known` (what the call leaves where it returns and where it
+/// raises beside its targets' facts).
+fn leaves_of_targets(
+    targets: &[(&BoundCallee, &EffectSummary)],
+    name: Option<&str>,
+    (known, known_raised): (ReturnsHolding, ReturnsHolding),
+    removes: bool,
+    reads: bool,
+) -> CallLeaves {
+    // Every entry at once: what the target's walk over every name says, which a removal under
+    // any name ends (a path it keeps passes none), and the value from before as it may remain
+    // where it removes one under a name heki cannot read and not every entry.
+    let every =
+        |bc: &BoundCallee,
+         t: &EffectSummary,
+         facts: fn(&crate::KeptFacts) -> &BTreeMap<String, ReturnsHolding>| {
+            if t.invalidates_cached.is_empty() {
+                ReturnsHolding::KEPT
+            } else if !t.invalidates_cached.contains("*") && removes_unread(t, bc) {
+                ReturnsHolding {
+                    may_remain: true,
+                    ..ReturnsHolding::default()
+                }
+            } else {
+                (t.kept.as_deref())
+                    .and_then(|k| facts(k).get("*"))
+                    .copied()
+                    .unwrap_or_default()
+            }
+        };
+    let holding = |(bc, t): &(&BoundCallee, &EffectSummary)| match name {
+        Some(name) => holding_at_call(t, bc, name, EffectSummary::returns_holding_cached),
+        None => every(bc, t, |k| &k.returns_holding_cached),
+    };
+    let raised = |(bc, t): &(&BoundCallee, &EffectSummary)| match name {
+        Some(name) => holding_at_call(t, bc, name, EffectSummary::raises_holding_cached),
+        None => every(bc, t, |k| &k.raises_holding_cached),
+    };
     CallLeaves {
-        holding: (targets.iter().copied())
+        holding: targets
+            .iter()
             .map(holding)
             .fold(known, ReturnsHolding::join),
-        raised: (targets.iter().copied())
+        raised: targets
+            .iter()
             .map(raised)
             .fold(known_raised, ReturnsHolding::join),
         removes,
@@ -1348,19 +1514,52 @@ pub fn hands_instance(site: &CallSite) -> bool {
         .any(|bc| (bc.params.iter()).any(|arg| arg.param == Some((0, None))))
 }
 
+/// The facts of the callee `bc` of the call `site` on its own instance
+/// ([`EffectSummary::invalidates_cached`], [`EffectSummary::returns_holding_cached`]) where they
+/// hold for the caller's: the call binds the caller's instance to the first parameter of a
+/// function whose own instance that parameter binds (one defined outside a class, or a method
+/// called through its class), whose body runs at the call, that no decorator may replace, and
+/// that is not of `in_scc`, the caller's own call-graph component, whose facts are not final yet.
+fn instance_facts_at<'i>(
+    index: &'i ProjectIndex,
+    site: &CallSite,
+    bc: &BoundCallee,
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+) -> Option<&'i EffectSummary> {
+    let callee = index.summary(&bc.callee)?;
+    let binds_instance = (bc.params.first()).is_some_and(|arg| arg.param == Some((0, None)));
+    (binds_instance
+        && (callee.binds_self() || callee.owner_class_qualname.is_none())
+        && runs_at_call(callee, site)
+        && !callee.decorator_may_replace
+        && !in_scc(&bc.callee))
+    .then_some(callee)
+}
+
 /// What a project call on another receiver leaves of the entry of the cached property `name` in
-/// the caller's instance (`None`: of every entry at once): where it is handed the instance and
-/// every target it can run changes the parameter it binds it to under the name (under some
-/// name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may remove the
-/// value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a removal from
-/// `obj.__dict__` do, the call may remove the entry. No fact of the target tells whether it does
-/// on every path, or where it raises: the value from before may remain after the call and where
-/// it raises, with no exact claim on it ([`ReturnsHolding::may_remain`]). That answer stays what
-/// it is through the `self` calls of the caller's callers: unlike the open answer of a `self`
-/// call whose code heki cannot see, no rule takes it for a removal. Any other call leaves the
-/// entry as it was, changed.
-fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>) -> CallLeaves {
-    let removes_handed = |bc: &BoundCallee| {
+/// the caller's instance (`None`: of every entry at once). Where it binds the instance to the
+/// first parameter of functions whose facts on their own instance hold
+/// ([`instance_facts_at`]), and some of them remove the entry by those facts (any entry, for
+/// every entry at once) while none may remove it otherwise, it leaves what they may return
+/// holding and hold where they raise, as the targets of a `self` call do
+/// ([`leaves_of_targets`]), with the value from before as it may remain
+/// ([`ReturnsHolding::may_remain`]) where one of them keeps it. Otherwise, where it is handed the
+/// instance and every target it can run changes the parameter it binds it to under the name
+/// (under some name, for every entry at once: [`EffectSummary::mutated_param_paths`]) and may
+/// remove the value kept under it ([`EffectSummary::removes_kept`]), as `del obj.<name>` and a
+/// removal from `obj.__dict__` do, the call may remove the entry. No fact of the target tells
+/// whether it does on every path, or where it raises: the value from before may remain after
+/// the call and where it raises, with no exact claim on it ([`ReturnsHolding::may_remain`]).
+/// That answer stays what it is through the `self` calls of the caller's callers: unlike the
+/// open answer of a `self` call whose code heki cannot see, no rule takes it for a removal. Any
+/// other call leaves the entry as it was, changed.
+fn handed_call_leaves(
+    index: &ProjectIndex,
+    site: &CallSite,
+    name: Option<&str>,
+    in_scc: &dyn Fn(&FuncKey) -> bool,
+) -> CallLeaves {
+    let may_remove = |bc: &BoundCallee| {
         let handed = (bc.params.iter().zip(0u8..)).filter(|(arg, _)| arg.param == Some((0, None)));
         index.summary(&bc.callee).is_some_and(|callee| {
             let removed = callee.removes_kept();
@@ -1377,12 +1576,38 @@ fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>)
         })
     };
     let callees = site.project_callees();
-    let removes = site.complete
+    let calls = site.complete
         && site.role == SiteRole::Call
         && site.runner == Runner::Caller
-        && !callees.is_empty()
-        && callees.iter().all(removes_handed);
-    if removes {
+        && !callees.is_empty();
+    let removes = |t: &EffectSummary, bc: &BoundCallee| removes_at_call(t, bc, name);
+    let by_facts: Option<Vec<(&BoundCallee, &EffectSummary)>> = (callees.iter())
+        .map(|bc| {
+            let t = instance_facts_at(index, site, bc, in_scc)?;
+            (removes(t, bc) || !may_remove(bc)).then_some((bc, t))
+        })
+        .collect();
+    if calls && let Some(targets) = by_facts {
+        if !targets.iter().any(|(bc, t)| removes(t, bc)) {
+            return CallLeaves::KEEPS;
+        }
+        let known = ReturnsHolding::default();
+        let leaves = leaves_of_targets(&targets, name, (known, known), true, false);
+        // A function that keeps the entry on some path may still remove it at this call, as
+        // its paths may turn on what the call passes (`if force:`): the value from before may
+        // remain there, as after the call of a function the facts say nothing of.
+        let may_remain = |held: ReturnsHolding| ReturnsHolding {
+            kept: false,
+            may_remain: held.may_remain || held.kept,
+            ..held
+        };
+        return CallLeaves {
+            holding: may_remain(leaves.holding),
+            raised: may_remain(leaves.raised),
+            ..leaves
+        };
+    }
+    if calls && callees.iter().all(may_remove) {
         let may_remain = ReturnsHolding {
             may_remain: true,
             ..ReturnsHolding::default()
@@ -1400,16 +1625,16 @@ fn handed_call_leaves(index: &ProjectIndex, site: &CallSite, name: Option<&str>)
 
 /// The targets of the `self` call `site` whose facts hold for the caller's instance once the call
 /// returned ([`must_reads_through_self_calls`], [`returns_keeping_through_self_calls`],
-/// [`ProjectIndex::self_call_leaves_cached`]), one per target (`None` for a target whose
-/// facts do not apply: a static or class method, a callee of `in_scc`, a generator or an
+/// [`ProjectIndex::call_leaves_cached`]), one per target with the binding of its call (its
+/// facts `None` where they do not apply: a static or class method, a callee of `in_scc`, a generator or an
 /// unawaited coroutine function, one a decorator may replace), an abstract method left out as it
 /// never runs. `None` unless the targets are every implementation the call can run, called by
 /// the caller itself.
-fn self_call_targets<'i>(
+fn self_call_targets<'i, 's>(
     index: &'i ProjectIndex,
-    site: &CallSite,
+    site: &'s CallSite,
     in_scc: &dyn Fn(&FuncKey) -> bool,
-) -> Option<Vec<Option<&'i EffectSummary>>> {
+) -> Option<Vec<(&'s BoundCallee, Option<&'i EffectSummary>)>> {
     if !site.recv_is_self
         || !site.complete
         || site.role != SiteRole::Call
@@ -1424,12 +1649,15 @@ fn self_call_targets<'i>(
         if callee.is_some_and(EffectSummary::is_abstract) {
             continue;
         }
-        targets.push(callee.filter(|callee| {
-            callee.binds_self()
-                && !in_scc(&bc.callee)
-                && runs_at_call(callee, site)
-                && !callee.decorator_may_replace
-        }));
+        targets.push((
+            bc,
+            callee.filter(|callee| {
+                callee.binds_self()
+                    && !in_scc(&bc.callee)
+                    && runs_at_call(callee, site)
+                    && !callee.decorator_may_replace
+            }),
+        ));
     }
     Some(targets)
 }
@@ -2867,7 +3095,7 @@ fn transfer(
         t.mutates_self_attrs
             .extend(facts.mutates_self_attrs.iter().cloned());
         t.invalidates_cached
-            .extend(facts.invalidates_cached.iter().cloned());
+            .extend(caller_entry_names(&facts.invalidates_cached, bc));
     }
     let changes = iterations::call_changes(site, bc, callee, facts);
     if !changes.is_empty() {
