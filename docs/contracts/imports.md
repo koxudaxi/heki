@@ -14,7 +14,7 @@ allowed-imports = ["<stdlib>", "pkg._records"]
 [[tool.heki.import-boundaries]]
 name = "shared-model-backends"
 importers = ["pkg.model.shared"]
-forbidden-imports = ["pkg.model.backend", "pkg.model.backend.*"]
+forbidden-imports = ["pkg.model.backend.*"]
 
 [[tool.heki.import-boundaries]]
 name = "no-root-import"
@@ -104,7 +104,7 @@ them.
 [[tool.heki.import-boundaries]]
 name = "startup"
 importers = ["pkg.cli"]
-forbidden-imports = ["torch", "torch.*"]
+forbidden-imports = ["torch.*"]
 reach = "import-time"
 ```
 
@@ -175,7 +175,7 @@ listed ones by name.
 ```toml
 [[tool.heki.import-boundaries]]
 name = "billing-exports"
-exclude = ["app.billing", "app.billing.*", "tests", "tests.*"]
+exclude = ["app.billing.*", "tests.*"]
 forbidden-imports = ["app.billing.*"]
 allowed-imports = ["app.billing.Invoice", "app.billing.charge"]
 ```
@@ -243,9 +243,9 @@ each other relatively: `from pkg._runtime import b` names a package the copy doe
 ```toml
 [[tool.heki.import-boundaries]]
 name = "runtime-leaf"
-importers = ["pkg._runtime", "pkg._runtime.*"]
+importers = ["pkg._runtime.*"]
 allowed-imports = ["<stdlib>"]
-relative-imports = ["pkg._runtime", "pkg._runtime.*"]
+relative-imports = ["pkg._runtime.*"]
 ```
 
 ```python

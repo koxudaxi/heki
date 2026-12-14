@@ -123,7 +123,7 @@ Checked 1 file(s) (1 function(s)) with 14 rule(s) for changes to objects other c
 [[import-boundaries]]
 name = "domain-leaf"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web", "app.web.*"]
+forbidden-imports = ["app.web.*"]
 message = "the domain must not know the web layer"
 fail = true
 ```

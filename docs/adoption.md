@@ -125,8 +125,8 @@ from being changed in place:
 # heki.toml
 [[import-boundaries]]   # experimental
 name = "domain-is-a-leaf"
-importers = ["app.domain", "app.domain.*"]
-forbidden-imports = ["app.web", "app.web.*", "app.infra", "app.infra.*"]
+importers = ["app.domain.*"]
+forbidden-imports = ["app.web.*", "app.infra.*"]
 message = "pass what the domain needs in as an argument"
 fail = true
 
@@ -171,8 +171,8 @@ fail = true
 
 [[import-boundaries]]   # experimental
 name = "domain-without-web"
-importers = ["app.domain", "app.domain.*"]
-forbidden-imports = ["app.web", "app.web.*"]
+importers = ["app.domain.*"]
+forbidden-imports = ["app.web.*"]
 fail = true
 ```
 
