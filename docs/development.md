@@ -576,8 +576,9 @@ shapes of the three loops are in the script: `ring_closed_by_overrides` (a scan 
 seen), `unrelated_classes_guarding_one_attribute` and `one_call_with_many_string_arguments` (seen).
 
 Each bound comes with a shape in `crates/heki/tests/e2e_analysis_bounds.rs` that is slow without it.
-The test counts the steps of the walks (`heki check --walk-steps`, and `heki inspect --imports
---walk-steps` for the import graph) on the shape and on the same
+The test counts the steps of the walks (`heki check --walk-steps`, `heki inspect --imports
+--walk-steps` for the import graph, and `heki baseline upgrade --walk-steps` for the keys the
+pairing of entries with reports compares) on the shape and on the same
 shape eight times smaller, and compares the counts, not times, so the result does not depend on the
 machine's speed or load: each owner's steps may grow at most sixteen times, and no owner may spend
 its budget on the full shape unless the test names it (`check_past_budgets`: a shape made to pass
@@ -665,8 +666,9 @@ of two thousand asked at once (made to pass the budget the walks share), three h
 each importing every other, a package importing two thousand submodules, two thousand reads of
 a lazy name bound on two branches, each after a branch, and five hundred lazy names each bound
 on two branches and read after five hundred branches (made to pass the budget the walks to the
-bindings share), and, for the declarations, forty layers of dependency groups each including
-both groups of the next layer.
+bindings share), for `heki baseline upgrade`, thousands of entries of an older baseline each
+taking the key of the one report of its function, and, for the declarations, forty layers of
+dependency groups each including both groups of the next layer.
 
 A change to the IR builder, a walk, a fixpoint, or a rule's state is also run over a large
 corpus of real projects before it is merged, every run under a memory cap and a timeout. No

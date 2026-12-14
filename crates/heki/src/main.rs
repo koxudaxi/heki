@@ -385,7 +385,7 @@ impl CheckArgs {
             generate_prompt: None,
             report_suppressed: None,
             output_format_json_schema: None,
-            walk_steps: None,
+            walk_steps: args.walk_steps,
             upgrade_baseline: true,
         }
     }
@@ -443,6 +443,10 @@ struct BaselineUpgradeArgs {
     color: ColorArgs,
     #[command(flatten)]
     cache: CacheArgs,
+    /// Internal: write the steps each owner's walks took, and the keys the pairing of entries
+    /// with reports compared, to this JSON file (`crates/heki/tests/e2e_analysis_bounds.rs`).
+    #[arg(long, hide = true)]
+    walk_steps: Option<PathBuf>,
 }
 
 /// The options that decide what `heki check` computes: the rule selection (whether typed writes

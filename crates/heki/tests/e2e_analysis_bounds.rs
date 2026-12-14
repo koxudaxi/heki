@@ -16,7 +16,8 @@
 //! candidates check, the star imports a name is bound through, many or nested deep, the names a
 //! long `__all__` lists, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
-//! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the `except*` groups of many sibling `try` statements, the
+//! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the
+//! entries `heki baseline upgrade` pairs with reports, the ends of the handler bodies around imports, the `except*` groups of many sibling `try` statements, the
 //! tests of their arguments that helpers hand on to their callers, through a long chain of helpers,
 //! for many parameters, or from many implementations of one call, the ways to one effect under
 //! different tests of a function's parameters, and the type expressions aliases
@@ -37,7 +38,8 @@
 //! analyzes again.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
-//! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
+//! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
+//! --walk-steps` with the keys its pairing compares), and a shape is compared with the
 //! same shape `SCALE` times smaller in the same test. Counts do not depend on the machine's
 //! speed or load, so they are compared exactly: the steps grow at most about linearly, and no
 //! owner spends its budget on the full shape unless the test names it. The few shapes whose
@@ -11829,6 +11831,89 @@ fn many_import_cycle_groups_match_the_baseline_in_linear_time() {
     let pairs = 16_384;
     let (small_entries, entries) = timed_linear(pairs / SCALE, pairs, baseline_round);
     assert_eq!((small_entries, entries), (pairs / SCALE, pairs));
+}
+
+/// The owner of the keys `heki baseline upgrade` compares to pair entries with reports.
+const UPGRADE_PAIRING: &str = "heki_diagnostics::RatchetBaseline::upgrade_pairs";
+
+/// `functions` functions reading a name an effect boundary forbids, a hundred to a module, and
+/// the baseline `base.toml` of their reports as an older heki would have written it, each target
+/// spelled another way.
+fn respelled_baseline(functions: usize) -> Project {
+    let p = Project::new(&format!("bounds_upgrade_pairs_{functions}"));
+    p.write("pkg/__init__.py", "")
+        .write("pkg/api.py", "LIMIT = 3\n");
+    for module in 0..functions.div_ceil(100) {
+        let views: String = (module * 100..functions.min(module * 100 + 100))
+            .map(|i| format!("def view{i}():\n    return api.LIMIT\n\n\n"))
+            .collect();
+        p.write(
+            &format!("pkg/views{module}.py"),
+            &format!("from pkg import api\n\n\n{views}"),
+        );
+    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+         [tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"views\"\nscopes = [\"pkg.*\"]\n\
+         forbid-reads = [\"pkg.api.LIMIT\"]\n",
+    );
+    run(&p, &["check", "--no-cache", "--update-baseline", "."], &[0]);
+    let older: String = (p.read("base.toml").lines())
+        .map(|line| {
+            if line.starts_with("written-by = ") {
+                "written-by = \"0.0.1\"\n".to_owned()
+            } else {
+                line.replace("target = \"views:reads:", "target = \"views:") + "\n"
+            }
+        })
+        .collect();
+    p.write("base.toml", &older);
+    p
+}
+
+/// The steps of `heki baseline upgrade --walk-steps` on [`respelled_baseline`], after checking
+/// that each entry took the key of its function's report.
+fn upgrade_steps(functions: usize) -> StepsByOwner {
+    let p = respelled_baseline(functions);
+    let path = p.dir.join(".walk-steps.json");
+    let steps = ["--walk-steps", path.to_str().unwrap()];
+    let args = [
+        &[
+            "baseline",
+            "upgrade",
+            "--no-cache",
+            "--output-format",
+            "json",
+        ][..],
+        &steps,
+    ]
+    .concat();
+    let upgrade: Value = serde_json::from_slice(&run(&p, &args, &[0])).unwrap();
+    let changes = upgrade["changes"].as_array().unwrap();
+    let rekeyed = (changes.iter())
+        .filter(|change| change["cause"] == "rekeyed-target")
+        .count();
+    assert_eq!((changes.len(), rekeyed), (functions, functions));
+    walk_steps(&path)
+}
+
+/// Thousands of entries of an older baseline, each taking the key of the one report of its
+/// function: the pairing looks up the keys of each side sharing a function or a target with the
+/// other, never compares every entry with every report, so the keys it compares grow linearly
+/// with the entries, within a linear bound of the shape `SCALE` times smaller.
+#[test]
+fn an_upgrade_pairs_thousands_of_entries_with_their_reports_in_linear_steps() {
+    let functions = 4096;
+    let small = upgrade_steps(functions / SCALE);
+    let large = upgrade_steps(functions);
+    let pairing = large[&(UPGRADE_PAIRING.to_owned(), None)].taken;
+    assert!(
+        pairing >= MIN_BOUNDED_STEPS,
+        "{pairing} steps of the pairing at size {functions}"
+    );
+    assert_eq!(step_growth(&small, &large), Vec::<String>::new());
 }
 
 /// The modules of package `f` in a ring, each importing a name from the next before it binds

@@ -1155,6 +1155,10 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
     code
 }
 
+/// The owner of the steps `heki baseline upgrade` takes to pair entries with reports: one per key
+/// compared ([`RatchetBaseline::upgraded`]).
+const UPGRADE_PAIRING: &str = "heki_diagnostics::RatchetBaseline::upgrade_pairs";
+
 /// Set (to any value but empty), `heki check` prints to stderr the wall and CPU time of each
 /// phase of the run: for measuring heki itself, not a setting.
 const TIMING_ENV: &str = "HEKI_TIMING";
@@ -1952,7 +1956,11 @@ fn report(
                 .cloned()
                 .collect();
             let renamed = heki_rules::renamed_entry_targets(&project.env.cfg);
-            Some(recorded.upgraded(&reports, &key_path, &contracts_of, &renamed))
+            let pairing = heki_ir::walk::Budget::unmetered(UPGRADE_PAIRING);
+            let step = || {
+                pairing.take(1);
+            };
+            Some(recorded.upgraded(&reports, &key_path, &contracts_of, &renamed, &step))
         }
         _ => None,
     };
