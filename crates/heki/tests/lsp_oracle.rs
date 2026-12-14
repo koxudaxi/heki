@@ -5973,8 +5973,10 @@ fn steps_property_writes() -> Vec<Step> {
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.data\"]\nallowed-writers = [\"pkg.pw_node\"]\n"
     );
     let computed = PW_NODE.replace("return self.children", "return list(self.children)");
-    let entry_copied =
-        PW_ENTRY_NODE.replace("return self.data[\"kids\"]", "return list(self.data[\"kids\"])");
+    let entry_copied = PW_ENTRY_NODE.replace(
+        "return self.data[\"kids\"]",
+        "return list(self.data[\"kids\"])",
+    );
     vec![
         Step::new(
             "the getter returns the attribute a target names",

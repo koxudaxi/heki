@@ -718,7 +718,15 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
     let diags = diagnostics(&p, &[]);
     assert_eq!(
         found(&diags),
-        vec![item(5), item(9), item(13), item(17), item(22), item(26), item(30)]
+        vec![
+            item(5),
+            item(9),
+            item(13),
+            item(17),
+            item(22),
+            item(26),
+            item(30)
+        ]
     );
     for d in &diags {
         assert_eq!(d["certainty"], diags[1]["certainty"], "{d:#?}");
@@ -726,12 +734,18 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
         assert!(message.contains("(in place inside an item)"), "{message}");
     }
     // An entry target names the entry the getter returns, not the other entries.
-    p.write("pyproject.toml", &config(r#"'pkg.model.Order.data["options"]'"#));
+    p.write(
+        "pyproject.toml",
+        &config(r#"'pkg.model.Order.data["options"]'"#),
+    );
     let lines: Vec<u64> = (diagnostics(&p, &[]).iter())
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
     assert_eq!(lines, vec![5, 9, 13, 17, 22, 26, 30]);
-    p.write("pyproject.toml", &config(r#"'pkg.model.Order.data["other"]'"#));
+    p.write(
+        "pyproject.toml",
+        &config(r#"'pkg.model.Order.data["other"]'"#),
+    );
     assert_eq!(found(&diagnostics(&p, &[])), vec![]);
 }
 

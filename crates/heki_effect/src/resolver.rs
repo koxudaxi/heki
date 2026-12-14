@@ -1787,7 +1787,10 @@ pub(crate) enum HandedPart<'d> {
     Itself,
     Attr(&'d str),
     /// The entry under `key` of the container the attribute `attr` holds.
-    Entry { attr: &'d str, key: &'d str },
+    Entry {
+        attr: &'d str,
+        key: &'d str,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

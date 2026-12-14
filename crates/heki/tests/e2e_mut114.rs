@@ -1044,7 +1044,12 @@ fn a_declared_cached_producer_reports_under_its_contract() {
         );
     let rules = |args: &[&str]| -> Vec<(u64, String)> {
         (diagnostics(&p, args).iter())
-            .map(|d| (d["line"].as_u64().unwrap(), d["rule_code"].as_str().unwrap().to_owned()))
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["rule_code"].as_str().unwrap().to_owned(),
+                )
+            })
             .collect()
     };
     let at = |line: u64, rule: &str| (line, rule.to_owned());
