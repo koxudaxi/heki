@@ -729,7 +729,15 @@ fn every_contract_and_defaults_table_is_checked_whatever_rules_run() {
     let every_rule: &[&str] = &["check"];
     let deselected: &[&str] = &["check", "--select", "OPT101"];
     let include = "[tool.heki]\ninclude = [\"contracts.toml\"]\n";
-    let cases: Vec<(String, Option<&str>, &[&str], Vec<&str>, &str)> = vec![
+    // The main file's text, an included file's, the arguments, the lines, and the docs anchor.
+    type Row<'a> = (
+        String,
+        Option<&'a str>,
+        &'a [&'a str],
+        Vec<&'a str>,
+        &'a str,
+    );
+    let cases: Vec<Row> = vec![
         (
             "[tool.heki.call-owners-defaults]\nreferences = \"bogus\"\n\n[[tool.heki.call-owners]]\ntargets = [\"a.handler\"]\nreferences = \"calls\"\n".to_owned(),
             None,
