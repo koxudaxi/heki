@@ -1188,8 +1188,20 @@ class Job:
     def close(self):
         sleep(1)
 
+    @property
+    def status(self):
+        sleep(1)
+        return "done"
+
+
+class Backup(Job):
+    def close(self):
+        sleep(2)
+
 
 class NullJob:
+    status = "missing"
+
     def close(self):
         pass
 
@@ -1228,10 +1240,31 @@ async def rebound_on_break(jobs: dict[str, Job], keys: list[str]):
             job.close()
 
 
+async def rebound_status(jobs: dict[str, Job], key: str):
+    job = jobs.get(key)
+    try:
+        if job is None:
+            job = NullJob()
+            return
+        print(job)
+    finally:
+        print(job.status)
+
+
 async def kept_on_every_way(jobs: dict[str, Job], key: str):
     job = jobs[key]
     try:
         if key == "x":
+            return
+        print(job)
+    finally:
+        job.close()
+
+
+async def rebound_to_a_subclass(job: Job | None):
+    try:
+        if job is None:
+            job = Backup()
             return
         print(job)
     finally:
@@ -1241,8 +1274,9 @@ async def kept_on_every_way(jobs: dict[str, Job], key: str):
 /// A `finally` body runs on every way out of its `try`. Where a way out rebinds the job to a
 /// `NullJob` (before a `return` or a `break`, past an `is None` or a sentinel test that narrows
 /// it to the stored job on the other ways), the call in the `finally` body may run
-/// `NullJob.close`, which does not wait: heuristic. Where every way out holds the stored job,
-/// the call runs `Job.close`, exact.
+/// `NullJob.close`, which does not wait, and reading `job.status` may run no getter: heuristic.
+/// Where every way out holds the stored job, or one way rebinds it to a `Backup` whose `close`
+/// waits too, the call runs a `close` that waits, exact.
 #[test]
 fn a_finally_body_joins_the_job_of_every_way_out() {
     let p = Project::new("finally_jobs");
@@ -1257,7 +1291,9 @@ fn a_finally_body_joins_the_job_of_every_way_out() {
         ("rebound_on_return", "EFF101 [heuristic]"),
         ("rebound_on_sentinel_return", "EFF101 [heuristic]"),
         ("rebound_on_break", "EFF101 [heuristic]"),
+        ("rebound_status", "EFF101 [heuristic]"),
         ("kept_on_every_way", "EFF101"),
+        ("rebound_to_a_subclass", "EFF101"),
     ]
     .into_iter()
     .map(|(name, code)| (name.to_owned(), code.to_owned()))

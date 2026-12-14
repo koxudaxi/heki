@@ -10232,29 +10232,61 @@ impl<'a> Extractor<'a> {
 
     /// The copies of a call in a `finally` body are one call, which runs on every way out of its
     /// `try`: a name rebound or narrowed on one way holds another object on another. A copy's
-    /// targets are every implementation the call can run (`CallSite::complete`) only when every
-    /// copy on a way some path takes has complete targets, the same ones.
+    /// site has as its targets every implementation the call can run (`CallSite::complete`) only
+    /// when every copy on a way some path takes has complete targets, all of them among its own.
     fn join_finally_copies(&mut self) {
         let f = self.f;
+        if f.finally_bodies.is_empty() {
+            return;
+        }
         let mut copies: FxHashMap<(Span, std::mem::Discriminant<InstKind>), Vec<Position>> =
             FxHashMap::default();
-        for &(bb, index) in self.callees.keys() {
-            let inst = &f.block(bb).insts[index];
-            if !self.dead_blocks.contains(&bb) && self.in_finally_body(inst.span) {
-                let key = (inst.span, std::mem::discriminant(&inst.kind));
-                copies.entry(key).or_default().push((bb, index));
+        for bb in (f.blocks.iter()).filter(|bb| !self.dead_blocks.contains(&bb.id)) {
+            for (index, inst) in bb.insts.iter().enumerate() {
+                if crate::anchors_call_site(&inst.kind) && self.in_finally_body(inst.span) {
+                    let key = (inst.span, std::mem::discriminant(&inst.kind));
+                    copies.entry(key).or_default().push((bb.id, index));
+                }
             }
         }
-        let split: FxHashSet<Span> = (copies.into_iter())
-            .filter(|(_, at)| {
-                let first = self.callees.get(&at[0]);
-                !at.iter()
-                    .all(|p| self.callees.get(p) == first && self.targets_complete_at(*p))
-            })
-            .map(|((span, _), _)| span)
-            .collect();
+        // By place, the project functions the copies there run, which a site's targets must
+        // hold: `None` when a copy's targets are not complete or are no project functions.
+        let mut joined: FxHashMap<Span, Option<FxHashSet<FuncKey>>> = FxHashMap::default();
+        for ((span, _), at) in copies {
+            let first = self.callees.get(&at[0]);
+            let complete = at.iter().all(|p| self.targets_complete_at(*p));
+            if complete && at.iter().all(|p| self.callees.get(p) == first) {
+                continue;
+            }
+            let union = complete.then(|| {
+                at.iter().try_fold(FxHashSet::default(), |mut all, p| {
+                    match self.callees.get(p) {
+                        Some(Callee::Project(keys, _)) => {
+                            all.extend(keys.iter().cloned());
+                            Some(all)
+                        }
+                        _ => None,
+                    }
+                })
+            });
+            let slot = joined
+                .entry(span)
+                .or_insert_with(|| Some(FxHashSet::default()));
+            *slot = slot
+                .take()
+                .zip(union.flatten())
+                .map(|(all, more)| &all | &more);
+        }
         for site in &mut self.sites {
-            if split.contains(&site.span) || site.made_by.is_some_and(|m| split.contains(&m)) {
+            let at = |span: Span| joined.get(&span);
+            let Some(claim) = at(site.span).or_else(|| site.made_by.and_then(at)) else {
+                continue;
+            };
+            let covers = claim.as_ref().is_some_and(|all| {
+                matches!(&site.target, CallTarget::Project(callees)
+                    if all.iter().all(|k| callees.iter().any(|bc| &bc.callee == k)))
+            });
+            if !covers {
                 site.complete = false;
                 site.unlocked = false;
             }
