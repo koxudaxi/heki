@@ -2690,7 +2690,19 @@ class Holder:
 
 
 class Other:
-    pass
+    def fields(self, sep: str) -> list[str]:
+        return [sep]
+
+
+OVERRIDES: dict[str, object] = {"content": Other()}
+
+
+def lookup(headers: dict[str, Header], key: str, default=None):
+    return headers.get(key, default)
+
+
+def overridden(headers: dict[str, Header], key: str, default: object = None) -> Header | object:
+    return OVERRIDES.get(key, headers.get(key, default))
 
 
 def instance_tested(value: Header | Other) -> None:
@@ -2772,6 +2784,25 @@ def attribute(holder: Holder) -> None:
         value.fields(",").append("x")
 
 
+def handed_on(headers: dict[str, Header]) -> None:
+    value = lookup(headers, "content", MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def declared_object(headers: dict[str, Header]) -> None:
+    value = overridden(headers, "content", default=MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def stored_object(headers: dict[str, Header | object]) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
 def forwarded(headers: dict[str, Header], default: object = MISSING) -> None:
     value = headers.get("content", default)
     if value is MISSING:
@@ -2835,9 +2866,11 @@ def copied(headers: dict[str, Header]) -> None:
 /// sentinel, and where an identity test with the sentinel fails, only the header is left: after
 /// `if value is MISSING: return` or `raise`, under `is not` with the operands either way and
 /// joined by `and`, through `ChainMap` and `MutableMapping` with `default=`, for a sentinel
-/// another module binds, imported by name or read as a member of its module, and for `next` and
-/// `getattr` given the sentinel. Nothing where the default is a parameter declared `object`,
-/// which a caller may pass anything, for a parameter defaulting to the sentinel, of no known
+/// another module binds, imported by name or read as a member of its module, for `next` and
+/// `getattr` given the sentinel, and for a helper handing it on to `get`. Nothing where the
+/// default is a parameter declared `object`, which a caller may pass anything, where the call
+/// may give another instance of `object` (a helper declared `-> Header | object`, a stored
+/// value declared `object`), for a parameter defaulting to the sentinel, of no known
 /// class, for a sentinel a class body binds, for a name bound twice, which is no sentinel, for `==`,
 /// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
 /// sentinel, and for a change of a copy. The call on the narrowed value runs every
@@ -2873,6 +2906,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
             ("module_member", "exact"),
             ("iterated", "exact"),
             ("attribute", "exact"),
+            ("handed_on", "exact"),
         ],
         "{diags:#?}"
     );

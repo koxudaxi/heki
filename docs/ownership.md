@@ -201,7 +201,7 @@ What a helper changes is the object the call hands it: a container method called
 
 ### A cached result changed in place
 
-A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. When only the return annotation names the container, the result may be a project subclass of it, and the report is heuristic when one overrides the change or derives from a library's class that may define it. Tier: exact, default ([`MUT114`](rules/cached-result-mutation.md)).
+A function under `lru_cache` or `cache`, or one that keeps its results in a memo dict it fills itself, hands the same list, dict, or set to every caller with the same arguments. `MUT114` reports a change of that object. When only the return annotation names the container, the result may be a project subclass of it, and the report is heuristic when one overrides the change or derives from a library's class that may define it. The call that returns the object runs every implementation of the receiver the checks before it leave, so a call past a failed `isinstance` test, or an identity test with a sentinel, gives an exact report. Tier: exact, default ([`MUT114`](rules/cached-result-mutation.md)).
 
 If a thread runs `pool.submit(holder.get, row)` with `holder.get = itemgetter("id")`,
 the lookup runs on `row`. A change of a cached row by its `__getitem__` method gives
