@@ -16834,7 +16834,11 @@ pub(crate) fn of_any_class(class: &str) -> bool {
 /// Whether `None` is a value of `class`: one of any class ([`of_any_class`]), or `Hashable`,
 /// which `None` implements.
 pub(crate) fn none_is_instance(class: &str) -> bool {
-    of_any_class(class) || matches!(class, "collections.abc.Hashable" | "typing.Hashable")
+    of_any_class(class)
+        || matches!(
+            class,
+            "collections.abc.Hashable" | "typing.Hashable" | "typing_extensions.Hashable"
+        )
 }
 
 /// Whether a value of `class` may be any module: `types.ModuleType` says nothing of the names

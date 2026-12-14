@@ -4166,12 +4166,15 @@ class Emptied:
 /// method of a class deriving from `ABC` stores `None`, the constructor binds a parameter whose
 /// annotation allows `None` through a type alias or that has a `None` default, one a test of
 /// another value picks, or what a function returning `None` at times gives, a parameter whose
-/// annotation is a nullable alias another module defines or `Hashable` (`None` is hashable), a
-/// method binds a parameter that may be `None`, and a method makes a copy through the class's
-/// `__new__`, also as `self.__class__.__new__(self.__class__)`, without the attribute.
+/// annotation is a nullable alias another module defines or `Hashable` of `collections.abc` or
+/// `typing_extensions` (`None` is hashable), a method binds a parameter that may be `None`, and
+/// a method makes a copy through the class's `__new__`, also as
+/// `self.__class__.__new__(self.__class__)`, without the attribute.
 const MAY_HOLD_NONE: &str = r#"import threading
 from abc import ABC
 from collections.abc import Hashable
+
+import typing_extensions
 
 from pkg.aliases import MaybeQueued
 
@@ -4314,6 +4317,21 @@ class Keyed:
             self._pending = ("remote", id(self))
 
 
+class Labeled:
+    def __init__(self, pending: typing_extensions.Hashable) -> None:
+        self._lock = threading.Lock()
+        self._pending = pending
+        threading.Thread(target=self.finish).start()
+
+    def reserve(self) -> None:
+        if getattr(self, "_pending", None) is None:
+            self._pending = ("local", id(self))
+
+    def finish(self) -> None:
+        with self._lock:
+            self._pending = ("remote", id(self))
+
+
 class Mirrored:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -4387,6 +4405,7 @@ fn a_lazy_initialization_past_a_nameless_base_or_of_a_value_kept_from_none_is_no
         write("Replaced", "replace"),
         write("ImportedAlias", "reserve"),
         write("Keyed", "reserve"),
+        write("Labeled", "reserve"),
         write("Mirrored", "reserve"),
         write("Copied", "reserve"),
     ];
