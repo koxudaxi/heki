@@ -296,6 +296,17 @@ pub(crate) struct File {
 }
 
 impl File {
+    /// A value of the key `key` of the table `table` that the key does not take, at `offset`.
+    fn value_error(&self, offset: Option<usize>, key: (&str, &str), message: String) -> ConfigError {
+        ConfigError::Value {
+            path: self.path.clone(),
+            layout: self.layout,
+            position: offset.map(|o| line_column(&self.text, o)),
+            key: Some((key.0.to_owned(), key.1.to_owned())),
+            message,
+        }
+    }
+
     fn error(&self, offset: Option<usize>, problem: FoldProblem) -> ConfigError {
         ConfigError::Fold {
             path: self.path.clone(),
@@ -1092,7 +1103,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                 let Field::List(entries) = field else {
                     continue;
                 };
-                taken(files, kinds[k], key, entries)?;
+                taken(files, kinds[k], kinds[k], key, entries)?;
                 let places: Vec<Option<EntryPlace>> = entries
                     .iter()
                     .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
@@ -1116,7 +1127,13 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
 /// Whether the key `key` of a `kind` table (or its defaults table) takes the written-out
 /// `entries`, said at the group's entry, as the folded text has no place: a selector table
 /// where the key takes none, or a string where it takes import pair tables only.
-fn taken(files: &[File], kind: &str, key: &str, entries: &[Entry]) -> Result<(), ConfigError> {
+fn taken(
+    files: &[File],
+    kind: &str,
+    table: &str,
+    key: &str,
+    entries: &[Entry],
+) -> Result<(), ConfigError> {
     if let Some(entry) = entries.iter().find(|e| e.table.is_some())
         && !selector::takes_tables_in(kind, key)
     {
@@ -1135,6 +1152,11 @@ fn taken(files: &[File], kind: &str, key: &str, entries: &[Entry]) -> Result<(),
             entry: entry.text.clone(),
         };
         return Err(files[entry.file].error(entry.offset, problem));
+    }
+    for entry in entries {
+        if let Some(Err(message)) = (entry.table.as_ref()).map(|t| selector::check_table(kind, key, t)) {
+            return Err(files[entry.file].value_error(entry.offset, (table, key), message));
+        }
     }
     Ok(())
 }
@@ -1164,7 +1186,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                 let mut used = BTreeSet::new();
                 let field = groups.expand_field(files, field, &mut used)?;
                 if let Field::List(entries) = &field {
-                    taken(files, kind, key, entries)?;
+                    taken(files, kind, &format!("{kind}{SUFFIX}"), key, entries)?;
                 }
                 Ok((key.clone(), (field, used)))
             });
