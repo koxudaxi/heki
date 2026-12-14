@@ -2332,12 +2332,12 @@ fn a_group_in_the_defaults_table_gives_the_candidate_trials_the_patterns_written
     let none = report("recommend_defaults_none", "");
     let written_out = report(
         "recommend_defaults_written_out",
-        &defaults("[\"app.util.push\", \"app.api:*\"]"),
+        &defaults("[\"app.util.push\", \"app.api\"]"),
     );
     let grouped = report(
         "recommend_defaults_group",
         &format!(
-            "[groups]\nforbidden = [\"app.util.push\", \"app.api:*\"]\n\n{}",
+            "[groups]\nforbidden = [\"app.util.push\", \"app.api\"]\n\n{}",
             defaults("[\"@forbidden\"]")
         ),
     );

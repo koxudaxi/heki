@@ -24,8 +24,8 @@ use heki_effect::{
     initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
-    ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
-    UNRESOLVED_OWNERS,
+    self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
+    UNRESOLVED, UNRESOLVED_OWNERS,
 };
 use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
@@ -4328,8 +4328,8 @@ pub(crate) enum UnresolvedMode {
 }
 
 impl UnresolvedMode {
-    /// The mode the value `value` names, a value outside [`UNRESOLVED_OWNERS`] naming none: it
-    /// is checked where the rules parse it ([`owner_unresolved`]).
+    /// The mode the value `value` names, a value outside [`UNRESOLVED_OWNERS`] naming none: the
+    /// reader refuses one ([`heki_env::modes`]).
     pub(crate) fn named(value: Option<&str>) -> Self {
         match value {
             Some("report") => Self::Report,
@@ -4345,53 +4345,19 @@ impl UnresolvedMode {
 }
 
 /// Whether a boundary reports what it cannot judge (`unresolved`, [`UNRESOLVED`]).
-pub(crate) fn reports_unresolved(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<bool, RuleConfigError> {
-    Ok(mode(
-        value,
-        UNRESOLVED,
-        "`ignore` or `report`",
-        section,
-        contract,
-        "unresolved",
-    )? == "report")
+pub(crate) fn reports_unresolved(value: Option<&str>) -> bool {
+    modes::value(value, UNRESOLVED) == "report"
 }
 
 /// What an ownership contract does with the accesses heki cannot tie to a class (`unresolved`,
 /// [`UNRESOLVED_OWNERS`]).
-pub(crate) fn owner_unresolved(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<UnresolvedMode, RuleConfigError> {
-    let value = mode(
-        value,
-        UNRESOLVED_OWNERS,
-        "`ignore`, `report`, or `unique`",
-        section,
-        contract,
-        "unresolved",
-    )?;
-    Ok(UnresolvedMode::named(Some(value)))
+pub(crate) fn owner_unresolved(value: Option<&str>) -> UnresolvedMode {
+    UnresolvedMode::named(Some(modes::value(value, UNRESOLVED_OWNERS)))
 }
 
 /// Whether a contract allows the writes that construct the object they write (`fresh-objects`).
-pub(crate) fn allows_fresh(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<bool, RuleConfigError> {
-    Ok(mode(
-        value,
-        FRESH_OBJECTS,
-        "`allow` or `report`",
-        section,
-        contract,
-        "fresh-objects",
-    )? == "allow")
+pub(crate) fn allows_fresh(value: Option<&str>) -> bool {
+    modes::value(value, FRESH_OBJECTS) == "allow"
 }
 
 /// What a call contract counts as a call of a target besides calling it (`references`), each
@@ -4411,7 +4377,7 @@ pub(crate) enum References {
 
 impl References {
     /// What the `references` value `value` counts (a value outside [`REFERENCES`] counts
-    /// nothing; it is checked where the rules parse it).
+    /// nothing; the reader refuses one).
     pub(crate) fn named(value: &str) -> Self {
         match value {
             "calls" => Self::Calls,
@@ -4433,20 +4399,8 @@ impl References {
 }
 
 /// What a call contract counts as a call besides the calls themselves (`references`).
-pub(crate) fn counts_references(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<References, RuleConfigError> {
-    let value = mode(
-        value,
-        REFERENCES,
-        "`ignore`, `calls`, `calls-and-bases`, or `all`",
-        section,
-        contract,
-        "references",
-    )?;
-    Ok(References::named(value))
+pub(crate) fn counts_references(value: Option<&str>) -> References {
+    References::named(modes::value(value, REFERENCES))
 }
 
 /// Which function an owner contract judges an access in (`attribution`).
@@ -4503,94 +4457,23 @@ pub(crate) fn named_protocols(
 /// Whether the targets of a `call-owners` contract may call each other
 /// (`targets-call-each-other = "allow"`, the default): or each is judged like the one target of
 /// its own contract (`"report"`).
-pub(crate) fn targets_call_each_other(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<bool, RuleConfigError> {
-    Ok(mode(
-        value,
-        TARGETS_CALL_EACH_OTHER,
-        "`allow` or `report`",
-        section,
-        contract,
-        "targets-call-each-other",
-    )? == "allow")
+pub(crate) fn targets_call_each_other(value: Option<&str>) -> bool {
+    modes::value(value, TARGETS_CALL_EACH_OTHER) == "allow"
 }
 
 /// Whether an owner contract allows the accesses through the receiver of the method judging
 /// them (`own-receiver = "allow"`).
-pub(crate) fn allows_own_receiver(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<bool, RuleConfigError> {
-    Ok(mode(
-        value,
-        OWN_RECEIVER,
-        "`report` or `allow`",
-        section,
-        contract,
-        "own-receiver",
-    )? == "allow")
+pub(crate) fn allows_own_receiver(value: Option<&str>) -> bool {
+    modes::value(value, OWN_RECEIVER) == "allow"
 }
 
 /// The `attribution` of an owner contract.
-pub(crate) fn attribution(
-    value: Option<&str>,
-    section: &'static str,
-    contract: &str,
-) -> Result<Attribution, RuleConfigError> {
-    let value = mode(
-        value,
-        ATTRIBUTION,
-        "`call-graph` or `lexical`",
-        section,
-        contract,
-        "attribution",
-    )?;
-    Ok(if value == "lexical" {
+pub(crate) fn attribution(value: Option<&str>) -> Attribution {
+    if modes::value(value, ATTRIBUTION) == "lexical" {
         Attribution::Lexical
     } else {
         Attribution::CallGraph
-    })
-}
-
-/// The value of a contract's mode key, one of `values` (the first when unset).
-pub(crate) fn mode(
-    value: Option<&str>,
-    values: &'static [&'static str],
-    expected: &'static str,
-    section: &'static str,
-    contract: &str,
-    key: &'static str,
-) -> Result<&'static str, RuleConfigError> {
-    let Some(value) = value else {
-        return Ok(values[0]);
-    };
-    let renamed = (heki_env::modes::RENAMED_MODES.iter())
-        .find(|(renamed_key, old, _)| *renamed_key == key && *old == value);
-    if let Some(&(_, old, now)) = renamed {
-        return Err(RuleConfigError::RenamedMode {
-            section,
-            contract: contract.to_owned(),
-            key,
-            value: old,
-            now,
-        });
     }
-    values
-        .iter()
-        .find(|v| **v == value)
-        .copied()
-        .ok_or_else(|| RuleConfigError::UnknownMode {
-            section,
-            contract: contract.to_owned(),
-            key,
-            value: value.to_owned(),
-            expected,
-            values,
-        })
 }
 
 #[derive(PartialEq)]
@@ -4818,7 +4701,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref(), "write-owners", &rule.name)?;
+        let unresolved = owner_unresolved(rule.unresolved.as_deref());
         let targets = parse_targets(
             cx,
             &all_classes,
@@ -4835,16 +4718,8 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
         };
         let overrides = Overrides::Project(cx);
         let allowance = Allowance::new(&keys, overrides)?
-            .with_attribution(attribution(
-                rule.attribution.as_deref(),
-                "write-owners",
-                &rule.name,
-            )?)
-            .with_own_receiver(allows_own_receiver(
-                rule.own_receiver.as_deref(),
-                "write-owners",
-                &rule.name,
-            )?)
+            .with_attribution(attribution(rule.attribution.as_deref()))
+            .with_own_receiver(allows_own_receiver(rule.own_receiver.as_deref()))
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
                     .map(|lock| {
@@ -4870,7 +4745,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
             note: rule.message.clone(),
-            allow_fresh: allows_fresh(rule.fresh_objects.as_deref(), "write-owners", &rule.name)?,
+            allow_fresh: allows_fresh(rule.fresh_objects.as_deref()),
             unresolved,
         });
     }
@@ -7681,7 +7556,7 @@ pub(crate) fn mut203<'c>(
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref(), "read-owners", &rule.name)?;
+        let unresolved = owner_unresolved(rule.unresolved.as_deref());
         let context = "read-owners.targets";
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.
@@ -7703,16 +7578,8 @@ pub(crate) fn mut203<'c>(
                 },
                 Overrides::Project(cx),
             )?
-            .with_attribution(attribution(
-                rule.attribution.as_deref(),
-                "read-owners",
-                &rule.name,
-            )?)
-            .with_own_receiver(allows_own_receiver(
-                rule.own_receiver.as_deref(),
-                "read-owners",
-                &rule.name,
-            )?)
+            .with_attribution(attribution(rule.attribution.as_deref()))
+            .with_own_receiver(allows_own_receiver(rule.own_receiver.as_deref()))
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
                     .map(|lock| {

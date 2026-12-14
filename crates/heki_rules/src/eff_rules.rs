@@ -2445,7 +2445,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             "effect-boundaries.forbid-calls",
             Subclasses::Covered,
         )?;
-        let references = counts_references(b.references.as_deref(), "effect-boundaries", &b.name)?;
+        let references = counts_references(b.references.as_deref());
         let allow_calls =
             scope_entries(&b.allow_calls, "effect-boundaries.allow-calls", overrides)?;
         let mut contract = BoundaryContract {
@@ -2464,15 +2464,11 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             forbid_calls,
             references,
             note: b.message.clone(),
-            allow_fresh: allows_fresh(b.fresh_objects.as_deref(), "effect-boundaries", &b.name)?,
+            allow_fresh: allows_fresh(b.fresh_objects.as_deref()),
             catalog_tokens: (CatalogToken::ALL.into_iter())
                 .filter_map(|t| Some((t, position(t.name())?)))
                 .collect(),
-            report_unresolved: reports_unresolved(
-                b.unresolved.as_deref(),
-                "effect-boundaries",
-                &b.name,
-            )?,
+            report_unresolved: reports_unresolved(b.unresolved.as_deref()),
             glob_names: BTreeMap::new(),
         };
         // Accesses on a helper's parameter are judged through the classes its callers pass

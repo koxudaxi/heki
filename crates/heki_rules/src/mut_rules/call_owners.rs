@@ -869,7 +869,7 @@ pub(crate) fn mut204<'c>(
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.call_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
+        let unresolved = owner_unresolved(rule.unresolved.as_deref());
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
         let texts = super::call_owner_targets(cx, &rule.targets, context)?;
@@ -888,16 +888,8 @@ pub(crate) fn mut204<'c>(
                 Overrides::Project(cx),
             )?
             .with_targets(guarded)
-            .with_attribution(attribution(
-                rule.attribution.as_deref(),
-                "call-owners",
-                &rule.name,
-            )?)
-            .with_own_receiver(allows_own_receiver(
-                rule.own_receiver.as_deref(),
-                "call-owners",
-                &rule.name,
-            )?)
+            .with_attribution(attribution(rule.attribution.as_deref()))
+            .with_own_receiver(allows_own_receiver(rule.own_receiver.as_deref()))
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
@@ -912,12 +904,10 @@ pub(crate) fn mut204<'c>(
             )),
             note: rule.message.as_deref(),
             unresolved,
-            references: counts_references(rule.references.as_deref(), "call-owners", &rule.name)?,
+            references: counts_references(rule.references.as_deref()),
             targets_call_each_other: targets_call_each_other(
                 rule.targets_call_each_other.as_deref(),
-                "call-owners",
-                &rule.name,
-            )?,
+            ),
         });
     }
     super::unresolved::mut207(cx, &rules, out);

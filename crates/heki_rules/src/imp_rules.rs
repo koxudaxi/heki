@@ -22,7 +22,7 @@ pub(crate) use development::imp104;
 pub(crate) use lazy_listing::imp105_imp106;
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
-use crate::mut_rules::{contract_places, mode, reports_unresolved};
+use crate::mut_rules::{contract_places, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::{
     CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, has_glob_syntax,
@@ -34,7 +34,7 @@ use heki_effect::imports::{
     Target, Timing, path_cuts,
 };
 use heki_effect::{AccessKind, DeclKeys, ProjectDecls};
-use heki_env::modes::{MODULE_READS, REACH, TYPE_CHECKING};
+use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, Closure, ReadLog, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -787,39 +787,15 @@ impl<'c> ImportContracts<'c> {
                 entries_from,
                 entries,
                 relative,
-                type_checking: mode(
-                    rule.type_checking.as_deref(),
-                    TYPE_CHECKING,
-                    "`ignore` or `report`",
-                    SECTION,
-                    &rule.name,
-                    "type-checking",
-                )? == "report",
-                reach: match mode(
-                    rule.reach.as_deref(),
-                    REACH,
-                    "`statement`, `import-time`, or `all`",
-                    SECTION,
-                    &rule.name,
-                    "reach",
-                )? {
+                type_checking: modes::value(rule.type_checking.as_deref(), TYPE_CHECKING)
+                    == "report",
+                reach: match modes::value(rule.reach.as_deref(), REACH) {
                     "statement" => Reach::Statement,
                     "import-time" => Reach::ImportTime,
                     _ => Reach::All,
                 },
-                report_unresolved: reports_unresolved(
-                    rule.unresolved.as_deref(),
-                    SECTION,
-                    &rule.name,
-                )?,
-                module_reads: mode(
-                    rule.module_reads.as_deref(),
-                    MODULE_READS,
-                    "`ignore` or `report`",
-                    SECTION,
-                    &rule.name,
-                    "module-reads",
-                )? == "report",
+                report_unresolved: reports_unresolved(rule.unresolved.as_deref()),
+                module_reads: modes::value(rule.module_reads.as_deref(), MODULE_READS) == "report",
                 marks: ImportMarks::of(uses, c),
             });
         }

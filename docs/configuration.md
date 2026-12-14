@@ -86,6 +86,11 @@ error (exit code 2) in that case too. These are configuration errors (exit code 
   `[[tool.heki.ecosystem]]`);
 - a value of the wrong type, or one the key does not take.
 
+A key of a contract that takes one of a few words (`references`, `unresolved`, `reach`, and the
+others) and an entry in a [removed form](contracts/migrating.md#removed-forms-and-keys) are checked
+in every contract and every defaults table, also in a contract of a rule the run does not select
+and in a defaults table whose key every contract sets itself.
+
 The error shows the line, says what to write instead, and links the section of this page about
 the key: the key a misspelled one looks like, the table a key belongs in, or the type a value
 takes, with a line to copy. With `--output-format json`, the same error is the object

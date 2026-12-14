@@ -2413,9 +2413,9 @@ fn selector_table(modules: &str, names: &[&str]) -> String {
 /// The key of the scopes of the allow tables of `lint.inline-suppressions`.
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
-/// Every entry of the contracts of `config`, and every scope of its inline-suppression allow
-/// tables, written in an [`OldForm`], each written place once: a scope once for each table.
-/// The names inside a selector table count too ([`Key::written`]).
+/// Every entry of the contracts of `config` and of its defaults tables, and every scope of its
+/// inline-suppression allow tables, written in an [`OldForm`], each written place once: a scope
+/// once for each table. The names inside a selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
     let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
@@ -2433,37 +2433,23 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
             });
         }
     };
-    for key in judged_keys(config, None) {
-        let (kind, name) = (key.kind(), key.key());
-        for written in key.written() {
-            let form = match written.table {
-                Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
-                Some(TableOf::PassedTo(to)) => {
-                    dotted_form(&to.passed_to, Reading::Names).map(|form| NewForm {
-                        instead: (form.instead.iter())
-                            .map(|d| passed_to_table(d, &to.parameter))
-                            .collect(),
-                        ..form
-                    })
-                }
-                Some(_) => None,
-                None => {
-                    pattern_form(written.text, written.shape, key.context).map(|form| {
-                        match key.context == SCOPES && !written.taken_out {
-                            true => with_class_bodies(form, written.text),
-                            false => form,
-                        }
-                    })
-                }
-            };
-            let Some(form) = form else {
-                continue;
-            };
-            let (sources, position) = (&config.sources, written.position);
-            let place = (sources.place(kind, key.index, name, position))
-                .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
-                .cloned();
-            push(key.context, written.text, form, place);
+    // A defaults table is read as a contract that takes every key from it, so an entry every
+    // contract sets the key over is found too. An entry a contract takes from it has the same
+    // place, and is pushed once.
+    let defaults = config.defaults_tables();
+    for tables in [config, &defaults] {
+        for key in judged_keys(tables, None) {
+            let (kind, name) = (key.kind(), key.key());
+            for written in key.written() {
+                let Some(form) = removed_form(&written, key.context) else {
+                    continue;
+                };
+                let (sources, position) = (&tables.sources, written.position);
+                let place = (sources.place(kind, key.index, name, position))
+                    .or_else(|| Some(&sources.entry_at(kind, key.index, name, position)?.1.place))
+                    .cloned();
+                push(key.context, written.text, form, place);
+            }
         }
     }
     let tables = config.lint.inline_suppression_table();
@@ -2488,6 +2474,29 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     out
+}
+
+/// How `written`, a name written in an entry of the key `context`, is written now, when it is
+/// in a removed form.
+fn removed_form(written: &Written<'_>, context: &'static str) -> Option<NewForm> {
+    match written.table {
+        Some(TableOf::Pair(pair)) => pair_form((&pair.importer, &pair.imported)),
+        Some(TableOf::PassedTo(to)) => {
+            dotted_form(&to.passed_to, Reading::Names).map(|form| NewForm {
+                instead: (form.instead.iter())
+                    .map(|d| passed_to_table(d, &to.parameter))
+                    .collect(),
+                ..form
+            })
+        }
+        Some(_) => None,
+        None => pattern_form(written.text, written.shape, context).map(|form| {
+            match context == SCOPES && !written.taken_out {
+                true => with_class_bodies(form, written.text),
+                false => form,
+            }
+        }),
+    }
 }
 
 /// The patterns of `entry`, an entry of a list of code, onto `out`: the pattern, or those of the

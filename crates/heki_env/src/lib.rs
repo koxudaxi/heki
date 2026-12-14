@@ -600,6 +600,97 @@ pub struct ImportBoundaryRule {
     pub unused_allowances: Option<UnusedAllowances>,
 }
 
+/// A contract table, as the reader checks its values.
+trait ContractTable {
+    fn name(&self) -> &str;
+
+    /// The keys that take one of a few words, with the words and the values.
+    fn modes(&self) -> Vec<modes::Mode<'_>>;
+}
+
+impl ContractTable for WriteOwnerRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn modes(&self) -> Vec<modes::Mode<'_>> {
+        use modes::Mode;
+        vec![
+            Mode::new("fresh-objects", modes::FRESH_OBJECTS, &self.fresh_objects),
+            Mode::new("unresolved", modes::UNRESOLVED_OWNERS, &self.unresolved),
+            Mode::new("attribution", modes::ATTRIBUTION, &self.attribution),
+            Mode::new("own-receiver", modes::OWN_RECEIVER, &self.own_receiver),
+        ]
+    }
+}
+
+impl ContractTable for ReadOwnerRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn modes(&self) -> Vec<modes::Mode<'_>> {
+        use modes::Mode;
+        vec![
+            Mode::new("unresolved", modes::UNRESOLVED_OWNERS, &self.unresolved),
+            Mode::new("attribution", modes::ATTRIBUTION, &self.attribution),
+            Mode::new("own-receiver", modes::OWN_RECEIVER, &self.own_receiver),
+        ]
+    }
+}
+
+impl ContractTable for CallOwnerRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn modes(&self) -> Vec<modes::Mode<'_>> {
+        use modes::Mode;
+        vec![
+            Mode::new("unresolved", modes::UNRESOLVED_OWNERS, &self.unresolved),
+            Mode::new("references", modes::REFERENCES, &self.references),
+            Mode::new("attribution", modes::ATTRIBUTION, &self.attribution),
+            Mode::new("own-receiver", modes::OWN_RECEIVER, &self.own_receiver),
+            Mode::new(
+                "targets-call-each-other",
+                modes::TARGETS_CALL_EACH_OTHER,
+                &self.targets_call_each_other,
+            ),
+        ]
+    }
+}
+
+impl ContractTable for EffectBoundaryRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn modes(&self) -> Vec<modes::Mode<'_>> {
+        use modes::Mode;
+        vec![
+            Mode::new("fresh-objects", modes::FRESH_OBJECTS, &self.fresh_objects),
+            Mode::new("references", modes::REFERENCES, &self.references),
+            Mode::new("unresolved", modes::UNRESOLVED, &self.unresolved),
+        ]
+    }
+}
+
+impl ContractTable for ImportBoundaryRule {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn modes(&self) -> Vec<modes::Mode<'_>> {
+        use modes::Mode;
+        vec![
+            Mode::new("type-checking", modes::TYPE_CHECKING, &self.type_checking),
+            Mode::new("reach", modes::REACH, &self.reach),
+            Mode::new("unresolved", modes::UNRESOLVED, &self.unresolved),
+            Mode::new("module-reads", modes::MODULE_READS, &self.module_reads),
+        ]
+    }
+}
+
 impl ImportBoundaryRule {
     /// The module patterns of `exclude`, the importers it leaves out, each with its place in the
     /// list.
@@ -1215,6 +1306,24 @@ pub enum ConfigError {
         position: Option<(u32, u32)>,
         named: Box<NamedTwice>,
     },
+    /// A key of a contract or a defaults table that takes one of a few words ([`modes`]), with
+    /// another value.
+    #[error("unknown `{key}` value `{value}` in {table} (expected {})", modes::listed(.words))]
+    UnknownMode {
+        table: modes::ModeTable,
+        key: &'static str,
+        value: String,
+        words: &'static [&'static str],
+    },
+    /// A key that takes one of a few words, with a value heki now spells another way
+    /// ([`modes::RENAMED_MODES`]).
+    #[error("`{key}` value `{value}` in {table} is renamed")]
+    RenamedMode {
+        table: modes::ModeTable,
+        key: &'static str,
+        value: &'static str,
+        now: &'static str,
+    },
 }
 
 impl Explain for ConfigError {
@@ -1299,6 +1408,33 @@ impl Explain for ConfigError {
                         subject_keys(kind)[0]
                     ))
                     .docs(Docs::ContractNames)
+            }
+            Self::UnknownMode {
+                table,
+                key,
+                value,
+                words,
+            } => {
+                let near = problem::nearest(value, words.iter().copied());
+                let setting = table.setting(key, value);
+                problem
+                    .did_you_mean(near.into_iter().map(str::to_owned).collect())
+                    .docs(Docs::of_table(&setting.table))
+                    .setting(setting)
+            }
+            Self::RenamedMode {
+                table,
+                key,
+                value,
+                now,
+            } => {
+                let setting = table.setting(key, value);
+                problem
+                    .help(format!(
+                        "`\"{value}\"` is now `\"{now}\"`, which counts the same uses"
+                    ))
+                    .docs(Docs::of_table(&setting.table))
+                    .setting(setting)
             }
             Self::SourceRoot { path, entry, .. } => problem
                 .help("list directories relative to the project root: `src = [\"src\"]`")
@@ -1400,6 +1536,7 @@ impl ConfigLayout {
         if let Err(same) = config.name_contracts() {
             return Err(same.error(&config.sources, path));
         }
+        modes::check(&config)?;
         Ok(config)
     }
 
@@ -1953,6 +2090,38 @@ impl HekiConfig {
             ),
         ];
         same.into_iter().flatten().next().map_or(Ok(()), Err)
+    }
+
+    /// The keys that take one of a few words of each contract, by kind and name.
+    fn contract_modes(&self) -> impl Iterator<Item = (&'static str, &str, Vec<modes::Mode<'_>>)> {
+        fn of<'c, T: ContractTable>(
+            kind: &'static str,
+            tables: &'c [T],
+        ) -> impl Iterator<Item = (&'static str, &'c str, Vec<modes::Mode<'c>>)> {
+            tables.iter().map(move |t| (kind, t.name(), t.modes()))
+        }
+        (of("write-owners", &self.write_owners))
+            .chain(of("read-owners", &self.read_owners))
+            .chain(of("call-owners", &self.call_owners))
+            .chain(of("effect-boundaries", &self.effect_boundaries))
+            .chain(of("import-boundaries", &self.import_boundaries))
+    }
+
+    /// The `<kind>-defaults` tables of every file of the configuration, each read as a contract
+    /// of its kind with its groups written out, in file order, and where they and their entries
+    /// are written ([`Self::sources`]). A check of what the contracts write reads them as it
+    /// reads the contracts, so a value no contract takes from its defaults table is checked
+    /// too.
+    pub fn defaults_tables(&self) -> HekiConfig {
+        let Some((text, sources)) = self.sources.defaults() else {
+            return Self::default();
+        };
+        // The text holds the tables the reader read and checked, groups written out, so it
+        // reads back.
+        Self {
+            sources: sources.clone(),
+            ..toml::from_str(text).unwrap_or_default()
+        }
     }
 
     /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
