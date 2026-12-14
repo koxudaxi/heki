@@ -4905,7 +4905,7 @@ pub struct ProjectDecls {
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
     /// The answers of [`Self::binds_any`] and [`Self::binds_past`] so far, by class, names,
-    /// whether only the classes past it count, and asker; cleared with the indexes.
+    /// whether only the classes past it count, and asker. Cleared with the indexes.
     binds: KeptAnswers<(String, String, bool, Asker), bool>,
     /// The answers of [`Self::constructed_value`] so far, by class and attribute; cleared with
     /// the indexes.
