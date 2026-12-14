@@ -37,8 +37,8 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, SubscriptRead, TypeCtx,
-    Val, func_qualname, is_generator_function, is_overload, self_aliases,
+    self, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, ModuleDecls, Recv,
+    SubscriptRead, TypeCtx, Val, func_qualname, is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::task_scopes;
@@ -1494,6 +1494,9 @@ struct Extractor<'a> {
     /// Entries of the containers that project-class attributes hold (`WriteKind::ItemMut`),
     /// decided by [`Self::build_entry_aliases`].
     item_alias: FxHashMap<VarId, ItemOf>,
+    /// The calls and property reads giving back an entry of the container an attribute of an
+    /// object they are handed holds ([`Self::returned_entry`]): `dst -> (holder, attr, key)`.
+    returned_entries: FxHashMap<VarId, (VarId, String, String)>,
     /// Parameters (bit `i`: parameter `i < 64`) each variable may be, through copies and phis
     /// (any input): the may-alias counterpart of `param_alias`'s `(i, None)` entries.
     may_params: FxHashMap<VarId, u64>,
@@ -2125,6 +2128,7 @@ impl<'a> Extractor<'a> {
             cell_aliases,
             dict_of: FxHashMap::default(),
             item_alias: FxHashMap::default(),
+            returned_entries: FxHashMap::default(),
             may_params: FxHashMap::default(),
             same_objects: FxHashMap::default(),
             retyped: FxHashSet::default(),
@@ -2864,6 +2868,10 @@ impl<'a> Extractor<'a> {
             for inst in &bb.insts {
                 if let Some((dst, holder, Some(attr))) = self.returned_param(&inst.kind) {
                     returned_attrs.insert(dst, (holder, attr));
+                } else if self.ownership
+                    && let Some((dst, holder, attr, key)) = self.returned_entry(&inst.kind)
+                {
+                    self.returned_entries.insert(dst, (holder, attr, key));
                 }
                 if let InstKind::LoadDeref { dst, name } = &inst.kind {
                     self.alias_cell_read(*dst, name);
@@ -2904,7 +2912,11 @@ impl<'a> Extractor<'a> {
                         | InstKind::MethodCall { .. }
                         | InstKind::DictLiteral { .. }
                         | InstKind::AllocBuiltin { .. }) => {
-                            if let Some((dst, obj, attr)) = self.attr_load(kind) {
+                            // A property read giving back an entry is that entry
+                            // ([`Self::build_entry_aliases`]), not the property's own load.
+                            if let Some((dst, obj, attr)) = self.attr_load(kind)
+                                && !self.returned_entries.contains_key(&dst)
+                            {
                                 self.alias_attr_load(dst, obj, &attr, &rebound);
                             } else if let Some(original) = self.shallow_copied_param(kind)
                                 && let Some(dst) = kind.dst()
@@ -3274,11 +3286,32 @@ impl<'a> Extractor<'a> {
 
     /// `(dst, holder, attr)` of a call or property read that returns an object it is handed
     /// (`same(node)` returning `node`), or attribute `attr` of one (`node.members()`,
-    /// `node.view`, `items_of(node)` returning `node.items`): every project function it may run
-    /// returns that object of the same parameter ([`crate::FunctionDecl::returns_param`]), bound
-    /// here to `holder`, and every class the value it dispatches on may be runs one of them
-    /// ([`resolver::TypeCtx::runs_on_every_class`]).
+    /// `node.view`, `items_of(node)` returning `node.items`) ([`Self::handed_back_by`]).
     fn returned_param(&self, kind: &InstKind) -> Option<(VarId, VarId, Option<String>)> {
+        match self.handed_back_by(kind)? {
+            (dst, holder, HandedPart::Itself) => Some((dst, holder, None)),
+            (dst, holder, HandedPart::Attr(attr)) => Some((dst, holder, Some(attr.to_owned()))),
+            (_, _, HandedPart::Entry { .. }) => None,
+        }
+    }
+
+    /// `(dst, holder, attr, key)` of a call or property read that returns the entry under `key`
+    /// of the container attribute `attr` of an object it is handed holds (`order.options`
+    /// returning `self.data["options"]`) ([`Self::handed_back_by`]).
+    fn returned_entry(&self, kind: &InstKind) -> Option<(VarId, VarId, String, String)> {
+        match self.handed_back_by(kind)? {
+            (dst, holder, HandedPart::Entry { attr, key }) => {
+                Some((dst, holder, attr.to_owned(), key.to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// `(dst, holder, part)` of a call or property read that gives back `part` of an object it
+    /// is handed: every project function it may run returns that part of the same parameter
+    /// ([`crate::FunctionDecl::hands_back`]), bound here to `holder`, and every class the value
+    /// it dispatches on may be runs one of them ([`resolver::TypeCtx::runs_on_every_class`]).
+    fn handed_back_by(&self, kind: &InstKind) -> Option<(VarId, VarId, HandedPart<'a>)> {
         let project = &self.cx.project;
         let (dst, callee, recv, (args, kwargs), star_from, dispatch) = match kind {
             InstKind::AttrLoad { dst, obj, attr } if project.may_return_param(attr) => {
@@ -3347,24 +3380,21 @@ impl<'a> Extractor<'a> {
         let Callee::Project(keys, binds_recv) = &callee else {
             return None;
         };
-        // The argument each callee returns the attribute of: `None` for the receiver, else
-        // the position among the call's arguments (a static method binds no receiver).
-        let mut returned: Option<(Option<usize>, Option<&str>)> = None;
+        // The argument each callee returns a part of: `None` for the receiver, else the
+        // position among the call's arguments (a static method binds no receiver).
+        let mut returned: Option<(Option<usize>, HandedPart<'a>)> = None;
         let mut decls = Vec::with_capacity(keys.len());
         for key in keys {
             let decl = self.cx.project.function_decl(key)?;
-            let (param, attr) = decl.returns_param.as_ref()?;
+            let (param, part) = decl.hands_back()?;
             let binds = *binds_recv && !decl.is_staticmethod;
-            let this = (
-                usize::from(*param).checked_sub(usize::from(binds)),
-                attr.as_deref(),
-            );
+            let this = (usize::from(param).checked_sub(usize::from(binds)), part);
             if *returned.get_or_insert(this) != this {
                 return None;
             }
-            decls.push((decl, *param));
+            decls.push((decl, param));
         }
-        let (position, attr) = returned?;
+        let (position, part) = returned?;
         let (value, name) = dispatch;
         if !self.cx.runs_on_every_class(self.val(value), name, &callee) {
             return None;
@@ -3379,7 +3409,7 @@ impl<'a> Extractor<'a> {
                 })?
             }
         };
-        Some((dst, holder, attr.map(str::to_owned)))
+        Some((dst, holder, part))
     }
 
     /// The alias maps of `dst = obj.<attr>` ([`Self::build_aliases`]).

@@ -62,6 +62,8 @@ enum Made<'f> {
     /// A read of a closure cell that the enclosing function binds to entries
     /// ([`super::CellAlias`]).
     Cell(ItemOf),
+    /// A call or property read giving back an entry ([`Extractor::returned_entry`]).
+    Returned(ItemOf),
     /// The object another value is ([`Extractor::same_object`]).
     Same(VarId),
     Phi(&'f PhiNode),
@@ -98,7 +100,7 @@ impl Made<'_> {
     /// The values whose facts the fact of this one is made from.
     fn sources(&self, out: &mut Vec<VarId>) {
         match self {
-            Made::Cell(_) => {}
+            Made::Cell(_) | Made::Returned(_) => {}
             Made::Same(v) | Made::Iter(v) | Made::Next(v) | Made::Shares { of: v, .. } => {
                 out.push(*v);
             }
@@ -117,7 +119,10 @@ impl<'a> Extractor<'a> {
     pub(super) fn build_entry_aliases(&mut self) {
         let cells = std::mem::take(&mut self.item_alias);
         let follows = self.ownership
-            && !(self.obj_attr_alias.is_empty() && cells.is_empty() && !self.reads_items());
+            && !(self.obj_attr_alias.is_empty()
+                && cells.is_empty()
+                && self.returned_entries.is_empty()
+                && !self.reads_items());
         if cells.is_empty() && !follows {
             return;
         }
@@ -208,6 +213,12 @@ impl<'a> Extractor<'a> {
                     made.push((dst, bb.id, Made::Cell(item)));
                 } else if let Some(src) = self.same_objects.get(&dst) {
                     made.push((dst, bb.id, Made::Same(*src)));
+                } else if let Some((holder, attr, key)) = self.returned_entries.get(&dst) {
+                    let classes = self.project_classes_in(bb.id, *holder);
+                    let container = self.obj_attr(classes, *holder, attr);
+                    let key = (Some(key.clone()), EntryKey::Written);
+                    let item = entry_of_attr(&container, key, None);
+                    made.push((dst, bb.id, Made::Returned(item)));
                 } else if follows && let Some(m) = self.made_entry(&inst.kind) {
                     made.push((dst, bb.id, m));
                 }
@@ -304,7 +315,7 @@ impl<'a> Extractor<'a> {
             None => Some(Read::Unnamed),
         };
         let fact = match made {
-            Made::Cell(item) => EntryFact::Entry(item.clone()),
+            Made::Cell(item) | Made::Returned(item) => EntryFact::Entry(item.clone()),
             Made::Same(src) => read(*src)?.cloned(),
             Made::Phi(phi) => {
                 let mut joined: Option<EntryFact> = None;
