@@ -2893,12 +2893,15 @@ fn module_star(part: ModulePart<'_>, reading: Reading) -> NewForm {
         // nothing is an error under `unmatched-contract-entries`, so the help adds it as a note.
         (Reading::Scopes, _) => {
             let nested = part.dotted("<module>.<locals>.*");
-            let when = match nested.as_slice() {
-                [one] => format!("add `{one}` when the module body has some"),
-                [own, below] => format!(
+            let when = if let [own, below] = nested.as_slice() {
+                format!(
                     "add `{own}` when the package body has some, and add `{below}` when the body of a module below it has some"
-                ),
-                _ => String::new(),
+                )
+            } else {
+                format!(
+                    "add `{}` when the module body has some",
+                    nested.join("` and `")
+                )
             };
             let differs = format!(
                 "leaves out the code nested in the module body (a lambda it passes) with the body: {when}, for an entry naming no code is an error under `unmatched-contract-entries = \"error\"`"
