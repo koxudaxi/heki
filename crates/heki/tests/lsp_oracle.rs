@@ -1573,6 +1573,9 @@ fn reset_by_platform() -> String {
 /// it in a third file writes the path before it calls that method, which may leave the value from
 /// before (`MUT101`).
 const DROP_HELPER: &str = "def drop(obj) -> None:\n    obj.__dict__.pop(\"config\", None)\n";
+const DROP_HELPER_BY_NAME: &str =
+    "def drop(obj, name: str = \"config\") -> None:\n    obj.__dict__.pop(name, None)\n";
+const DROP_HELPER_SOME_PATHS: &str = "def drop(obj) -> None:\n    if obj.path.endswith(\".toml\"):\n        obj.__dict__.pop(\"config\", None)\n";
 const DROP_READER: &str = "from pkg.drop_helper import drop\nfrom pkg.reset_base import Base\n\n\nclass Dropper(Base):\n    def move(self, path: str) -> None:\n        self.path = path\n\n    def refresh(self, path: str | None) -> None:\n        if path is None:\n            drop(self)\n        else:\n            self.path = path\n            self.__dict__.pop(\"config\", None)\n\n    def fresh(self, path: str | None = None) -> str:\n        self.refresh(path)\n        return self.config\n";
 const DROP_WRITER: &str = "from pkg.drop_reader import Dropper\n\n\nclass Renamer(Dropper):\n    def rename(self, path: str) -> None:\n        self.path = path\n        self.refresh(None)\n";
 
@@ -2375,8 +2378,9 @@ impl Step {
 /// base-class helper that stores a value under the property's name, called before a write in
 /// another file. The base-class `reset()` may have a stub under `if TYPE_CHECKING:`, which no
 /// call runs, and may raise before or after its removal into a handler in another file
-/// (`KeptFacts::raises_holding_cached`), and a function of another file handed the instance may
-/// remove its entry.
+/// (`KeptFacts::raises_holding_cached`), and a function of another file handed the instance
+/// removes its entry on every path, under the name its parameter defaults to, or on some paths
+/// only (`EffectSummary::invalidates_cached` of the instance a function's first parameter binds).
 fn steps_kept_values() -> Vec<Step> {
     const BOTH: &[(&str, &str)] = &[
         ("pkg/kept_holder.py", "MUT101"),
@@ -2399,13 +2403,13 @@ fn steps_kept_values() -> Vec<Step> {
         .absent(BOTH),
         Step::new(
             "the base class is as before; a function of another file called after the write \
-             starts removing the kept value",
+             starts removing the entry of the instance it is handed, on every path",
             vec![
                 save("pkg/kept_base.py", KEPT_BASE),
                 save("pkg/kept_drop.py", KEPT_DROP_DELETING),
             ],
         )
-        .present(BOTH),
+        .absent(BOTH),
         Step::new(
             "the function stores the property's name on its argument instead",
             vec![save("pkg/kept_drop.py", KEPT_DROP_STORING)],
@@ -2686,20 +2690,21 @@ fn steps_kept_values() -> Vec<Step> {
             ("pkg/reset_catcher.py", "MUT101"),
             ("pkg/reset_catcher.py", "MUT111"),
         ]),
-        // The read's report is heuristic where the function may remove the entry, exact where it
-        // keeps it: the server and the CLI are compared on certainty.
+        // The function's facts on the instance it is handed decide the read: absent where it
+        // removes the entry on every path, heuristic where on some paths only, exact where it
+        // keeps it. The server and the CLI are compared on certainty.
         Step::new(
             "a subclass's method removes the entry itself on one branch and through a function of \
-             another file it hands the instance to on the other, then reads the property: heki \
-             cannot tell whether the function removes it on every path, and a writer of a third \
-             file that calls the method stays reported",
+             another file it hands the instance to on the other, then reads the property: the \
+             function removes it on every path, and a writer of a third file that calls the method \
+             is covered",
             vec![
                 Action::Create("pkg/drop_helper.py", DROP_HELPER.to_owned()),
                 Action::Create("pkg/drop_reader.py", DROP_READER.to_owned()),
                 Action::Create("pkg/drop_writer.py", DROP_WRITER.to_owned()),
             ],
         )
-        .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
+        .absent(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
         Step::new(
             "the function only reads the instance: the read may find the value from before",
             vec![save(
@@ -2709,10 +2714,20 @@ fn steps_kept_values() -> Vec<Step> {
         )
         .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
         Step::new(
+            "the function removes the entry under the name its parameter defaults to",
+            vec![save("pkg/drop_helper.py", DROP_HELPER_BY_NAME)],
+        )
+        .absent(&[("pkg/drop_reader.py", "MUT111")]),
+        Step::new(
+            "the function removes the entry only for some paths of the instance",
+            vec![save("pkg/drop_helper.py", DROP_HELPER_SOME_PATHS)],
+        )
+        .present(&[("pkg/drop_reader.py", "MUT111")]),
+        Step::new(
             "the function removes the entry again",
             vec![save("pkg/drop_helper.py", DROP_HELPER)],
         )
-        .present(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
+        .absent(&[("pkg/drop_reader.py", "MUT111"), ("pkg/drop_writer.py", "MUT101")]),
         Step::new(
             "the reset is defined twice under a platform test, once only raising: the handler in \
              another file and the read after the call find the value from before",
