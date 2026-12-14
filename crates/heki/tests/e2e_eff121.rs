@@ -543,10 +543,15 @@ def positional(text: str, name: str) -> bytes:
     return text.encode(name)
 
 
+def unbound(handler: str) -> bytes:
+    return str.encode("caf\u00e9", "ascii", handler)
+
+
 def main() -> int:
     keyword(sys.argv[1], sys.argv[2])
     spread(sys.argv[1], sys.argv[2:])
     positional(sys.argv[1], sys.argv[2])
+    unbound(sys.argv[2])
     return 0
 "#;
     let tail = " on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback";
@@ -564,6 +569,7 @@ def main() -> int:
         line(5, "`str.encode` can raise `LookupError`, `UnicodeError`"),
         line(9, "`str.encode` can raise `LookupError`, `UnicodeError`"),
         line(13, "`str.encode` can raise `LookupError`, `UnicodeError`"),
+        line(17, "`str.encode` can raise `LookupError`, `UnicodeError`"),
     ];
     expected.sort();
     assert_eq!(reports(&p), expected);

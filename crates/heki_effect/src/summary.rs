@@ -4682,7 +4682,8 @@ impl<'a> Extractor<'a> {
         let constant =
             given.all(|v| self.arg_fact(*v).literal.is_some() || self.resolved_str(*v).is_some());
         // A row with `arguments` is judged by those arguments alone; one left out takes its
-        // default, a constant. A `*args` or `**kwargs` may carry any of them.
+        // default, a constant. Called unbound (`str.encode(text, name)`) the receiver is the first
+        // positional argument. A `*args` or `**kwargs` may carry any of them.
         let spread = passed.star_from.is_some() || passed.kwargs.iter().any(|(n, _)| n.is_none());
         let is_constant =
             |v: &VarId| self.arg_fact(*v).literal.is_some() || self.resolved_str(*v).is_some();
@@ -4693,9 +4694,8 @@ impl<'a> Extractor<'a> {
                         .kwargs
                         .iter()
                         .find(|(n, _)| n.as_deref() == Some(&a.name));
-                    let given = by_name
-                        .map(|(_, v)| v)
-                        .or_else(|| passed.args.get(usize::from(a.index)));
+                    let at = usize::from(a.index) + usize::from(recv.is_none());
+                    let given = by_name.map(|(_, v)| v).or_else(|| passed.args.get(at));
                     given.is_none_or(is_constant)
                 })
         };
