@@ -44,7 +44,8 @@ use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
-    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
+    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PatternTest, PhiNode,
+    Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1814,6 +1815,18 @@ fn item_ty(e: Elem) -> Step {
     }
 }
 
+/// The classes a matching sequence pattern narrows its subject to: a list or tuple it may be
+/// keeps its items, and a value of no known type becomes a `Sequence` (a pattern never matches
+/// a `str`, `bytes`, or `bytearray`).
+const SEQUENCE_PATTERN_CLASSES: &[&str] = &[
+    "builtins.list",
+    "builtins.tuple",
+    "collections.abc.Sequence",
+];
+
+/// The classes a matching mapping pattern narrows its subject to ([`SEQUENCE_PATTERN_CLASSES`]).
+const MAPPING_PATTERN_CLASSES: &[&str] = &["builtins.dict", "collections.abc.Mapping"];
+
 /// An instance of `class`, which may be a subclass, without tracked arguments.
 fn instance_of(class: &str) -> Obj {
     Obj {
@@ -2367,7 +2380,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
             self.store_read = own_store_reads(self.shape, &stored, &budget);
         }
-        if !f.class_patterns.is_empty() || insts().any(|i| {
+        if !f.class_patterns.is_empty() || !f.shape_patterns.is_empty() || insts().any(|i| {
             matches!(&i.kind, InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                 if name == "isinstance")
         }) || self.calls_predicate()
@@ -2855,6 +2868,21 @@ impl<'e, 'a> Engine<'e, 'a> {
         // A class pattern tests its subject as `isinstance(subject, class)` does.
         if let Some(p) = self.f.class_pattern(cond) {
             self.narrow_instance(n, p.subject, p.class, truth, from, &mut out);
+            return out;
+        }
+        // A sequence or mapping pattern that matches tests its subject as `isinstance` with the
+        // container classes does (PEP 634). One that fails may have failed on its length or keys.
+        if let Some(PatternTest::Shape { subject, shape }) = self.f.pattern_test(cond) {
+            if truth {
+                let classes = match shape {
+                    PatternShape::Mapping => MAPPING_PATTERN_CLASSES,
+                    PatternShape::Sequence | PatternShape::IndexedSequence => {
+                        SEQUENCE_PATTERN_CLASSES
+                    }
+                };
+                let classes: Vec<String> = classes.iter().map(|&c| c.to_owned()).collect();
+                self.narrow_value(n, subject, &classes, true, from, &mut out);
+            }
             return out;
         }
         match n.defs.get(&cond) {

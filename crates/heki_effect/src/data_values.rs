@@ -11,14 +11,17 @@
 //!   `.values()`, `.items()`, and iteration (each item of a data value is one), and a sequence
 //!   built from data values holds them (a list or tuple display, `list()`, `tuple()`, `zip()`,
 //!   `sorted()` and the other builtins of [`HOLDING_BUILTINS`]). A call of a function whose row
-//!   says it keeps the kinds apart (`EcosystemEntry::data_key`) ends the flow, and so do calls
-//!   heki cannot resolve.
+//!   says it keeps the kinds apart (`EcosystemEntry::data_key`) ends the flow, and so does a list
+//!   or tuple display holding the value's class or its name beside it (`(type(v), v)`), and
+//!   calls heki cannot resolve.
 //! - **Sites**: a set, frozenset, or dict key holding the value (a display, `set()`,
-//!   `frozenset()`, `dict()`); `==`, `!=`, `in`, and `not in` against
-//!   anything but a constant that cannot merge with a boolean (`x == 200`, `x in ("a", "b")`);
-//!   and a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`). A site whose operand an
-//!   `isinstance(v, bool)` or `type(v)` test reaches on every path (a test in a dominating block)
-//!   keeps the kinds apart and is no site.
+//!   `frozenset()`, `dict()`); `==`, `!=`, `in`, and `not in` against anything but a constant
+//!   that cannot merge with a boolean (`x == 200`, `x in ("a", "b")`) or a value whose type
+//!   holds no boolean and no number (a `frozenset` of strings); and a truthiness test (`if v`,
+//!   `not v`, `v or d`, `bool(v)`). A site whose operand an `isinstance(v, bool)` or `type(v)`
+//!   test reaches on every path (a test in a dominating block), or whose operand's type there
+//!   ([`crate::infer::Inferred::ty_in`]) holds only one of the kinds that merge, keeps the kinds
+//!   apart and is no site.
 //!
 //! Each function keeps, IR-free, the ends each source reaches ([`DataValueFacts::flows`]).
 //! Propagation resolves them against the callees' facts into how the function returns data
@@ -28,7 +31,7 @@
 //! rules read the same resolution ([`resolve`]).
 
 use crate::resolver::Callee;
-use crate::types::{Args, Elem, Ty};
+use crate::types::{Args, Elem, Generic, Obj, Ty, generic};
 use crate::{EffectSummary, FuncKey, TypeCtx, Val};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use, Visit, reach};
@@ -347,6 +350,98 @@ pub enum SiteKind {
     Truth,
 }
 
+/// What a value of a type may be among the JSON values that merge: a boolean, a number (`1` and
+/// `True` merge), and a falsy scalar (`false`, `0`, `""`, which a truthiness test reads as
+/// absent). A container is none of them, but its items may be the first two. A value of no known
+/// type, or of a class heki does not list here (`int`, which `bool` derives from, `object`), may
+/// be each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JsonKinds {
+    boolean: bool,
+    number: bool,
+    falsy: bool,
+}
+
+impl JsonKinds {
+    const ANY: JsonKinds = JsonKinds {
+        boolean: true,
+        number: true,
+        falsy: true,
+    };
+    const NONE: JsonKinds = JsonKinds {
+        boolean: false,
+        number: false,
+        falsy: false,
+    };
+
+    /// Most nested item types read: a deeper container counts as holding any value.
+    const DEPTH: u8 = 4;
+
+    fn of(t: Option<&Ty>) -> JsonKinds {
+        Self::of_depth(t, Self::DEPTH)
+    }
+
+    fn of_depth(t: Option<&Ty>, depth: u8) -> JsonKinds {
+        match t {
+            Some(t @ (Ty::Inst(_) | Ty::Union(_))) => (t.members().iter())
+                .map(|o| Self::of_instance(o, depth))
+                .fold(Self::NONE, Self::or),
+            _ => Self::ANY,
+        }
+    }
+
+    fn of_instance(o: &Obj, depth: u8) -> JsonKinds {
+        let scalar = |boolean, number| JsonKinds {
+            boolean,
+            number,
+            falsy: true,
+        };
+        match o.class.as_str() {
+            "builtins.str" | "builtins.bytes" | "builtins.bytearray" => scalar(false, false),
+            "builtins.NoneType" => Self::NONE,
+            "builtins.bool" => scalar(true, false),
+            "builtins.float" | "builtins.complex" => scalar(false, true),
+            class
+                if matches!(
+                    generic(class),
+                    Some(
+                        Generic::Items
+                            | Generic::Map
+                            | Generic::Pairs
+                            | Generic::Counter
+                            | Generic::Tuple
+                    )
+                ) =>
+            {
+                let items = |e: &Elem| match e {
+                    Elem::Empty => Self::NONE,
+                    Elem::Of(t) if depth > 0 => Self::of_depth(Some(t), depth - 1),
+                    _ => Self::ANY,
+                };
+                let held = match &o.args {
+                    Args::Items(e) => items(e),
+                    Args::Map(k, v) => items(k).or(items(v)),
+                    Args::Tuple(es) => es.iter().map(items).fold(Self::NONE, Self::or),
+                    _ => Self::ANY,
+                };
+                JsonKinds {
+                    falsy: false,
+                    ..held
+                }
+            }
+            _ => Self::ANY,
+        }
+    }
+
+    fn or(self, other: JsonKinds) -> JsonKinds {
+        JsonKinds {
+            boolean: self.boolean || other.boolean,
+            number: self.number || other.number,
+            falsy: self.falsy || other.falsy,
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------- local facts
 
 /// A project call of the function: where it is, what it defines, and how it binds each
@@ -508,7 +603,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// The tests of a value's kind: `isinstance(v, bool)` (or a tuple naming `bool`) and
-    /// `type(v) is ...` / `type(v) == ...`.
+    /// `type(v)` compared with `is`, `is not`, `==`, or `!=` (`type(a) is not type(b)` tests
+    /// both).
     fn kind_tests(&self) -> Vec<(VarId, BlockId, usize)> {
         let mut out = Vec::new();
         for bb in &self.input.f.blocks {
@@ -520,16 +616,21 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                             && (self.input.isinstance_classes.get(&args[1]))
                                 .is_some_and(|c| c.iter().any(|c| c == "builtins.bool")) =>
                     {
-                        Some(args[0])
+                        [Some(args[0]), None]
                     }
                     InstKind::Compare {
-                        op: CompareOpKind::Is | CompareOpKind::Eq,
+                        op:
+                            CompareOpKind::Is
+                            | CompareOpKind::IsNot
+                            | CompareOpKind::Eq
+                            | CompareOpKind::NotEq,
                         lhs,
+                        rhs,
                         ..
-                    } => self.type_of_call(*lhs),
-                    _ => None,
+                    } => [self.type_of_call(*lhs), self.type_of_call(*rhs)],
+                    _ => [None, None],
                 };
-                if let Some(v) = tested {
+                for v in tested.into_iter().flatten() {
                     out.push((self.input.shape.copy_root(v), bb.id, i));
                 }
             }
@@ -548,6 +649,34 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             _ => None,
         }
+    }
+
+    /// Whether the site at `at` cannot merge the kinds of `v`: a test of its kind runs on every
+    /// path to it, or the type `v` has there ([`crate::infer::Inferred::ty_in`], narrowed by
+    /// `isinstance`, class, sequence, and mapping patterns) holds no boolean or no number for a
+    /// hashing or equality site, and no falsy scalar for a truthiness test.
+    fn kept_apart(&self, v: VarId, at: (BlockId, usize), site: SiteKind) -> bool {
+        let kinds = JsonKinds::of(self.input.inferred.ty_in(at.0, v));
+        let merges = match site {
+            SiteKind::Hashed | SiteKind::Compared { .. } => kinds.boolean && kinds.number,
+            SiteKind::Truth => kinds.falsy,
+        };
+        !merges || self.kind_tested(v, at)
+    }
+
+    /// Whether `t` holds the class of the value `v` holds (`type(v)`) or its name
+    /// (`type(v).__name__`, `type(v).__qualname__`): `bool` and `int` tell apart.
+    fn names_class_of(&self, t: VarId, v: VarId) -> bool {
+        let class = match self.defining(t).map(|at| self.inst_kind(at)) {
+            Some(InstKind::AttrLoad { obj, attr, .. })
+                if matches!(attr.as_str(), "__name__" | "__qualname__") =>
+            {
+                *obj
+            }
+            _ => t,
+        };
+        (self.type_of_call(class))
+            .is_some_and(|x| self.input.shape.copy_root(x) == self.input.shape.copy_root(v))
     }
 
     /// Whether a test of `v`'s kind runs on every path to the site at `at` (an instruction
@@ -705,7 +834,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         site: SiteKind,
         kind: ValueKind,
     ) -> Option<Step> {
-        (!self.kind_tested(v, at)).then_some({
+        (!self.kept_apart(v, at, site)).then_some({
             Step::End(DataEnd::Site(DataSite {
                 span,
                 kind: site,
@@ -758,6 +887,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     }
                 }
             }
+            // A display holding the value's class or its name beside it (`(type(v), v)`,
+            // `(type(v).__name__, v)`) keeps the kinds apart, as a `data-key` function does.
+            InstKind::AllocBuiltin {
+                kind: BuiltinKind::List | BuiltinKind::Tuple,
+                elems,
+                ..
+            } if elems.iter().any(|e| self.names_class_of(*e, v)) => {}
             InstKind::AllocBuiltin {
                 dst,
                 kind: BuiltinKind::List | BuiltinKind::Tuple,
@@ -792,7 +928,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     CompareOpKind::In | CompareOpKind::NotIn => true,
                     _ => false,
                 };
-                if compared && let Some(literal) = self.may_merge(other) {
+                if compared && let Some(literal) = self.may_merge(other, at.0) {
                     out.extend(self.site(v, at, span, SiteKind::Compared { literal }, kind));
                 }
             }
@@ -894,11 +1030,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// `Some(true)` when `v` is a constant (or a display of constants) that merges with a
     /// boolean (`True`, `False`, `0`, `1`, `0.0`, `1.0`), `None` when it is a constant that never
-    /// does (`200`, `"a"`, `None`) or a value declared `str` or `bytes`, `Some(false)` otherwise.
-    fn may_merge(&self, v: VarId) -> Option<bool> {
-        if let Some(Ty::Inst(obj)) = self.input.inferred.ty(v)
-            && matches!(obj.class.as_str(), "builtins.str" | "builtins.bytes")
-        {
+    /// does (`200`, `"a"`, `None`) or a value whose type in block `bb` holds no boolean and no
+    /// number (`str`, `bytes`, a module's `frozenset` of strings), `Some(false)` otherwise.
+    fn may_merge(&self, v: VarId, bb: BlockId) -> Option<bool> {
+        let kinds = JsonKinds::of(self.input.inferred.ty_in(bb, v));
+        if !kinds.boolean && !kinds.number {
             return None;
         }
         let Some(at) = self.defining(v) else {

@@ -12927,6 +12927,8 @@ const DV_KEYS: &str = "def key(v):\n    return (type(v).__name__, v)\n";
 const DV_USE: &str =
     "from pkg.dv_load import enum_of\n\n\ndef members(text):\n    return set(enum_of(text))\n";
 const DV_RET: &str = "import json\n\n\ndef load(text):\n    return json.loads(text)\n";
+const DV_TAG: &str = "def tag(v):\n    return v\n";
+const DV_TAG_USE: &str = "import json\n\nfrom pkg.dv_tag import tag\n\n\ndef members(text):\n    return {tag(v) for v in json.loads(text)[\"enum\"]}\n";
 const DV_RET_USE: &str = "from pkg.dv_ret import load\n\n\ndef use(text):\n    if load(text):\n        return 1\n    return 0\n";
 const DV_ITEMS: &str =
     "def check(xs):\n    for x in xs:\n        if x:\n            return True\n    return False\n";
@@ -12937,9 +12939,9 @@ const DV_RENDER: &str = "from pkg.dv_schema import Schema\n\n\ndef render(schema
 /// `DATA102` / `DATA103`: whether a project function returns a JSON value comes from its own
 /// module (wrapping the loaded items in the declared `data-key` function ends the flow), and
 /// whether a declared attribute is a container comes from the annotation in the class's module.
-/// Whether a returned value is a JSON value, a list holding one, or what an unknown call makes of
-/// one comes from the returning module, and whether a function tests a list or its items from
-/// the testing one.
+/// Whether a returned value is a JSON value, a list holding one, a tuple holding one beside its
+/// type, or what an unknown call makes of one comes from the returning module, and whether a
+/// function tests a list or its items from the testing one.
 fn steps_data_values() -> Vec<Step> {
     vec![
         Step::new(
@@ -13035,6 +13037,27 @@ fn steps_data_values() -> Vec<Step> {
             vec![save("pkg/dv_items.py", DV_ITEMS)],
         )
         .present(&[("pkg/dv_items_use.py", "DATA103")]),
+        Step::new(
+            "a function of another module returns its argument, hashed here",
+            vec![
+                Action::Create("pkg/dv_tag.py", DV_TAG.to_owned()),
+                Action::Create("pkg/dv_tag_use.py", DV_TAG_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/dv_tag_use.py", "DATA102")]),
+        Step::new(
+            "it returns the argument beside its type",
+            vec![save(
+                "pkg/dv_tag.py",
+                &DV_TAG.replace("return v", "return (type(v), v)"),
+            )],
+        )
+        .absent(&[("pkg/dv_tag_use.py", "DATA102")]),
+        Step::new(
+            "it returns the argument alone again",
+            vec![save("pkg/dv_tag.py", DV_TAG)],
+        )
+        .present(&[("pkg/dv_tag_use.py", "DATA102")]),
     ]
 }
 
