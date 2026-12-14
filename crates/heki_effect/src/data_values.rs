@@ -354,7 +354,7 @@ pub enum SiteKind {
 /// `True` merge), and a falsy scalar (`false`, `0`, `""`, which a truthiness test reads as
 /// absent). A container is none of them, but its items may be the first two. A value of no known
 /// type, or of a class heki does not list here (`int`, which `bool` derives from, `object`), may
-/// be each.
+/// be each, and so may an item that is a container again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct JsonKinds {
     boolean: bool,
@@ -374,62 +374,60 @@ impl JsonKinds {
         falsy: false,
     };
 
-    /// Most nested item types read: a deeper container counts as holding any value.
-    const DEPTH: u8 = 4;
-
     fn of(t: Option<&Ty>) -> JsonKinds {
-        Self::of_depth(t, Self::DEPTH)
+        Self::of_members(t, Self::of_instance)
     }
 
-    fn of_depth(t: Option<&Ty>, depth: u8) -> JsonKinds {
+    /// What any instance of `t` may be, each by `kinds`.
+    fn of_members(t: Option<&Ty>, kinds: impl Fn(&Obj) -> JsonKinds) -> JsonKinds {
         match t {
-            Some(t @ (Ty::Inst(_) | Ty::Union(_))) => (t.members().iter())
-                .map(|o| Self::of_instance(o, depth))
-                .fold(Self::NONE, Self::or),
+            Some(t @ (Ty::Inst(_) | Ty::Union(_))) => {
+                (t.members().iter()).map(kinds).fold(Self::NONE, Self::or)
+            }
             _ => Self::ANY,
         }
     }
 
-    fn of_instance(o: &Obj, depth: u8) -> JsonKinds {
+    fn of_instance(o: &Obj) -> JsonKinds {
+        if let Some(kinds) = Self::of_scalar(o) {
+            return kinds;
+        }
+        let container = matches!(
+            generic(&o.class),
+            Some(Generic::Items | Generic::Map | Generic::Pairs | Generic::Counter | Generic::Tuple)
+        );
+        if !container {
+            return Self::ANY;
+        }
+        let items = |e: &Elem| match e {
+            Elem::Of(t) => Self::of_members(Some(t), |o| Self::of_scalar(o).unwrap_or(Self::ANY)),
+            _ => Self::ANY,
+        };
+        let held = match &o.args {
+            Args::Items(e) => items(e),
+            Args::Map(k, v) => items(k).or(items(v)),
+            Args::Tuple(es) => es.iter().map(items).fold(Self::NONE, Self::or),
+            _ => Self::ANY,
+        };
+        JsonKinds {
+            falsy: false,
+            ..held
+        }
+    }
+
+    /// What an instance of a scalar class may be, `None` for another class.
+    fn of_scalar(o: &Obj) -> Option<JsonKinds> {
         let scalar = |boolean, number| JsonKinds {
             boolean,
             number,
             falsy: true,
         };
         match o.class.as_str() {
-            "builtins.str" | "builtins.bytes" | "builtins.bytearray" => scalar(false, false),
-            "builtins.NoneType" => Self::NONE,
-            "builtins.bool" => scalar(true, false),
-            "builtins.float" | "builtins.complex" => scalar(false, true),
-            class
-                if matches!(
-                    generic(class),
-                    Some(
-                        Generic::Items
-                            | Generic::Map
-                            | Generic::Pairs
-                            | Generic::Counter
-                            | Generic::Tuple
-                    )
-                ) =>
-            {
-                let items = |e: &Elem| match e {
-                    Elem::Empty => Self::NONE,
-                    Elem::Of(t) if depth > 0 => Self::of_depth(Some(t), depth - 1),
-                    _ => Self::ANY,
-                };
-                let held = match &o.args {
-                    Args::Items(e) => items(e),
-                    Args::Map(k, v) => items(k).or(items(v)),
-                    Args::Tuple(es) => es.iter().map(items).fold(Self::NONE, Self::or),
-                    _ => Self::ANY,
-                };
-                JsonKinds {
-                    falsy: false,
-                    ..held
-                }
-            }
-            _ => Self::ANY,
+            "builtins.str" | "builtins.bytes" | "builtins.bytearray" => Some(scalar(false, false)),
+            "builtins.NoneType" => Some(Self::NONE),
+            "builtins.bool" => Some(scalar(true, false)),
+            "builtins.float" | "builtins.complex" => Some(scalar(false, true)),
+            _ => None,
         }
     }
 

@@ -493,6 +493,21 @@ def is_list(path):
     return False
 
 
+def a_float(path, limit):
+    value = json.loads(path.read_text())
+    if isinstance(value, float):
+        return value == limit
+    return False
+
+
+def blank(path):
+    return json.loads(path.read_text()) in (None, "")
+
+
+def known(path, names: dict[str, str]):
+    return json.loads(path.read_text()) in names
+
+
 def an_int(path):
     value = json.loads(path.read_text())
     if isinstance(value, int):
