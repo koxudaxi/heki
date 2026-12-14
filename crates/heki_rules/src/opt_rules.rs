@@ -2023,12 +2023,28 @@ impl JoinPremises<'_, '_, '_> {
     /// Whether an operation on `v` that calls `methods` of its class runs no code of the project:
     /// its type is one of `classes`, and no project subclass of that type defines its own one of
     /// `methods`, looked up `by_name` or called implicitly.
+    /// A container the function makes itself is of the builtin's own class.
     fn runs_as_builtin(&self, v: VarId, classes: &[&str], methods: &[&str], by_name: bool) -> bool {
         known_classes(self.types, v, classes).is_some_and(|own| {
-            methods
-                .iter()
-                .all(|m| self.not_overridden(&own, m, by_name))
+            self.made_here(v) || (methods.iter()).all(|m| self.not_overridden(&own, m, by_name))
         })
+    }
+
+    /// Whether the function makes `v` itself as a builtin container: a display, a
+    /// comprehension's result, or what a builtin that builds one returns (`sorted`, `list`,
+    /// `range`, ...).
+    fn made_here(&self, v: VarId) -> bool {
+        let shape = &self.sizes.ix.shape;
+        match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+            Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. }) => true,
+            Some(InstKind::Call {
+                callee_var, callee, ..
+            }) => matches!(
+                self.sizes.ix.builtin(*callee_var, callee),
+                Some("sorted" | "list" | "tuple" | "set" | "frozenset" | "dict" | "range")
+            ),
+            _ => false,
+        }
     }
 
     /// Whether running `inst` may run code of the project that reaches a value `hit` accepts: a
@@ -2345,40 +2361,18 @@ impl JoinPremises<'_, '_, '_> {
                 {
                     return walk::Visit::Expand;
                 }
-                let of_type = || self.runs_as_builtin(v, CONTAINERS, methods, false);
                 // Whether the value builds a container, and whether its type decides that.
-                let (builds, by_type) = inst.map_or_else(
-                    || (of_type(), true),
-                    |inst| match &inst.kind {
-                        InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. } => {
-                            (true, false)
-                        }
-                        InstKind::Call {
-                            callee_var, callee, ..
-                        } => (
-                            matches!(
-                                ix.builtin(*callee_var, callee),
-                                Some(
-                                    "sorted"
-                                        | "list"
-                                        | "tuple"
-                                        | "set"
-                                        | "frozenset"
-                                        | "dict"
-                                        | "range"
-                                )
-                            ),
-                            false,
-                        ),
-                        InstKind::MethodCall { recv, method, .. } => (
-                            VIEWS.iter().any(|(m, classes)| {
-                                m == method && self.runs_as_builtin(*recv, classes, &[*m], true)
-                            }),
-                            false,
-                        ),
-                        _ => (of_type(), true),
-                    },
-                );
+                let (builds, by_type) = match inst.map(|i| &i.kind) {
+                    _ if self.made_here(v) => (true, false),
+                    Some(InstKind::Call { .. }) => (false, false),
+                    Some(InstKind::MethodCall { recv, method, .. }) => (
+                        VIEWS.iter().any(|(m, classes)| {
+                            m == method && self.runs_as_builtin(*recv, classes, &[*m], true)
+                        }),
+                        false,
+                    ),
+                    _ => (self.runs_as_builtin(v, CONTAINERS, methods, false), true),
+                };
                 // A type annotation closes an unknown type, unless a project subclass of a
                 // builtin container defines its own one of those methods.
                 let unknown_type = by_type

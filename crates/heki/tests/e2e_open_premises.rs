@@ -991,6 +991,25 @@ fn a_project_subclass_may_run_the_method_an_item_operation_calls() {
             &[open],
         );
     }
+    // A list the function makes itself, a display or a comprehension's, is a `list`, whatever
+    // a project subclass of `list` defines.
+    let batches = cases[4].1;
+    exact(
+        "op_item_made_here_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str]):\n    out = []\n    for key in ids:\n        for row in rows:\n            if key == row:\n                out.append(row)\n    return out\n"
+        ),
+        "OPT113",
+    );
+    exact(
+        "op_item_comprehension_beside_subclass",
+        "OPT113",
+        &format!(
+            "{batches}def join(ids: list[str], rows: list[str]):\n    out = []\n    for key in ids:\n        out.append([row for row in rows if row == key])\n    return out\n"
+        ),
+        "OPT113",
+    );
 }
 
 #[test]
