@@ -691,7 +691,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.*\"]\nexclude = [{ module = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:7:12: invalid `exclude` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `decorated-with`, `methods`, `exclude`",
                 "  = help: `exclude` takes an array, for example: `exclude = [\"pkg.settings\"]`",
             ],
             "configuration/#effect-boundaries",
@@ -699,7 +699,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ module = [\"pkg.*\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `module` in a function table (did you mean `modules`?), which takes `modules`, `names`, `subclasses-of`, `decorated-with`, `methods`, `exclude`",
                 "  = help: `scopes` takes an array, for example: `scopes = [\"pkg.api\", { modules = [\"pkg.*\"], exclude = [\"pkg.settings\"] }]`",
             ],
             "configuration/#effect-boundaries",
@@ -707,7 +707,7 @@ fn contract_errors_point_at_the_value() {
         (
             "[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [{ modules = [\"pkg.*\"], excludes = [\"pkg.config\"] }]\nforbid = [\"blocking\"]\n".to_owned(),
             vec![
-                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `modules`, `names`, `subclasses-of`, `methods`, `exclude`",
+                "error: pyproject.toml:6:11: invalid `scopes` in [[tool.heki.effect-boundaries]]: unknown key `excludes` in a function table (did you mean `exclude`?), which takes `modules`, `names`, `subclasses-of`, `decorated-with`, `methods`, `exclude`",
             ],
             "configuration/#effect-boundaries",
         ),

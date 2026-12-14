@@ -1865,7 +1865,7 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
         ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", decorated-with = ["functools.cached_property"] }]"#,
-            "an attribute table does not take `decorated-with`, a key of class tables",
+            "an attribute table does not take `decorated-with`, a key of class and function tables",
         ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", methods = "y" }]"#,
