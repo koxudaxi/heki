@@ -1792,6 +1792,20 @@ class Overlay(Mapping):
         return default
 
 
+class Header:
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+
+    @cache
+    def split(self, sep: str) -> list[str]:
+        return self.raw.split(sep)
+
+
+class Headers(dict):
+    def __getitem__(self, key: str) -> Header:
+        return Header(super().__getitem__(key))
+
+
 def fixed(rows: Rows) -> None:
     match rows:
         case [first, _]:
@@ -1857,6 +1871,26 @@ def either(conf: Lazy | Overlay) -> None:
     match conf:
         case {"names": names}:
             names.append("x")
+
+
+def wrapped(headers: Headers) -> None:
+    match headers:
+        case {"Accept": value}:
+            value.split(",").append("x")
+
+
+def wrapped_default(headers: Headers, index: int) -> str:
+    match headers:
+        case {"Accept": value}:
+            pick = lambda raw=value, pos=0: raw.split(",").pop(pos)
+            return pick(pos=index)
+    return ""
+
+
+def stored(headers: dict[str, Header]) -> None:
+    match headers:
+        case {"Accept": value}:
+            value.split(",").append("x")
 "#;
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
@@ -1864,7 +1898,9 @@ def either(conf: Lazy | Overlay) -> None:
 /// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
 /// a nested pattern. With `*_` CPython reads the item by a subscript: exact. A mapping pattern
 /// reads a value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
-/// subscripts the object, heuristic where it defines its own or may be either class. The
+/// subscripts the object, heuristic where it defines its own or may be either class. A `dict`
+/// subclass reads the stored value by `dict.get`: its `__getitem__` does not give the value's
+/// class, also for a lambda default taking the value, while a `dict` of known values does. The
 /// subscripts beside them, with a constant or a local index, stay exact. The items of a star
 /// capture are items of a new list, and a value of no known class gives nothing.
 #[test]
@@ -1894,6 +1930,7 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("mapping_subscript", "exact"),
             ("own_get", "heuristic"),
             ("either", "heuristic"),
+            ("stored", "exact"),
         ],
         "{diags:#?}"
     );

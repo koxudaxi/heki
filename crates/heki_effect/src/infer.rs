@@ -44,7 +44,8 @@ use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
-    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
+    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PatternShape, PhiNode, Terminator,
+    UnaryOpKind, VarId,
 };
 use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -3531,6 +3532,14 @@ impl<'e, 'a> Engine<'e, 'a> {
         let key = || (self.cx).str_constant_in(self.shape, index, &FxHashMap::default());
         if !is_slice && let Some(item) = self.cx.project.typed_dict_item(&o.class, key) {
             return Ok(Some(item));
+        }
+        // A mapping pattern (`case {"k": v}:`) reads a value by `obj.get(key, default)`, which
+        // gives what the subscript gives only as [`TypeCtx::pattern_reads_by_subscript`] says.
+        if !is_slice
+            && resolver::pattern_taking(self.shape, obj, span) == Some(PatternShape::Mapping)
+            && !(self.cx).pattern_reads_by_subscript(Ty::Inst(o.clone()).val().as_ref())
+        {
+            return Ok(None);
         }
         let item = match (&o.args, is_slice) {
             (

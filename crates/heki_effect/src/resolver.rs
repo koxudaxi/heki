@@ -17032,7 +17032,7 @@ fn constructor(project: &ProjectDecls, class: &str, init: Callee) -> Callee {
 /// subscript of `obj` at `span` (`case [a, b]:`, `case {"k": v}:`): the subscript lies inside
 /// the pattern, whose test is lowered at the pattern's own location. A subscript written in the
 /// source is never inside a pattern.
-fn pattern_taking(shape: &FnShape<'_>, obj: VarId, span: Span) -> Option<PatternShape> {
+pub(crate) fn pattern_taking(shape: &FnShape<'_>, obj: VarId, span: Span) -> Option<PatternShape> {
     let inside = |test: &Inst| test.span.start <= span.start && span.end <= test.span.end;
     (shape.f.shape_patterns.iter())
         .find(|p| p.subject == obj && shape.inst(p.test).is_some_and(inside))
@@ -18138,7 +18138,7 @@ impl<'a> TypeCtx<'a> {
             // `obj` has one, which the targets of a subscript leave out. So does a sequence
             // pattern without `*_` (`case [a, b]:`), while one with `*_` reads its items by
             // subscripts. A mapping pattern (`case {"k": v}:`) reads a value by
-            // `obj.get(key, default)` ([`Self::gets_by_subscript`]).
+            // `obj.get(key, default)` ([`Self::pattern_reads_by_subscript`]).
             InstKind::SubscriptLoad {
                 dst, obj, index, ..
             } => {
@@ -18146,7 +18146,9 @@ impl<'a> TypeCtx<'a> {
                 let complete = || self.subscript_targets_complete(val(*obj));
                 match at.and_then(|span| pattern_taking(shape, *obj, span)) {
                     Some(PatternShape::Sequence) => false,
-                    Some(PatternShape::Mapping) => self.gets_by_subscript(val(*obj)) && complete(),
+                    Some(PatternShape::Mapping) => {
+                        self.pattern_reads_by_subscript(val(*obj)) && complete()
+                    }
                     Some(PatternShape::IndexedSequence) | None => {
                         !at.is_some_and(|span| {
                             crate::consumption::is_unpacking(shape, *index, span)
@@ -18174,22 +18176,29 @@ impl<'a> TypeCtx<'a> {
             && self.method_targets_complete(obj, "__getitem__", &callee)
     }
 
-    /// Whether a mapping pattern over `obj` reads its values through `__getitem__`. Python reads a
-    /// value by `obj.get(key, default)`: the class of `obj` must take `get` from a base of
-    /// [`MAPPING_GET_BASES`], the first base outside the project along its MRO, with no project
-    /// class it or a subclass may be defining its own. `dict.get` reads the stored value and runs
-    /// no `__getitem__`.
-    fn gets_by_subscript(&self, obj: Option<&Val>) -> bool {
+    /// Whether a mapping pattern over `obj` (`case {"k": v}:`) reads a value as `obj[key]` does,
+    /// running what it runs and giving what it gives. Python reads the value by
+    /// `obj.get(key, default)`. That runs `obj[key]` when the class takes `get` from a base of
+    /// [`MAPPING_GET_BASES`], the first base outside the project along its MRO. Otherwise it
+    /// reads what a subscript reads only while neither `get` nor `__getitem__` is a project
+    /// function: `dict.get` and `dict.__getitem__` read the same stored value. A project `get`
+    /// in the class or a subclass reads what it chooses.
+    pub(crate) fn pattern_reads_by_subscript(&self, obj: Option<&Val>) -> bool {
         let Some(Val::Inst(class, _)) = obj.map(Val::closed) else {
             return false;
         };
-        let mro = self.project.declared_mro(class);
-        let base = mro.iter().find(|c| !self.project.is_project_class(c));
-        base.is_some_and(|b| MAPPING_GET_BASES.contains(&b.as_str()))
-            && !matches!(
-                self.resolve_method(obj, "get"),
+        let project = |method| {
+            matches!(
+                self.resolve_method(obj, method),
                 Callee::Project(..) | Callee::TooMany(..)
             )
+        };
+        if project("get") {
+            return false;
+        }
+        let mro = self.project.declared_mro(class);
+        let base = mro.iter().find(|c| !self.project.is_project_class(c));
+        base.is_some_and(|b| MAPPING_GET_BASES.contains(&b.as_str())) || !project("__getitem__")
     }
 
     /// A call of the getter object `getter` holds (`operator.itemgetter` / `attrgetter`) with
