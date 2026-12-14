@@ -1891,18 +1891,103 @@ def stored(headers: dict[str, Header]) -> None:
     match headers:
         case {"Accept": value}:
             value.split(",").append("x")
+
+
+class Line(str):
+    @cache
+    def split(self, sep=None, maxsplit=-1) -> list[str]:
+        return super().split(sep, maxsplit)
+
+
+class Lines(list[str]):
+    def __getitem__(self, index: int) -> Line:
+        return Line(super().__getitem__(index))
+
+
+class Indexed(Sequence[Header]):
+    def __init__(self, raw: list[str]) -> None:
+        self.raw = raw
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    def __getitem__(self, i: int) -> Header:
+        return Header(self.raw[i])
+
+
+class Declared(dict[str, Header]):
+    def __getitem__(self, key: str) -> Header:
+        return super().__getitem__(key.lower())
+
+
+class Wrapping(dict[str, str]):
+    def __getitem__(self, key: str) -> Header:
+        return Header(super().__getitem__(key))
+
+
+def line_default(lines: Lines, index: int) -> str:
+    match lines:
+        case [first]:
+            pick = lambda line=first, pos=0: line.split(",").pop(pos)
+            return pick(pos=index)
+    return ""
+
+
+def line_unpacked(lines: Lines) -> str:
+    first, second = lines
+    return first.split(",").pop(0)
+
+
+def indexed_pattern(rows: Indexed) -> None:
+    match rows:
+        case [first, second]:
+            first.split(",").append("x")
+
+
+def indexed_loop(rows: Indexed) -> None:
+    for row in rows:
+        row.split(",").append("x")
+
+
+def declared(headers: Declared) -> None:
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+def declared_default(headers: Declared, index: int) -> str:
+    match headers:
+        case {"accept": value}:
+            pick = lambda raw=value, pos=0: raw.split(",").pop(pos)
+            return pick(pos=index)
+    return ""
+
+
+def wrapping(headers: Wrapping) -> None:
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+def keys_unpacked(table: dict[Header, int]) -> None:
+    first, second = table
+    first.split(",").append("x")
 "#;
 
 /// An item a sequence pattern takes without `*_` is not the call of the cached `__getitem__` that
 /// a subscript is: CPython unpacks the subject, which runs `__iter__` (here a new list per row),
 /// as `first, _ = rows` does, so a change of the item is heuristic, also with a named star and in
-/// a nested pattern. With `*_` CPython reads the item by a subscript: exact. A mapping pattern
-/// reads a value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
-/// subscripts the object, heuristic where it defines its own or may be either class. A `dict`
-/// subclass reads the stored value by `dict.get`: its `__getitem__` does not give the value's
-/// class, also for a lambda default taking the value, while a `dict` of known values does. The
-/// subscripts beside them, with a constant or a local index, stay exact. The items of a star
-/// capture are items of a new list, and a value of no known class gives nothing.
+/// a nested pattern. With `*_` CPython reads the item by a subscript: exact. The item's class is
+/// what the iteration yields: a `list` subclass yields its stored items, not what its
+/// `__getitem__` makes, which stays a heuristic candidate for a lambda default and an unpacking,
+/// while a class taking `__iter__` from `Sequence` yields what its `__getitem__` gives, in a
+/// pattern and a `for` loop, and a `dict` yields its keys. A mapping pattern reads a value by the
+/// subject's `get`: exact where the class takes `get` from `Mapping`, which subscripts the
+/// object, heuristic where it defines its own or may be either class. A `dict` subclass reads the
+/// stored value by `dict.get`: its `__getitem__` does not give the value's class, while the
+/// values its base declares do, also for a lambda default taking the value, as a `dict` of known
+/// values does. The subscripts beside them, with a constant or a local index, stay exact. The
+/// items of a star capture are items of a new list, and a value of no known class gives nothing.
 #[test]
 fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     let p = Project::new("mut114_pattern_items");
@@ -1931,6 +2016,13 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("own_get", "heuristic"),
             ("either", "heuristic"),
             ("stored", "exact"),
+            ("line_default.<locals>.<lambda>", "heuristic"),
+            ("line_unpacked", "heuristic"),
+            ("indexed_pattern", "exact"),
+            ("indexed_loop", "exact"),
+            ("declared", "exact"),
+            ("declared_default.<locals>.<lambda>", "exact"),
+            ("keys_unpacked", "exact"),
         ],
         "{diags:#?}"
     );

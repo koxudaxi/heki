@@ -1002,6 +1002,46 @@ def lambda_passed_default_tn(draft: _Labels, default: _CachedLabels, other: _Cac
     add(src=other)
 
 
+class _Header:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    @lru_cache(maxsize=32)
+    def split(self, sep: str) -> list[str]:
+        return self.text.split(sep)
+
+
+class _Headers(dict[str, _Header]):
+    def __getitem__(self, key: str) -> _Header:
+        return super().__getitem__(key.lower())
+
+
+def pattern_stored_value_tp(headers: _Headers) -> None:
+    # EXPECT: MUT114 (`dict.get` reads the stored header, whose `split` is cached)
+    match headers:
+        case {"accept": value}:
+            value.split(",").append("x")
+
+
+class _Line(str):
+    @lru_cache(maxsize=32)
+    def split(self, sep=None, maxsplit=-1) -> list[str]:
+        return super().split(sep, maxsplit)
+
+
+class _Lines(list[str]):
+    def __getitem__(self, index: int) -> _Line:
+        return _Line(super().__getitem__(index))
+
+
+def pattern_iterated_item_tn(lines: _Lines) -> str:
+    # MUST NOT report MUT114: `case [first]` iterates the list, which yields the stored `str`
+    match lines:
+        case [first]:
+            return first.split(",").pop(0)
+    return ""
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================
