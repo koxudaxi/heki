@@ -577,8 +577,10 @@ fn a_with_target_is_what_the_manager_enters() {
 
 /// A module-level name is what its module binds last: a definition after an import of the same
 /// name shadows it (also for the modules importing the name), and an import after a definition
-/// shadows the definition. A name bound on different paths keeps its import.
+/// shadows the definition. A name an import binds and an `ImportError` fallback binds again is
+/// either: a call of it runs one of the two, a waiting call for sure only when both are.
 const SHADOWS: &str = r#"import time
+import urllib.request
 from time import sleep
 
 import requests
@@ -611,6 +613,12 @@ try:
     from requests import post
 except ImportError:
     def post(url):
+        return urllib.request.urlopen(urllib.request.Request(url, method="POST"))
+
+try:
+    from requests import put
+except ImportError:
+    def put(url):
         return None
 
 
@@ -627,7 +635,7 @@ def helper():
     time.sleep(1)
 "#;
 
-const SHADOW_USERS: &str = r#"from pkg.shadows import Session, fetch, helper, post, sleep
+const SHADOW_USERS: &str = r#"from pkg.shadows import Session, fetch, helper, post, put, sleep
 
 
 async def handler(url):
@@ -635,6 +643,7 @@ async def handler(url):
     helper()
     fetch(url)  # EFF101
     post(url)  # EFF101
+    put(url)  # EFF101 [heuristic]
     Session()
 "#;
 
@@ -648,6 +657,86 @@ fn a_module_name_is_what_its_module_binds_last() {
             ("pkg/users.py", SHADOW_USERS),
         ],
         &["EFF101"],
+    );
+}
+
+/// A name bound to a different object on each path (an import and its `ImportError` fallback)
+/// calls one of them: a library function or a member of a library module either way, a project
+/// function of another module or a library one, a project function or a name heki does not
+/// resolve. The call has a fact when every object has it, also through a helper. A parameter of
+/// the name is none of them.
+const COMPAT: &str = r#"try:
+    from httpx import get
+except ImportError:
+    from requests import get
+
+try:
+    from curl_cffi import requests as _http
+except ImportError:
+    import requests as _http
+
+try:
+    from pkg.waits import fetch
+except ImportError:
+    from fetchlib import fetch
+
+try:
+    from pkg.waits import download
+except ImportError:
+    from requests import get as download
+
+
+def sync_get(url):
+    get(url)
+
+
+async def direct(url):
+    get(url)  # EFF101
+
+
+async def through_helper(url):
+    sync_get(url)  # EFF101
+
+
+async def member(url):
+    _http.get(url)  # EFF101
+
+
+async def unresolved(url):
+    fetch(url)  # EFF101 [heuristic]
+
+
+async def other_module(url):
+    download(url)  # EFF101
+
+
+async def shadowed(get, url):
+    get(url)
+
+
+def each(urls):
+    for url in urls:
+        _http.get(url)  # EFF102
+"#;
+
+const WAITS: &str = r#"import time
+import urllib.request
+
+
+def fetch(url):
+    time.sleep(1)
+
+
+def download(url):
+    return urllib.request.urlopen(urllib.request.Request(url))
+"#;
+
+#[test]
+fn a_call_of_a_name_bound_on_several_paths_calls_one_of_its_objects() {
+    check_marks(
+        "fallback_imports",
+        &[("pkg/compat.py", COMPAT), ("pkg/waits.py", WAITS)],
+        &["EFF101", "EFF102"],
     );
 }
 

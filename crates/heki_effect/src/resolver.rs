@@ -17856,6 +17856,19 @@ fn named_targets(fqns: &[String], each: impl Fn(&str) -> Callee) -> Callee {
     join_all(None, fqns.iter().map(|f| each(f))).unwrap_or(Callee::Unresolved)
 }
 
+/// The distinct `callees` of the objects a call runs one of, when there are several and heki
+/// resolves one of them ([`TypeCtx::alternative_callees`]).
+fn alternatives(callees: impl Iterator<Item = Callee>) -> Option<Vec<Callee>> {
+    let mut out: Vec<Callee> = Vec::new();
+    for callee in callees {
+        if !out.contains(&callee) {
+            out.push(callee);
+        }
+    }
+    let resolved = out.iter().any(|c| !matches!(c, Callee::Unresolved));
+    (out.len() > 1 && resolved).then_some(out)
+}
+
 /// [`join_either`] of `out` and each of `callees` in turn, up to the first that ends the join.
 /// A join ending past [`CHA_CANDIDATE_LIMIT`] functions still lists the rest
 /// ([`listed_rest`]).
@@ -18798,24 +18811,33 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
-    /// The callees a call of `value` runs one of, when it is one of several library functions or
-    /// classes (`{"a": len, "b": sorted}[key]`, `frozenset if a else set`): each of them. `None`
-    /// when it is not such a value, or one of them is a project function or is unresolved (a
-    /// value set heki cannot list stays one call heki does not resolve).
+    /// The callees a call of `value` runs one of, when it is one of several named objects no one
+    /// callee covers ([`named_targets`]): library functions or classes (`{"a": len, "b":
+    /// sorted}[key]`, `frozenset if a else set`), a project function and a library one (`try:
+    /// from requests import post`, `except ImportError: def post(...)`). Each object's own, as
+    /// a call of it alone resolves (`Callee::Unresolved` for one heki does not resolve). `None`
+    /// when it is not such a value or heki resolves none of them.
     pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Callee>> {
         let Val::OneOf(fqns) = value else {
             return None;
         };
-        let mut out: Vec<Callee> = Vec::new();
-        for fqn in fqns.iter() {
-            let external @ Callee::External(_) = self.call_targets(Some(Recv::Ref(fqn))) else {
-                return None;
-            };
-            if !out.contains(&external) {
-                out.push(external);
-            }
-        }
-        (out.len() > 1).then_some(out)
+        alternatives(fqns.iter().map(|f| self.call_targets(Some(Recv::Ref(f)))))
+    }
+
+    /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
+    /// named objects (`_http.get(url)`, where `_http` is `curl_cffi.requests` or, in the
+    /// `ImportError` fallback, `requests`). An object with no such member adds no target, as in
+    /// [`Self::resolve_method`].
+    pub(crate) fn alternative_method_callees(
+        &self,
+        recv: &Val,
+        method: &str,
+    ) -> Option<Vec<Callee>> {
+        let Val::OneOf(fqns) = recv else {
+            return None;
+        };
+        let with_member = (fqns.iter()).filter(|f| !self.project.lacks_member(f, method, self.kb));
+        alternatives(with_member.map(|f| self.method_call_targets(Some(Recv::Ref(f)), method)))
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the

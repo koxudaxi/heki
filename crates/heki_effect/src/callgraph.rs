@@ -1723,16 +1723,26 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
         // A patch in force may bind any name the call rests on to a double.
-        if site.project_callees().is_empty() || site.under_patch {
+        if site.under_patch {
             continue;
         }
-        let kinds: BTreeSet<ExecEffectKind> = site
-            .project_callees()
-            .iter()
-            .filter_map(|bc| index.summary(&bc.callee)?.must_exec.as_deref())
-            .flat_map(|m| m.effects.keys().copied().chain(m.given.effects()))
-            .filter(|e| site.made_on_every_return(*e))
-            .collect();
+        let kinds: BTreeSet<ExecEffectKind> = match &site.target {
+            // A library target of a call running one of several: what it has on every call is
+            // the call's with the other targets' (`site_steps`), which the function's own facts
+            // do not take.
+            CallTarget::Layer2 {
+                effects,
+                unconditional,
+                ..
+            } if site.one_of.is_some() => (effects.iter().copied())
+                .filter(|e| unconditional & crate::effect_bit(*e) != 0)
+                .collect(),
+            _ => (site.project_callees().iter())
+                .filter_map(|bc| index.summary(&bc.callee)?.must_exec.as_deref())
+                .flat_map(|m| m.effects.keys().copied().chain(m.given.effects()))
+                .collect(),
+        };
+        let kinds = kinds.into_iter().filter(|e| site.made_on_every_return(*e));
         for e in kinds {
             let found = site_steps(index, path, site, e, true, &mut |_| ControlFlow::Break(()));
             let Some(found) = found else {
@@ -1969,6 +1979,9 @@ fn site_steps(
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
+    if let Some(target) = site.one_of {
+        return one_of_steps(index, path, site, target.of, e, caller_binds, &mut steps);
+    }
     if !site.complete {
         let gap = if site.unlocked {
             MustGap::UnlockedLibraryType
@@ -1979,6 +1992,59 @@ fn site_steps(
             return None;
         }
     }
+    target_steps(index, path, site, e, caller_binds, &mut steps)
+}
+
+/// [`site_steps`] at a site of one of the `of` targets of a call running one of several
+/// ([`CallSite::one_of`]): the call has run `e` whenever it returns when each target has, at
+/// each of its sites at the call. A target heki does not resolve has no site there, and has not.
+fn one_of_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
+    index: &ProjectIndex,
+    path: &Path,
+    site: &CallSite,
+    of: u8,
+    e: ExecEffectKind,
+    caller_binds: bool,
+    steps: &mut Steps<'_, G>,
+) -> Option<SiteMust> {
+    let members = (index.files[path].call_sites.iter())
+        .filter(|s| s.span == site.span && s.caller == site.caller)
+        .filter_map(|s| Some((s, s.one_of?.at)));
+    let mut seen: Vec<u8> = Vec::new();
+    let mut out = SiteMust::default();
+    for (member, at) in members {
+        if !seen.contains(&at) {
+            seen.push(at);
+        }
+        let Some(found) = target_steps(index, path, member, e, caller_binds, steps) else {
+            continue;
+        };
+        out.needs.extend(found.needs);
+        for witness in found.witnesses {
+            if !out.witnesses.contains(&witness) {
+                out.witnesses.push(witness);
+            }
+        }
+        if out.chain.is_empty() || found.chain.len() < out.chain.len() {
+            out.chain = found.chain;
+        }
+    }
+    if seen.len() < usize::from(of) && steps.stops_at(MustGap::IncompleteTargets) {
+        return None;
+    }
+    (!steps.open).then_some(out)
+}
+
+/// What the targets of `site` have run whenever the call returns ([`site_steps`], past the
+/// steps of the call itself).
+fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
+    index: &ProjectIndex,
+    path: &Path,
+    site: &CallSite,
+    e: ExecEffectKind,
+    caller_binds: bool,
+    steps: &mut Steps<'_, G>,
+) -> Option<SiteMust> {
     match &site.target {
         CallTarget::Layer2 {
             symbol,
@@ -1986,9 +2052,11 @@ fn site_steps(
             unconditional,
             ..
         } => {
-            // The mask is computed only for a complete call: of another, it tells nothing.
+            // The mask is computed only for a complete call or a target of a call running one
+            // of several: of another, it tells nothing.
+            let computed = site.complete || site.one_of.is_some();
             let has_it = effects.contains(&e) && unconditional & crate::effect_bit(e) != 0;
-            if site.complete && !has_it && steps.stops_at(MustGap::Conditional) {
+            if computed && !has_it && steps.stops_at(MustGap::Conditional) {
                 return None;
             }
             (!steps.open).then(|| {

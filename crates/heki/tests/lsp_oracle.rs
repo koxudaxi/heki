@@ -1266,6 +1266,12 @@ const EXACT_FETCH_PATCHED: &str = "from unittest import mock\n\nfrom pkg import 
 const EXACT_FETCH_UNPATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"other\", fake):\n        pass\n";
 const EXACT_FETCH_TEST_USE: &str =
     "from pkg import exact_fetch\n\n\nasync def test_serve():\n    exact_fetch.fetch(\"u\")\n";
+// A library function imported with a fallback the module defines when the import fails, and a
+// call of the name from another module: it calls one of the two.
+const EXACT_FALLBACK: &str = "try:\n    from requests import post\nexcept ImportError:\n\n    def post(url):\n        return url\n";
+const EXACT_FALLBACK_WAITING: &str = "import urllib.request\n\ntry:\n    from requests import post\nexcept ImportError:\n\n    def post(url):\n        return urllib.request.urlopen(urllib.request.Request(url))\n";
+const EXACT_FALLBACK_USE: &str =
+    "from pkg.exact_fallback import post\n\n\nasync def send():\n    post(\"u\")\n";
 // A table of a blocking function, called through by a test, which another test changes in place.
 const EXACT_TABLE: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n\n\nHANDLERS = {\"run\": fetch}\n";
 const EXACT_TABLE_TEST_USE: &str = "from pkg import exact_table\n\n\nasync def test_serve():\n    exact_table.HANDLERS[\"run\"](\"u\")\n";
@@ -2810,7 +2816,9 @@ fn steps_kept_values() -> Vec<Step> {
 /// that may be its last in the module or class body of another file, a star import after the
 /// definition included, which binds what the module it imports defines
 /// (`ProjectDecls::name_holds`), also for the class of an instance made through the name and
-/// for a class object joined with a read of the class's name (`TypeCtx::join`).
+/// for a class object joined with a read of the class's name (`TypeCtx::join`). A call of a name
+/// another module binds to a library function or, when the import fails, to a function of its
+/// own has the fact when both have it (`CallSite::one_of`).
 fn steps_exact_effects() -> Vec<Step> {
     vec![
         Step::new(
@@ -3251,6 +3259,27 @@ fn steps_exact_effects() -> Vec<Step> {
             vec![save("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH)],
         )
         .present(&[("pkg/exact_joined_use.py", "EFF101")]),
+        Step::new(
+            "another module calls a library function its module defines a quiet fallback of",
+            vec![
+                Action::Create("pkg/exact_fallback.py", EXACT_FALLBACK.to_owned()),
+                Action::Create("pkg/exact_fallback_use.py", EXACT_FALLBACK_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fallback_use.py", "EFF101")]),
+        Step::new(
+            "the fallback waits too",
+            vec![save("pkg/exact_fallback.py", EXACT_FALLBACK_WAITING)],
+        )
+        .present(&[("pkg/exact_fallback_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the fallback stops waiting",
+            vec![save("pkg/exact_fallback.py", EXACT_FALLBACK)],
+        )
+        .present(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fallback_use.py", "EFF101")]),
     ]
 }
 

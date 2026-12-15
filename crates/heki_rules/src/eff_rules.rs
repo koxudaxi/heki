@@ -161,10 +161,15 @@ fn chain_open_premises(
 }
 
 /// The message of an exact `EFF101` or `EFF105` report: the call of `kind` (a waiting call, a
-/// blocking filesystem call) the reported call is, the one it always runs through helpers, or
-/// the one each implementation runs.
+/// blocking filesystem call) the reported call is, the one each of the objects it may call is
+/// or runs (`try: from requests import post`, `except ImportError: def post(...)`), the one it
+/// always runs through helpers, or the one each implementation runs.
 fn always_waits(function: &str, kind: &str, must: &SiteMust) -> String {
     match (must.chain.as_slice(), must.witnesses.as_slice()) {
+        ([] | [_], witnesses @ [_, _, ..]) => format!(
+            "`{function}` runs a {kind} on the event loop: {}",
+            each_witness(witnesses)
+        ),
         ([] | [_], _) => format!(
             "`{function}` runs the {kind} `{}` on the event loop",
             must.target()
