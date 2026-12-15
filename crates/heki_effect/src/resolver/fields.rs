@@ -183,7 +183,7 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     }
     let inits = (input.ir.functions.iter())
         .filter(|f| !f.is_class_body && !f.is_module_body && f.name == "__init__")
-        .filter(|f| !f.has_decorator(&["staticmethod", "classmethod"]));
+        .filter(|f| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any));
     for f in inits {
         let (Some(class), Some(receiver)) = (f.owner_class_qualname.as_deref(), f.params.first())
         else {
@@ -1228,7 +1228,8 @@ fn may_hand_on_classes(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>)
         })
     };
     let class_method = f.owner_class_qualname.is_some()
-        && (f.name == "__init_subclass__" || f.has_decorator(&["classmethod"]));
+        && (f.name == "__init_subclass__"
+            || f.has_decorator(&["classmethod"], heki_ast::Branches::Any));
     let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
         .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
         .collect();
@@ -1958,7 +1959,9 @@ impl Values<'_, '_> {
         let i = binding::own_param(self.f, v)?;
         let receiver = i == 0
             && self.f.owner_class_qualname.is_some()
-            && !self.f.has_decorator(&["staticmethod"]);
+            && !self
+                .f
+                .has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         (!receiver).then_some(i)
     }
 

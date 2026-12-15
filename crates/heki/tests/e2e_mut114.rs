@@ -2966,13 +2966,19 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     );
 }
 
-const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC, ABCMeta
+const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
+import enum
+from abc import ABC, ABCMeta
+from collections import OrderedDict
+from contextlib import AbstractContextManager
 from functools import cache
-from typing import TypeIs, final
+from threading import Thread
+from typing import Generic, TypeIs, TypeVar
 
-from vendored_orm import ModelBase
+from vendored_orm import ModelBase, Table
 
 MISSING = object()
+T = TypeVar("T")
 
 
 class HeaderMeta(type):
@@ -2991,6 +2997,12 @@ class Plain:
     @classmethod
     @cache
     def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Boxed(Generic[T]):
+    @cache
+    def fields(self, sep: str) -> list[str]:
         return sep.split(",")
 
 
@@ -3014,6 +3026,51 @@ class RecordMeta(ModelBase):
 
 
 class Record(metaclass=RecordMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class ChoiceMeta(enum.EnumMeta):
+    pass
+
+
+class Choices(enum.Enum, metaclass=ChoiceMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Direct(metaclass=ModelBase):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Rows(Table):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Job(Thread):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Ordered(OrderedDict):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class CheckedMeta(type):
+    def __subclasscheck__(cls, other):
+        return hasattr(other, "fields")
+
+
+class Checked(metaclass=CheckedMeta):
     @cache
     def fields(self, sep: str) -> list[str]:
         return sep.split(",")
@@ -3048,7 +3105,38 @@ class LiveCatalog:
         return [key]
 
 
-Catalog.register(LiveCatalog)
+class Indexed(metaclass=ABCMeta):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class PluginMeta(ABCMeta):
+    pass
+
+
+class Plugin(metaclass=PluginMeta):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Sized(collections.abc.Sized):
+    def __len__(self) -> int:
+        return 0
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Session(AbstractContextManager):
+    def __exit__(self, *args):
+        return None
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
 
 
 class Base(ABC):
@@ -3061,223 +3149,22 @@ class Child(Base):
     pass
 
 
-@Child.register
-class Remote:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Installs:
-    @classmethod
-    def install(cls, plugin):
-        cls.register(plugin)
-        return plugin
-
-
-class Plugin(Installs, ABC):
+class Mixin:
     @cache
     def items(self, key: str) -> list[str]:
         return [key]
 
 
-class Extensions(Plugin):
+class Mixed(Mixin, ABC):
     pass
 
 
-@Extensions.install
-class Loaded:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Hosted(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Hosts(Hosted):
-    @classmethod
-    def register(cls, other):
-        return ABCMeta.register(cls, other)
-
-
-Hosts.register(Loaded)
-
-
-class Provides:
-    @classmethod
-    def install(cls, name):
-        def decorate(plugin):
-            cls.register(plugin)
-            plugin.name = name
-            return plugin
-
-        return decorate
-
-
-class Provider(Provides, ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-@Provider.install("remote")
-class RemoteProvider:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Formats(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-    @classmethod
-    def define(cls, suffix: str):
-        @cls.register
-        class Defined:
-            def items(self, key: str) -> list[str]:
-                return [key + suffix]
-
-        return Defined
-
-
-class Adapts(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-    @classmethod
-    def adapter(cls, prefix: str):
-        def wrap(fetch):
-            @cls.register
-            class Adapter:
-                def items(self, key: str) -> list[str]:
-                    return fetch(prefix + key)
-
-            return Adapter
-
-        return wrap
-
-
-class Sources(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Plugins(Sources):
-    registry = {}
-
-    @classmethod
-    @final
-    def register(cls, name, plugin):
-        if name in cls.registry:
-            raise KeyError(name)
-        cls.registry[name] = plugin
-
-    @classmethod
-    def named(cls, name):
-        def decorate(plugin):
-            cls.register(name=name, plugin=plugin)
-            return plugin
-
-        return decorate
-
-
-@Plugins.named("csv")
-class CsvReader:
+class Shared:
     pass
 
 
-Plugins.register("json", CsvReader)
-
-
-class Feeds(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Checked(Feeds):
-    @classmethod
-    def install(cls, other):
-        return ABCMeta.register(cls, other)
-
-    @classmethod
-    def register(cls, other):
-        return cls.install(other)
-
-
-@Checked.register
-class Rss:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-def virtual(method):
-    def wrapper(cls, other):
-        method(cls, other)
-        return ABCMeta.register(cls, other)
-
-    return wrapper
-
-
-class Wraps(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Wrapping(Wraps):
-    table = {}
-
-    @classmethod
-    @virtual
-    def register(cls, other):
-        cls.table[other.__name__] = other
-
-
-@Wrapping.register
-class Wrapped:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Streams(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Stream(Streams):
-    def __init__(self, register):
-        self.register = register
-
-
-@Stream.register
-class Atom:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class Structural(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-    @classmethod
-    def __subclasshook__(cls, other):
-        if cls is Structural and any("items" in vars(b) for b in other.__mro__):
-            return True
-        return NotImplemented
-
-
-class Unregistered(ABC):
-    @cache
-    def items(self, key: str) -> list[str]:
-        return [key]
+class Stocked(Catalog, Shared):
+    pass
 
 
 class Registry:
@@ -3313,8 +3200,23 @@ def plain(value):
         value.fields(",").append("x")
 
 
+def generic(value):
+    if isinstance(value, Boxed):
+        value.fields(",").append("x")
+
+
 def singleton(value):
     if isinstance(value, Settings):
+        value.fields(",").append("x")
+
+
+def enum_meta(value):
+    if isinstance(value, Choices):
+        value.fields(",").append("x")
+
+
+def direct_meta(value):
+    if isinstance(value, Direct):
         value.fields(",").append("x")
 
 
@@ -3323,22 +3225,42 @@ def library_meta(value):
         value.fields(",").append("x")
 
 
+def library_base(value):
+    if isinstance(value, Rows):
+        value.fields(",").append("x")
+
+
 def made(value):
     if isinstance(value, Model):
         value.fields(",").append("x")
 
 
-def registered_known(source: Catalog | LiveCatalog):
+def threaded(value):
+    if isinstance(value, Job):
+        value.fields(",").append("x")
+
+
+def ordered(value):
+    if isinstance(value, Ordered):
+        value.fields(",").append("x")
+
+
+def subclass_checked(value):
+    if isinstance(value, Checked):
+        value.fields(",").append("x")
+
+
+def abstract(source):
     if isinstance(source, Catalog):
         source.items("new").append("x")
 
 
-def registered_unknown(source):
+def abstract_known(source: Catalog | LiveCatalog):
     if isinstance(source, Catalog):
         source.items("new").append("x")
 
 
-def registered_past_sentinel(rows: dict[str, object]):
+def abstract_past_sentinel(rows: dict[str, object]):
     value = rows.get("main", MISSING)
     if value is MISSING:
         return
@@ -3346,7 +3268,7 @@ def registered_past_sentinel(rows: dict[str, object]):
         value.items("new").append("x")
 
 
-def registered_matched(source):
+def abstract_matched(source):
     match source:
         case Catalog():
             source.items("new").append("x")
@@ -3361,88 +3283,162 @@ def declared(source):
         source.items("new").append("x")
 
 
-def registered_with_subclass(source):
-    if isinstance(source, Base):
+def abstract_failed(source: Catalog | Other):
+    if isinstance(source, Other):
+        return
+    source.items("new").append("x")
+
+
+def by_metaclass(source):
+    if isinstance(source, Indexed):
         source.items("new").append("x")
 
 
-def installed(source):
-    if isinstance(source, Extensions):
+def by_derived_metaclass(source):
+    if isinstance(source, Plugin):
         source.items("new").append("x")
 
 
-def registered_by_override(source):
-    if isinstance(source, Hosted):
+def collection(source):
+    if isinstance(source, Sized):
         source.items("new").append("x")
 
 
-def installed_by_decorator(source):
-    if isinstance(source, Provider):
+def context(source):
+    if isinstance(source, Session):
         source.items("new").append("x")
 
 
-def defined_by_decorator(source):
-    if isinstance(source, Formats):
+def inherited(source):
+    if isinstance(source, Child):
         source.items("new").append("x")
 
 
-def adapted(source):
-    if isinstance(source, Adapts):
-        source.items("new").append("x")
-
-
-def kept_by_registry(source):
-    if isinstance(source, Sources):
-        source.items("new").append("x")
-
-
-def fed(source):
-    if isinstance(source, Feeds):
-        source.items("new").append("x")
-
-
-def wrapped(source):
-    if isinstance(source, Wraps):
-        source.items("new").append("x")
-
-
-def streamed(source):
-    if isinstance(source, Streams):
-        source.items("new").append("x")
-
-
-def hooked(source):
-    if isinstance(source, Structural):
-        source.items("new").append("x")
-
-
-def unregistered(source):
-    if isinstance(source, Unregistered):
+def mixin(source):
+    if isinstance(source, Mixin):
         source.items("new").append("x")
 
 
 def own_register(source):
     if isinstance(source, Registry):
         source.items("new").append("x")
+
+
+def tested_apart(source: Mixin | Catalog):
+    if isinstance(source, Mixin):
+        source.items("new").append("x")
+    elif isinstance(source, Catalog):
+        print(source)
+
+
+def still_open(source):
+    if isinstance(source, Catalog):
+        if isinstance(source, Other):
+            return
+        source.items("new").append("x")
+
+
+def open_then_ordinary(source):
+    if isinstance(source, Catalog) and isinstance(source, Shared):
+        source.items("new").append("x")
 "#;
+
+/// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
+/// else lru_cache(4096)`), and the claim is exact when each branch, by its own arguments, keeps
+/// results, also over lines. With a branch that keeps no result there is no report, and two
+/// caches stacked on one function leave the claim heuristic.
+#[test]
+fn mut114_reads_a_conditional_cache_decorator_on_every_branch() {
+    let p = Project::new("mut114_conditional_cache");
+    p.write(
+        "sized.py",
+        r#"import os
+from functools import lru_cache
+
+
+def traced(fn):
+    return fn
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else lru_cache(maxsize=4096)
+def both(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else traced
+def one(key: str) -> list[str]:
+    return key.split(",")
+
+
+@(
+    lru_cache(maxsize=128, typed=True)
+    if os.getenv("LOW_MEMORY")
+    else lru_cache(maxsize=4096, typed=True)
+)
+def sized(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=None)
+@lru_cache(maxsize=4096)
+def stacked(key: str) -> list[str]:
+    return key.split(",")
+
+
+def change_both():
+    both("a").append("b")
+
+
+def change_one():
+    one("a").append("b")
+
+
+def change_sized():
+    sized("a").append("b")
+
+
+def change_stacked():
+    stacked("a").append("b")
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("change_both", "exact"),
+            ("change_sized", "exact"),
+            ("change_stacked", "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
 
 /// A true `isinstance` test leaves a value of no known class, or of a class the test does not
 /// take, an instance of the tested class and its subclasses only where no other class passes
-/// the test. A metaclass may define `__instancecheck__`, and `abc.ABCMeta` passes a class
-/// registered with the tested class or with a subclass of it (by a call or as a decorator), and
-/// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
-/// and the claim is heuristic, also past a failed identity test with a sentinel and under a
-/// class pattern, for a registration through `cls` in a class method an ABC inherits from a
-/// plain mixin and calls on a subclass, also in the decorator such a method returns, and
-/// `@cls.register` on a class a class method or a function nested in it defines, or through a
-/// subclass's own `register` that calls `ABCMeta.register` or another method or has a
-/// decorator that may replace it (one calling nothing but builtins, filling a table, keeps the
-/// test exact, and an instance attribute named `register` takes no call), for a class whose
-/// base heki cannot name, whose metaclass is unknown, and for one whose metaclass derives from
-/// a library metaclass heki does not read. An ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
-/// nothing is registered with, and a class with no ABC along its MRO whose own `register`
-/// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
-/// whose declaration heki takes as an annotation.
+/// the test. `abc.ABCMeta` passes a class registered with the tested class, which code heki does
+/// not see may register, and a metaclass may define `__instancecheck__`, so a call on the value
+/// may run another class's method and the claim is heuristic: for an ABC (also of
+/// `metaclass=ABCMeta`, a metaclass deriving from it, a `collections.abc` base, a standard
+/// library base the bundled stubs derive from `abc.ABC`, a project base), past a failed
+/// identity test with a sentinel and under a class pattern, for a class whose base heki cannot
+/// name or the bundled stubs do not hold, whose metaclass is unknown, and for one whose
+/// metaclass derives from a library metaclass heki does not read. An ordinary class, a generic
+/// one, one deriving from a standard library class made by `type` (also one the stubs derive
+/// from a builtin, as `OrderedDict` from `dict`), a plain mixin of an ABC, a
+/// class whose metaclass only makes its instances (a singleton) or only checks subclasses, and
+/// a class with its own `register` method keep the claim exact, and so do a function declared
+/// `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed test leaving an ABC,
+/// and a test of an ordinary class beside a test of an ABC on another branch. A failed test, or
+/// a true test of an ordinary class, past a true test of an ABC leaves the value open.
 #[test]
 fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
     let p = Project::new("mut114_open_instance_tests");
@@ -3463,27 +3459,32 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("meta_unknown", "heuristic"),
             ("meta_known", "heuristic"),
             ("plain", "exact"),
+            ("generic", "exact"),
             ("singleton", "exact"),
+            ("enum_meta", "heuristic"),
+            ("direct_meta", "heuristic"),
             ("library_meta", "heuristic"),
+            ("library_base", "heuristic"),
             ("made", "heuristic"),
-            ("registered_known", "heuristic"),
-            ("registered_unknown", "heuristic"),
-            ("registered_past_sentinel", "heuristic"),
-            ("registered_matched", "heuristic"),
+            ("threaded", "exact"),
+            ("ordered", "exact"),
+            ("subclass_checked", "exact"),
+            ("abstract", "heuristic"),
+            ("abstract_known", "heuristic"),
+            ("abstract_past_sentinel", "heuristic"),
+            ("abstract_matched", "heuristic"),
             ("declared", "exact"),
-            ("registered_with_subclass", "heuristic"),
-            ("installed", "heuristic"),
-            ("registered_by_override", "heuristic"),
-            ("installed_by_decorator", "heuristic"),
-            ("defined_by_decorator", "heuristic"),
-            ("adapted", "heuristic"),
-            ("kept_by_registry", "exact"),
-            ("fed", "heuristic"),
-            ("wrapped", "heuristic"),
-            ("streamed", "heuristic"),
-            ("hooked", "heuristic"),
-            ("unregistered", "exact"),
+            ("abstract_failed", "exact"),
+            ("by_metaclass", "heuristic"),
+            ("by_derived_metaclass", "heuristic"),
+            ("collection", "heuristic"),
+            ("context", "heuristic"),
+            ("inherited", "heuristic"),
+            ("mixin", "exact"),
             ("own_register", "exact"),
+            ("tested_apart", "exact"),
+            ("still_open", "heuristic"),
+            ("open_then_ordinary", "heuristic"),
         ],
         "{diags:#?}"
     );

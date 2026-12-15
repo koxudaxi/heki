@@ -2,7 +2,8 @@
 //! attributes (`MUT201` / `MUT203`) heki sees through receivers whose class comes from
 //! annotations, the items of containers, return types, what calling a `Callable[..., T]` gives,
 //! flow, structural typing, the closure cells of enclosing functions, and `type(obj)`, and the
-//! blocking call (`EFF101`) on a value an identity test with an `object()` sentinel narrows.
+//! blocking call (`EFF101`) on a value an identity test with an `object()` sentinel narrows, or
+//! that a `finally` body reads on every way out of its `try`.
 
 mod common;
 
@@ -1174,6 +1175,143 @@ fn a_failed_sentinel_test_leaves_the_stored_job() {
     ]
     .into_iter()
     .map(|name| (name.to_owned(), "EFF101".to_owned()))
+    .collect();
+    assert_eq!(found, expected);
+}
+
+const FINALLY_JOBS: &str = r#"from time import sleep
+
+MISSING = object()
+
+
+class Job:
+    def close(self):
+        sleep(1)
+
+    @property
+    def status(self):
+        sleep(1)
+        return "done"
+
+
+class Backup(Job):
+    def close(self):
+        sleep(2)
+
+
+class NullJob:
+    status = "missing"
+
+    def close(self):
+        pass
+
+
+async def rebound_on_return(jobs: dict[str, Job], key: str):
+    job = jobs.get(key)
+    try:
+        if job is None:
+            job = NullJob()
+            return
+        print(job)
+    finally:
+        job.close()
+
+
+async def rebound_on_sentinel_return(jobs: dict[str, Job], key: str):
+    job = jobs.get(key, MISSING)
+    try:
+        if job is MISSING:
+            job = NullJob()
+            return
+        print(job)
+    finally:
+        job.close()
+
+
+async def rebound_on_break(jobs: dict[str, Job], keys: list[str]):
+    for key in keys:
+        job = jobs.get(key)
+        try:
+            if job is None:
+                job = NullJob()
+                break
+            print(job)
+        finally:
+            job.close()
+
+
+async def rebound_status(jobs: dict[str, Job], key: str):
+    job = jobs.get(key)
+    try:
+        if job is None:
+            job = NullJob()
+            return
+        print(job)
+    finally:
+        print(job.status)
+
+
+async def kept_on_every_way(jobs: dict[str, Job], key: str):
+    job = jobs[key]
+    try:
+        if key == "x":
+            return
+        print(job)
+    finally:
+        job.close()
+
+
+def pending():
+    sleep(1)
+    return ["done"]
+
+
+async def iterated_on_every_way(work):
+    try:
+        await work()
+    finally:
+        for item in pending():
+            print(item)
+
+
+async def rebound_to_a_subclass(job: Job | None):
+    try:
+        if job is None:
+            job = Backup()
+            return
+        print(job)
+    finally:
+        job.close()
+"#;
+
+/// A `finally` body runs on every way out of its `try`. Where a way out rebinds the job to a
+/// `NullJob` (before a `return` or a `break`, past an `is None` or a sentinel test that narrows
+/// it to the stored job on the other ways), the call in the `finally` body may run
+/// `NullJob.close`, which does not wait, and reading `job.status` may run no getter: heuristic.
+/// Where every way out holds the stored job, or one way rebinds it to a `Backup` whose `close`
+/// waits too, the call runs a `close` that waits, exact, as a call whose result a `finally` body
+/// iterates is.
+#[test]
+fn a_finally_body_joins_the_job_of_every_way_out() {
+    let p = Project::new("finally_jobs");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/jobs.py", FINALLY_JOBS);
+    let found = reported(&p, &[], "pkg/jobs.py");
+    let expected: BTreeSet<(String, String)> = [
+        ("rebound_on_return", "EFF101 [heuristic]"),
+        ("rebound_on_sentinel_return", "EFF101 [heuristic]"),
+        ("rebound_on_break", "EFF101 [heuristic]"),
+        ("rebound_status", "EFF101 [heuristic]"),
+        ("kept_on_every_way", "EFF101"),
+        ("iterated_on_every_way", "EFF101"),
+        ("rebound_to_a_subclass", "EFF101"),
+    ]
+    .into_iter()
+    .map(|(name, code)| (name.to_owned(), code.to_owned()))
     .collect();
     assert_eq!(found, expected);
 }
