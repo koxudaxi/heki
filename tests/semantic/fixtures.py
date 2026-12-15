@@ -1158,14 +1158,7 @@ def sentinel_default_held_tn(rows: dict[str, _Header]) -> None:
         row.split(",").append("x")
 
 
-def _traced_classmethod(fn):
-    def wrapped(cls, plugin):
-        return fn(cls, plugin)
-
-    return classmethod(wrapped)
-
-
-class _Bins(ABC):
+class _Bins:
     @lru_cache(maxsize=None)
     def items(self, key: str) -> list[str]:
         return [key]
@@ -1177,41 +1170,15 @@ class _Shelf(ABC):
         return [key]
 
 
-class _Archive(ABC):
-    pass
-
-
-@_Shelf.register if os.getenv("LIVE") else _Archive.register
-class _Stocked:
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class _Mounts(ABC):
-    @lru_cache(maxsize=None)
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-    @_traced_classmethod if os.getenv("DEBUG") else classmethod
-    def mount(cls, plugin):
-        return cls.register(plugin)
-
-
-def isinstance_unregistered_tp(source) -> None:
-    # EXPECT: MUT114 (nothing registers with the ABC: past the test the value is one of its own)
+def isinstance_plain_tp(source) -> None:
+    # EXPECT: MUT114 (past the test the value is an instance of `_Bins` or a subclass)
     if isinstance(source, _Bins):
         source.items("new").append("x")
 
 
-def isinstance_registered_conditionally_tn(source) -> None:
-    # MUST NOT report MUT114: a branch of the conditional decorator registers `_Stocked`
+def isinstance_abc_tn(source) -> None:
+    # MUST NOT report MUT114 exactly: code heki does not see may register a class with the ABC
     if isinstance(source, _Shelf):
-        source.items("new").append("x")
-
-
-def isinstance_mounted_tn(source) -> None:
-    # MUST NOT report MUT114: `mount` is a class method on either branch and registers with `cls`
-    if isinstance(source, _Mounts):
         source.items("new").append("x")
 
 

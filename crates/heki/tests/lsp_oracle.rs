@@ -5749,81 +5749,62 @@ fn steps_sentinel_identity() -> Vec<Step> {
     ]
 }
 
-/// A call on a value a true `isinstance` test of an ABC narrows runs the ABC's method only while
-/// no module registers another class with it: the report turns heuristic once another module
-/// calls `register`, and exact again once that call goes, and so does a report in a third module
-/// once a class decorator turns conditional with a branch registering with the tested ABC,
-/// unsaved and saved. The server and the CLI are compared on certainty and message at each step.
-fn steps_registered_instance_test() -> Vec<Step> {
-    const BASE: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Catalog(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
-    const LIVE: &str =
-        "class LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
-    const REGISTERED: &str = "from pkg.catalog_base import Catalog\n\n\nclass LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nCatalog.register(LiveCatalog)\n";
-    const REPORTED: Reported = &[(13, "MUT114")];
-    const SHELF: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Shelf(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nclass Archive(ABC):\n    pass\n";
-    const STOCK: &str = "import os\n\nfrom pkg.shelf_base import Archive, Shelf\n\n\n@Archive.register\nclass Stock:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
-    const USE: &str = "from pkg.shelf_base import Shelf\n\n\ndef update(source):\n    if isinstance(source, Shelf):\n        source.items(\"new\").append(\"x\")\n";
-    const USED: Reported = &[(6, "MUT114")];
-    let conditional = STOCK.replace(
-        "@Archive.register",
-        "@Shelf.register if os.getenv(\"LIVE\") else Archive.register",
-    );
+/// A call on a value a true `isinstance` test narrows runs the tested class's method for certain
+/// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
+/// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
+/// and exact again once it does not, and so does it once the metaclass the class names, in a
+/// third module, derives from `ABCMeta`, unsaved and saved. The server and the CLI are compared
+/// on certainty and message at each step.
+fn steps_abc_instance_test() -> Vec<Step> {
+    const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
+    const META: &str = "class CatalogMeta(type):\n    pass\n";
+    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
+    const REPORTED: Reported = &[(6, "MUT114")];
+    let abstract_base = PLAIN
+        .replace("from functools", "from abc import ABC\nfrom functools")
+        .replace("class Catalog:", "class Catalog(ABC):");
+    let with_meta = PLAIN.replace("class Catalog:", "class Catalog(metaclass=CatalogMeta):");
+    let abc_meta = "from abc import ABCMeta\n\n\nclass CatalogMeta(ABCMeta):\n    pass\n";
     vec![
         Step::new(
-            "a true isinstance test of an ABC nothing registers with leaves its instances",
+            "a true isinstance test of a class another module defines leaves its instances",
             vec![
-                Action::Create("pkg/catalog_base.py", BASE.to_owned()),
-                Action::Create("pkg/catalog_live.py", LIVE.to_owned()),
+                Action::Create("pkg/catalog_meta.py", META.to_owned()),
+                Action::Create("pkg/catalog_base.py", PLAIN.to_owned()),
+                Action::Create("pkg/catalog_use.py", USE.to_owned()),
             ],
         )
-        .reported("pkg/catalog_base.py", REPORTED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "another module registers a class with the ABC",
-            vec![save("pkg/catalog_live.py", REGISTERED)],
+            "the class derives from ABC",
+            vec![save("pkg/catalog_base.py", &abstract_base)],
         )
-        .reported("pkg/catalog_base.py", REPORTED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "the registration goes",
-            vec![save("pkg/catalog_live.py", LIVE)],
+            "it derives from nothing again",
+            vec![save("pkg/catalog_base.py", PLAIN)],
         )
-        .reported("pkg/catalog_base.py", REPORTED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "a class decorator in a third module registers a class with another ABC",
-            vec![
-                Action::Create("pkg/shelf_base.py", SHELF.to_owned()),
-                Action::Create("pkg/shelf_stock.py", STOCK.to_owned()),
-                Action::Create("pkg/shelf_use.py", USE.to_owned()),
-            ],
+            "the class names a metaclass a third module defines",
+            vec![save("pkg/catalog_base.py", &with_meta)],
         )
-        .reported("pkg/shelf_use.py", USED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "the decorator registers with the tested ABC",
-            vec![save(
-                "pkg/shelf_stock.py",
-                &STOCK.replace("@Archive", "@Shelf"),
-            )],
+            "an unsaved edit makes the metaclass derive from ABCMeta",
+            vec![Action::Change("pkg/catalog_meta.py", abc_meta.to_owned())],
         )
-        .reported("pkg/shelf_use.py", USED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "it registers with the other ABC again",
-            vec![save("pkg/shelf_stock.py", STOCK)],
+            "the edit is saved",
+            vec![save("pkg/catalog_meta.py", abc_meta)],
         )
-        .reported("pkg/shelf_use.py", USED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "an unsaved edit makes the decorator conditional, a branch registering with the ABC",
-            vec![Action::Change("pkg/shelf_stock.py", conditional.clone())],
+            "the metaclass derives from type again",
+            vec![save("pkg/catalog_meta.py", META)],
         )
-        .reported("pkg/shelf_use.py", USED),
-        Step::new(
-            "the conditional decorator is saved",
-            vec![save("pkg/shelf_stock.py", &conditional)],
-        )
-        .reported("pkg/shelf_use.py", USED),
-        Step::new(
-            "the decorator registers with the other ABC again",
-            vec![save("pkg/shelf_stock.py", STOCK)],
-        )
-        .reported("pkg/shelf_use.py", USED),
+        .reported("pkg/catalog_use.py", REPORTED),
     ]
 }
 
@@ -17071,7 +17052,7 @@ sessions!(editing, Session::start, {
     own_get_forwarding: steps_own_get_forwarding,
     class_attribute_getters: steps_class_attribute_getters,
     sentinel_identity: steps_sentinel_identity,
-    registered_instance_test: steps_registered_instance_test,
+    abc_instance_test: steps_abc_instance_test,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
