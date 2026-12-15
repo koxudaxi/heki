@@ -1561,11 +1561,12 @@ fn a_raise_of_an_exception_handed_back_raises_its_class() {
     assert_eq!(reports(&p), expected);
 }
 
-/// A name bound on more than one path: an `ImportError` fallback of a standard-library import
-/// (Python 3 runs the import, so `JSONDecodeError` is `json.JSONDecodeError`, which does not
-/// take the plain `ValueError` `parse` raises), a version switch between a builtin class and an
-/// import, a class-body name bound to a nested class and, on one path, to an imported class, and
-/// a class defined in each branch of an `if`, deriving from `Retry` in the first or in the last.
+/// A name bound on more than one path: an `ImportError` fallback (`JSONDecodeError` is
+/// `json.JSONDecodeError`, which does not take the plain `ValueError` `parse` raises, or the
+/// fallback's `ValueError`), a version switch between a builtin class and an import, a
+/// class-body name bound to a nested class and, on one path, to an imported class, and a class
+/// defined in each branch of an `if`, deriving from `Retry` in the first or in the last. A
+/// `class` statement under `if TYPE_CHECKING:` never runs.
 const FALLBACK: &str = r#"from contextlib import suppress
 import json
 
@@ -1677,6 +1678,30 @@ def load(text: str) -> str:
         return parse(text + "x")
 "#;
 
+const TYPED: &str = r#"from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+
+    class Busy(Exception): ...
+
+else:
+
+    class Busy(TimeoutError): ...
+
+
+def send(data: str, backup: bool = False) -> None:
+    print(data)
+    if not backup:
+        raise Busy(data)
+
+
+def save(data: str) -> None:
+    try:
+        send(data)
+    except TimeoutError:
+        send(data, backup=True)
+"#;
+
 const BRANCHES: &str = r#"import sys
 
 
@@ -1730,6 +1755,7 @@ fn a_name_bound_on_several_paths_is_each_of_its_classes() {
     p.write("pkg/ev.py", BRANCHES);
     p.write("pkg/errors.py", "class Refused(Exception):\n    pass\n");
     p.write("pkg/dual.py", DUAL);
+    p.write("pkg/typed.py", TYPED);
     let last_derives = BRANCHES
         .replace("sys.platform == \"linux\"", "sys.platform != \"linux\"")
         .replace("class Busy(Retry)", "class Busy(Other)")
@@ -1746,6 +1772,7 @@ fn a_name_bound_on_several_paths_is_each_of_its_classes() {
         "pkg/ev_last.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
         "pkg/fallback.py:26: This second attempt of `parse` over the same input may repeat what the call at line 24 changed before it raised `ValueError`: the output",
         "pkg/switched.py:20: This second attempt of `send` over the same input may repeat what the call at line 17 changed before it raised `TimeoutError`: the output",
+        "pkg/typed.py:22: This second attempt of `send` over the same input may repeat what the call at line 20 changed before it raised `Busy`: the output",
     ];
     assert_eq!(reports(&p), expected);
 }

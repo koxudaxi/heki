@@ -4535,10 +4535,10 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
 }
 
 /// The cache a decorator names where the module binds its name on more than one path: an import
-/// and a `def` under an `if`, two imports switched by the environment, a third-party import and
-/// its `ImportError` fallback. The name holds one object or the other, so no exact claim rests
-/// on the import. A fallback of an import from the standard library never runs on Python 3, and
-/// a name imported once keeps the claim.
+/// and a `def` under an `if`, two imports switched by the environment, an import and its
+/// `ImportError` fallback (also of the standard library: a name a newer Python added may be
+/// missing). The name holds one object or the other, so no exact claim rests on the import. A
+/// `def` under `if TYPE_CHECKING:` never runs, and a name imported once keeps the claim.
 #[test]
 fn mut114_names_no_cache_a_name_bound_on_several_paths() {
     let use_parts = "\n\n@DECORATOR\ndef parts(s: str) -> list[str]:\n    return s.split()\n\n\ndef update():\n    parts(\"a\").append(\"b\")\n";
@@ -4562,6 +4562,11 @@ fn mut114_names_no_cache_a_name_bound_on_several_paths() {
         (
             "stdlib",
             "try:\n    from functools import cache\nexcept ImportError:\n\n    def cache(f):\n        return f\n",
+            "cache",
+        ),
+        (
+            "typed",
+            "from typing import TYPE_CHECKING, Callable, TypeVar\n\nif TYPE_CHECKING:\n    F = TypeVar(\"F\", bound=Callable)\n\n    def cache(f: F) -> F: ...\n\nelse:\n    from functools import cache\n",
             "cache",
         ),
         (
@@ -4589,7 +4594,7 @@ fn mut114_names_no_cache_a_name_bound_on_several_paths() {
         .collect();
     assert_eq!(
         reports,
-        [("single.py", 10, "exact"), ("stdlib.py", 15, "exact")],
+        [("single.py", 10, "exact"), ("typed.py", 18, "exact")],
         "{diags:#?}"
     );
 }

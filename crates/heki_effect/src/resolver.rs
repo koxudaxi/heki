@@ -13018,8 +13018,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             decls
                 .type_checking_imports
                 .insert(imp.bound_name.clone(), target);
-        } else if semantic.in_import_fallback(imp.span.start) {
-            // The `try` body's import binds the name.
         } else if let Some(at) = imp.rebound_at {
             shadowed.push((&imp.bound_name, target, imp.span.end, at));
         } else {
@@ -13087,7 +13085,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     };
     let scoped = scoped_bases(input, &|text| module_base(&decls, text));
     let mut type_params: FxHashMap<&str, &[String]> = FxHashMap::default();
-    // The qualnames a class statement before this one made a class of.
+    // The qualnames a class statement run before this one made a class of.
     let mut stated: FxHashSet<&str> = FxHashSet::default();
     // Resolve bases, class keywords, and annotations now that local names are known.
     for class in &semantic.classes {
@@ -13202,7 +13200,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .map(|b| b.name.clone())
         }));
         if let Some(c) = decls.classes.get_mut(&class.qualname) {
-            if !stated.insert(class.qualname.as_str()) && c.bases != bases {
+            // A class statement under `if TYPE_CHECKING:` never runs.
+            let runs = !semantic.in_type_checking(class.span.start);
+            if runs && !stated.insert(class.qualname.as_str()) && c.bases != bases {
                 c.other_bases.push(std::mem::replace(&mut c.bases, bases));
             } else {
                 c.bases = bases;
@@ -15526,8 +15526,9 @@ fn definitions_bound_again<'i>(
         .filter(|(name, binds)| binds.at.len() > 1 && stores.exactly(name, binds.stores));
     for (name, binds) in candidates {
         let (reaching, _) = bindings.last().last_of(&bindings.shape, &binds.at);
-        let objects: Option<Vec<String>> = reaching
-            .iter()
+        // A binding under `if TYPE_CHECKING:` never runs.
+        let runs = |i: &&usize| !input.semantic.in_type_checking(binds.at[**i].1);
+        let objects: Option<Vec<String>> = (reaching.iter().filter(runs))
             .map(|&i| match binds.values[i] {
                 Some(value) => named.object(value, known),
                 None => Some(format!("{}.{name}", decls.module_name)),
@@ -15593,13 +15594,6 @@ impl<'i> BodyBindings<'i> {
                 // The binder the instruction runs: a function it calls, or a class body its
                 // `class` statement runs.
                 let runs_binder = match &inst.kind {
-                    // A fallback for an import of the standard library binds nothing the import
-                    // does not.
-                    InstKind::StoreGlobal { .. }
-                        if input.semantic.in_import_fallback(inst.span.start) =>
-                    {
-                        continue;
-                    }
                     InstKind::StoreGlobal { name, value } if defines(name) => {
                         bind(name, Some(*value), 1);
                         continue;
