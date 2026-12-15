@@ -1941,10 +1941,14 @@ pub(crate) fn site_must_steps(
         return None;
     }
     // The call's own gaps of those kinds are the ones told above.
-    let mut rest = |gap: MustGap| match gap {
-        MustGap::IncompleteTargets if patched => ControlFlow::Continue(()),
-        MustGap::UnlockedLibraryType if unlocked => ControlFlow::Continue(()),
-        gap => gaps(gap),
+    let mut rest = |gap: MustGap| {
+        let told = (gap == MustGap::IncompleteTargets && patched)
+            || (gap == MustGap::UnlockedLibraryType && unlocked);
+        if told {
+            ControlFlow::Continue(())
+        } else {
+            gaps(gap)
+        }
     };
     site_steps(index, path, site, e, false, &mut rest).filter(|_| !unlocked && !patched)
 }

@@ -2051,7 +2051,8 @@ pub struct EffectSummary {
     /// (`@mock.patch("time.sleep")`, also on its class for a `test` method), or it calls one
     /// (`with mock.patch(...)`, `monkeypatch.setattr(...)`, `mocker.patch(...)`). Any name its
     /// calls rest on may be bound to a double meanwhile, so no must-fact is established through
-    /// them (`callgraph::MustGap::IncompleteTargets`; local, set only with must-facts).
+    /// them (`callgraph::MustGap::IncompleteTargets`), and the function keeps none for its
+    /// callers (local, set only with must-facts).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub applies_patches: bool,
 

@@ -4680,6 +4680,16 @@ impl<'a> Extractor<'a> {
         let raised = self.raised_classes();
         self.construct_raised(raised);
         self.must_through_one_of();
+        // A patch the function applies may bind any name its calls rest on to a double.
+        if self.summary.applies_patches
+            && let Some(must) = &mut self.summary.must_exec
+        {
+            let never_returns = must.never_returns;
+            **must = MustExec {
+                never_returns,
+                ..MustExec::default()
+            };
+        }
         self.param_call_facts();
         if self.contracts.is_some() || self.opt_in.imports {
             self.decorator_patches();
