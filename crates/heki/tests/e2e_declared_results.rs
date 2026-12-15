@@ -571,7 +571,7 @@ def own_iteration_subscript(i: Iterated) -> str:
 
 
 def own_get(o: OwnGet) -> object:
-    return o.get("k", set()).union(set())  # unresolved
+    return o.get("k", set()).union(set())
 
 
 def no_arguments(b: Bare) -> object:
