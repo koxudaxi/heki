@@ -135,7 +135,10 @@ impl ForwardingCall {
             object = *src;
         }
         let functools = |var: &VarId, fqn: &str| {
-            global(*var, defs).and_then(|n| decls.fixed_import(n)).map(String::as_str) == Some(fqn)
+            global(*var, defs)
+                .and_then(|n| decls.fixed_import(n))
+                .map(String::as_str)
+                == Some(fqn)
         };
         let held = match defs.get(&object)? {
             InstKind::Call {

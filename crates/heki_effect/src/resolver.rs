@@ -14761,9 +14761,8 @@ fn handed_back(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<Han
         let def = defs.get(&root).copied();
         let mut param = |var: VarId| param_of(handed_back_from(var));
         let call = def.and_then(|kind| {
-            ForwardingCall::of(kind, &defs, decls, &mut param).or_else(|| {
-                ForwardingCall::through_partial(kind, f, ir, &defs, decls, &mut param)
-            })
+            ForwardingCall::of(kind, &defs, decls, &mut param)
+                .or_else(|| ForwardingCall::through_partial(kind, f, ir, &defs, decls, &mut param))
         });
         if let Some(call) = call {
             calls.insert(call);

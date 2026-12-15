@@ -536,7 +536,8 @@ impl TypeCtx<'_> {
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         let handed = matches!(found.returns_param, Some((_, None)));
-        let facts = (found.returns.as_deref()).is_some_and(|r| r.self_attr.is_some() || r.ty.is_some());
+        let facts =
+            (found.returns.as_deref()).is_some_and(|r| r.self_attr.is_some() || r.ty.is_some());
         if !handed && !facts {
             return None;
         }
