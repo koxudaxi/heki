@@ -681,15 +681,11 @@ fn receiver(
     let method = |g: &IrFunction, param: u8| {
         let class = g.owner_class_qualname.as_ref()?;
         let fqn = format!("{}.{class}", tcx.module_name());
-        let named = g
-            .decorators
-            .iter()
-            .any(|d| d == "classmethod" || d == "staticmethod");
+        let any = heki_ast::Branches::Any;
+        let named = g.has_decorator(&["classmethod", "staticmethod"], any);
         match (param, named) {
             (0, false) => Some(Receiver::Instance(fqn)),
-            (0, true) if g.decorators.iter().any(|d| d == "classmethod") => {
-                Some(Receiver::Named(fqn))
-            }
+            (0, true) if g.has_decorator(&["classmethod"], any) => Some(Receiver::Named(fqn)),
             _ => None,
         }
     };
