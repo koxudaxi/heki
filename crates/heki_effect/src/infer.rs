@@ -4754,21 +4754,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
-        let r = self.need(recv)?;
-        // A member of one of several named objects (`http.Session()`, `http` one of two modules)
-        // gives what the member of one of them gives.
-        if let Some(Ty::OneOf(fqns)) = r {
-            let each = (fqns.iter())
-                .map(|f| self.method_call_on(Some(&Ty::Ref(f.clone())), method, call))
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(join_all(each));
-        }
-        self.method_call_on(r, method, call)
-    }
-
-    /// [`Self::method_call`] on a receiver of type `r`.
-    fn method_call_on(&self, r: Option<&Ty>, method: &str, call: Passed<'_>) -> Step {
         let cx = self.cx;
+        let r = self.need(recv)?;
         let followed = self.followed(r, method);
         let r = followed.as_ref().or(r);
         if method == "__new__"
