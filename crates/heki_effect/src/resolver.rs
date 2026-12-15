@@ -19847,15 +19847,15 @@ impl<'a> TypeCtx<'a> {
                     None => (*c, args, kwargs, *star_from),
                 };
                 // Calling a class makes a new object. A named function is the one declared.
-                let returns_attr = match val(c)?.closed() {
+                let hands_back = match val(c)?.closed() {
                     Val::Ref(fqn) => matches!(
                         project.symbol(fqn),
-                        Symbol::Function(_, decl) if decl.returns_param.is_some()
+                        Symbol::Function(_, decl) if decl.hands_back().is_some()
                     ),
                     Val::Inst(_, _) | Val::Union(_) => project.may_return_param("__call__"),
                     Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => false,
                 };
-                if !returns_attr {
+                if !hands_back {
                     return None;
                 }
                 let callee = self.resolve_call(val(c));
