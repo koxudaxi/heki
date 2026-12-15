@@ -664,8 +664,12 @@ fn a_module_name_is_what_its_module_binds_last() {
 /// calls one of them: a library function or a member of a library module either way, a project
 /// function of another module or a library one, a project function or a name heki does not
 /// resolve. The call has a fact when every object has it, also through a helper. A parameter of
-/// the name is none of them.
-const COMPAT: &str = r#"try:
+/// the name is none of them. A session made from either module is an instance of one of the two
+/// session classes, also as a `with` statement enters it, and so is a parameter declared as a
+/// union: a call of its method runs one of each class's.
+const COMPAT: &str = r#"import requests
+
+try:
     from httpx import get
 except ImportError:
     from requests import get
@@ -722,6 +726,29 @@ def each(urls):
 async def aliased(url):
     post = _http.post
     post(url)  # EFF101
+
+
+async def session(url):
+    s = _http.Session()
+    s.get(url)  # EFF101
+
+
+def managed(url):
+    with _http.Session() as s:
+        return s.get(url)
+
+
+async def through_managed(url):
+    managed(url)  # EFF101
+
+
+class Quiet:
+    def get(self, url):
+        return url
+
+
+async def either(client: Quiet | requests.Session, url):
+    client.get(url)  # EFF101 [heuristic]
 "#;
 
 /// A name bound to a library function or a project function by an `if`: a query the project

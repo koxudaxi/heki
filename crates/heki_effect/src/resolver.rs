@@ -18826,18 +18826,24 @@ impl<'a> TypeCtx<'a> {
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
     /// named objects (`_http.get(url)`, where `_http` is `curl_cffi.requests` or, in the
-    /// `ImportError` fallback, `requests`). An object with no such member adds no target, as in
-    /// [`Self::resolve_method`].
+    /// `ImportError` fallback, `requests`) or an instance of one of several classes (what
+    /// `_http.Session()` makes) no one callee covers ([`union_targets`]). An object or a class
+    /// with no such member adds no target, as in [`Self::resolve_method`].
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
         method: &str,
     ) -> Option<Vec<Callee>> {
-        let Val::OneOf(fqns) = recv else {
-            return None;
+        let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
+        let callees: Vec<Callee> = match recv {
+            Val::OneOf(fqns) => (fqns.iter().filter(has))
+                .map(|f| self.method_call_targets(Some(Recv::Ref(f)), method))
+                .collect(),
+            _ => (self.dispatch_classes(Some(recv))?.iter().filter(has))
+                .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
+                .collect(),
         };
-        let with_member = (fqns.iter()).filter(|f| !self.project.lacks_member(f, method, self.kb));
-        alternatives(with_member.map(|f| self.method_call_targets(Some(Recv::Ref(f)), method)))
+        alternatives(callees.into_iter())
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
