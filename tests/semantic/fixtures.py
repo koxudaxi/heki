@@ -9,6 +9,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ContextDecorator
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
 import os
@@ -18,6 +19,9 @@ import sys
 import threading
 import time
 from typing import TYPE_CHECKING, overload
+
+from django.db import transaction
+from vendor import audited
 
 
 # ==============================================================================
@@ -1137,6 +1141,23 @@ def unpacked_own_iter_item_tn(cells: _FreshCells) -> None:
     first.append("x")
 
 
+_NO_HEADER = object()
+
+
+def sentinel_default_tp(rows: dict[str, _Header]) -> None:
+    # EXPECT: MUT114 (past `is not` the value is the stored header, not the sentinel)
+    row = rows.get("id", _NO_HEADER)
+    if row is not _NO_HEADER:
+        row.split(",").append("x")
+
+
+def sentinel_default_held_tn(rows: dict[str, _Header]) -> None:
+    # MUST NOT report MUT114: where `is` holds, the value is the sentinel
+    row = rows.get("id", _NO_HEADER)
+    if row is _NO_HEADER:
+        row.split(",").append("x")
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================
@@ -1201,6 +1222,35 @@ def connect_per_item_tp(names: list[str]) -> list[str]:
         # EXPECT: EFF102 (the helper allocates a client on every iteration)
         out.extend(_connect_and_list([item]))
     return out
+
+
+def _check_row(row: dict[str, str], errors: list[str]) -> None:
+    if not row:
+        errors.append("empty row")
+
+
+def _save_row(row: dict[str, str], errors: list[str]) -> None:
+    _check_row(row, errors)
+    if errors:
+        sqlite3.connect(":memory:").close()
+
+
+def _log_row(row: dict[str, str], errors: list[str]) -> None:
+    print(row, len(errors))
+    if errors:
+        sqlite3.connect(":memory:").close()
+
+
+def save_checked_rows_tp(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        # EXPECT: EFF102 (the helper may fill the list before the test)
+        _save_row(row, [])
+
+
+def log_checked_rows_tn(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        # MUST NOT report EFF102: only library calls get the list, which stays empty at the test
+        _log_row(row, [])
 
 
 class _KeptConnection:
@@ -1774,6 +1824,62 @@ def decorated_logged_tp(node: FreshNode) -> None:
 def decorated_injected_tn(node: FreshNode) -> None:
     # MUST NOT report EFF201: the wrapper hands the function a node of its own first
     _flag_injected(node)
+
+
+@transaction.atomic
+def _flag_atomic(node) -> None:
+    node.flag = True
+
+
+@audited
+def _flag_audited(node) -> None:
+    node.flag = True
+
+
+def decorated_atomic_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the transaction runs the function with the call's arguments)
+    _flag_atomic(node)
+
+
+def decorated_audited_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: a library decorator heki does not know may hand other arguments
+    _flag_audited(node)
+
+
+class _Traced(ContextDecorator):
+    def __enter__(self) -> _Traced:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class _TracedFresh(_Traced):
+    def __call__(self, fn):
+        def wrapper(*args, **kwargs):
+            return fn(FreshNode(), *args[1:], **kwargs)
+
+        return wrapper
+
+
+@_Traced()
+def _flag_traced(node) -> None:
+    node.flag = True
+
+
+@_TracedFresh()
+def _flag_traced_fresh(node) -> None:
+    node.flag = True
+
+
+def decorated_traced_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the context decorator runs the function with the call's arguments)
+    _flag_traced(node)
+
+
+def decorated_traced_fresh_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: the subclass's own __call__ may hand the function other arguments
+    _flag_traced_fresh(node)
 
 
 # ==============================================================================

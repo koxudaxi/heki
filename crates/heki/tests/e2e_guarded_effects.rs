@@ -14,7 +14,9 @@
 //!   `await asyncio.wrap_future(f)` returns at once.
 //! - Arguments that decide a guard (`EFF102`, `EFF101`): `load(name, cache=False)` does not
 //!   reach the `if cache:` branch of the callee; neither does an omitted parameter whose literal
-//!   default is falsy, nor a call of a `functools.partial` object holding `cache=False`.
+//!   default is falsy, nor a call of a `functools.partial` object holding `cache=False`, nor a
+//!   call of a method whose decorator hands it the call's arguments (Django's
+//!   `transaction.atomic`, a `contextmanager` function applied with a call).
 //! - Tests the caller has made (`EFF105`): a call made only when `isinstance(self._input,
 //!   PathLike)` is false does not reach the callee's `isinstance(self._input, PathLike)` branch.
 //! - Paths or buffers (`EFF105`, `EFF101`, `EFF102`): an `io.StringIO` handed to a helper that
@@ -3999,6 +4001,308 @@ fn constant_arguments_switch_guarded_effects_off() {
         ],
         &[],
         &["EFF101", "EFF102"],
+    );
+}
+
+/// A method whose decorator hands it the call's arguments (Django's `transaction.atomic`, bare
+/// and called with its options, and a `contextmanager` function of another module applied with
+/// a call) takes `notify=False` as the call wrote it. A decorator heki does not know, or one
+/// that changes the keywords, may hand it other arguments.
+const DECORATED_FLAGS: &str = r#"import os
+
+import httpx
+from django.db import transaction
+from django.db.transaction import atomic
+from vendor import audited
+
+from pkg.tracing import traced
+
+
+def always_notify(fn):
+    def wrapper(*args, **kwargs):
+        kwargs["notify"] = True
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+class Engine:
+    def _notify(self, url):
+        httpx.post(url)
+
+    @transaction.atomic
+    def upsert(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @transaction.atomic(using="replica")
+    def upsert_replica(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @atomic
+    def upsert_imported(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced("upsert")
+    def upsert_traced(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @audited
+    def upsert_audited(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @always_notify
+    def upsert_notified(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced("upsert") if os.getenv("DEBUG") else always_notify
+    def upsert_either(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @transaction.atomic(using="replica") if os.getenv("DEBUG") else atomic
+    def upsert_both_atomic(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @transaction.atomic(using="replica") if os.getenv("DEBUG") else always_notify
+    def upsert_either_atomic(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+
+def backfill(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url, notify=False)
+        engine.upsert_replica(url, notify=False)
+        engine.upsert_imported(url, notify=False)
+        engine.upsert_traced(url, notify=False)
+        engine.upsert_audited(url, notify=False)  # EFF102
+        engine.upsert_notified(url, notify=False)  # EFF102
+        engine.upsert_both_atomic(url, notify=False)
+        engine.upsert_either(url, notify=False)  # EFF102
+        engine.upsert_either_atomic(url, notify=False)  # EFF102
+
+
+def notify_all(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url)  # EFF102
+"#;
+
+const TRACING: &str = r#"from contextlib import contextmanager
+
+
+@contextmanager
+def traced(name):
+    print("enter", name)
+    yield
+    print("exit", name)
+"#;
+
+#[test]
+fn constant_arguments_pass_through_decorators_that_hand_them_on() {
+    check_marks(
+        "guards_decorated_constants",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/tracing.py", TRACING),
+            ("pkg/engine.py", DECORATED_FLAGS),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// Methods decorated with a span of an OpenTelemetry tracer a module global holds (this
+/// module's, or one imported from another module), and with an instance of a project
+/// `contextlib.ContextDecorator` subclass, take `notify=False` as the call wrote it. A tracer
+/// global of a value heki does not know, a subclass defining its own `__call__`, and the class
+/// applied without a call (which makes the instance the method) may hand it other arguments.
+const SPANNED_FLAGS: &str = r#"import httpx
+from opentelemetry import trace
+from vendor import make_tracer
+
+from pkg.spans import audited, timed, traced
+from pkg.telemetry import tracer as shared_tracer
+
+tracer = trace.get_tracer(__name__)
+unknown = make_tracer(__name__)
+
+
+class Engine:
+    def _notify(self, url):
+        httpx.post(url)
+
+    @tracer.start_as_current_span("upsert")
+    def upsert(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @shared_tracer.start_as_current_span("upsert")
+    def upsert_shared(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @unknown.start_as_current_span("upsert")
+    def upsert_unknown(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced("upsert")
+    def upsert_traced(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @timed("upsert")
+    def upsert_timed(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @audited("upsert")
+    def upsert_audited(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced
+    def upsert_bare(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+
+def backfill(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url, notify=False)
+        engine.upsert_shared(url, notify=False)
+        engine.upsert_unknown(url, notify=False)  # EFF102
+        engine.upsert_traced(url, notify=False)
+        engine.upsert_timed(url, notify=False)
+        engine.upsert_audited(url, notify=False)  # EFF102
+        engine.upsert_bare(url, notify=False)  # EFF102
+
+
+def notify_all(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url)  # EFF102
+"#;
+
+const SPANS: &str = r#"from contextlib import ContextDecorator
+
+
+class traced(ContextDecorator):
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class timed(traced):
+    pass
+
+
+class audited(traced):
+    def __call__(self, fn):
+        def wrapper(*args, **kwargs):
+            kwargs["notify"] = True
+            return fn(*args, **kwargs)
+
+        return wrapper
+"#;
+
+#[test]
+fn constant_arguments_pass_through_spans_and_context_decorators() {
+    check_marks(
+        "guards_spanned_constants",
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/telemetry.py",
+                "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n",
+            ),
+            ("pkg/spans.py", SPANS),
+            ("pkg/engine.py", SPANNED_FLAGS),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A list a caller passes empty, or a callee takes empty as its default, is no longer empty at a
+/// test after the callee hands it to a helper that may fill it (`validate(row, errors)`, also a
+/// method of another object), so the branch it guards may run. A list the callee hands only to
+/// calls that read it (`len`, a project helper printing it) stays empty there.
+const FILLED_LISTS: &str = r#"import httpx
+
+
+class Checker:
+    def check(self, row, errors):
+        if not row:
+            errors.append("empty row")
+
+
+def validate(row, errors):
+    if not row.get("email"):
+        errors.append("missing email")
+        raise ValueError
+
+
+def save(row, errors):
+    try:
+        validate(row, errors)
+    except ValueError:
+        if errors:
+            httpx.post("https://example.org/errors", json=errors)
+
+
+def save_later(row, errors=[]):
+    try:
+        validate(row, errors)
+    except ValueError:
+        pass
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def save_checked(checker: Checker, row, errors):
+    checker.check(row, errors)
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def show(errors):
+    print(errors)
+
+
+def report(row, errors):
+    print(len(errors))
+    show(errors)
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def backfill(checker: Checker, rows):
+    for row in rows:
+        save(row, errors=[])  # EFF102
+        save_later(row)  # EFF102
+        save_checked(checker, row, [])  # EFF102
+        report(row, errors=[])
+"#;
+
+#[test]
+fn a_list_a_helper_may_fill_is_not_taken_as_empty() {
+    check_marks(
+        "guards_filled_lists",
+        &[("app.py", FILLED_LISTS)],
+        &[],
+        &["EFF102"],
     );
 }
 

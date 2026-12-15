@@ -166,7 +166,7 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let receiver = f.params.first().filter(|p| !p.is_vararg && !p.kw_only)?;
         let bound = !f.is_class_body
             && is_summarized_function(f)
-            && !f.has_decorator(&["staticmethod", "classmethod"]);
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any);
         bound.then_some((f, owner, receiver.var))
     });
     for (f, owner, receiver) in methods {
