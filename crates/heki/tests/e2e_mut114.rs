@@ -3041,6 +3041,12 @@ class Choices(enum.Enum, metaclass=ChoiceMeta):
         return sep.split(",")
 
 
+class Direct(metaclass=ModelBase):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
 class Rows(Table):
     @cache
     def fields(self, sep: str) -> list[str]:
@@ -3206,6 +3212,11 @@ def singleton(value):
 
 def enum_meta(value):
     if isinstance(value, Choices):
+        value.fields(",").append("x")
+
+
+def direct_meta(value):
+    if isinstance(value, Direct):
         value.fields(",").append("x")
 
 
@@ -3451,6 +3462,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("generic", "exact"),
             ("singleton", "exact"),
             ("enum_meta", "heuristic"),
+            ("direct_meta", "heuristic"),
             ("library_meta", "heuristic"),
             ("library_base", "heuristic"),
             ("made", "heuristic"),
