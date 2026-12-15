@@ -3460,9 +3460,9 @@ impl<'a> Extractor<'a> {
 
     /// `(dst, holder, attr)` of a call or property read that returns an object it is handed
     /// (`same(node)` returning `node`), or attribute `attr` of one (`node.members()`,
-    /// `node.view`, `items_of(node)` returning `node.items`) ([`Self::handed_back_by`]).
+    /// `node.view`, `items_of(node)` returning `node.items`) ([`Self::part_handed_back`]).
     fn returned_param(&self, kind: &InstKind) -> Option<(VarId, VarId, Option<String>)> {
-        match self.handed_back_by(kind)? {
+        match self.part_handed_back(kind)? {
             (dst, holder, HandedPart::Itself) => Some((dst, holder, None)),
             (dst, holder, HandedPart::Attr(attr)) => Some((dst, holder, Some(attr.to_owned()))),
             (_, _, HandedPart::Entry { .. }) => None,
@@ -3471,9 +3471,9 @@ impl<'a> Extractor<'a> {
 
     /// `(dst, holder, attr, key)` of a call or property read that returns the entry under `key`
     /// of the container attribute `attr` of an object it is handed holds (`order.options`
-    /// returning `self.data["options"]`) ([`Self::handed_back_by`]).
+    /// returning `self.data["options"]`) ([`Self::part_handed_back`]).
     fn returned_entry(&self, kind: &InstKind) -> Option<(VarId, VarId, String, String)> {
-        match self.handed_back_by(kind)? {
+        match self.part_handed_back(kind)? {
             (dst, holder, HandedPart::Entry { attr, key }) => {
                 Some((dst, holder, attr.to_owned(), key.to_owned()))
             }
@@ -3483,7 +3483,7 @@ impl<'a> Extractor<'a> {
 
     /// `(dst, holder, part)` of a call or property read that gives back `part` of an object it
     /// is handed ([`resolver::TypeCtx::handed_back_by`]).
-    fn handed_back_by(&self, kind: &InstKind) -> Option<(VarId, VarId, HandedPart<'a>)> {
+    fn part_handed_back(&self, kind: &InstKind) -> Option<(VarId, VarId, HandedPart<'a>)> {
         let method_callee = |recv: VarId, method: &str| self.method_callee(recv, method);
         let val = |v: VarId| self.val(v);
         (self.cx).handed_back_by(kind, &val, &method_callee, &|v| self.partial(v))
