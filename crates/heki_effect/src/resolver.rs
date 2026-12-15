@@ -1492,12 +1492,16 @@ pub struct NamedAttr {
     /// descriptor: the class and its instances read the object itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_getter: Option<Box<Getter>>,
-    /// The class body binds the attribute last, on every path, to a method a class of its module
-    /// defines (`flush = close` of its own `def`, `fetch = Client.fetch`), by the method's
-    /// qualname, and annotates no field of the name: `body` is then `None`
-    /// ([`ProjectDecls::own_binding`]).
+    /// The class body binds the attribute last, on every path, to another method it defines
+    /// (`flush = close`), by the method's qualname, and annotates no field of the name: `body` is
+    /// then `None` ([`ProjectDecls::own_binding`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_method: Option<String>,
+    /// The class body binds the attribute last, on every path, to what reading an attribute of a
+    /// class its module defines and binds once gives (`fetch = Client.fetch`), by the class's
+    /// qualname and the attribute, and annotates no field of the name: `body` is then `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_member: Option<(String, String)>,
     /// The class body annotates the attribute outside `ClassVar` and `InitVar`: a field, where
     /// a base the project does not define may build an `__init__` that stores the default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -10377,36 +10381,38 @@ impl ProjectDecls {
     }
 
     /// What the body of the project class `class` leaves `name` bound to, which a lookup of the
-    /// name along an MRO finds there: the method of a class of its module the name holds on every
-    /// path (`flush = close`, `fetch = Client.fetch`, [`NamedAttr::body_method`]), the class's own
-    /// `def` when no binding the body runs may replace it ([`ClassDecl::may_replace_method`]),
-    /// nothing when the body runs no binding of it (one under `if TYPE_CHECKING:` never runs), or
-    /// an object heki does not name (any other assignment, a binding on some paths, an import).
-    /// A binding to named objects ([`NamedAttr::names_objects`]) is the class alias lookup's,
-    /// which a call consults first ([`Self::class_aliases`]): the lookup of a `def` passes it.
-    fn own_binding(&self, class: &str, name: &str) -> Own {
+    /// name along an MRO finds there: another method of the body the name holds on every path
+    /// (`flush = close`, [`NamedAttr::body_method`]); with `follow`, what the lookup along the
+    /// MRO of a class of the module finds for an attribute the name holds on every path (`fetch =
+    /// Client.fetch`, [`NamedAttr::body_member`], looked up without following such names again);
+    /// the class's own `def` when no binding the body runs may replace it
+    /// ([`ClassDecl::may_replace_method`]); nothing when the body runs no binding of it (one under
+    /// `if TYPE_CHECKING:` never runs); named objects ([`NamedAttr::names_objects`]), which the
+    /// class alias lookup resolves ([`Self::class_aliases`]); or an object heki does not name (any
+    /// other assignment, a binding on some paths, an import).
+    fn own_binding(&self, class: &str, name: &str, follow: bool) -> Own {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let def = self.own_method(class, name);
-        let Some(decl) = self.class(class) else {
+        let (Some(decl), Some((m, _))) = (self.class(class), self.split_module(class)) else {
             return def.map_or(Own::Unbound, Own::Method);
         };
         let named = decl.named_attrs.get(name);
-        let alias = named
-            .and_then(|n| n.body_method.as_deref())
-            .and_then(|qualname| {
-                let (m, _) = self.split_module(class)?;
-                Some(FuncKey {
-                    module: m.module_name.clone(),
-                    qualname: qualname.to_owned(),
-                })
+        if let Some(qualname) = named.and_then(|n| n.body_method.as_deref()) {
+            return Own::Method(FuncKey {
+                module: m.module_name.clone(),
+                qualname: qualname.to_owned(),
             });
-        match alias {
-            Some(k) => Own::Method(k),
-            None if named.is_some_and(NamedAttr::names_objects)
-                || !decl.may_replace_method(name) =>
-            {
-                def.map_or(Own::Unbound, Own::Method)
-            }
+        }
+        if let Some((of, attr)) = named.and_then(|n| n.body_member.as_ref()) {
+            let mro = self.mro(&format!("{}.{of}", m.module_name));
+            let found = follow.then(|| self.first_binding(mro.iter(), attr, false));
+            return found.and_then(Own::method).map_or(Own::Other, Own::Method);
+        }
+        match named.filter(|n| n.names_objects()) {
+            // The class alias lookup gives the `def` on the paths that leave it bound.
+            Some(n) if n.body_defined => def.map_or(Own::Named, Own::Method),
+            Some(_) => Own::Named,
+            None if !decl.may_replace_method(name) => def.map_or(Own::Unbound, Own::Method),
             None => Own::Other,
         }
     }
@@ -10641,15 +10647,21 @@ impl ProjectDecls {
             let classes = (mro.iter().skip(usize::from(skip_self))).inspect(|_| {
                 budget.take(1);
             });
-            self.first_binding(classes, name).method()
+            self.first_binding(classes, name, true).method()
         })
     }
 
     /// The binding of `name` the first class along `classes` (an MRO, or the part of one after
-    /// a class) that binds it has ([`Self::own_binding`]): [`Own::Unbound`] when none does.
-    fn first_binding<'c>(&self, classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
+    /// a class) that binds it has ([`Self::own_binding`], following as `follow` says):
+    /// [`Own::Unbound`] when none does.
+    fn first_binding<'c>(
+        &self,
+        classes: impl Iterator<Item = &'c String>,
+        name: &str,
+        follow: bool,
+    ) -> Own {
         classes
-            .map(|c| self.own_binding(c, name))
+            .map(|c| self.own_binding(c, name, follow))
             .find(|own| *own != Own::Unbound)
             .unwrap_or(Own::Unbound)
     }
@@ -10931,7 +10943,7 @@ impl ProjectDecls {
                 |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
                 |c| {
                     if c != class
-                        && let Some(k) = self.own_binding(c, name).method()
+                        && let Some(k) = self.own_binding(c, name, true).method()
                     {
                         found.push((c.to_owned(), k));
                     }
@@ -11041,10 +11053,10 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Inherited {
         for c in mro.iter().skip(usize::from(skip_self)) {
-            // A project class binding the name holds an object heki does not name: a method
-            // would have been found ([`Self::own_binding`]).
+            // A project class binding the name holds an object the lookup of a `def` does not
+            // name: a method would have been found ([`Self::own_binding`]).
             if self.is_project_class(c) {
-                match self.own_binding(c, name) {
+                match self.own_binding(c, name, true) {
                     Own::Unbound => continue,
                     _ => return Inherited::Unknown,
                 }
@@ -11711,7 +11723,7 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
             if decl.members.contains(name) {
-                return self.own_binding(c, name).method();
+                return self.own_binding(c, name, true).method();
             }
         }
         None
@@ -11895,8 +11907,8 @@ impl ProjectDecls {
             for c in &classes {
                 let mro = self.mro(c);
                 let after = &mro[after_owner(&mro, &owner)?..];
-                match self.first_binding(after.iter(), name) {
-                    Own::Other => return None,
+                match self.first_binding(after.iter(), name, true) {
+                    Own::Other | Own::Named => return None,
                     own => found.extend(own.method()),
                 }
             }
@@ -11965,8 +11977,23 @@ impl ProjectDecls {
             return false;
         }
         let mro = self.mro(class);
+        let keys = match callee {
+            Callee::Project(keys, _) => &keys[..],
+            _ => &[],
+        };
         match self.first_definition(class, method, false, Chase::Reexports) {
-            Some(found) => matches!(callee, Callee::Project(keys, _) if keys.contains(&found)),
+            Some(found) => keys.contains(&found),
+            // A class binding the name to named objects runs them.
+            None if let Some(alias) = self.class_aliases(class, method, asker) => {
+                let runs = |fqn: &str| {
+                    let named = self.object_named(fqn, asker);
+                    matches!(self.symbol(&named), Symbol::Function(k, _) if keys.contains(&k))
+                };
+                alias.getter.is_none()
+                    && alias.names.iter().all(|(name, _)| runs(name))
+                    && alias.partial.is_none_or(|p| runs(&p.callable))
+                    && alias.defined.as_deref().is_none_or(runs)
+            }
             None => match self.inherited_external(&mro, method, false, kb) {
                 // An instance without the method raises at the call: it never returns from it.
                 Inherited::Absent => true,
@@ -17849,6 +17876,8 @@ enum Own {
     Unbound,
     /// A method of the class.
     Method(FuncKey),
+    /// Named objects the class alias lookup resolves ([`ProjectDecls::class_aliases`]).
+    Named,
     /// An object heki does not name.
     Other,
 }
@@ -17857,7 +17886,7 @@ impl Own {
     fn method(self) -> Option<FuncKey> {
         match self {
             Self::Method(k) => Some(k),
-            Self::Unbound | Self::Other => None,
+            Self::Unbound | Self::Named | Self::Other => None,
         }
     }
 }

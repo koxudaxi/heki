@@ -233,6 +233,7 @@ impl NamedAttr {
         self.body_call = self.body_call.take().or(other.body_call);
         self.body_getter = self.body_getter.take().or(other.body_getter);
         self.body_method = self.body_method.take().or(other.body_method);
+        self.body_member = self.body_member.take().or(other.body_member);
         self.annotated |= other.annotated;
         self.validates_default |= other.validates_default;
         self.held.extend(other.held);
@@ -384,12 +385,7 @@ fn class_body_names(
                 let Binding::Copy(value) = binds[i].2 else {
                     continue;
                 };
-                if let Some(method) = method_value(&shape, value, decls, stores).filter(|_| !field)
-                {
-                    let attr = NamedAttr {
-                        body_method: Some(method),
-                        ..NamedAttr::default()
-                    };
+                if !field && let Some(attr) = method_binding(&shape, value, decls, stores) {
                     found.push((body.qualname.clone(), name.to_owned(), attr));
                     continue;
                 }
@@ -472,29 +468,35 @@ fn class_body_names(
     }
 }
 
-/// The method of a class of the module that `value`, read in the class body `shape`, holds, by
-/// its qualname ([`NamedAttr::body_method`]): a copy of the function a `def` of the body binds
-/// (`flush = close`), or a method a class the module binds once defines (`fetch =
-/// Client.fetch`).
-fn method_value(
+/// What a class body binds a name to when it binds `value`, read in the class body `shape`: a
+/// copy of the function a `def` of the body binds (`flush = close`, [`NamedAttr::body_method`],
+/// by its qualname), or an attribute of a class the module defines and binds once (`fetch =
+/// Client.fetch`, [`NamedAttr::body_member`]).
+fn method_binding(
     shape: &FnShape<'_>,
     value: VarId,
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
-) -> Option<String> {
+) -> Option<NamedAttr> {
     let root = shape.copy_root(value);
-    let qualname = match shape.inst(root).map(|i| &i.kind) {
+    match shape.inst(root).map(|i| &i.kind) {
         Some(InstKind::MakeClosure { .. }) => {
-            format!("{}.{}", shape.f.qualname, shape.f.var_name(root)?)
+            let qualname = format!("{}.{}", shape.f.qualname, shape.f.var_name(root)?);
+            decls.functions.contains_key(&qualname).then(|| NamedAttr {
+                body_method: Some(qualname),
+                ..NamedAttr::default()
+            })
         }
         Some(InstKind::AttrLoad { obj, attr, .. }) => {
             let class = module_read(shape, *obj)
                 .filter(|c| decls.classes.contains_key(*c) && stores.once(c))?;
-            format!("{class}.{attr}")
+            Some(NamedAttr {
+                body_member: Some((class.to_owned(), attr.clone())),
+                ..NamedAttr::default()
+            })
         }
-        _ => return None,
-    };
-    decls.functions.contains_key(&qualname).then_some(qualname)
+        _ => None,
+    }
 }
 
 /// [`NamedAttr::body_paths`] and [`NamedAttr::body_defined`] of the bindings of one name that

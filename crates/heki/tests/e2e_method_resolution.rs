@@ -211,6 +211,27 @@ class Picked(Quiet, Slow):
     flush = Slow.flush
 
 
+class Disk(Backend):
+    pass
+
+
+class Inherited(Quiet, Disk):
+    flush = Disk.flush
+
+
+def quiet(self):
+    pass
+
+
+class Named(Backend):
+    flush = quiet
+
+
+class Chained(Named):
+    def flush(self):
+        super().flush()
+
+
 async def alias():
     Memory().flush()
 
@@ -240,7 +261,7 @@ async def bound_on_some_paths():
 
 
 async def a_global_read_before_the_def():
-    Early().flush()  # EFF101 [heuristic]
+    Early().flush()  # EFF101
 
 
 async def the_base_method():
@@ -253,13 +274,23 @@ async def bound_only_for_type_checkers():
 
 async def a_method_of_a_later_base():
     Picked().flush()  # EFF101
+
+
+async def a_method_a_base_inherits():
+    Inherited().flush()  # EFF101
+
+
+async def super_past_a_function_a_class_binds():
+    Chained().flush()
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
-/// hides the bases' methods of the name: an alias of a method of the body or of a class of the
-/// module (`flush = Slow.flush`, also of a base after another one defining it) runs that method,
-/// any other binding an object heki does not name, also for a subclass of a class binding it.
-/// A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
+/// hides the bases' methods of the name: an alias of a method of the body runs that method, an
+/// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
+/// class's lookup finds, a function of the module (`flush = close`, read before the body's
+/// `def close`) that function, which `super()` past the class does not name either, and any
+/// other binding an object heki does not name, also for a subclass of a class binding it. A
+/// class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
 #[test]
 fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
     check_marks(
