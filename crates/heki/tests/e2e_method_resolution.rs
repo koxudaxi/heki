@@ -668,8 +668,8 @@ fn a_module_name_is_what_its_module_binds_last() {
 /// fallback, is an instance of one of the two session classes, also as a `with` statement enters
 /// it, and so is a parameter declared as a union: a call of its method runs one of each class's.
 /// One of them a library class whose catalog tells states apart (`httpx.Client`, by its
-/// transport), or a project class inheriting its method, leaves the call open, as the state is
-/// not the union's. A `functools.partial`
+/// transport), or a project class deriving from it, also overriding the method to call the
+/// library's, leaves the call open, as the state is not the union's. A `functools.partial`
 /// object of the name calls one of its objects.
 const COMPAT: &str = r#"from functools import partial
 
@@ -782,6 +782,15 @@ class Offline(httpx.Client):
 
 
 async def inherited(client: Offline | requests.Session, url):
+    client.get(url)  # EFF101 [heuristic]
+
+
+class Retrying(httpx.Client):
+    def get(self, url, **kwargs):
+        return super().get(url, **kwargs)
+
+
+async def overridden(client: Retrying | requests.Session, url):
     client.get(url)  # EFF101 [heuristic]
 "#;
 
