@@ -982,7 +982,6 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         guarded.thread_starts.extend(starts.iter().cloned());
     }
     into.environment_types |= other.environment_types;
-    into.applies_patches |= other.applies_patches;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
     }
@@ -1713,6 +1712,9 @@ struct Extractor<'a> {
     /// returns: several of them may have together ([`Self::must_through_one_of`]). Each with
     /// the effect, the call's position, and its hop.
     returned_calls: Vec<(ExecEffectKind, Position, Arc<CallHop>)>,
+    /// Where the patches the function applies are in force ([`CallSite::under_patch`]): all of
+    /// it, or the spans each patch call starts.
+    patched: Patched,
     /// [`KeyFacts`], built on first use.
     key_facts: OnceCell<KeyFacts<'a>>,
     /// The changes of checked containers of `self` the visit finds, recorded after it
@@ -2038,6 +2040,21 @@ impl Extractor<'_> {
     }
 }
 
+/// Where the patches a function applies are in force ([`CallSite::under_patch`]).
+struct Patched {
+    /// A patcher decorates the function, or its class for a `test` method.
+    whole: bool,
+    /// The span of each `with` statement entering a patcher, and from each other patch call to
+    /// the end of the function.
+    spans: Vec<Span>,
+}
+
+impl Patched {
+    fn covers(&self, at: Span) -> bool {
+        self.whole || (self.spans.iter()).any(|s| s.start <= at.start && at.end <= s.end)
+    }
+}
+
 impl<'a> Extractor<'a> {
     /// The extractor, resolving the functions the arguments `values` of the function's calls
     /// hold ([`Extracted::passed_functions`]).
@@ -2114,8 +2131,6 @@ impl<'a> Extractor<'a> {
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
             decorator_may_replace: !keeps_returned_value(&f.decorators, cx.module),
-            applies_patches: opt_in.must_effects
-                && patches::decorated_by_patcher(cx.ir(), cx.module, cx.kb, f),
             // `eval`, `exec`, `locals()`, frame introspection (Assumption A1): code heki cannot
             // follow runs here, or reads and changes this frame's state.
             unknown_calls: !f.a1_hazards.is_empty(),
@@ -2234,6 +2249,11 @@ impl<'a> Extractor<'a> {
             dead_blocks: FxHashSet::default(),
             class_runs: FxHashMap::default(),
             returned_calls: Vec::new(),
+            patched: Patched {
+                whole: opt_in.must_effects
+                    && patches::decorated_by_patcher(cx.ir(), cx.module, cx.kb, f),
+                spans: Vec::new(),
+            },
             key_facts: OnceCell::new(),
             self_changes: Vec::new(),
             builtin_methods: RefCell::default(),
@@ -4680,16 +4700,6 @@ impl<'a> Extractor<'a> {
         let raised = self.raised_classes();
         self.construct_raised(raised);
         self.must_through_one_of();
-        // A patch the function applies may bind any name its calls rest on to a double.
-        if self.summary.applies_patches
-            && let Some(must) = &mut self.summary.must_exec
-        {
-            let never_returns = must.never_returns;
-            **must = MustExec {
-                never_returns,
-                ..MustExec::default()
-            };
-        }
         self.param_call_facts();
         if self.contracts.is_some() || self.opt_in.imports {
             self.decorator_patches();
@@ -11427,6 +11437,7 @@ impl<'a> Extractor<'a> {
                         shield: crate::ShieldAt::Unshielded,
                         complete: false,
                         unlocked: false,
+                        under_patch: self.patched.covers(call.span),
                         on_every_return: crate::OnEveryReturn::default(),
                         made_by: None,
                         module_member: None,
@@ -13260,6 +13271,7 @@ impl<'a> Extractor<'a> {
             shield: self.shield_here(),
             complete,
             unlocked,
+            under_patch: self.patched.covers(span),
             on_every_return,
             made_by: None,
             module_member: None,
@@ -14168,6 +14180,24 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Records where the patch the call at [`Self::pos`] (at `span`) makes is in force: the
+    /// `with` statement entering it, else from the call to the end of the function (`start()`,
+    /// `monkeypatch.setattr(...)`).
+    fn patch_in_force_from(&mut self, span: Span) {
+        let made = (self.f.block(self.pos.0).insts.get(self.pos.1)).and_then(|i| i.kind.dst());
+        let leaves = |i: &&heki_ir::Inst| match i.kind {
+            InstKind::ExitWith { mgr, .. } => Some(self.shape.copy_root(mgr)) == made,
+            _ => false,
+        };
+        let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
+        let statement = insts.filter(leaves).map(|i| i.span).next();
+        let to_the_end = Span {
+            start: span.start,
+            end: u32::MAX,
+        };
+        self.patched.spans.push(statement.unwrap_or(to_the_end));
+    }
+
     /// Whether the call at `span` is a decorator of a statement of the function.
     fn decorates(&self, span: Span) -> bool {
         (self.cx.ir().statement_uses_of(self.f.id)).any(|(_, at)| at == span)
@@ -14310,7 +14340,9 @@ impl<'a> Extractor<'a> {
         if let Some(patch) = self.cx.kb.patch(&symbol) {
             // A patcher used as a decorator replaces its target in the function it decorates.
             if !(patch.patcher && self.decorates(span)) {
-                self.summary.applies_patches |= self.opt_in.must_effects;
+                if self.opt_in.must_effects {
+                    self.patch_in_force_from(span);
+                }
                 let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
                     .map(|(k, v)| (k.as_deref(), *v))
                     .collect();
@@ -14552,7 +14584,8 @@ impl<'a> Extractor<'a> {
         };
         let mut site = self.site(bb, target, is_awaited, span);
         site.complete &= own;
-        if let Some(hop) = hop {
+        // A patch in force may have replaced the call by a double.
+        if let Some(hop) = hop.filter(|_| !site.under_patch) {
             for e in must {
                 if site.made_on_every_return(e) {
                     let facts = self.summary.must_exec.get_or_insert_with(Box::default);
@@ -15508,6 +15541,7 @@ fn role_site(
         // targets: the call's targets are theirs.
         complete: runs_bodies_here && site.complete,
         unlocked: runs_bodies_here && site.unlocked,
+        under_patch: site.under_patch,
         on_every_return: crate::OnEveryReturn {
             unreached: site.on_every_return.unreached,
             ..crate::OnEveryReturn::default()
@@ -16213,6 +16247,7 @@ impl CallSite {
             // Handing a function on does not run it: no must-fact goes through the reference.
             complete: false,
             unlocked: false,
+            under_patch: false,
             on_every_return: OnEveryReturn::default(),
             made_by: None,
             module_member: None,

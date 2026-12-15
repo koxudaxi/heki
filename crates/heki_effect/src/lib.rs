@@ -2047,14 +2047,6 @@ pub struct EffectSummary {
     /// bindings (`MustGap::Decorated`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decorator_may_replace: bool,
-    /// The function applies a patch of the catalog while it runs: a patcher decorates it
-    /// (`@mock.patch("time.sleep")`, also on its class for a `test` method), or it calls one
-    /// (`with mock.patch(...)`, `monkeypatch.setattr(...)`, `mocker.patch(...)`). Any name its
-    /// calls rest on may be bound to a double meanwhile, so no must-fact is established through
-    /// them (`callgraph::MustGap::IncompleteTargets`), and the function keeps none for its
-    /// callers (local, set only with must-facts).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub applies_patches: bool,
 
     /// The guards every occurrence of an execution effect depends on (`guards`); an effect
     /// without an entry runs whenever the function does.
@@ -3826,6 +3818,15 @@ pub struct CallSite {
     /// which nothing pins: [`Self::complete`] is false for that alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlocked: bool,
+    /// A patch of the catalog the calling function applies may be in force at the call: a
+    /// patcher decorates the function (`@mock.patch("time.sleep")`, also its class for a `test`
+    /// method), the call is in a `with` statement entering one (`with mock.patch(...)`), or it
+    /// comes after another patch call (`monkeypatch.setattr(...)`, `mocker.patch(...)`,
+    /// `patcher.start()`). Any name the call rests on may be bound to a double then, so no
+    /// must-fact is established through it (`callgraph::MustGap::IncompleteTargets`; set only
+    /// with must-facts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_patch: bool,
     /// Whether the caller has made the call whenever it returns normally (computed when an
     /// enabled rule reads [`EffectSummary::must_exec`]).
     pub on_every_return: OnEveryReturn,

@@ -2422,12 +2422,13 @@ const WAITS: &str = "import time\n\n\ndef retry_delay():\n    time.sleep(1)\n\n\
 /// functions after them start on line 10.
 const CHECKS_HEAD: &str = "import time\nimport unittest\nfrom unittest import mock\nfrom unittest.mock import patch\n\nfrom pkg.waits import load, retry_delay\n\n\n\n";
 
-/// A function that applies a patch (a decorator, a `with`, a call, a decorator of its class
-/// for a `test` method) may run a double of any name its calls rest on while the patch lasts:
-/// here the `time.sleep` `retry_delay` makes, the `open` of `load`, or another name. So its
-/// calls establish no wait, nor do a sync function's calls for the `async def` calling it.
-/// A function applying no patch keeps its exact report, and so does a method a class
-/// decorator does not patch.
+/// A call made while a patch the function applies is in force (a decorator of the function, or
+/// of its class for a `test` method, a `with` statement entering it, a patch call before the
+/// call) may run a double of any name it rests on: here the `time.sleep` `retry_delay` makes,
+/// the `open` of `load`, or another name. So it establishes no wait, nor does a sync function's
+/// call for the `async def` calling it. A function applying no patch keeps its exact report, and
+/// so do a method a class decorator does not patch and a call before a patch or after the `with`
+/// statement of one.
 #[test]
 fn a_function_applying_a_patch_establishes_no_wait_through_its_calls() {
     let heuristic = |line| vec![("pkg/checks.py", line, "EFF101", "heuristic")];
@@ -2489,6 +2490,16 @@ fn a_function_applying_a_patch_establishes_no_wait_through_its_calls() {
             vec![("pkg/checks.py", 12, "EFF105", "heuristic")],
         ),
         (
+            "after_with",
+            "async def test_it():\n    with patch(\"time.sleep\"):\n        pass\n    retry_delay()\n",
+            exact(13),
+        ),
+        (
+            "before_with",
+            "def warm_up():\n    retry_delay()\n    with patch(\"builtins.input\", return_value=\"y\"):\n        return input(\"Continue?\")\n\n\nasync def test_it():\n    warm_up()\n",
+            exact(17),
+        ),
+        (
             "no_patch",
             "async def test_it():\n    retry_delay()\n",
             exact(11),
@@ -2499,16 +2510,20 @@ fn a_function_applying_a_patch_establishes_no_wait_through_its_calls() {
         let got = found_with(&p, &["--extend-select", "EFF105"]);
         assert_eq!(got, expected_reports(expected), "{name}");
     }
-    // The premise the patch leaves open.
-    let p = applying_project("premise", cases[0].1);
-    let (code, out, err) = p.heki(&["dump-open-premises", "--select", "EFF101", "."]);
-    assert_eq!(code, 0, "{out}{err}");
-    let out: Value = serde_json::from_str(&out).unwrap();
-    let open = &out["reports"][0]["open_premises"];
-    assert_eq!(out["reports"].as_array().unwrap().len(), 1, "{out}");
-    assert_eq!(open.as_array().unwrap().len(), 1, "{out}");
-    assert_eq!(open[0]["premise"], "Every implementation");
-    assert_eq!(open[0]["cause"], "incomplete-targets");
+    // The premise the patch leaves open, told once also where the patch binds the called name
+    // again, which leaves the call's targets incomplete by itself.
+    let rebinding = "from pkg import waits\n\n\n@patch(\"pkg.waits.retry_delay\")\nasync def test_it(delay):\n    waits.retry_delay()\n";
+    for (name, checks) in [("premise", cases[0].1), ("premise_rebinding", rebinding)] {
+        let p = applying_project(name, checks);
+        let (code, out, err) = p.heki(&["dump-open-premises", "--select", "EFF101", "."]);
+        assert_eq!(code, 0, "{out}{err}");
+        let out: Value = serde_json::from_str(&out).unwrap();
+        let open = &out["reports"][0]["open_premises"];
+        assert_eq!(out["reports"].as_array().unwrap().len(), 1, "{name}: {out}");
+        assert_eq!(open.as_array().unwrap().len(), 1, "{name}: {out}");
+        assert_eq!(open[0]["premise"], "Every implementation", "{name}");
+        assert_eq!(open[0]["cause"], "incomplete-targets", "{name}");
+    }
     // A call of pytest's `monkeypatch` or pytest-mock's `mocker` fixture, typed by its
     // annotation.
     let fixtures: &[(&str, &str)] = &[

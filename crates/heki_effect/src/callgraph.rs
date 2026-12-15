@@ -1717,13 +1717,13 @@ pub(crate) fn must_reads_of_both(
 /// normally ([`CallSite::made_on_every_return`]): an effect every target of a complete call has
 /// run whenever it returns ([`site_must_chain`]).
 fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
-    // A patch the function applies may bind any name its calls rest on to a double.
-    if s.must_exec.as_ref().is_some_and(|m| m.bound_twice) || s.applies_patches {
+    if s.must_exec.as_ref().is_some_and(|m| m.bound_twice) {
         return;
     }
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if site.project_callees().is_empty() {
+        // A patch in force may bind any name the call rests on to a double.
+        if site.project_callees().is_empty() || site.under_patch {
             continue;
         }
         let kinds: BTreeSet<ExecEffectKind> = site
@@ -1922,8 +1922,8 @@ impl<G: FnMut(MustGap) -> ControlFlow<()>> Steps<'_, G> {
 /// Python environment ([`EffectSummary::environment_types`]) is never established: its targets
 /// and what reaches them are what those declarations say, and nothing pins them. The facts
 /// propagation derives ([`site_steps`]) are kept, so only the reports change. Nor is a call made
-/// by a function that applies a patch ([`EffectSummary::applies_patches`]): it may run a double
-/// of any name it rests on.
+/// while a patch is in force ([`CallSite::under_patch`]): it may run a double of any name it
+/// rests on.
 pub(crate) fn site_must_steps(
     index: &ProjectIndex,
     path: &Path,
@@ -1931,12 +1931,13 @@ pub(crate) fn site_must_steps(
     e: ExecEffectKind,
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
-    let caller = index.summary(&site.caller);
-    let patched = caller.is_some_and(|caller| caller.applies_patches);
+    let patched = site.under_patch;
     if patched && gaps(MustGap::IncompleteTargets).is_break() {
         return None;
     }
-    let unlocked = caller.is_some_and(|caller| caller.environment_types);
+    let unlocked = index
+        .summary(&site.caller)
+        .is_some_and(|caller| caller.environment_types);
     if unlocked && gaps(MustGap::UnlockedLibraryType).is_break() {
         return None;
     }

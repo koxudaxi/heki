@@ -286,9 +286,10 @@ pub(crate) fn decorated_by_patcher(
             .and_then(|s| kb.patch(&s))
             .is_some_and(|patch| patch.patcher)
     };
+    // A method is defined in its class's body.
     let class = || {
-        let class = (f.owner_class_qualname.as_ref()).filter(|_| f.name.starts_with("test"))?;
-        (ir.functions.iter()).find(|c| c.is_class_body && c.qualname == *class)
+        let body = ir.function(f.enclosing.filter(|_| f.name.starts_with("test"))?);
+        body.is_class_body.then_some(body)
     };
     f.decorators.iter().any(patcher) || class().is_some_and(|c| c.decorators.iter().any(patcher))
 }
