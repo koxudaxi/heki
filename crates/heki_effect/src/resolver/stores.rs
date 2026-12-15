@@ -3357,7 +3357,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 ..
             } = &inst.kind
             {
-                self.receiver_state(&mut out, *recv, method, (args, kwargs, *star_from));
+                self.receiver_state(&mut out, (*recv, method), args, kwargs, *star_from);
             }
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
@@ -3946,9 +3946,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
     fn receiver_state(
         &self,
         out: &mut Sink<'_>,
-        recv: VarId,
-        method: &str,
-        (args, kwargs, star_from): (&[VarId], &[(Option<String>, VarId)], Option<u8>),
+        (recv, method): (VarId, &str),
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
     ) {
         let project = self.cx.project;
         let positional = &args[..star_from.map_or(args.len(), |s| args.len().min(usize::from(s)))];
