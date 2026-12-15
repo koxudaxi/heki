@@ -41,8 +41,8 @@ pub fn with_paths<R>(
                 catalogued(class).filter(|_| reach.is_exact() || !own_exit(class))
             }
             // An instance of one of several classes (`with Session() as s`, `Session` imported
-            // with a fallback) may suppress when the exit of one of them may, a project subclass
-            // it may be included.
+            // with a fallback) may suppress when the exit of one of them may, also the exit of a
+            // project subclass binding its own (R2).
             Some(Val::Union(classes)) => (classes.iter())
                 .map(|class| catalogued(class).filter(|_| !own_exit(class)))
                 .collect::<Option<Vec<bool>>>()

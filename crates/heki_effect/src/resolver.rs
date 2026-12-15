@@ -17857,10 +17857,13 @@ fn named_targets(fqns: &[String], each: impl Fn(&str) -> Callee) -> Callee {
 }
 
 /// The distinct `callees` of the objects a call runs one of, when there are several and heki
-/// resolves one of them ([`TypeCtx::alternative_callees`]).
-fn alternatives(callees: impl Iterator<Item = Callee>) -> Option<Vec<Callee>> {
+/// resolves one of them ([`TypeCtx::alternative_callees`]). Unless they are every
+/// implementation the call can run (`complete`), one more target heki does not resolve stands
+/// for the others: it has no site, so no must-fact holds for the call.
+fn alternatives(callees: impl Iterator<Item = Callee>, complete: bool) -> Option<Vec<Callee>> {
     let mut out: Vec<Callee> = Vec::new();
-    for callee in callees {
+    let others = (!complete).then_some(Callee::Unresolved);
+    for callee in callees.chain(others) {
         if !out.contains(&callee) {
             out.push(callee);
         }
@@ -18821,29 +18824,44 @@ impl<'a> TypeCtx<'a> {
         let Val::OneOf(fqns) = value else {
             return None;
         };
-        alternatives(fqns.iter().map(|f| self.call_targets(Some(Recv::Ref(f)))))
+        let complete = fqns.iter().all(|f| self.name_targets_complete(f));
+        let callees = fqns.iter().map(|f| self.call_targets(Some(Recv::Ref(f))));
+        alternatives(callees, complete)
     }
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
     /// named objects (`_http.get(url)`, where `_http` is `curl_cffi.requests` or, in the
     /// `ImportError` fallback, `requests`) or an instance of one of several classes (what
     /// `_http.Session()` makes) no one callee covers ([`union_targets`]). An object or a class
-    /// with no such member adds no target, as in [`Self::resolve_method`].
+    /// with no such member adds no target, as in [`Self::resolve_method`]. The targets are every
+    /// implementation the call can run as [`Self::method_targets_complete`] judges each object
+    /// or class: a protocol's implementations, a project subclass's override of a library
+    /// class's method, or a class heki finds no such method on leave them open.
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
         method: &str,
     ) -> Option<Vec<Callee>> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
-        let callees: Vec<Callee> = match recv {
-            Val::OneOf(fqns) => (fqns.iter().filter(has))
-                .map(|f| self.method_call_targets(Some(Recv::Ref(f)), method))
-                .collect(),
-            _ => (self.dispatch_classes(Some(recv))?.iter().filter(has))
-                .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
-                .collect(),
+        let (callees, complete): (Vec<Callee>, bool) = match recv {
+            Val::OneOf(fqns) => {
+                let owners: Vec<&String> = fqns.iter().filter(has).collect();
+                let callees: Vec<Callee> = (owners.iter())
+                    .map(|f| self.method_call_targets(Some(Recv::Ref(f)), method))
+                    .collect();
+                let complete = (owners.iter().zip(&callees))
+                    .all(|(f, callee)| self.targets_complete_on(Recv::Ref(f), method, callee));
+                (callees, complete)
+            }
+            _ => {
+                let classes = self.dispatch_classes(Some(recv))?;
+                let callees = (classes.iter().filter(has))
+                    .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method));
+                let complete = matches!(recv, Val::Union(members) if self.union_targets_complete(members, method));
+                (callees.collect(), complete)
+            }
         };
-        alternatives(callees.into_iter())
+        alternatives(callees.into_iter(), complete)
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
@@ -19033,18 +19051,29 @@ impl<'a> TypeCtx<'a> {
         callee: &Callee,
     ) -> bool {
         match recv {
-            Some(Val::Union(classes)) => classes.iter().all(|c| {
-                let recv = Recv::Inst(c, Excluded::NONE);
-                let own = self.method_call_targets(Some(recv), method);
-                matches!(own, Callee::Project(..) | Callee::External(_))
-                    && self.targets_complete_on(recv, method, &own)
-            }),
+            // Classes no one callee covers run one of several targets
+            // ([`Self::alternative_method_callees`]): no one of them is the call's.
+            Some(Val::Union(classes)) => {
+                !matches!(callee, Callee::Unresolved)
+                    && self.union_targets_complete(classes, method)
+            }
             // An open value may be another object than the one it holds ([`Val::Open`]).
             Some(Val::Open(_)) => false,
             _ => recv
                 .and_then(Val::recv)
                 .is_some_and(|recv| self.targets_complete_on(recv, method, callee)),
         }
+    }
+
+    /// Whether each of the union `classes` resolves a call of `method` to every implementation
+    /// that call can run on an instance of it ([`Self::targets_complete_on`]).
+    fn union_targets_complete(&self, classes: &UnionMembers, method: &str) -> bool {
+        classes.iter().all(|c| {
+            let recv = Recv::Inst(c, Excluded::NONE);
+            let own = self.method_call_targets(Some(recv), method);
+            matches!(own, Callee::Project(..) | Callee::External(_))
+                && self.targets_complete_on(recv, method, &own)
+        })
     }
 
     /// Whether `keys`, the property getters [`Self::resolve_attr_load`] resolves reading
