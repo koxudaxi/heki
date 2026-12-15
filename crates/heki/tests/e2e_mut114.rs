@@ -1482,6 +1482,22 @@ def filled_between(lang, overrides: dict, debug: bool = False):
     if overrides:
         data.update(overrides)
     return data
+
+
+def local_flag(lang, mode: str):
+    preview = bool(mode)
+    data = plain(lang).copy() if preview else plain(lang)
+    if preview:
+        data["title"] = "Preview"
+    return data
+
+
+def local_flag_in_loop(langs, mode: str):
+    for lang in langs:
+        preview = bool(mode)
+        data = plain(lang).copy() if preview else plain(lang)
+        if preview:
+            data["title"] = "Preview"
 "#;
 
 /// A change under a test of a condition that also chose, by the same outcome, a copy over the
@@ -1507,7 +1523,14 @@ fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
     let cached = |line: u64| (line, "MUT114".to_owned());
     assert_eq!(
         found,
-        vec![cached(60), cached(67), cached(76), cached(83), cached(92)]
+        vec![
+            cached(60),
+            cached(67),
+            cached(76),
+            cached(83),
+            cached(92),
+            cached(109)
+        ]
     );
 }
 
