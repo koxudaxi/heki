@@ -182,6 +182,16 @@ async def entered_from_a_list(dbs):
             stack.enter_context(manager)
 
 
+async def entered_from_a_dict(dbs):
+    managers = {}
+    for key, db in dbs.items():
+        managers[key] = transaction(db)
+    with ExitStack() as stack:
+        enter = stack.enter_context
+        for manager in managers.values():
+            enter(manager)
+
+
 async def decorating(db, rows):
     @transaction(db)
     def insert(row):
@@ -236,7 +246,11 @@ async def aentered():
             ),
             (at("first, second = "), "entered_from_a_tuple".to_owned()),
             (at("first, second = "), "entered_from_a_tuple".to_owned()),
-            (at("managers = [transaction"), "entered_from_a_list".to_owned()),
+            (
+                at("managers = [transaction"),
+                "entered_from_a_list".to_owned()
+            ),
+            (at("managers[key] = "), "entered_from_a_dict".to_owned()),
             (at("    @transaction(db)"), "decorating".to_owned()),
         ]
     );

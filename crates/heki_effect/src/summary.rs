@@ -6533,10 +6533,16 @@ impl<'a> Extractor<'a> {
             })
         });
         let statement_uses = self.cx.ir().statement_uses_of(f.id).map(|(v, _)| v);
+        let made_here = |v: VarId| {
+            matches!(
+                self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind),
+                Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })
+            )
+        };
         let entering = (f.blocks.iter().filter(|_| replaced))
             .flat_map(|bb| {
                 (bb.insts.iter().enumerate()).flat_map(|(i, inst)| {
-                    entering_operands(&inst.kind, flow.callees.get(&(bb.id, i)))
+                    entering_operands(&inst.kind, flow.callees.get(&(bb.id, i)), made_here)
                 })
             })
             .chain(statement_uses.filter(|_| replaced));
@@ -15449,23 +15455,25 @@ const ENTERS_CONTEXT: &[&str] = &[
 
 /// The operands through which the instruction `kind` (calling `callee`) may enter a context
 /// manager: all but the values it only hands on (copies, stored values, and the arguments of a
-/// call other than `ExitStack.enter_context`). The element a comprehension appends stays one: a
-/// list of managers is made to be entered.
-fn entering_operands(kind: &InstKind, callee: Option<&Callee>) -> Vec<VarId> {
+/// call other than `ExitStack.enter_context`). A value put in a container the function made
+/// (`made_here`: a display, a comprehension's accumulator) stays one: a list of managers is made
+/// to be entered.
+fn entering_operands(
+    kind: &InstKind,
+    callee: Option<&Callee>,
+    made_here: impl Fn(VarId) -> bool,
+) -> Vec<VarId> {
     let enters_context = matches!(callee,
         Some(Callee::External(symbol)) if ENTERS_CONTEXT.contains(&symbol.as_str()));
     match kind {
+        _ if enters_context => kind.operands(),
         InstKind::Copy { .. } | InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. } => {
             Vec::new()
         }
         InstKind::AttrStore { obj, .. } => vec![*obj],
-        InstKind::SubscriptStore { obj, index, .. } => vec![*obj, *index],
+        InstKind::SubscriptStore { obj, index, .. } if !made_here(*obj) => vec![*obj, *index],
         InstKind::Call { callee_var, .. } => callee_var.iter().copied().collect(),
-        InstKind::MethodCall {
-            recv,
-            synthesized: false,
-            ..
-        } if !enters_context => vec![*recv],
+        InstKind::MethodCall { recv, .. } if !made_here(*recv) => vec![*recv],
         _ => kind.operands(),
     }
 }
