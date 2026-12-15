@@ -19,6 +19,9 @@ import threading
 import time
 from typing import TYPE_CHECKING, overload
 
+from django.db import transaction
+from vendor import audited
+
 
 # ==============================================================================
 # MUT101: @cached_property dependent attribute mutated without invalidation
@@ -1791,6 +1794,26 @@ def decorated_logged_tp(node: FreshNode) -> None:
 def decorated_injected_tn(node: FreshNode) -> None:
     # MUST NOT report EFF201: the wrapper hands the function a node of its own first
     _flag_injected(node)
+
+
+@transaction.atomic
+def _flag_atomic(node) -> None:
+    node.flag = True
+
+
+@audited
+def _flag_audited(node) -> None:
+    node.flag = True
+
+
+def decorated_atomic_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the transaction runs the function with the call's arguments)
+    _flag_atomic(node)
+
+
+def decorated_audited_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: a library decorator heki does not know may hand other arguments
+    _flag_audited(node)
 
 
 # ==============================================================================

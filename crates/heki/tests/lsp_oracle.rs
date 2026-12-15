@@ -8553,6 +8553,19 @@ unresolved = "report"
             vec![Action::Save("pkg/knob_wrap.py", wrap("*args"))],
         )
         .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper is decorated with a context manager of another module, applied with a call",
+            vec![
+                save("pkg/knob_wrap.py", "from contextlib import contextmanager\n\n@contextmanager\ndef wrap(name):\n    yield name\n"),
+                save("pkg/knob_peek.py", "from pkg.knob_wrap import wrap\n\n@wrap(\"peek\")\ndef peek(knob, *rest):\n    knob.level = 1\n"),
+            ],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only that module changes it into a factory of a decorator handing an object of its own first",
+            vec![save("pkg/knob_wrap.py", "def wrap(name):\n    def decorate(fn):\n        def wrapper(*args, **kwargs):\n            return fn(object(), *args, **kwargs)\n\n        return wrapper\n\n    return decorate\n")],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
     ]
 }
 
