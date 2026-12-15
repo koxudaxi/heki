@@ -2432,7 +2432,7 @@ const CHECKS_HEAD: &str = "import time\nimport unittest\nfrom unittest import mo
 fn a_function_applying_a_patch_establishes_no_wait_through_its_calls() {
     let heuristic = |line| vec![("pkg/checks.py", line, "EFF101", "heuristic")];
     let exact = |line| vec![("pkg/checks.py", line, "EFF101", "exact")];
-    let cases: &[(&str, &str, Vec<(&str, u64, &str, &str)>)] = &[
+    let cases: &[(&str, &str, Vec<Expected>)] = &[
         (
             "dotted",
             "@patch(\"time.sleep\")\nasync def test_it(sleep):\n    retry_delay()\n",
@@ -2542,7 +2542,10 @@ fn applying_project(name: &str, checks: &str) -> Project {
     p
 }
 
-fn expected_reports(reports: &[(&str, u64, &str, &str)]) -> Vec<(String, u64, String, String)> {
+/// `(file, line, code, certainty)` of an expected report.
+type Expected = (&'static str, u64, &'static str, &'static str);
+
+fn expected_reports(reports: &[Expected]) -> Vec<(String, u64, String, String)> {
     (reports.iter())
         .map(|(f, l, c, t)| ((*f).to_owned(), *l, (*c).to_owned(), (*t).to_owned()))
         .collect()

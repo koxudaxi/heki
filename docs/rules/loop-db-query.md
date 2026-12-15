@@ -188,8 +188,8 @@ handled as the loop handled them.
 
 ## Known limitations
 A call through a name the project binds to another object in a way `EFF101` lists among its
-known limitations (`mock.patch` outside tests, `sys.modules`) still counts as running its
-definition here too.
+known limitations (a library name `mock.patch` patches outside tests, `sys.modules`) still
+counts as running its definition here too.
 
 ## Fix safety
 No automatic fix.
