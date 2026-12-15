@@ -207,6 +207,17 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 }
 
 impl NamedAttr {
+    /// Whether the class body binds the attribute to named objects, which a read of it on the
+    /// class or an instance finds ([`super::ProjectDecls::class_aliases`]): one name, names on
+    /// different paths, a `functools.partial` object or a getter object, and no field.
+    pub(super) fn names_objects(&self) -> bool {
+        let binds = self.body.is_some()
+            || !self.body_paths.is_empty()
+            || self.body_partial.is_some()
+            || self.body_getter.is_some();
+        binds && !self.annotated
+    }
+
     /// Add what `other`, found after it for the same attribute, says: the class body's binding
     /// found first stays, and the flags and the names held add up.
     fn join(&mut self, other: NamedAttr) {
@@ -373,7 +384,8 @@ fn class_body_names(
                 let Binding::Copy(value) = binds[i].2 else {
                     continue;
                 };
-                if let Some(method) = method_copy(&shape, value, decls).filter(|_| !field) {
+                if let Some(method) = method_value(&shape, value, decls, stores).filter(|_| !field)
+                {
                     let attr = NamedAttr {
                         body_method: Some(method),
                         ..NamedAttr::default()
@@ -460,17 +472,29 @@ fn class_body_names(
     }
 }
 
-/// The method of the class body `shape` that `value` holds (`flush = close`), by the name of
-/// its `def`: a copy of the function the `def` binds ([`NamedAttr::body_method`]).
-fn method_copy(shape: &FnShape<'_>, value: VarId, decls: &ModuleDecls) -> Option<String> {
+/// The method of a class of the module that `value`, read in the class body `shape`, holds, by
+/// its qualname ([`NamedAttr::body_method`]): a copy of the function a `def` of the body binds
+/// (`flush = close`), or a method a class the module binds once defines (`fetch =
+/// Client.fetch`).
+fn method_value(
+    shape: &FnShape<'_>,
+    value: VarId,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> Option<String> {
     let root = shape.copy_root(value);
-    let Some(InstKind::MakeClosure { .. }) = shape.inst(root).map(|i| &i.kind) else {
-        return None;
+    let qualname = match shape.inst(root).map(|i| &i.kind) {
+        Some(InstKind::MakeClosure { .. }) => {
+            format!("{}.{}", shape.f.qualname, shape.f.var_name(root)?)
+        }
+        Some(InstKind::AttrLoad { obj, attr, .. }) => {
+            let class = module_read(shape, *obj)
+                .filter(|c| decls.classes.contains_key(*c) && stores.once(c))?;
+            format!("{class}.{attr}")
+        }
+        _ => return None,
     };
-    let name = shape.f.var_name(root)?;
-    (decls.functions)
-        .contains_key(&format!("{}.{name}", shape.f.qualname))
-        .then(|| name.to_owned())
+    decls.functions.contains_key(&qualname).then_some(qualname)
 }
 
 /// [`NamedAttr::body_paths`] and [`NamedAttr::body_defined`] of the bindings of one name that

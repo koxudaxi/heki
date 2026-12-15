@@ -1492,9 +1492,10 @@ pub struct NamedAttr {
     /// descriptor: the class and its instances read the object itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_getter: Option<Box<Getter>>,
-    /// The class body binds the attribute last, on every path, to another method it defines
-    /// (`flush = close`), by the name of its `def`, and annotates no field of the name: `body`
-    /// is then `None` ([`ProjectDecls::own_binding`]).
+    /// The class body binds the attribute last, on every path, to a method a class of its module
+    /// defines (`flush = close` of its own `def`, `fetch = Client.fetch`), by the method's
+    /// qualname, and annotates no field of the name: `body` is then `None`
+    /// ([`ProjectDecls::own_binding`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_method: Option<String>,
     /// The class body annotates the attribute outside `ClassVar` and `InitVar`: a field, where
@@ -5937,11 +5938,7 @@ impl ProjectDecls {
                     in_tests.insert(fqn.clone());
                 }
                 for (attr, named) in &class.named_attrs {
-                    let binds = named.body.is_some()
-                        || !named.body_paths.is_empty()
-                        || named.body_partial.is_some()
-                        || named.body_getter.is_some();
-                    if binds && !named.annotated {
+                    if named.names_objects() {
                         alias_names.insert(attr.clone());
                     }
                 }
@@ -10380,26 +10377,37 @@ impl ProjectDecls {
     }
 
     /// What the body of the project class `class` leaves `name` bound to, which a lookup of the
-    /// name along an MRO finds there ([`ClassDecl::body_binds`]): the method another name of the
-    /// body holds on every path (`flush = close`, [`NamedAttr::body_method`]), the class's own
-    /// `def` when no other binding of the body may replace it ([`ClassDecl::may_replace_method`]),
-    /// nothing, or an object heki does not name (any other assignment, a binding on some paths,
-    /// an import).
+    /// name along an MRO finds there: the method of a class of its module the name holds on every
+    /// path (`flush = close`, `fetch = Client.fetch`, [`NamedAttr::body_method`]), the class's own
+    /// `def` when no binding the body runs may replace it ([`ClassDecl::may_replace_method`]),
+    /// nothing when the body runs no binding of it (one under `if TYPE_CHECKING:` never runs), or
+    /// an object heki does not name (any other assignment, a binding on some paths, an import).
+    /// A binding to named objects ([`NamedAttr::names_objects`]) is the class alias lookup's,
+    /// which a call consults first ([`Self::class_aliases`]): the lookup of a `def` passes it.
     fn own_binding(&self, class: &str, name: &str) -> Own {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let def = self.own_method(class, name);
         let Some(decl) = self.class(class) else {
             return def.map_or(Own::Unbound, Own::Method);
         };
-        let alias = decl
-            .named_attrs
-            .get(name)
-            .and_then(|n| n.body_method.as_deref());
-        match (alias.and_then(|m| self.own_method(class, m)), def) {
-            (Some(k), _) => Own::Method(k),
-            (None, Some(k)) if !decl.may_replace_method(name) => Own::Method(k),
-            (None, None) if !decl.body_binds(name) => Own::Unbound,
-            _ => Own::Other,
+        let named = decl.named_attrs.get(name);
+        let alias = named
+            .and_then(|n| n.body_method.as_deref())
+            .and_then(|qualname| {
+                let (m, _) = self.split_module(class)?;
+                Some(FuncKey {
+                    module: m.module_name.clone(),
+                    qualname: qualname.to_owned(),
+                })
+            });
+        match alias {
+            Some(k) => Own::Method(k),
+            None if named.is_some_and(NamedAttr::names_objects)
+                || !decl.may_replace_method(name) =>
+            {
+                def.map_or(Own::Unbound, Own::Method)
+            }
+            None => Own::Other,
         }
     }
 

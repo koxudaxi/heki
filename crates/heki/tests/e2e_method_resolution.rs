@@ -133,6 +133,7 @@ class Backend:
 
 /// Subclasses of `Backend`, in another module, binding `flush` in their bodies.
 const BOUND_IN_BODIES: &str = r#"import time
+from typing import TYPE_CHECKING
 
 from pkg.backend import Backend
 
@@ -191,6 +192,25 @@ class Plain(Backend):
         pass
 
 
+class Typed(Backend):
+    if TYPE_CHECKING:
+        flush = build()
+
+
+class Quiet:
+    def flush(self):
+        pass
+
+
+class Slow:
+    def flush(self):
+        time.sleep(1)
+
+
+class Picked(Quiet, Slow):
+    flush = Slow.flush
+
+
 async def alias():
     Memory().flush()
 
@@ -225,12 +245,21 @@ async def a_global_read_before_the_def():
 
 async def the_base_method():
     Plain().flush()  # EFF101
+
+
+async def bound_only_for_type_checkers():
+    Typed().flush()  # EFF101
+
+
+async def a_method_of_a_later_base():
+    Picked().flush()  # EFF101
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
-/// hides the bases' methods of the name: an alias of a method of the body runs that method,
-/// any other binding an object heki does not name, also for a subclass of a class binding
-/// it. A class binding nothing runs the base's method.
+/// hides the bases' methods of the name: an alias of a method of the body or of a class of the
+/// module (`flush = Slow.flush`, also of a base after another one defining it) runs that method,
+/// any other binding an object heki does not name, also for a subclass of a class binding it.
+/// A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
 #[test]
 fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
     check_marks(
