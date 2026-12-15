@@ -435,10 +435,11 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             .flat_map(|b| &b.insts)
             .filter_map(|i| i.kind.dst().map(|d| (d, i)))
             .collect();
-        let is_method = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+        let is_method = f.owner_class_qualname.is_some()
+            && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let receiver = f.params.first().filter(|_| is_method);
         let self_vars = receiver
-            .filter(|_| !f.has_decorator(&["classmethod"]))
+            .filter(|_| !f.has_decorator(&["classmethod"], heki_ast::Branches::Any))
             .map(|p| self_aliases(f, p.var))
             .unwrap_or_default();
         let mut own = FxHashMap::default();
