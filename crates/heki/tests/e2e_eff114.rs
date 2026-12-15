@@ -1297,6 +1297,187 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
     );
 }
 
+/// A call handing back the argument it is handed returns the status the clause passes it: a
+/// helper returning its parameter (a method too), a `functools.partial` object of one, a
+/// closure returning a call of such an object the function around it makes, a helper returning
+/// a call of a partial object it makes, and a reporting helper returning a status through one.
+/// A text handed back, a helper returning another value, a closure returning a call of another
+/// closure, and a closure over a name bound to two partial objects keep the report.
+const HANDED_BACK: &str = r#"import functools
+import traceback
+from functools import partial
+
+from pkg.exits import Exit
+
+
+def visit(children):
+    for child in children:
+        visit(child)
+
+
+def _error_with_traceback() -> Exit:
+    traceback.print_exc()
+    return Exit.ERROR
+
+
+def _describe() -> str:
+    traceback.print_exc()
+    return "failed"
+
+
+def _settle(lock, result):
+    lock.release()
+    return result
+
+
+def _settled(lock, result):
+    done = partial(_settle, lock)
+    return done(result)
+
+
+def _summary(lock, result):
+    lock.release()
+    return str(result)
+
+
+def _failed(lock):
+    traceback.print_exc()
+    return _settle(lock, Exit.ERROR)
+
+
+def through_a_helper(children, lock):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _settle(lock, _error_with_traceback())
+
+
+def through_a_closure_over_a_partial(children, lock):
+    finish = functools.partial(_settle, lock)
+
+    def cleanup_and_return(result):
+        return finish(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_partial(children, lock):
+    finish = partial(_settle, lock)
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        traceback.print_exc()
+        return finish(Exit.ERROR)
+
+
+def through_a_helper_making_a_partial(children, lock):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _settled(lock, _error_with_traceback())
+
+
+def through_a_reporting_helper(children, lock):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _failed(lock)
+
+
+class Command:
+    def __init__(self, lock):
+        self.lock = lock
+
+    def _finish(self, result: Exit) -> Exit:
+        self.lock.release()
+        return result
+
+    def run(self, children):
+        try:
+            visit(children)
+            return Exit.OK
+        except Exception:
+            return self._finish(_error_with_traceback())
+
+
+def text_through_a_helper(children, lock):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _settle(lock, _describe())
+
+
+def through_a_helper_returning_another_value(children, lock):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _summary(lock, _error_with_traceback())
+
+
+def through_a_closure_over_a_nested_helper(children, lock):
+    def settle(result):
+        lock.release()
+        return result
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_two_partials(children, lock, quiet):
+    finish = partial(_settle, lock)
+    if quiet:
+        finish = partial(_settle, None)
+
+    def cleanup_and_return(result):
+        return finish(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+"#;
+
+#[test]
+fn a_status_handed_back_through_a_call_makes_a_cli_boundary() {
+    let p = Project::new("eff114_handed_back");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/exits.py",
+            "from enum import IntEnum\n\n\nclass Exit(IntEnum):\n    OK = 0\n    ERROR = 1\n",
+        )
+        .write("pkg/cli.py", HANDED_BACK);
+    let reported: Vec<String> = found(&diagnostics(&p, SELECT))
+        .into_iter()
+        .map(|(_, _, qualname)| qualname)
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "text_through_a_helper",
+            "through_a_helper_returning_another_value",
+            "through_a_closure_over_a_nested_helper",
+            "through_a_closure_over_two_partials",
+        ]
+    );
+}
+
 /// A clause naming `RecursionError` handles it on purpose: alone, in a tuple, through
 /// `builtins`, in the module body, and an inner one the error never passes. A broad clause before
 /// one naming it takes it first and is reported.

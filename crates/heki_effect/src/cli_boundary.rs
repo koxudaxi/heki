@@ -15,6 +15,7 @@
 //!   exit status.
 
 use crate::consumption::resolve_inst;
+use crate::resolver::HandedPart;
 use crate::{Callee, TypeCtx, Val};
 use heki_ir::walk::FnShape;
 use heki_ir::{BlockId, Inst, InstKind, Terminator, VarId};
@@ -33,6 +34,10 @@ const LOG_LEVELS: &[&str] = &[
     "fatal",
     "log",
 ];
+
+/// The most calls handing an argument back that a status is followed through, nested
+/// (`finish(settle(status))`).
+const MAX_HANDED_BACK: usize = 8;
 
 /// Calls that report the exception being handled: its traceback, printed to `stderr`.
 const TRACEBACK_PRINTS: &[&str] = &["traceback.print_exc", "traceback.print_exception"];
@@ -140,9 +145,10 @@ fn report_of(
         return ErrorReport::Silent;
     }
     let status = |v: VarId| {
+        let v = handed_back_root(shape, tcx, types, v);
         exit_status(shape, tcx, types, v)
             || shape
-                .inst(shape.copy_root(v))
+                .inst(v)
                 .is_some_and(|inst| called(inst) == ErrorReport::ReportsWithStatus)
     };
     if returns.iter().all(|(_, value)| value.is_some_and(status)) {
@@ -150,6 +156,32 @@ fn report_of(
     } else {
         ErrorReport::Reports
     }
+}
+
+/// The value `v` holds, past copies and the calls handing an argument back as itself
+/// ([`TypeCtx::handed_back_by`]: `finish(status)` of a `finish` releasing a lock and returning
+/// its parameter, also through a `functools.partial` object): the status such a call returns is
+/// the one it is handed. Each step goes to an argument of the call, at most [`MAX_HANDED_BACK`]
+/// of them.
+fn handed_back_root(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    types: &FxHashMap<VarId, Val>,
+    v: VarId,
+) -> VarId {
+    let val = |v: VarId| types.get(&v);
+    let method_callee = |recv: VarId, method: &str| tcx.resolve_method(types.get(&recv), method);
+    let partial = |v: VarId| tcx.partial_object(types, &|v| shape.inst(v), v);
+    let mut v = shape.copy_root(v);
+    for _ in 0..MAX_HANDED_BACK {
+        let handed = (shape.inst(v))
+            .and_then(|inst| tcx.handed_back_by(&inst.kind, &val, &method_callee, &partial));
+        let Some((_, holder, HandedPart::Itself)) = handed else {
+            break;
+        };
+        v = shape.copy_root(holder);
+    }
+    v
 }
 
 /// Whether `v` holds an exit status of its own: an integer constant, or a member of an

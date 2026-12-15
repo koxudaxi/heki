@@ -2134,16 +2134,59 @@ impl FunctionDecl {
 
     /// [`Self::declared_return`] of a call passing what `arg` says, the parameters before
     /// `first` bound otherwise (the receiver): what every return gives joined with what the call
-    /// passes the parameters it hands on ([`Self::forwarded_return`]).
+    /// passes the parameters it hands on ([`Self::forwarded_return`]), or the argument itself
+    /// for a function returning it ([`Self::handed_back_for`]).
     pub(crate) fn declared_return_for(
         &self,
         project: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
         asker: Asker,
         first: u8,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> Option<Ty> {
+        let inferred = self.forwarded_return(project, asker, first, &mut arg);
+        let declared = self.declared_return_of(project, inferred);
+        self.handed_back_for(project, kb, first, declared, arg)
+    }
+
+    /// What a call gives when every return gives the argument the call binds to one parameter
+    /// ([`Self::returns_param`]): an instance of the argument's class where it is narrower than
+    /// `declared`, what the declarations say the call gives (`def stamped(error: E) -> E` with
+    /// `E` bound to a base class, or no annotation), else `declared`. A receiver handed back
+    /// (`return self`) is no argument `arg` tells of.
+    pub(crate) fn handed_back_for(
+        &self,
+        project: &ProjectDecls,
+        kb: &EffectiveEcosystemKb,
+        first: u8,
+        declared: Option<Ty>,
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
-        let inferred = self.forwarded_return(project, asker, first, arg);
-        self.declared_return_of(project, inferred)
+        let class = match self.returns_param {
+            Some((k, None)) if k >= first => self.passed_to(k, first, arg).and_then(|a| a.class),
+            _ => None,
+        };
+        let Some(handed) = class.map(Ty::inst) else {
+            return declared;
+        };
+        match &declared {
+            Some(d) if !project.narrower(&handed, d, kb) => declared,
+            _ => Some(handed),
+        }
+    }
+
+    /// What `arg` says a call passes parameter `k`, the parameters before `first` bound
+    /// otherwise (the receiver).
+    fn passed_to(
+        &self,
+        k: u8,
+        first: u8,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> Option<ArgFact> {
+        let position = (k < self.positional_params).then(|| k.saturating_sub(first));
+        let named = k >= self.positional_only && k < self.named_params;
+        let keyword = named.then(|| self.param_names.get(usize::from(k)));
+        arg(position, keyword.flatten().map(String::as_str))
     }
 
     /// [`Self::declared_return`] where every return gives `inferred` past the annotation.
@@ -2230,10 +2273,7 @@ impl FunctionDecl {
             .any(|g| project.rebound_elsewhere(g, asker));
         let mut out = r.ty.clone().filter(|_| !rebound)?;
         for k in (0..64u8).filter(|k| r.forwarded >> k & 1 == 1) {
-            let position = (k < self.positional_params).then(|| k.saturating_sub(first));
-            let named = k >= self.positional_only && k < self.named_params;
-            let keyword = named.then(|| self.param_names.get(usize::from(k)));
-            match arg(position, keyword.flatten().map(String::as_str)) {
+            match self.passed_to(k, first, &mut arg) {
                 None => {}
                 Some(ArgFact { class: Some(c), .. }) if c == "builtins.NoneType" => {}
                 Some(ArgFact { class: Some(c), .. }) => out = out.join(&Ty::inst(c))?,
@@ -13032,7 +13072,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .iter()
         .filter(|f| is_summarized_function(f))
     {
-        let returned = returned_param(f, &decls);
+        let returned = returned_param(f, input.ir, &decls);
         returned_params
             .entry(&f.qualname)
             .and_modify(|r| {
@@ -14642,24 +14682,28 @@ enum HandedBack {
 /// assignment can replace. Every `return` may also return the same entry under a constant key
 /// of the container that attribute holds ([`HandedBack::Entry`]), in a function that stores or
 /// deletes no entry either.
-fn returned_param(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
+fn returned_param(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<HandedBack> {
     (f.kind == FunctionKind::Sync)
-        .then(|| handed_back(f, decls))
+        .then(|| handed_back(f, ir, decls))
         .flatten()
 }
 
 /// What every `return` of one definition, a function or a coroutine function, hands back of its
 /// parameters, as [`returned_param`] decides it without excluding a coroutine: awaiting the
 /// coroutine gives what the body returns (`ReturnFact::self_attr`).
-fn handed_back_param(f: &IrFunction, decls: &ModuleDecls) -> Option<(u8, Option<String>)> {
-    match handed_back(f, decls)? {
+fn handed_back_param(
+    f: &IrFunction,
+    ir: &ModuleIr,
+    decls: &ModuleDecls,
+) -> Option<(u8, Option<String>)> {
+    match handed_back(f, ir, decls)? {
         HandedBack::Param(param, attr) => Some((param, attr)),
         HandedBack::Entry(_) | HandedBack::Forwarded(_) => None,
     }
 }
 
 /// [`handed_back_param`], with the returns giving a call's result ([`HandedBack::Forwarded`]).
-fn handed_back(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
+fn handed_back(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<HandedBack> {
     if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
         || !decorators::keeps_returned_value(&f.decorators, decls)
     {
@@ -14716,8 +14760,12 @@ fn handed_back(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
         let root = handed_back_from((*value)?);
         let def = defs.get(&root).copied();
         let mut param = |var: VarId| param_of(handed_back_from(var));
-        if let Some(call) = def.and_then(|kind| ForwardingCall::of(kind, &defs, decls, &mut param))
-        {
+        let call = def.and_then(|kind| {
+            ForwardingCall::of(kind, &defs, decls, &mut param).or_else(|| {
+                ForwardingCall::through_partial(kind, f, ir, &defs, decls, &mut param)
+            })
+        });
+        if let Some(call) = call {
             calls.insert(call);
             attr_reads.push((root, bb.id));
             continue;
@@ -18387,7 +18435,10 @@ impl<'a> TypeCtx<'a> {
                 let first = u8::from(decl.is_classmethod);
                 return self
                     .declared_result(fqn, &mut arg)
-                    .or_else(|| decl.declared_return_for(self.project, self.asker(), first, arg))
+                    .or_else(|| {
+                        let asker = self.asker();
+                        decl.declared_return_for(self.project, self.kb, asker, first, arg)
+                    })
                     .map(|t| decl.call_type(t));
             }
             Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => return None,
@@ -19724,6 +19775,127 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// `(dst, holder, part)` of a call or property read `kind` that gives back `part` of an
+    /// object it is handed (`same(node)` returning `node`, `node.view` returning `self.items`):
+    /// every project function it may run returns that part of the same parameter
+    /// ([`FunctionDecl::hands_back`]), bound here to `holder`, and every class the value it
+    /// dispatches on may be runs one of them ([`Self::runs_on_every_class`]). A call of a
+    /// `functools.partial` object is a call of the callable it holds, its arguments first.
+    /// `val` gives the operands' values, `method_callee` the targets of a method call, and
+    /// `partial` the partial object a value holds.
+    pub(crate) fn handed_back_by<'v>(
+        &self,
+        kind: &InstKind,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+        method_callee: &dyn Fn(VarId, &str) -> Callee,
+        partial: &dyn Fn(VarId) -> Option<crate::partial::Partial>,
+    ) -> Option<(VarId, VarId, HandedPart<'a>)> {
+        let project = self.project;
+        let held;
+        let (dst, callee, recv, (args, kwargs), star_from, dispatch) = match kind {
+            InstKind::AttrLoad { dst, obj, attr } if project.may_return_param(attr) => {
+                let getters = self.resolve_attr_load(val(*obj), attr)?;
+                (
+                    *dst,
+                    getters,
+                    Some(*obj),
+                    (&[][..], &[][..]),
+                    None,
+                    (*obj, attr.as_str()),
+                )
+            }
+            InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                kwargs,
+                star_from,
+                ..
+            } if project.may_return_param(method) => {
+                let callee = method_callee(*recv, method);
+                let dispatch = (*recv, method.as_str());
+                (
+                    *dst,
+                    callee,
+                    Some(*recv),
+                    (args.as_slice(), kwargs.as_slice()),
+                    *star_from,
+                    dispatch,
+                )
+            }
+            InstKind::Call {
+                dst,
+                callee_var: Some(c),
+                args,
+                kwargs,
+                star_from,
+                ..
+            } => {
+                held = partial(*c).and_then(|p| p.called_with(args, kwargs, *star_from));
+                let (c, args, kwargs, star_from) = match &held {
+                    Some(call) => (call.callable, &call.args, &call.kwargs, call.star_from),
+                    None => (*c, args, kwargs, *star_from),
+                };
+                // Calling a class makes a new object. A named function is the one declared.
+                let returns_attr = match val(c)?.closed() {
+                    Val::Ref(fqn) => matches!(
+                        project.symbol(fqn),
+                        Symbol::Function(_, decl) if decl.returns_param.is_some()
+                    ),
+                    Val::Inst(_, _) | Val::Union(_) => project.may_return_param("__call__"),
+                    Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => false,
+                };
+                if !returns_attr {
+                    return None;
+                }
+                let callee = self.resolve_call(val(c));
+                (
+                    *dst,
+                    callee,
+                    None,
+                    (args.as_slice(), kwargs.as_slice()),
+                    star_from,
+                    (c, "__call__"),
+                )
+            }
+            _ => return None,
+        };
+        let Callee::Project(keys, binds_recv) = &callee else {
+            return None;
+        };
+        // The argument each callee returns a part of: `None` for the receiver, else the
+        // position among the call's arguments (a static method binds no receiver).
+        let mut returned: Option<(Option<usize>, HandedPart<'a>)> = None;
+        let mut decls = Vec::with_capacity(keys.len());
+        for key in keys {
+            let decl = project.function_decl(key)?;
+            let (param, part) = decl.hands_back()?;
+            let binds = *binds_recv && !decl.is_staticmethod;
+            let this = (usize::from(param).checked_sub(usize::from(binds)), part);
+            if *returned.get_or_insert(this) != this {
+                return None;
+            }
+            decls.push((decl, param));
+        }
+        let (position, part) = returned?;
+        let (value, name) = dispatch;
+        if !self.runs_on_every_class(val(value), name, &callee) {
+            return None;
+        }
+        // A keyword binds the parameter if it names it in every callee.
+        let holder = match position {
+            None => recv?,
+            Some(i) => {
+                crate::infer::Passed::new(args, kwargs, star_from).bound_argument(i, |name| {
+                    (decls.iter())
+                        .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
+                })?
+            }
+        };
+        Some((dst, holder, part))
+    }
+
     /// Whether a read or call of `name` on `recv` runs one of the project functions `callee`
     /// resolves it to whatever class `recv` is: every class a call on it dispatches on
     /// ([`Self::dispatch_classes`]: a member of a union, an implementation of a protocol the
@@ -19812,7 +19984,10 @@ impl<'a> TypeCtx<'a> {
                 let mut arg = arg;
                 let first = u8::from(*binds_recv && !decl.is_staticmethod);
                 self.declared_result(&keys[0].fqn(), &mut arg)
-                    .or_else(|| decl.declared_return_for(self.project, self.asker(), first, arg))
+                    .or_else(|| {
+                        let asker = self.asker();
+                        decl.declared_return_for(self.project, self.kb, asker, first, arg)
+                    })
                     .map(|t| decl.call_type(t))
             }
             Callee::External(fqn) => self.call_result(fqn, CalledThrough::Name, arg),

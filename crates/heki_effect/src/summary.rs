@@ -3482,108 +3482,11 @@ impl<'a> Extractor<'a> {
     }
 
     /// `(dst, holder, part)` of a call or property read that gives back `part` of an object it
-    /// is handed: every project function it may run returns that part of the same parameter
-    /// ([`crate::FunctionDecl::hands_back`]), bound here to `holder`, and every class the value
-    /// it dispatches on may be runs one of them ([`resolver::TypeCtx::runs_on_every_class`]).
+    /// is handed ([`resolver::TypeCtx::handed_back_by`]).
     fn handed_back_by(&self, kind: &InstKind) -> Option<(VarId, VarId, HandedPart<'a>)> {
-        let project = &self.cx.project;
-        let (dst, callee, recv, (args, kwargs), star_from, dispatch) = match kind {
-            InstKind::AttrLoad { dst, obj, attr } if project.may_return_param(attr) => {
-                let getters = self.cx.resolve_attr_load(self.val(*obj), attr)?;
-                (
-                    *dst,
-                    getters,
-                    Some(*obj),
-                    (&[][..], &[][..]),
-                    None,
-                    (*obj, attr.as_str()),
-                )
-            }
-            InstKind::MethodCall {
-                dst,
-                recv,
-                method,
-                args,
-                kwargs,
-                star_from,
-                ..
-            } if project.may_return_param(method) => {
-                let callee = self.method_callee(*recv, method);
-                let dispatch = (*recv, method.as_str());
-                (
-                    *dst,
-                    callee,
-                    Some(*recv),
-                    (args.as_slice(), kwargs.as_slice()),
-                    *star_from,
-                    dispatch,
-                )
-            }
-            InstKind::Call {
-                dst,
-                callee_var: Some(c),
-                args,
-                kwargs,
-                star_from,
-                ..
-            } => {
-                // Calling a class makes a new object; a named function is the one declared.
-                let returns_attr = match self.val(*c)?.closed() {
-                    Val::Ref(fqn) => matches!(
-                        project.symbol(fqn),
-                        resolver::Symbol::Function(_, decl) if decl.returns_param.is_some()
-                    ),
-                    Val::Inst(_, _) | Val::Union(_) => project.may_return_param("__call__"),
-                    Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => false,
-                };
-                if !returns_attr {
-                    return None;
-                }
-                let callee = self.cx.resolve_call(self.val(*c));
-                (
-                    *dst,
-                    callee,
-                    None,
-                    (args.as_slice(), kwargs.as_slice()),
-                    *star_from,
-                    (*c, "__call__"),
-                )
-            }
-            _ => return None,
-        };
-        let Callee::Project(keys, binds_recv) = &callee else {
-            return None;
-        };
-        // The argument each callee returns a part of: `None` for the receiver, else the
-        // position among the call's arguments (a static method binds no receiver).
-        let mut returned: Option<(Option<usize>, HandedPart<'a>)> = None;
-        let mut decls = Vec::with_capacity(keys.len());
-        for key in keys {
-            let decl = self.cx.project.function_decl(key)?;
-            let (param, part) = decl.hands_back()?;
-            let binds = *binds_recv && !decl.is_staticmethod;
-            let this = (usize::from(param).checked_sub(usize::from(binds)), part);
-            if *returned.get_or_insert(this) != this {
-                return None;
-            }
-            decls.push((decl, param));
-        }
-        let (position, part) = returned?;
-        let (value, name) = dispatch;
-        if !self.cx.runs_on_every_class(self.val(value), name, &callee) {
-            return None;
-        }
-        // A keyword binds the parameter if it names it in every callee.
-        let holder = match position {
-            None => recv?,
-            Some(i) => {
-                crate::infer::Passed::new(args, kwargs, star_from).bound_argument(i, |name| {
-                    (decls.iter())
-                        .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
-                })?
-            }
-        };
-        Some((dst, holder, part))
+        let method_callee = |recv: VarId, method: &str| self.method_callee(recv, method);
+        let val = |v: VarId| self.val(v);
+        (self.cx).handed_back_by(kind, &val, &method_callee, &|v| self.partial(v))
     }
 
     /// The alias maps of `dst = obj.<attr>` ([`Self::build_aliases`]).
