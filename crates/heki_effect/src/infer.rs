@@ -357,6 +357,9 @@ pub(crate) struct Inferred {
     value_of: FxHashMap<VarId, VarId>,
     /// [`Narrowing::tested`].
     tested: FxHashSet<VarId>,
+    /// The values an open one flows into, open wherever they are read
+    /// ([`open_values::open_values`]).
+    open_values: FxHashSet<VarId>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
     /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
@@ -448,6 +451,7 @@ impl Inferred {
             value_of,
             tested,
             opened,
+            open_values: self.open_values.clone(),
             scope_of,
             scopes,
             copies_narrowed: FxHashMap::default(),
@@ -530,6 +534,8 @@ pub struct NarrowedVals {
     /// By block, the values of `by_value` a true test of a class another class may pass narrows
     /// ([`Narrowed`]).
     opened: Vec<VarMap<()>>,
+    /// [`Inferred::open_values`].
+    open_values: FxHashSet<VarId>,
     /// [`Self::scope`] of each block.
     scope_of: Vec<usize>,
     /// [`Self::scopes`].
@@ -564,13 +570,17 @@ impl NarrowedVals {
     /// [`Self::val_at`] for a call that runs one implementation for certain only when the value
     /// is of its class for certain: none where a true `isinstance` test, or a class pattern, of
     /// a class another class may pass narrows the value on a path reaching block `bb`
-    /// ([`Narrowed`]). The value left is one candidate only, as it is before the test.
+    /// ([`Narrowed`]), or where the value is one such a value flows into
+    /// ([`Inferred::open_values`]). The value left is one candidate only, as it is before the test.
     pub fn certain_val_at<'v>(
         &'v self,
         bb: BlockId,
         var: VarId,
         own: Option<&'v Val>,
     ) -> Option<&'v Val> {
+        if self.open_values.contains(&var) {
+            return None;
+        }
         let value = self.value_of.get(&var).copied().unwrap_or(var);
         match self.get(bb, var) {
             Some(_) if (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) => {
@@ -2777,6 +2787,15 @@ impl<'e, 'a> Engine<'e, 'a> {
                 narrowed.clear();
             }
         }
+        let opened = VarMap::filter_map_each(&narrowed, |_, (_, open)| open.then_some(()));
+        let open_values = if opened.iter().all(VarMap::is_empty) {
+            FxHashSet::default()
+        } else {
+            let value = |v| value_of.get(&v).copied().unwrap_or(v);
+            open_values::open_values(shape, |bb, v| {
+                (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some())
+            })
+        };
         let exact = exact_instances(self.f, shape, &facts, self.cx);
         let guessed = (0u32..)
             .zip(&facts)
@@ -2796,6 +2815,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             narrowed,
             value_of,
             tested,
+            open_values,
             exact,
             guessed,
         }
@@ -5218,5 +5238,6 @@ fn unpacks(call: &Passed<'_>) -> bool {
     call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none())
 }
 
+mod open_values;
 #[cfg(test)]
 mod tests;

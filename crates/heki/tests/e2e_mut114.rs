@@ -3541,6 +3541,222 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     );
 }
 
+const OPEN_VALUE_FLOWS: &str = r#"import abc
+from functools import cache, lru_cache
+
+
+class Provider:
+    @lru_cache(maxsize=None)
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Session:
+    def __enter__(self) -> Provider: ...
+
+    def __exit__(self, *args) -> None: ...
+
+
+class Store(abc.ABC):
+    @cache
+    def get(self, key: str) -> list[str]:
+        return [key]
+
+
+class Catalog(abc.ABC):
+    shared: Provider
+    providers: list[Provider]
+
+    @abc.abstractmethod
+    def provider(self) -> Provider: ...
+
+    @property
+    def current(self) -> Provider:
+        return Provider()
+
+    async def fetch(self) -> Provider:
+        return Provider()
+
+    def session(self) -> Session:
+        return Session()
+
+
+class Plain:
+    shared: Provider
+
+    @cache
+    def get(self, key: str) -> list[str]:
+        return [key]
+
+    def provider(self) -> Provider:
+        return Provider()
+
+
+def make(source) -> Provider:
+    return Provider()
+
+
+def joined_with_new(source):
+    if isinstance(source, Store):
+        store = source
+    else:
+        store = Store()
+    store.get("k").append("v")
+
+
+def joined_two_open(source, other):
+    if isinstance(source, Store):
+        store = source
+    elif isinstance(other, Store):
+        store = other
+    else:
+        return
+    store.get("k").append("v")
+
+
+def joined_in_loop(sources):
+    found = None
+    for source in sources:
+        if isinstance(source, Store):
+            found = source
+    if found is not None:
+        found.get("k").append("v")
+
+
+def call_result(source):
+    if isinstance(source, Catalog):
+        source.provider().items("k").append("v")
+
+
+def named_result(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        provider.items("k").append("v")
+        return provider
+
+
+def attribute(source):
+    if isinstance(source, Catalog):
+        source.shared.items("k").append("v")
+
+
+def property_read(source):
+    if isinstance(source, Catalog):
+        source.current.items("k").append("v")
+
+
+def held_method(source):
+    if isinstance(source, Catalog):
+        provider = source.provider
+        provider().items("k").append("v")
+
+
+def item(source):
+    if isinstance(source, Catalog):
+        source.providers[0].items("k").append("v")
+
+
+def iterated(source):
+    if isinstance(source, Catalog):
+        for provider in source.providers:
+            provider.items("k").append("v")
+
+
+async def awaited(source):
+    if isinstance(source, Catalog):
+        (await source.fetch()).items("k").append("v")
+
+
+def entered(source):
+    if isinstance(source, Catalog):
+        with source.session() as provider:
+            provider.items("k").append("v")
+
+
+def joined_plain(source):
+    if isinstance(source, Plain):
+        store = source
+    else:
+        store = Plain()
+    store.get("k").append("v")
+
+
+def rebound_after_join(source):
+    if isinstance(source, Store):
+        store = source
+    else:
+        store = Store()
+    store = Store()
+    store.get("k").append("v")
+
+
+def plain_result(source):
+    if isinstance(source, Plain):
+        source.provider().items("k").append("v")
+        source.shared.items("k").append("v")
+
+
+def rebound_result(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        provider = Provider()
+        provider.items("k").append("v")
+
+
+def handed_to_a_function(source):
+    if isinstance(source, Catalog):
+        make(source).items("k").append("v")
+"#;
+
+/// A value a true `isinstance` test of an ABC let through stays open where it flows: a phi
+/// joining it with another value (a new instance, another open value, a value a loop carries)
+/// and a value read from it through its class (a method's result, also through a bound method,
+/// an attribute, a property, an item, an iterated item, an awaited result, what `with` binds),
+/// whatever the declarations say, since a registered class need not define them so. A join of
+/// values of an ordinary class, a value rebound to a new instance after the join, a result read
+/// through an ordinary class, and the result of a function the open value is handed to keep the
+/// claim exact.
+#[test]
+fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
+    let p = Project::new("mut114_open_value_flows");
+    p.write("flows.py", OPEN_VALUE_FLOWS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("joined_with_new", 61, "heuristic"),
+            ("joined_two_open", 71, "heuristic"),
+            ("joined_in_loop", 80, "heuristic"),
+            ("call_result", 85, "heuristic"),
+            ("named_result", 91, "heuristic"),
+            ("attribute", 97, "heuristic"),
+            ("property_read", 102, "heuristic"),
+            ("held_method", 108, "heuristic"),
+            ("item", 113, "heuristic"),
+            ("iterated", 119, "heuristic"),
+            ("awaited", 124, "heuristic"),
+            ("entered", 130, "heuristic"),
+            ("joined_plain", 138, "exact"),
+            ("rebound_after_join", 147, "exact"),
+            ("plain_result", 152, "exact"),
+            ("plain_result", 153, "exact"),
+            ("rebound_result", 160, "exact"),
+            ("handed_to_a_function", 165, "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
 import enum
 from abc import ABC, ABCMeta
