@@ -3506,6 +3506,19 @@ class Checked(metaclass=CheckedMeta):
         return sep.split(",")
 
 
+class PatchedMeta(type):
+    pass
+
+
+PatchedMeta.__instancecheck__ = lambda cls, obj: True
+
+
+class Patched(metaclass=PatchedMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
 def make_base():
     return type("Made", (), {})
 
@@ -3677,6 +3690,11 @@ def ordered(value):
 
 def subclass_checked(value):
     if isinstance(value, Checked):
+        value.fields(",").append("x")
+
+
+def patched_meta(value):
+    if isinstance(value, Patched):
         value.fields(",").append("x")
 
 
@@ -3899,6 +3917,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("threaded", "exact"),
             ("ordered", "exact"),
             ("subclass_checked", "exact"),
+            ("patched_meta", "heuristic"),
             ("abstract", "heuristic"),
             ("abstract_known", "heuristic"),
             ("abstract_past_sentinel", "heuristic"),
