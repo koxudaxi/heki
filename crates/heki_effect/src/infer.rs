@@ -2786,6 +2786,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
         }
         self.cur.clear();
+        self.implied_memo.get_mut().clear();
+        let decided_inputs = self.decided_inputs();
         // The facts as transfers see them: a declared local has its declaration.
         let declared: Vec<(VarId, Fact)> =
             self.declared.keys().map(|v| (*v, self.fact(*v))).collect();
@@ -2840,6 +2842,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 shape,
                 |bb, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |bb, v| (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
+                |phi, p| decided_inputs.contains(&(phi, p)),
             )
         };
         let exact = exact_instances(self.f, shape, &facts, self.cx);
@@ -3034,13 +3037,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let mut entry: Option<Narrowed> = None;
         for &p in self.shape.preds(bb) {
-            let Some(at) = &n.entry[p.0 as usize] else {
+            let Some(edge) = self.edge(n, p, bb) else {
                 continue;
             };
-            let mut edge = at.clone();
-            if let Terminator::Branch { cond, then_bb, .. } = &self.f.block(p).terminator {
-                edge.extend(self.implied(n, *cond, *then_bb == bb, p, 0));
-            }
             entry = Some(match entry {
                 None => edge,
                 Some(acc) => intersect(acc, &edge),
@@ -3051,6 +3050,47 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Some(n) = &mut self.narrowing {
             n.entry[bb.0 as usize] = Some(entry);
         }
+    }
+
+    /// The narrowed types predecessor `p` hands `bb`: its own, and what its branch condition
+    /// implies on this edge. `None` when no pass reached `p`.
+    fn edge(&self, n: &Narrowing<'_>, p: BlockId, bb: BlockId) -> Option<Narrowed> {
+        let mut edge = n.entry[p.0 as usize].clone()?;
+        if let Terminator::Branch { cond, then_bb, .. } = &self.f.block(p).terminator {
+            edge.extend(self.implied(n, *cond, *then_bb == bb, p, 0));
+        }
+        Some(edge)
+    }
+
+    /// Each phi and predecessor whose input a true test decides the class of on the edge it
+    /// comes in by ([`Certainty::Decided`]), in a function where a test leaves a value open: what
+    /// [`open_values::open_values`] reads of a phi's inputs.
+    fn decided_inputs(&self) -> FxHashSet<(VarId, BlockId)> {
+        let mut out = FxHashSet::default();
+        let Some(n) = &self.narrowing else {
+            return out;
+        };
+        let open = VarMap::filter_map_each(n.entry.iter().flatten(), |_, (_, c)| {
+            (*c == Certainty::Open).then_some(())
+        });
+        if open.iter().all(VarMap::is_empty) {
+            return out;
+        }
+        for b in self.f.blocks.iter().filter(|b| !b.phis.is_empty()) {
+            for &p in self.shape.preds(b.id) {
+                let edge = self.edge(n, p, b.id).unwrap_or_default();
+                let decided = |v: VarId| {
+                    edge.get(n.value(v))
+                        .is_some_and(|(_, c)| *c == Certainty::Decided)
+                };
+                for phi in &b.phis {
+                    if (phi.incoming.iter()).any(|(q, v)| *q == p && decided(*v)) {
+                        out.insert((phi.dst, p));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The narrowed types that `cond` being `truth` implies, where the narrowed types at the
@@ -3305,13 +3345,14 @@ impl<'e, 'a> Engine<'e, 'a> {
     ) {
         let (x, (current, was)) = self.narrowed_at(n, value, from);
         if let Some(t) = self.narrow(current, classes, truth) {
-            let alone = |t: &Ty| {
-                let members = t.members();
-                !members.is_empty() && members.iter().all(|o| classes.contains(&o.class))
+            // What the test alone gives: instances of the tested classes, each of them.
+            let alone = || {
+                self.narrow(None, classes, true)
+                    .is_some_and(|only| only == t)
             };
             let certainty = if open || was == Certainty::Open {
                 Certainty::Open
-            } else if truth && t.as_ref().is_some_and(alone) {
+            } else if truth && alone() {
                 Certainty::Decided
             } else {
                 was

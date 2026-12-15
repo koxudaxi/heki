@@ -14,17 +14,21 @@ const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 /// class the test lets through need not define a method or an attribute as the tested class
 /// declares it, so what is read so is of a class known no better than the open value's,
 /// whatever the declarations say. Where a true test decides the class of such a value
-/// (`decided_at(bb, var)`), what is read from it there rests on that test alone.
+/// (`decided_at(bb, var)`), what is read from it there rests on that test alone, and so does a
+/// phi's input a test decides on the edge it comes in by (`decided_input(phi, pred)`).
 pub(super) fn open_values(
     shape: &FnShape<'_>,
     open_at: impl Fn(BlockId, VarId) -> bool,
     decided_at: impl Fn(BlockId, VarId) -> bool,
+    decided_input: impl Fn(VarId, BlockId) -> bool,
 ) -> FxHashSet<VarId> {
     let f = shape.f;
     let mut starts = Vec::new();
     for b in &f.blocks {
-        let joined = (b.phis.iter())
-            .filter(|p| (p.incoming.iter()).any(|(_, v)| *v != p.dst && open_at(b.id, *v)));
+        let joined = (b.phis.iter()).filter(|p| {
+            (p.incoming.iter())
+                .any(|(q, v)| *v != p.dst && open_at(b.id, *v) && !decided_input(p.dst, *q))
+        });
         starts.extend(joined.map(|p| p.dst));
         let read = (b.insts.iter()).filter_map(|i| read_through_class(&i.kind));
         starts.extend(
@@ -35,8 +39,13 @@ pub(super) fn open_values(
     let next = |v: VarId, out: &mut Vec<VarId>| {
         for u in shape.readers(v) {
             match *u {
-                Use::Phi(bb, _) | Use::Inst(bb, _) if decided_at(bb, v) => {}
-                Use::Phi(bb, i) => out.push(f.block(bb).phis[i as usize].dst),
+                Use::Inst(bb, _) if decided_at(bb, v) => {}
+                Use::Phi(bb, i) => {
+                    let phi = &f.block(bb).phis[i as usize];
+                    let joined =
+                        (phi.incoming.iter()).any(|(q, x)| *x == v && !decided_input(phi.dst, *q));
+                    out.extend(joined.then_some(phi.dst));
+                }
                 Use::Inst(bb, i) => out.extend(
                     read_through_class(&f.block(bb).insts[i as usize].kind)
                         .filter(|(_, from)| *from == v)
