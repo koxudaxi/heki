@@ -81,9 +81,9 @@ set that a cached function returned:
   resolves, and the project binds no name the call goes through to another object. The receiver
   is what the checks before the call leave of it (a failed `isinstance` test, an identity test
   with a sentinel, a true `isinstance` test). A true test, or a class pattern, of a class whose
-  metaclass is `abc.ABCMeta` or derives from it (an ABC, also one deriving from a
-  `collections.abc` class), which passes the classes any code registers with it, or a metaclass
-  that may decide the test itself, leaves the receiver one candidate only, also past
+  metaclass is `abc.ABCMeta` or derives from it (an ABC, also through a standard library base,
+  or a library base heki does not know), which passes the classes any code registers with it,
+  or a metaclass that may decide the test itself, leaves the receiver one candidate only, also past
   later tests on the same path, and the report is heuristic. A receiver
   that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
   iterating the subject yields: a stored item of a builtin container, also of a subclass that
