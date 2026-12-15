@@ -3182,7 +3182,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
         {
-            let open = truth && (classes.iter()).any(|k| self.cx.project.instance_test_open(k));
+            let open = truth
+                && (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb));
             self.narrow_value(n, value, (&classes, truth, open), from, out);
         }
     }

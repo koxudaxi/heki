@@ -2968,7 +2968,9 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
 
 const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
 from abc import ABC, ABCMeta
+from contextlib import AbstractContextManager
 from functools import cache
+from threading import Thread
 from typing import Generic, TypeIs, TypeVar
 
 from vendored_orm import ModelBase, Table
@@ -3033,6 +3035,23 @@ class Rows(Table):
         return sep.split(",")
 
 
+class Job(Thread):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class CheckedMeta(type):
+    def __subclasscheck__(cls, other):
+        return hasattr(other, "fields")
+
+
+class Checked(metaclass=CheckedMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
 def make_base():
     return type("Made", (), {})
 
@@ -3081,6 +3100,15 @@ class Plugin(metaclass=PluginMeta):
 class Sized(collections.abc.Sized):
     def __len__(self) -> int:
         return 0
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Session(AbstractContextManager):
+    def __exit__(self, *args):
+        return None
 
     @cache
     def items(self, key: str) -> list[str]:
@@ -3173,6 +3201,16 @@ def made(value):
         value.fields(",").append("x")
 
 
+def threaded(value):
+    if isinstance(value, Job):
+        value.fields(",").append("x")
+
+
+def subclass_checked(value):
+    if isinstance(value, Checked):
+        value.fields(",").append("x")
+
+
 def abstract(source):
     if isinstance(source, Catalog):
         source.items("new").append("x")
@@ -3224,6 +3262,11 @@ def by_derived_metaclass(source):
 
 def collection(source):
     if isinstance(source, Sized):
+        source.items("new").append("x")
+
+
+def context(source):
+    if isinstance(source, Session):
         source.items("new").append("x")
 
 
@@ -3345,16 +3388,17 @@ def change_stacked():
 /// the test. `abc.ABCMeta` passes a class registered with the tested class, which code heki does
 /// not see may register, and a metaclass may define `__instancecheck__`, so a call on the value
 /// may run another class's method and the claim is heuristic: for an ABC (also of
-/// `metaclass=ABCMeta`, a metaclass deriving from it, a `collections.abc` base, a project base),
-/// past a failed identity test with a sentinel and under a class pattern, for a class whose
-/// base heki cannot name, whose metaclass is unknown, and for one whose metaclass derives from a
-/// library metaclass heki does not read. An ordinary class, a generic one, one deriving from a
-/// library class heki takes as made by `type`, a plain mixin of an ABC, a class whose metaclass
-/// only makes its instances (a singleton), and a class with its own `register` method keep the
-/// claim exact, and so do a function declared `-> TypeIs[C]`, whose declaration heki takes as
-/// an annotation, a failed test leaving an ABC, and a test of an ordinary class beside a test
-/// of an ABC on another branch. A failed test, or a true test of an ordinary class, past a true
-/// test of an ABC leaves the value open.
+/// `metaclass=ABCMeta`, a metaclass deriving from it, a `collections.abc` base, a standard
+/// library base the bundled stubs derive from `abc.ABC`, a project base), past a failed
+/// identity test with a sentinel and under a class pattern, for a class whose base heki cannot
+/// name or the bundled stubs do not hold, whose metaclass is unknown, and for one whose
+/// metaclass derives from a library metaclass heki does not read. An ordinary class, a generic
+/// one, one deriving from a standard library class made by `type`, a plain mixin of an ABC, a
+/// class whose metaclass only makes its instances (a singleton) or only checks subclasses, and
+/// a class with its own `register` method keep the claim exact, and so do a function declared
+/// `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed test leaving an ABC,
+/// and a test of an ordinary class beside a test of an ABC on another branch. A failed test, or
+/// a true test of an ordinary class, past a true test of an ABC leaves the value open.
 #[test]
 fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
     let p = Project::new("mut114_open_instance_tests");
@@ -3378,8 +3422,10 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("generic", "exact"),
             ("singleton", "exact"),
             ("library_meta", "heuristic"),
-            ("library_base", "exact"),
+            ("library_base", "heuristic"),
             ("made", "heuristic"),
+            ("threaded", "exact"),
+            ("subclass_checked", "exact"),
             ("abstract", "heuristic"),
             ("abstract_known", "heuristic"),
             ("abstract_past_sentinel", "heuristic"),
@@ -3389,6 +3435,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("by_metaclass", "heuristic"),
             ("by_derived_metaclass", "heuristic"),
             ("collection", "heuristic"),
+            ("context", "heuristic"),
             ("inherited", "heuristic"),
             ("mixin", "exact"),
             ("own_register", "exact"),

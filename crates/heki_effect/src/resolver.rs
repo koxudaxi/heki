@@ -8341,40 +8341,46 @@ impl ProjectDecls {
     /// class that does not derive from it. `abc.ABCMeta` passes the classes registered with the
     /// class, which code heki does not see may register (a library, a plugin, a test), and those
     /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class is
-    /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read: a
-    /// class along its MRO is `abc.ABC`, a `collections.abc` class (also by its `typing` name) or
-    /// a protocol base ([`PROTOCOL_BASES`]), which `abc.ABCMeta` or a subclass of it makes (heki
-    /// takes another class outside the project as made by `type`, as
-    /// [`Self::has_custom_metaclass`] does), or names a metaclass heki cannot read
-    /// ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no class for,
-    /// unpacked keywords), or one along whose MRO a class is `abc.ABCMeta`, a class outside the
-    /// project but `type` and `object`, or a project class naming a metaclass of its own or
-    /// defining `__instancecheck__` or `__subclasscheck__`. A metaclass that only makes instances
-    /// (`__call__` of a singleton) leaves the test to `type`.
-    pub fn instance_test_open(&self, class: &str) -> bool {
+    /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read. A
+    /// class along its MRO is outside the project and no builtin, `object`, `Generic` or
+    /// `NamedTuple` ([`PLAIN_BASES`]), and the stubs `kb` bundles list `abc.ABC`, a protocol base
+    /// ([`PROTOCOL_BASES`]) or a `collections.abc` class along its MRO, or do not hold it. Or
+    /// one names a metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot
+    /// resolve, a base it names no class for, unpacked keywords), or one along whose MRO a class
+    /// is a class outside the project but `type` and `object` (`abc.ABCMeta` too), or a project
+    /// class naming a metaclass of its own or defining `__instancecheck__`. A metaclass that only
+    /// makes instances (`__call__` of a singleton) or checks subclasses leaves the test to `type`.
+    pub fn instance_test_open(&self, class: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decides = |m: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, m));
             match self.class(m) {
-                Some(d) => {
-                    let hooks = ["__instancecheck__", "__subclasscheck__"];
-                    d.custom_metaclass || hooks.iter().any(|h| d.members.contains(*h))
-                }
+                Some(d) => d.custom_metaclass || d.members.contains("__instancecheck__"),
                 None => !matches!(
                     m.as_str(),
                     "type" | "builtins.type" | "object" | "builtins.object"
                 ),
             }
         };
+        let stubs = kb.stubs();
+        let outside = |c: &str| {
+            if c.starts_with("builtins.") || (c != "abc.ABC" && PLAIN_BASES.contains(&c)) {
+                return false;
+            }
+            let along = stubs.class_mro(c).unwrap_or_default();
+            !stubs.holds_class(c)
+                || std::iter::once(stubs.canonical(c)).chain(along).any(|b| {
+                    b == "abc.ABC"
+                        || b.starts_with("collections.abc.")
+                        || PROTOCOL_BASES.contains(&b)
+                })
+        };
         self.is_project_class(&class)
             && self.mro(&class).iter().any(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 let Some(decl) = self.class(c) else {
-                    return c == "abc.ABC"
-                        || c.starts_with("collections.abc.")
-                        || heki_kb::CONTAINER_ABCS.contains(&c.as_str())
-                        || PROTOCOL_BASES.contains(&c.as_str());
+                    return outside(c);
                 };
                 match decl.metaclass.as_deref() {
                     None => decl.custom_metaclass,
