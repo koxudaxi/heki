@@ -2970,6 +2970,8 @@ const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC, ABCMeta
 from functools import cache
 from typing import TypeIs, final
 
+from vendored_orm import ModelBase
+
 MISSING = object()
 
 
@@ -3002,6 +3004,16 @@ class Singleton(type):
 
 
 class Settings(metaclass=Singleton):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class RecordMeta(ModelBase):
+    pass
+
+
+class Record(metaclass=RecordMeta):
     @cache
     def fields(self, sep: str) -> list[str]:
         return sep.split(",")
@@ -3306,6 +3318,11 @@ def singleton(value):
         value.fields(",").append("x")
 
 
+def library_meta(value):
+    if isinstance(value, Record):
+        value.fields(",").append("x")
+
+
 def made(value):
     if isinstance(value, Model):
         value.fields(",").append("x")
@@ -3420,8 +3437,9 @@ def own_register(source):
 /// `@cls.register` on a class a class method or a function nested in it defines, or through a
 /// subclass's own `register` that calls `ABCMeta.register` or another method or has a
 /// decorator that may replace it (one calling nothing but builtins, filling a table, keeps the
-/// test exact, and an instance attribute named `register` takes no call), and for a class whose base heki cannot name, whose metaclass is unknown. An
-/// ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
+/// test exact, and an instance attribute named `register` takes no call), for a class whose
+/// base heki cannot name, whose metaclass is unknown, and for one whose metaclass derives from
+/// a library metaclass heki does not read. An ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
 /// nothing is registered with, and a class with no ABC along its MRO whose own `register`
 /// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
 /// whose declaration heki takes as an annotation.
@@ -3446,6 +3464,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("meta_known", "heuristic"),
             ("plain", "exact"),
             ("singleton", "exact"),
+            ("library_meta", "heuristic"),
             ("made", "heuristic"),
             ("registered_known", "heuristic"),
             ("registered_unknown", "heuristic"),
