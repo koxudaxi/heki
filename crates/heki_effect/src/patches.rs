@@ -284,7 +284,7 @@ pub(crate) fn decorated_by_patcher(
     let patcher = |text: &String| {
         (module.decorator_symbol(text))
             .and_then(|s| kb.patch(&s))
-            .is_some_and(|patch| patch.patcher)
+            .is_some_and(|patch| patch.patcher && replaces_attributes(patch))
     };
     // A method is defined in its class's body.
     let class = || {
@@ -292,6 +292,16 @@ pub(crate) fn decorated_by_patcher(
         body.is_class_body.then_some(body)
     };
     f.decorators.iter().any(patcher) || class().is_some_and(|c| c.decorators.iter().any(patcher))
+}
+
+/// Whether `patch` binds attributes, which may be what a call runs, rather than items of a
+/// container (`patch.dict(os.environ, ...)`): the items of a project table a call goes through
+/// are the rebinding facts' (`ModuleDecls::rebound_globals`).
+pub(crate) fn replaces_attributes(patch: &Patch) -> bool {
+    matches!(
+        patch.writes,
+        PatchWrites::Attribute | PatchWrites::Attributes
+    )
 }
 
 /// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,

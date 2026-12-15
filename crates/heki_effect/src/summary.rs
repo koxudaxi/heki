@@ -14180,22 +14180,32 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Records where the patch the call at [`Self::pos`] (at `span`) makes is in force: the
-    /// `with` statement entering it, else from the call to the end of the function (`start()`,
-    /// `monkeypatch.setattr(...)`).
+    /// Records where the patch the call at [`Self::pos`] (at `span`) makes is in force: each
+    /// `with` statement entering it, else from the call to its first `stop()` after it, or to the
+    /// end of the function (`monkeypatch.setattr(...)`, a patcher's `start()`).
     fn patch_in_force_from(&mut self, span: Span) {
         let made = (self.f.block(self.pos.0).insts.get(self.pos.1)).and_then(|i| i.kind.dst());
-        let leaves = |i: &&heki_ir::Inst| match i.kind {
-            InstKind::ExitWith { mgr, .. } => Some(self.shape.copy_root(mgr)) == made,
-            _ => false,
-        };
-        let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
-        let statement = insts.filter(leaves).map(|i| i.span).next();
-        let to_the_end = Span {
-            start: span.start,
-            end: u32::MAX,
-        };
-        self.patched.spans.push(statement.unwrap_or(to_the_end));
+        let of_it = |v: &VarId| Some(self.shape.copy_root(*v)) == made;
+        let mut statements = Vec::new();
+        let mut end = u32::MAX;
+        for i in self.f.blocks.iter().flat_map(|b| &b.insts) {
+            match &i.kind {
+                InstKind::ExitWith { mgr, .. } if of_it(mgr) => statements.push(i.span),
+                InstKind::MethodCall { recv, method, .. }
+                    if method == "stop" && of_it(recv) && i.span.start > span.start =>
+                {
+                    end = end.min(i.span.start);
+                }
+                _ => {}
+            }
+        }
+        if statements.is_empty() {
+            statements.push(Span {
+                start: span.start,
+                end,
+            });
+        }
+        self.patched.spans.extend(statements);
     }
 
     /// Whether the call at `span` is a decorator of a statement of the function.
@@ -14340,7 +14350,7 @@ impl<'a> Extractor<'a> {
         if let Some(patch) = self.cx.kb.patch(&symbol) {
             // A patcher used as a decorator replaces its target in the function it decorates.
             if !(patch.patcher && self.decorates(span)) {
-                if self.opt_in.must_effects {
+                if self.opt_in.must_effects && patches::replaces_attributes(patch) {
                     self.patch_in_force_from(span);
                 }
                 let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())

@@ -2500,6 +2500,26 @@ fn a_function_applying_a_patch_establishes_no_wait_through_its_calls() {
             exact(17),
         ),
         (
+            "started",
+            "async def test_it():\n    fast = patch(\"time.sleep\")\n    fast.start()\n    retry_delay()\n",
+            heuristic(13),
+        ),
+        (
+            "stopped",
+            "async def test_it():\n    fast = patch(\"time.sleep\")\n    fast.start()\n    fast.stop()\n    retry_delay()\n",
+            exact(14),
+        ),
+        (
+            "entered_twice",
+            "async def test_it():\n    fast = patch(\"time.sleep\")\n    with fast:\n        pass\n    with fast:\n        retry_delay()\n",
+            heuristic(15),
+        ),
+        (
+            "items",
+            "async def test_it():\n    with patch.dict(\"os.environ\", {\"MODE\": \"offline\"}):\n        retry_delay()\n",
+            exact(12),
+        ),
+        (
             "no_patch",
             "async def test_it():\n    retry_delay()\n",
             exact(11),
