@@ -1105,13 +1105,19 @@ fn checks_that_do_not_rule_the_class_out_keep_the_report() {
 /// argument is an `Interrupted` (also passed by keyword) or a new error otherwise, predicates
 /// whose bodies test the class (joined with another test by `and` or `or`), a helper giving
 /// back the exception it is passed unless a `TypeGuard` of another class holds, and a failed
-/// `isinstance` of a class the callee raises.
+/// `isinstance` of a class the callee raises. `Interrupted` derives from a generic class.
 /// `_read` raises `Interrupted` before it changes anything and `KeyError` after it moved on,
 /// `_lookup` `UnknownFrame` after it moved on.
-const BY_HELPER_ERRORS: &str = r#"from typing import TypeGuard
+const BY_HELPER_ERRORS: &str = r#"from typing import Generic, TypeGuard, TypeVar
+
+R = TypeVar("R")
 
 
 class SDKError(Exception):
+    pass
+
+
+class KnownReason(SDKError, Generic[R]):
     pass
 
 
@@ -1125,7 +1131,7 @@ class DecodeError(SDKError):
     pass
 
 
-class Interrupted(SDKError):
+class Interrupted(KnownReason[str]):
     def __init__(self, reason: str, cause: BaseException | None = None) -> None:
         super().__init__(reason)
         self.cause = cause

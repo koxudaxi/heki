@@ -5018,6 +5018,9 @@ const NO_ATTRIBUTE_BASES: &[&str] = &[
 /// The bases that make a class a protocol (PEP 544, [`ProjectDecls::is_protocol`]).
 pub const PROTOCOL_BASES: &[&str] = &["typing.Protocol", "typing_extensions.Protocol"];
 
+/// The bases that make a class generic (PEP 484).
+const GENERIC_BASES: &[&str] = &["typing.Generic", "typing_extensions.Generic"];
+
 /// Where an import looks for the modules under a package ([`ProjectDecls::search_under`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Search {
@@ -7827,13 +7830,15 @@ impl ProjectDecls {
 
     /// Whether an `isinstance` test of `classes` is decided by the MRO of the object's class
     /// alone ([`crate::InstanceTest::nominal`]): each is a project class whose MRO holds only
-    /// project classes naming no metaclass and builtin classes (`Exception`, `dict`), whose
-    /// metaclass is `type`.
+    /// project classes naming no metaclass, builtin classes (`Exception`, `dict`), whose
+    /// metaclass is `type`, and `Generic`, whose metaclass is `type` too (it only takes type
+    /// arguments, `class Failure(Exception, Generic[T])`).
     pub(crate) fn nominal_classes(&self, classes: &[String]) -> bool {
         classes.iter().all(|class| {
             self.is_project_class(class)
                 && self.mro(class).iter().all(|c| {
                     c.starts_with("builtins.")
+                        || GENERIC_BASES.contains(&c.as_str())
                         || self.class(c).is_some_and(|d| d.metaclass.is_none())
                 })
         })
@@ -12414,8 +12419,7 @@ fn class_type_params<'c>(class: &'c ClassInfo, bases: &[String]) -> Option<&'c [
             .find(|(i, _)| bases.get(*i).is_some_and(|b| names.contains(&b.as_str())))
             .map(|(_, args)| args.as_slice())
     };
-    passed_to(&["typing.Generic", "typing_extensions.Generic"])
-        .or_else(|| passed_to(PROTOCOL_BASES))
+    passed_to(GENERIC_BASES).or_else(|| passed_to(PROTOCOL_BASES))
 }
 
 /// [`ClassDecl::container_base`] of the classes the module body makes, into `decls`, once their

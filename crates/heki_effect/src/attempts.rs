@@ -1037,8 +1037,9 @@ impl<'w, 't> ClassWalk<'w, 't> {
     }
 
     /// The truth of the condition `cond` where the calls given the exception give what
-    /// [`Self::gives`] says: such a result, its negation, or its comparison with `None` by `is`
-    /// or `is not`.
+    /// [`Self::gives`] says and the holders hold it: such a result, an `isinstance` test of a
+    /// holder ([`instance_outcome`]), their negation, or a result's comparison with `None` by
+    /// `is` or `is not`.
     fn outcome(&self, cond: VarId) -> Option<bool> {
         let none = |v: &VarId| {
             matches!(
@@ -1076,7 +1077,15 @@ impl<'w, 't> ClassWalk<'w, 't> {
                     let is_none = self.gives.get(&self.shape.copy_root(*side))?.none?;
                     return Some((is_none == (*op == CompareOpKind::Is)) != negated);
                 }
-                _ => return None,
+                // Type inference leaves a caught exception of unknown class, so a failed test of
+                // it narrows nothing: the test is decided here, as a returned one is
+                // ([`Returned::IsInstance`]).
+                kind => {
+                    let (x, classes, _) = self.types.isinstance_test(kind, self.tcx.project)?;
+                    let x = self.shape.copy_root(x);
+                    (self.holders.iter()).find(|h| self.shape.copy_root(**h) == x)?;
+                    return instance_outcome(self.tcx, self.mro, &classes).map(|o| o != negated);
+                }
             }
         }
     }
