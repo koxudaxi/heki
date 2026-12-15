@@ -8367,13 +8367,13 @@ impl ProjectDecls {
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         let decides = |m: &String| {
             self.read(|k| k.note(KeyKind::ClassFact, m));
-            match self.class(m) {
-                Some(d) => d.custom_metaclass || d.members.contains("__instancecheck__"),
-                None => !matches!(
-                    m.as_str(),
-                    "type" | "builtins.type" | "object" | "builtins.object"
-                ),
-            }
+            let plain = matches!(
+                m.as_str(),
+                "type" | "builtins.type" | "object" | "builtins.object"
+            );
+            self.class(m).map_or(!plain, |d| {
+                d.custom_metaclass || d.members.contains("__instancecheck__")
+            })
         };
         let stubs = kb.stubs();
         let ordinary =
