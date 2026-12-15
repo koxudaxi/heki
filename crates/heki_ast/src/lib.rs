@@ -729,6 +729,43 @@ pub fn decorator_uses(text: &str) -> Option<Vec<(String, bool, String)>> {
     Some(out)
 }
 
+/// How a fact read from a decorator takes a conditional one (`@a if c else b`), which decorates
+/// with one branch on each path ([`decorator_uses`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Branches {
+    /// The fact holds when it holds for every branch: one that makes a claim stronger (the
+    /// function's result is cached, its body never runs).
+    Every,
+    /// The fact holds when it holds for any branch: one that leaves a claim open (the class is
+    /// registered with an ABC, the first parameter may be no instance).
+    Any,
+}
+
+impl Branches {
+    /// Whether `holds` is true of the branches of the decorator `text` this rule takes, given
+    /// each branch's dotted name, whether it is called, and its own text ([`decorator_uses`]).
+    /// False for a decorator of another form.
+    pub fn hold(self, text: &str, mut holds: impl FnMut(&str, bool, &str) -> bool) -> bool {
+        let mut holds =
+            |(name, called, written): &(String, bool, String)| holds(name, *called, written);
+        decorator_uses(text).is_some_and(|uses| match self {
+            Self::Every => uses.iter().all(&mut holds),
+            Self::Any => uses.iter().any(&mut holds),
+        })
+    }
+}
+
+/// Whether one of `decorators` (their source texts) decorates with a dotted name whose last
+/// name is one of `names` (`staticmethod`, `abc.abstractmethod`), called or not, on the
+/// branches of a conditional one that `branches` takes.
+pub fn decorated_with(decorators: &[String], names: &[&str], branches: Branches) -> bool {
+    let named = |name: &str| names.contains(&name.rsplit('.').next().unwrap_or(name));
+    (decorators.iter())
+        // A branch names none of `names` that the text does not hold.
+        .filter(|d| names.iter().any(|n| d.contains(n)))
+        .any(|d| branches.hold(d, |name, _, _| named(name)))
+}
+
 /// Whether the decorator text is a dotted name or a call of one: the only forms whose head,
 /// the text before its first `(`, is what the decorator names.
 pub fn decorator_is_plain(text: &str) -> bool {

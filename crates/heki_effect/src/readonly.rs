@@ -1183,7 +1183,8 @@ pub(crate) fn cached_result<'t>(
     }
     let keeper = cache_decorator(&f.decorators, module)?;
     let resolve = |text: &str| module.resolve_dotted(text, false);
-    let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+    let receiver = f.owner_class_qualname.is_some()
+        && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
     if f.params.len() <= usize::from(receiver) {
         return None;
     }

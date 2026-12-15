@@ -1945,8 +1945,13 @@ const BUILTIN_CONTAINERS: &[&str] = &[
     "collections.Counter",
 ];
 
+/// Whether a decorator of `f` is one of `names` on every branch of a conditional one: each
+/// fact read with it makes a claim stronger (the result is kept and handed out again).
 fn decorated_as(module: &ModuleDecls, f: &IrFunction, names: &[&str]) -> bool {
-    f.decorators.iter().any(|d| module.decorator_is(d, names))
+    let every = heki_ast::Branches::Every;
+    f.decorators
+        .iter()
+        .any(|d| module.decorator_is(d, names, every))
 }
 
 /// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
@@ -2049,8 +2054,8 @@ impl<'a> Extractor<'a> {
                 uses.entry(op).or_default().push(&inst.kind);
             }
         }
-        let is_method =
-            f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod", "classmethod"]);
+        let is_method = f.owner_class_qualname.is_some()
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any);
         let self_vars = match (is_method, f.params.first()) {
             (true, Some(p)) => self_aliases(f, p.var),
             _ => FxHashSet::default(),
@@ -2278,7 +2283,8 @@ impl<'a> Extractor<'a> {
         {
             return;
         }
-        let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+        let receiver = f.owner_class_qualname.is_some()
+            && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let class_of = |v: VarId| match self.types.get(&v) {
             Some(Val::Inst(class, _)) => Some(class.as_str()),
             _ => None,
@@ -14188,8 +14194,10 @@ impl<'a> Extractor<'a> {
             self.summary.add_way(e, Vec::new(), false, chain, true);
         }
         if let Some(k) = entry.offloads_blocking_arg {
-            let bound_first =
-                self.f.owner_class_qualname.is_some() && !self.f.has_decorator(&["staticmethod"]);
+            let bound_first = self.f.owner_class_qualname.is_some()
+                && !self
+                    .f
+                    .has_decorator(&["staticmethod"], heki_ast::Branches::Any);
             let p = u32::from(k) + u32::from(bound_first);
             if p < 64 {
                 self.summary.offloads_blocking_params |= 1u64 << p;

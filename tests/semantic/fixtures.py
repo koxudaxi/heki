@@ -5,6 +5,7 @@ for Milestones M4-M6.
 """
 from __future__ import annotations
 
+from abc import ABC
 import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -1155,6 +1156,63 @@ def sentinel_default_held_tn(rows: dict[str, _Header]) -> None:
     row = rows.get("id", _NO_HEADER)
     if row is _NO_HEADER:
         row.split(",").append("x")
+
+
+def _traced_classmethod(fn):
+    def wrapped(cls, plugin):
+        return fn(cls, plugin)
+
+    return classmethod(wrapped)
+
+
+class _Bins(ABC):
+    @lru_cache(maxsize=None)
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class _Shelf(ABC):
+    @lru_cache(maxsize=None)
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class _Archive(ABC):
+    pass
+
+
+@_Shelf.register if os.getenv("LIVE") else _Archive.register
+class _Stocked:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class _Mounts(ABC):
+    @lru_cache(maxsize=None)
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @_traced_classmethod if os.getenv("DEBUG") else classmethod
+    def mount(cls, plugin):
+        return cls.register(plugin)
+
+
+def isinstance_unregistered_tp(source) -> None:
+    # EXPECT: MUT114 (nothing registers with the ABC: past the test the value is one of its own)
+    if isinstance(source, _Bins):
+        source.items("new").append("x")
+
+
+def isinstance_registered_conditionally_tn(source) -> None:
+    # MUST NOT report MUT114: a branch of the conditional decorator registers `_Stocked`
+    if isinstance(source, _Shelf):
+        source.items("new").append("x")
+
+
+def isinstance_mounted_tn(source) -> None:
+    # MUST NOT report MUT114: `mount` is a class method on either branch and registers with `cls`
+    if isinstance(source, _Mounts):
+        source.items("new").append("x")
 
 
 # ==============================================================================

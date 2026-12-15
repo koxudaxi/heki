@@ -1169,7 +1169,7 @@ fn own_attr_reads(
 ) -> FxHashMap<VarId, VarId> {
     let f = shape.f;
     let this = (f.params.first().map(|p| p.var))
-        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]));
+        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any));
     let (Some(owner), Some(this)) = (owner, this) else {
         return FxHashMap::default();
     };
@@ -2306,11 +2306,11 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     fn seed_params(&mut self) {
         let (cx, f) = (self.cx, self.f);
-        let is_static = f.has_decorator(&["staticmethod"]);
+        let is_static = f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         // Python hands `__new__` and the implicit class methods the class object first, as it
         // does a decorated class method.
-        let is_classmethod =
-            f.has_decorator(&["classmethod"]) || CLASS_FIRST_METHODS.contains(&f.name.as_str());
+        let is_classmethod = f.has_decorator(&["classmethod"], heki_ast::Branches::Any)
+            || CLASS_FIRST_METHODS.contains(&f.name.as_str());
         for (i, p) in f.params.iter().enumerate() {
             // A registration context types the parameter it binds the registering object to as
             // that object's class, whatever the annotation says. It binds a named parameter
@@ -2441,7 +2441,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn calls_predicate(&self) -> bool {
         let (cx, f) = (self.cx, self.f);
         let this = (self.owner.as_deref())
-            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]))
+            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any))
             .zip(f.params.first());
         let mut modules: FxHashMap<VarId, String> = FxHashMap::default();
         for i in f.blocks.iter().flat_map(|b| &b.insts) {

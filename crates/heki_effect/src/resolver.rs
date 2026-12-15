@@ -3126,13 +3126,15 @@ impl ModuleDecls {
 
     /// Whether the decorator `text` of a function of this module is one of `names`
     /// (`cached_property`, `lru_cache`, ...) by the last name of the symbol its head is bound
-    /// to ([`Self::decorator_symbol`]): an alias counts by that symbol's last name (`from
-    /// functools import cached_property as cached`, `cached = functools.cached_property`); an
-    /// object the module binds itself is none of `names` (an identity `def cache(fn)` caches
-    /// nothing).
-    pub fn decorator_is(&self, text: &str, names: &[&str]) -> bool {
-        self.decorator_symbol(text)
-            .is_some_and(|s| names.contains(&s.rsplit('.').next().unwrap_or(&s)))
+    /// to ([`Self::decorator_symbol`]), on the branches of a conditional one that `branches`
+    /// takes: an alias counts by that symbol's last name (`from functools import
+    /// cached_property as cached`, `cached = functools.cached_property`); an object the module
+    /// binds itself is none of `names` (an identity `def cache(fn)` caches nothing).
+    pub fn decorator_is(&self, text: &str, names: &[&str], branches: heki_ast::Branches) -> bool {
+        branches.hold(text, |_, _, branch| {
+            self.decorator_symbol(branch)
+                .is_some_and(|s| names.contains(&s.rsplit('.').next().unwrap_or(&s)))
+        })
     }
 
     /// The symbol the head of the decorator `text` is bound to at module scope: through this
@@ -3142,11 +3144,10 @@ impl ModuleDecls {
     /// `None` for an object the module binds itself (a class or function it defines, any other
     /// store of the name).
     pub fn decorator_symbol(&self, text: &str) -> Option<String> {
-        // A conditional or other expression decorates with no one object.
-        if !heki_ast::decorator_is_plain(text) {
+        let (head, _) = decorator_parts(text);
+        if head.is_empty() {
             return None;
         }
-        let (head, _) = decorator_parts(text);
         let first = head.split('.').next().unwrap_or(head);
         if self.imports.contains_key(first) || self.aliases.contains_key(first) {
             self.resolve_dotted(head, false)
@@ -4127,8 +4128,14 @@ pub(crate) fn string_literal(text: &str) -> Option<&str> {
 }
 
 /// A decorator's head and the arguments of its call (`record` and `frozen=False` of
-/// `record(frozen=False)`; no arguments without a call).
+/// `record(frozen=False)`; no arguments without a call). A decorator of another form has an
+/// empty head, which names nothing, and no arguments: a conditional one decorates with either
+/// branch ([`heki_ast::decorator_uses`]), so with no one object, and the reader of one object
+/// takes it as a decorator heki does not know.
 fn decorator_parts(text: &str) -> (&str, &str) {
+    if !heki_ast::decorator_is_plain(text) {
+        return ("", "");
+    }
     match text.split_once('(') {
         Some((h, rest)) => (h.trim(), rest.trim_end().strip_suffix(')').unwrap_or(rest)),
         None => (text.trim(), ""),
@@ -12850,7 +12857,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let (Some(owner), Some(first)) = (&f.owner_class_qualname, f.params.first()) else {
             continue;
         };
-        if f.has_decorator(&["staticmethod", "classmethod"]) {
+        if f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any) {
             continue;
         }
         let Some(c) = decls.classes.get_mut(owner) else {
@@ -13000,12 +13007,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         if !is_summarized_function(f) {
             continue;
         }
-        let is_staticmethod = f.has_decorator(&["staticmethod"]);
+        let is_staticmethod = f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let (readonly_params, mutable_params) = param_accesses(f, &decls);
         let decl = FunctionDecl {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_staticmethod,
-            is_classmethod: f.has_decorator(&["classmethod"]),
+            is_classmethod: f.has_decorator(&["classmethod"], heki_ast::Branches::Any),
             is_method: f.owner_class_qualname.is_some(),
             return_type: f
                 .return_annotation
@@ -13534,7 +13541,10 @@ fn attr_displays(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             match (&f.owner_class_qualname, f.params.first()) {
                 (Some(owner), Some(p))
                     if is_summarized_function(f)
-                        && !f.has_decorator(&["staticmethod", "classmethod"]) =>
+                        && !f.has_decorator(
+                            &["staticmethod", "classmethod"],
+                            heki_ast::Branches::Any,
+                        ) =>
                 {
                     (owner.as_str(), self_aliases(f, p.var))
                 }
@@ -13655,7 +13665,9 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let (Some(owner), Some(receiver)) = (&f.owner_class_qualname, f.params.first()) else {
             continue;
         };
-        if f.name != "__post_init__" || f.has_decorator(&["staticmethod", "classmethod"]) {
+        if f.name != "__post_init__"
+            || f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
+        {
             continue;
         }
         let caps = FnIndex::new(f, &input.ir.constants).attr_len_caps_at_returns(receiver.var);
@@ -15507,7 +15519,8 @@ fn class_attrs_rebound(
         let shape = &ix.shape;
         let receiver = match (&f.owner_class_qualname, f.params.first()) {
             (Some(owner), Some(p))
-                if is_summarized_function(f) && !f.has_decorator(&["staticmethod"]) =>
+                if is_summarized_function(f)
+                    && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any) =>
             {
                 Some((owner.as_str(), self_aliases(f, p.var)))
             }
@@ -15939,7 +15952,9 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             .filter_map(|d| {
                 let (head, args) = decorator_parts(d);
                 Some(ClassDecorator {
-                    head: resolve(head)?,
+                    // A conditional decorator, of either branch, stays as one heki does not
+                    // know: its empty head names nothing.
+                    head: resolve(head).or_else(|| head.is_empty().then(String::new))?,
                     frozen: keyword_bool(args, "frozen"),
                     kw_only: PassedFlag::of_args(args, "kw_only"),
                     hash: (dataclass_decorator(d, &resolve).is_some())
@@ -15971,7 +15986,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if let (Some(owner), Some(self_param)) = (&f.owner_class_qualname, f.params.first())
             && f.name == "__init__"
             && is_summarized_function(f)
-            && !f.has_decorator(&["staticmethod", "classmethod"])
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
         {
             let prefix = format!("{}.", self_param.name);
             let readonly = f
@@ -16075,10 +16090,13 @@ fn class_properties(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let Some((owner, name)) = method else {
             continue;
         };
-        let getter = f
-            .decorators
-            .iter()
-            .any(|d| decls.decorator_is(d, &["property", "abstractproperty"]));
+        let getter = f.decorators.iter().any(|d| {
+            decls.decorator_is(
+                d,
+                &["property", "abstractproperty"],
+                heki_ast::Branches::Every,
+            )
+        });
         let accessor = f.decorators.iter().any(|d| {
             decorator_parts(d)
                 .0
@@ -16219,8 +16237,8 @@ fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet
     };
     let receiver = |f: &IrFunction| {
         (
-            f.has_decorator(&["staticmethod"]),
-            f.has_decorator(&["classmethod"]),
+            f.has_decorator(&["staticmethod"], heki_ast::Branches::Any),
+            f.has_decorator(&["classmethod"], heki_ast::Branches::Any),
         )
     };
     let alike = |a: &IrFunction, b: &IrFunction| {
@@ -16321,7 +16339,7 @@ fn complete_decls(
         ) else {
             continue;
         };
-        if f.has_decorator(&["staticmethod", "classmethod"]) {
+        if f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any) {
             continue;
         }
         let prefix = format!("{}.", self_param.name);
@@ -16395,7 +16413,7 @@ pub(crate) fn is_summarized_function(f: &IrFunction) -> bool {
 
 /// A `@typing.overload` signature.
 pub(crate) fn is_overload(f: &IrFunction) -> bool {
-    f.has_decorator(&["overload"])
+    f.has_decorator(&["overload"], heki_ast::Branches::Every)
 }
 
 /// `FuncKey` qualname of an IR function (`<module>` for the module body).

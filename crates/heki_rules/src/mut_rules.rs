@@ -5179,9 +5179,13 @@ impl ReadOnlyReturns {
         let producers = ReadOnlyProducers::new(cx.config)?;
         let property = |k: &FuncKey, s: &EffectSummary| {
             cx.decls.module(&k.module).is_some_and(|m| {
-                s.decorators
-                    .iter()
-                    .any(|d| m.decorator_is(d, &["property", "cached_property"]))
+                s.decorators.iter().any(|d| {
+                    m.decorator_is(
+                        d,
+                        &["property", "cached_property"],
+                        heki_ast::Branches::Every,
+                    )
+                })
             })
         };
         let getters = cx

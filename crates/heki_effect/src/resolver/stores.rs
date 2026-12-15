@@ -2201,7 +2201,7 @@ pub(super) fn self_of<'f>(
 fn self_class(f: &IrFunction) -> Option<&str> {
     let summarized_method = is_summarized_function(f)
         && !f.params.is_empty()
-        && !f.has_decorator(&["staticmethod", "classmethod"]);
+        && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any);
     f.owner_class_qualname
         .as_deref()
         .filter(|_| summarized_method)

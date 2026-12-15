@@ -2966,13 +2966,57 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     );
 }
 
-const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC, ABCMeta
+const OPEN_INSTANCE_TESTS: &str = r#"import os
+from abc import ABC, ABCMeta
 from functools import cache
 from typing import TypeIs, final
 
 from vendored_orm import ModelBase
 
 MISSING = object()
+
+
+def traced_classmethod(fn):
+    def wrapped(cls, plugin):
+        return fn(cls, plugin)
+
+    return classmethod(wrapped)
+
+
+class Shelf(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Archive(ABC):
+    pass
+
+
+@Shelf.register if os.getenv("LIVE") else Archive.register
+class Stocked:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Mounts(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @traced_classmethod if os.getenv("DEBUG") else classmethod
+    def mount(cls, plugin):
+        return cls.register(plugin)
+
+
+class Wires(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @traced_classmethod
+    def wire(cls, plugin):
+        return cls.register(plugin)
 
 
 class HeaderMeta(type):
@@ -3424,14 +3468,92 @@ def unregistered(source):
 def own_register(source):
     if isinstance(source, Registry):
         source.items("new").append("x")
+
+
+def registered_conditionally(source):
+    if isinstance(source, Shelf):
+        source.items("new").append("x")
+
+
+def mounted_conditionally(source):
+    if isinstance(source, Mounts):
+        source.items("new").append("x")
+
+
+def wired(source):
+    if isinstance(source, Wires):
+        source.items("new").append("x")
 "#;
+
+/// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
+/// else lru_cache(4096)`): the report is heuristic, as no one decorator gives the arguments the
+/// exact claim reads. With a branch that keeps no result there is no report, and a plain cache
+/// keeps the claim exact.
+#[test]
+fn mut114_reads_a_conditional_cache_decorator_on_every_branch() {
+    let p = Project::new("mut114_conditional_cache");
+    p.write(
+        "sized.py",
+        r#"import os
+from functools import lru_cache
+
+
+def traced(fn):
+    return fn
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else lru_cache(maxsize=4096)
+def both(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else traced
+def one(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=4096)
+def plain(key: str) -> list[str]:
+    return key.split(",")
+
+
+def change_both():
+    both("a").append("b")
+
+
+def change_one():
+    one("a").append("b")
+
+
+def change_plain():
+    plain("a").append("b")
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [("change_both", "heuristic"), ("change_plain", "exact")],
+        "{diags:#?}"
+    );
+}
 
 /// A true `isinstance` test leaves a value of no known class, or of a class the test does not
 /// take, an instance of the tested class and its subclasses only where no other class passes
 /// the test. A metaclass may define `__instancecheck__`, and `abc.ABCMeta` passes a class
 /// registered with the tested class or with a subclass of it (by a call or as a decorator), and
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
-/// and the claim is heuristic, also past a failed identity test with a sentinel and under a
+/// and the claim is heuristic (a conditional class decorator registers with either branch, and
+/// `cls` registers in a method that a branch of a conditional decorator, or a decorator heki
+/// does not know, may make a class method), also past a failed identity test with a sentinel and under a
 /// class pattern, for a registration through `cls` in a class method an ABC inherits from a
 /// plain mixin and calls on a subclass, also in the decorator such a method returns, and
 /// `@cls.register` on a class a class method or a function nested in it defines, or through a
@@ -3484,6 +3606,9 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("hooked", "heuristic"),
             ("unregistered", "exact"),
             ("own_register", "exact"),
+            ("registered_conditionally", "heuristic"),
+            ("mounted_conditionally", "heuristic"),
+            ("wired", "heuristic"),
         ],
         "{diags:#?}"
     );

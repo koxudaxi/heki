@@ -166,7 +166,7 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let receiver = f.params.first().filter(|p| !p.is_vararg && !p.kw_only)?;
         let bound = !f.is_class_body
             && is_summarized_function(f)
-            && !f.has_decorator(&["staticmethod", "classmethod"]);
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any);
         bound.then_some((f, owner, receiver.var))
     });
     for (f, owner, receiver) in methods {
@@ -744,12 +744,15 @@ fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<Str
 
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
-/// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
-/// receiver heki names no global or attribute chain for (a local, `self`) is not read, but for
-/// the `cls` of a class method (`cls.register(C)`, `@cls.register`), also as a function nested
-/// in it reads it (a decorator the method returns), whose class comes second
-/// ([`ModuleDecls::cls_registrations`]). Third come the classes whose own `register` calls
-/// nothing but builtins ([`ModuleDecls::table_registers`]).
+/// class decorator registers (`@Mapping.register`, either branch of a conditional one), `*` for
+/// an argument heki cannot name. A receiver heki names no global or attribute chain for (a
+/// local, `self`) is not read, but for the `cls` of a class method (`cls.register(C)`,
+/// `@cls.register`), also as a function nested in it reads it (a decorator the method
+/// returns), whose class comes second ([`ModuleDecls::cls_registrations`]). A method is a class
+/// method there when a branch of a conditional decorator makes it one, or a decorator heki
+/// does not know may (a wrapper returning `classmethod(...)`): each registration opens the
+/// `isinstance` tests of the class. Third come the classes whose own `register` calls nothing
+/// but builtins ([`ModuleDecls::table_registers`]).
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
@@ -766,35 +769,39 @@ pub(super) fn abc_registrations(
     // `position` is.
     let classmethod_class = |owner: &IrFunction, position: usize| {
         let class = owner.owner_class_qualname.as_ref()?;
-        (position == 0 && owner.has_decorator(&["classmethod"]))
-            .then(|| format!("{}.{class}", decls.module_name))
+        let class_method = owner.has_decorator(&["classmethod"], heki_ast::Branches::Any)
+            || !super::is_called_as_defined(owner, decls);
+        (position == 0 && class_method).then(|| format!("{}.{class}", decls.module_name))
     };
-    for (qualname, class) in &decls.classes {
-        for dec in &class.decorators {
-            if let Some(receiver) = dec.head.strip_suffix(".register") {
-                (out.entry(receiver.to_owned()).or_default())
-                    .insert(format!("{}.{qualname}", decls.module_name));
-            }
-        }
-    }
-    // `@cls.register` on a class a class method defines, or a function nested in it, registers
-    // with the method's class: the function holding the class statement reads `cls`.
+    // A class decorator registers the class with what each branch names: `@Mapping.register`,
+    // or `@cls.register` on a class a class method defines, or a function nested in it, with
+    // the method's class (the function holding the class statement reads `cls`).
     // A class body is always lowered inside the scope holding its statement, the module body
     // included, so it has an `enclosing` function.
     for (g, holder) in (input.ir.functions.iter())
         .filter(|g| g.is_class_body)
         .filter_map(|g| Some((g, input.ir.function(g.enclosing?))))
     {
-        for name in g
+        let uses = g
             .decorators
             .iter()
-            .filter_map(|d| d.strip_suffix(".register"))
-        {
+            .filter_map(|d| heki_ast::decorator_uses(d));
+        for (head, _, _) in uses.flatten() {
+            let Some(name) = head.strip_suffix(".register") else {
+                continue;
+            };
             let at = match holder.params.iter().position(|p| p.name == name) {
                 Some(position) => Some((holder, position)),
                 None => (cells().param(input.ir, holder, name)).map(|(o, p)| (o, usize::from(p))),
             };
-            through_cls.extend(at.and_then(|(owner, position)| classmethod_class(owner, position)));
+            if let Some((owner, position)) = at {
+                through_cls.extend(classmethod_class(owner, position));
+            } else if let Some(receiver) = (decls.resolve_dotted(&head, true))
+                .and_then(|r| Some(r.strip_suffix(".register")?.to_owned()))
+            {
+                (out.entry(receiver).or_default())
+                    .insert(format!("{}.{}", decls.module_name, g.qualname));
+            }
         }
     }
     let bound = register_bindings(input, decls);
