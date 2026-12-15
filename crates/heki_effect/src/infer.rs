@@ -352,6 +352,9 @@ pub(crate) struct Inferred {
     value_of: FxHashMap<VarId, VarId>,
     /// [`Narrowing::tested`].
     tested: FxHashSet<VarId>,
+    /// The blocks and values of `narrowed` a true test of a class another class may pass
+    /// narrows ([`Narrowed`]).
+    opened: FxHashSet<(BlockId, VarId)>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
     /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
@@ -423,10 +426,14 @@ impl Inferred {
                 None => Some((*k, None)),
             })
             .collect();
-        let (value_of, tested) = if by_value.is_empty() {
-            (FxHashMap::default(), FxHashSet::default())
+        let (value_of, tested, opened) = if by_value.is_empty() {
+            Default::default()
         } else {
-            (self.value_of.clone(), self.tested.clone())
+            (
+                self.value_of.clone(),
+                self.tested.clone(),
+                self.opened.clone(),
+            )
         };
         let mut by_block: FxHashMap<BlockId, Vec<(VarId, Option<Val>)>> = FxHashMap::default();
         for (&(bb, value), val) in &by_value {
@@ -443,6 +450,7 @@ impl Inferred {
             by_value,
             value_of,
             tested,
+            opened,
             scope_of,
             scopes: scopes.len() + 1,
             copies_narrowed: FxHashMap::default(),
@@ -513,6 +521,8 @@ pub struct NarrowedVals {
     value_of: FxHashMap<VarId, VarId>,
     /// [`Narrowing::tested`].
     tested: FxHashSet<VarId>,
+    /// [`Inferred::opened`].
+    opened: FxHashSet<(BlockId, VarId)>,
     /// [`Self::scope`] of each block the checks narrow a value in.
     scope_of: FxHashMap<BlockId, usize>,
     /// [`Self::scopes`].
@@ -540,6 +550,23 @@ impl NarrowedVals {
         match self.get(bb, var) {
             Some(narrowed) => narrowed.map(|n| own.filter(|own| own.within(n)).unwrap_or(n)),
             None => own,
+        }
+    }
+
+    /// [`Self::val_at`] for a call that runs one implementation for certain only when the value
+    /// is of its class for certain: none where a true `isinstance` test, or a class pattern, of
+    /// a class another class may pass narrows the value on a path reaching block `bb`
+    /// ([`Narrowed`]). The value left is one candidate only, as it is before the test.
+    pub fn certain_val_at<'v>(
+        &'v self,
+        bb: BlockId,
+        var: VarId,
+        own: Option<&'v Val>,
+    ) -> Option<&'v Val> {
+        let value = self.value_of.get(&var).copied().unwrap_or(var);
+        match self.get(bb, var) {
+            Some(_) if self.opened.contains(&(bb, value)) => None,
+            _ => self.val_at(bb, var, own),
         }
     }
 
@@ -1169,7 +1196,7 @@ fn own_attr_reads(
 ) -> FxHashMap<VarId, VarId> {
     let f = shape.f;
     let this = (f.params.first().map(|p| p.var))
-        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]));
+        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any));
     let (Some(owner), Some(this)) = (owner, this) else {
         return FxHashMap::default();
     };
@@ -1861,13 +1888,14 @@ fn instance_of(class: &str) -> Obj {
 /// join: a call through it reaches that class on a path that does not rule it out.
 fn intersect(a: Narrowed, b: &Narrowed) -> Narrowed {
     a.into_iter()
-        .filter_map(|(v, t)| {
-            let joined = match (t, b.get(&v)?) {
+        .filter_map(|(v, (t, open))| {
+            let (other, other_open) = b.get(&v)?;
+            let joined = match (t, other) {
                 (None, None) => None,
                 (Some(t), Some(other)) => Some(t.join(other)?),
                 _ => return None,
             };
-            Some((v, joined))
+            Some((v, (joined, open || *other_open)))
         })
         .collect()
 }
@@ -1912,7 +1940,9 @@ fn pair(a: Elem, b: Elem) -> Elem {
 /// ([`values_named`]). `None` is a value of unknown class: the false branch of a test of every
 /// class the value may have. The annotation is a hint, and the branch runs for a caller passing
 /// something else, so the branch stays reachable and only calls through the value are unknown.
-type Narrowed = FxHashMap<VarId, Option<Ty>>;
+/// Beside each type, whether it rests on a true test of a class another class may pass
+/// ([`ProjectDecls::instance_test_open`]), on some path ([`NarrowedVals::certain_val_at`]).
+type Narrowed = FxHashMap<VarId, (Option<Ty>, bool)>;
 
 /// The catalog APIs handing back what a callable returns (`asyncio.to_thread(f, x)`) that one
 /// call is followed through, each running the next (`to_thread(run_in_threadpool, f)`).
@@ -2306,11 +2336,11 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     fn seed_params(&mut self) {
         let (cx, f) = (self.cx, self.f);
-        let is_static = f.has_decorator(&["staticmethod"]);
+        let is_static = f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         // Python hands `__new__` and the implicit class methods the class object first, as it
         // does a decorated class method.
-        let is_classmethod =
-            f.has_decorator(&["classmethod"]) || CLASS_FIRST_METHODS.contains(&f.name.as_str());
+        let is_classmethod = f.has_decorator(&["classmethod"], heki_ast::Branches::Any)
+            || CLASS_FIRST_METHODS.contains(&f.name.as_str());
         for (i, p) in f.params.iter().enumerate() {
             // A registration context types the parameter it binds the registering object to as
             // that object's class, whatever the annotation says. It binds a named parameter
@@ -2441,7 +2471,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn calls_predicate(&self) -> bool {
         let (cx, f) = (self.cx, self.f);
         let this = (self.owner.as_deref())
-            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]))
+            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any))
             .zip(f.params.first());
         let mut modules: FxHashMap<VarId, String> = FxHashMap::default();
         for i in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -2707,15 +2737,19 @@ impl<'e, 'a> Engine<'e, 'a> {
         let mut narrowed = FxHashMap::default();
         let mut value_of = FxHashMap::default();
         let mut tested = FxHashSet::default();
+        let mut opened = FxHashSet::default();
         if let Some(n) = self.narrowing.take() {
             for (b, entry) in (0u32..).zip(&n.entry) {
-                for (v, t) in entry.iter().flatten() {
+                for (v, (t, open)) in entry.iter().flatten() {
                     // An unknown class is kept even where the fact is already unknown: a copy
                     // declared with a class gets it back from its declaration without the entry.
                     if t.is_none()
                         || facts[v.0 as usize] != t.clone().map_or(Fact::Unknown, Fact::Known)
                     {
                         narrowed.insert((BlockId(b), *v), t.clone());
+                        if *open {
+                            opened.insert((BlockId(b), *v));
+                        }
                     }
                 }
             }
@@ -2743,6 +2777,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             narrowed,
             value_of,
             tested,
+            opened,
             exact,
             guessed,
         }
@@ -2760,7 +2795,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let own = self.unnarrowed(var);
         if !self.cur.is_empty()
             && let Some(n) = &self.narrowing
-            && let Some(narrowed) = self.cur.get(&n.value(var))
+            && let Some((narrowed, _)) = self.cur.get(&n.value(var))
         {
             let Some(t) = narrowed else {
                 return Ok(None);
@@ -3067,7 +3102,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         out: &mut Narrowed,
     ) {
         let is_object = |o: &Obj| o.class == "builtins.object";
-        let (x, current) = self.narrowed_at(n, test.value, from);
+        let (x, (current, open)) = self.narrowed_at(n, test.value, from);
         let members = current.map_or(&[][..], Ty::members);
         let kept: Vec<Obj> = (members.iter())
             .filter(|o| !is_object(o))
@@ -3075,22 +3110,23 @@ impl<'e, 'a> Engine<'e, 'a> {
             .collect();
         let only_sentinel = self.only_sentinel.get(&(test.call, test.arg));
         if kept.len() < members.len() && only_sentinel == Some(&true) {
-            out.insert(x, Ty::of_part(kept, members));
+            out.insert(x, (Ty::of_part(kept, members), open));
         }
     }
 
     /// The variable naming the value `value` names ([`Narrowing::value`]) and its type at the
-    /// entry of `from`: as the checks before narrow it, or as inferred.
+    /// entry of `from`: as the checks before narrow it, or as inferred, and whether it is open
+    /// there ([`Narrowed`]).
     fn narrowed_at<'n>(
         &'n self,
         n: &'n Narrowing<'_>,
         value: VarId,
         from: BlockId,
-    ) -> (VarId, Option<&'n Ty>) {
+    ) -> (VarId, (Option<&'n Ty>, bool)) {
         let x = n.value(value);
         let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
-            Some(narrowed) => narrowed.as_ref(),
-            None => self.need(value).ok().flatten(),
+            Some((narrowed, open)) => (narrowed.as_ref(), *open),
+            None => (self.need(value).ok().flatten(), false),
         };
         (x, current)
     }
@@ -3111,8 +3147,7 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a call of a function declared with the predicate `p` being `truth` gives the value
     /// `value` names (its first positional argument): what `isinstance(value, T)` being `truth`
-    /// gives by the classes the value's class derives from ([`Self::narrow_by_class`]), where a
-    /// false `TypeGuard` gives nothing. The declaration states the class, as an annotation does.
+    /// gives, where a false `TypeGuard` gives nothing.
     fn narrow_predicate(
         &self,
         n: &Narrowing<'_>,
@@ -3125,13 +3160,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         if (truth || p.narrows_false)
             && let Some(classes) = predicate_classes(self.cx.project, p, truth)
         {
-            let narrow = |t: Option<&Ty>| self.narrow_by_class(t, &classes, truth);
-            self.narrow_value(n, value, from, out, narrow);
+            self.narrow_value(n, value, (&classes, truth, false), from, out);
         }
     }
 
     /// What `isinstance(value, classes)` being `truth` gives the value `value` names, where the
-    /// narrowed types at the entry of `from` hold.
+    /// narrowed types at the entry of `from` hold. A true test of a class another class may pass
+    /// ([`ProjectDecls::instance_test_open`]) leaves the value open ([`Narrowed`]).
     fn narrow_instance(
         &self,
         n: &Narrowing<'_>,
@@ -3147,61 +3182,40 @@ impl<'e, 'a> Engine<'e, 'a> {
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
         {
-            let narrow = |t: Option<&Ty>| self.narrow(t, &classes, truth);
-            self.narrow_value(n, value, from, out, narrow);
+            let open = truth
+                && (classes.iter()).any(|k| self.cx.project.instance_test_open(k, self.cx.kb));
+            self.narrow_value(n, value, (&classes, truth, open), from, out);
         }
     }
 
-    /// What a test of the class of the value `value` names gives it (`narrow`, as
-    /// [`Self::narrow`] says), where the narrowed types at the entry of `from` hold.
+    /// What a test that the value `value` names is an instance of one of `classes` being
+    /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
+    /// The value is open where the test is `open`, and where it was: a later test narrows what
+    /// the open one left.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
         value: VarId,
+        (classes, truth, open): (&[String], bool, bool),
         from: BlockId,
         out: &mut Narrowed,
-        narrow: impl FnOnce(Option<&Ty>) -> Option<Option<Ty>>,
     ) {
-        let (x, current) = self.narrowed_at(n, value, from);
-        if let Some(t) = narrow(current) {
-            out.insert(x, t);
+        let (x, (current, was_open)) = self.narrowed_at(n, value, from);
+        if let Some(t) = self.narrow(current, classes, truth) {
+            out.insert(x, (t, open || was_open));
             n.tested.borrow_mut().insert(value);
         }
     }
 
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
-    /// the test narrows nothing ([`Self::narrow_by_class`]). Where the test of a tested class
-    /// may pass for a value of another class ([`ProjectDecls::instance_test_open`]), the type a
-    /// true test gives in place of `t` is one candidate only ([`Ty::opened`]): a call on the
-    /// value may run a method of a class registered with it, or of any class.
+    /// the test narrows nothing: true keeps the instances of those classes among what it may be,
+    /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
+    /// of no known type is an instance of them. When the instances met are more classes than
+    /// one type holds, the tested classes stand for them whole. False drops them unless a class
+    /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
+    /// An instance false keeps excludes the tested project subclasses of its class
+    /// ([`Obj::excluded`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
-        let narrowed = self.narrow_by_class(t, classes, truth);
-        if !truth
-            || !classes
-                .iter()
-                .any(|k| self.cx.project.instance_test_open(k))
-        {
-            return narrowed;
-        }
-        match narrowed {
-            Some(Some(narrowed)) if Some(&narrowed) != t => Some(Some(narrowed.opened())),
-            narrowed => narrowed,
-        }
-    }
-
-    /// [`Self::narrow`] by the classes the value's class derives from: true keeps the instances
-    /// of those classes among what it may be, and meets each other instance with each tested
-    /// class ([`Self::also_instance_of`]); a value of no known type is an instance of them. When
-    /// the instances met are more classes than one type holds, the tested classes stand for them
-    /// whole. False drops them unless a class has a custom metaclass. A value left with no
-    /// instance is of unknown class ([`Narrowed`]). An instance false keeps excludes the tested
-    /// project subclasses of its class ([`Obj::excluded`]).
-    fn narrow_by_class(
-        &self,
-        t: Option<&Ty>,
-        classes: &[String],
-        truth: bool,
-    ) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
             classes

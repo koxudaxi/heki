@@ -5749,35 +5749,62 @@ fn steps_sentinel_identity() -> Vec<Step> {
     ]
 }
 
-/// A call on a value a true `isinstance` test of an ABC narrows runs the ABC's method only while
-/// no module registers another class with it: the report turns heuristic once another module
-/// calls `register`, and exact again once that call goes. The server and the CLI are compared on
-/// certainty and message at each step.
-fn steps_registered_instance_test() -> Vec<Step> {
-    const BASE: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Catalog(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
-    const LIVE: &str =
-        "class LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
-    const REGISTERED: &str = "from pkg.catalog_base import Catalog\n\n\nclass LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nCatalog.register(LiveCatalog)\n";
-    const REPORTED: Reported = &[(13, "MUT114")];
+/// A call on a value a true `isinstance` test narrows runs the tested class's method for certain
+/// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
+/// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
+/// and exact again once it does not, and so does it once the metaclass the class names, in a
+/// third module, derives from `ABCMeta`, unsaved and saved. The server and the CLI are compared
+/// on certainty and message at each step.
+fn steps_abc_instance_test() -> Vec<Step> {
+    const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
+    const META: &str = "class CatalogMeta(type):\n    pass\n";
+    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
+    const REPORTED: Reported = &[(6, "MUT114")];
+    let abstract_base = PLAIN
+        .replace("from functools", "from abc import ABC\nfrom functools")
+        .replace("class Catalog:", "class Catalog(ABC):");
+    let with_meta = PLAIN.replace("class Catalog:", "class Catalog(metaclass=CatalogMeta):");
+    let abc_meta = "from abc import ABCMeta\n\n\nclass CatalogMeta(ABCMeta):\n    pass\n";
     vec![
         Step::new(
-            "a true isinstance test of an ABC nothing registers with leaves its instances",
+            "a true isinstance test of a class another module defines leaves its instances",
             vec![
-                Action::Create("pkg/catalog_base.py", BASE.to_owned()),
-                Action::Create("pkg/catalog_live.py", LIVE.to_owned()),
+                Action::Create("pkg/catalog_meta.py", META.to_owned()),
+                Action::Create("pkg/catalog_base.py", PLAIN.to_owned()),
+                Action::Create("pkg/catalog_use.py", USE.to_owned()),
             ],
         )
-        .reported("pkg/catalog_base.py", REPORTED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "another module registers a class with the ABC",
-            vec![save("pkg/catalog_live.py", REGISTERED)],
+            "the class derives from ABC",
+            vec![save("pkg/catalog_base.py", &abstract_base)],
         )
-        .reported("pkg/catalog_base.py", REPORTED),
+        .reported("pkg/catalog_use.py", REPORTED),
         Step::new(
-            "the registration goes",
-            vec![save("pkg/catalog_live.py", LIVE)],
+            "it derives from nothing again",
+            vec![save("pkg/catalog_base.py", PLAIN)],
         )
-        .reported("pkg/catalog_base.py", REPORTED),
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the class names a metaclass a third module defines",
+            vec![save("pkg/catalog_base.py", &with_meta)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "an unsaved edit makes the metaclass derive from ABCMeta",
+            vec![Action::Change("pkg/catalog_meta.py", abc_meta.to_owned())],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the edit is saved",
+            vec![save("pkg/catalog_meta.py", abc_meta)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the metaclass derives from type again",
+            vec![save("pkg/catalog_meta.py", META)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
     ]
 }
 
@@ -8553,6 +8580,19 @@ unresolved = "report"
             vec![Action::Save("pkg/knob_wrap.py", wrap("*args"))],
         )
         .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper is decorated with a context manager of another module, applied with a call",
+            vec![
+                save("pkg/knob_wrap.py", "from contextlib import contextmanager\n\n@contextmanager\ndef wrap(name):\n    yield name\n"),
+                save("pkg/knob_peek.py", "from pkg.knob_wrap import wrap\n\n@wrap(\"peek\")\ndef peek(knob, *rest):\n    knob.level = 1\n"),
+            ],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only that module changes it into a factory of a decorator handing an object of its own first",
+            vec![save("pkg/knob_wrap.py", "def wrap(name):\n    def decorate(fn):\n        def wrapper(*args, **kwargs):\n            return fn(object(), *args, **kwargs)\n\n        return wrapper\n\n    return decorate\n")],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
     ]
 }
 
@@ -17012,7 +17052,7 @@ sessions!(editing, Session::start, {
     own_get_forwarding: steps_own_get_forwarding,
     class_attribute_getters: steps_class_attribute_getters,
     sentinel_identity: steps_sentinel_identity,
-    registered_instance_test: steps_registered_instance_test,
+    abc_instance_test: steps_abc_instance_test,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,

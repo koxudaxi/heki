@@ -279,6 +279,22 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         takes_arguments: false,
         hands_on: false,
     },
+    // Django's `transaction.atomic`, bare or called with its options (`atomic(using="replica")`),
+    // decorates with an `Atomic`, a `contextlib.ContextDecorator`: each call runs the function
+    // inside a transaction with the call's arguments (`return func(*args, **kwds)`), and the
+    // transaction runs code around the body.
+    Decorator {
+        name: "atomic",
+        modules: Some(&["django.db.transaction"]),
+        keeps_call: false,
+        keeps_arguments: true,
+        keeps_return: false,
+        getter: false,
+        beside_cache: false,
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: true,
+        hands_on: false,
+    },
 ];
 
 /// The decorator of the table that `decorator` (its source text, on a function of the module

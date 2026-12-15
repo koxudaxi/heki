@@ -333,7 +333,7 @@ impl<'m> ItemOrigins<'m> {
         let position = func.params.iter().position(|p| p.var == v);
         let receiver = position == Some(0)
             && func.owner_class.is_some()
-            && !func.has_decorator(&["staticmethod"]);
+            && !func.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let source = position.and_then(|p| u8::try_from(p).ok()).map(|p| {
             if receiver {
                 ItemSource::Receiver

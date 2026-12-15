@@ -5179,9 +5179,13 @@ impl ReadOnlyReturns {
         let producers = ReadOnlyProducers::new(cx.config)?;
         let property = |k: &FuncKey, s: &EffectSummary| {
             cx.decls.module(&k.module).is_some_and(|m| {
-                s.decorators
-                    .iter()
-                    .any(|d| m.decorator_is(d, &["property", "cached_property"]))
+                s.decorators.iter().any(|d| {
+                    m.decorator_is(
+                        d,
+                        &["property", "cached_property"],
+                        heki_ast::Branches::Every,
+                    )
+                })
             })
         };
         let getters = cx
@@ -5906,15 +5910,17 @@ impl<'a> Mut202Fn<'a> {
     /// Whether the targets are every implementation the call can run is decided once for every
     /// project call ([`TypeCtx::inst_targets_complete`]: no protocol receiver, base heki knows
     /// nothing of, unresolved member of a union, or name the project binds to another object, R1,
-    /// R2, R5), with the values the checks guarding the block narrow, as the call's site is. An
-    /// instruction that is no call with a project callee gives nothing open.
+    /// R2, R5), with the values the checks guarding the block narrow, as the call's site is, but
+    /// one a true `isinstance` test of a class another class may pass narrows
+    /// ([`heki_effect::NarrowedVals::certain_val_at`]). An instruction that is no call with a
+    /// project callee gives nothing open.
     fn call_result(&self, bb: BlockId, inst: &'a Inst) -> MustResult<'a> {
         let shape = self.shape();
         let callees = result_call(&|v| shape.inst(v), self.sites, inst)
             .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
-        let val = |v| self.narrowed.val_at(bb, v, self.types.get(&v));
+        let val = |v| self.narrowed.certain_val_at(bb, v, self.types.get(&v));
         let complete = callees.is_empty()
             || (self.tcx).inst_targets_complete(&inst.kind, (shape, &self.types), val);
         match callees {

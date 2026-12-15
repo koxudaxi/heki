@@ -139,7 +139,8 @@ fn boxed_members(members: &KeySet<CalledMember>) -> Option<Box<[CalledMember]>> 
 /// its members are) and never `*args` / `**kwargs`; and every captured position of a nested scope
 /// (its enclosing function's parameter decides).
 fn module_params(f: &IrFunction, decls: &ModuleDecls, captured: Option<&CapturedParams>) -> u64 {
-    let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+    let receiver = f.owner_class_qualname.is_some()
+        && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
     let may_be_module = |annotation: Option<&str>| {
         annotation.is_none_or(|a| {
             (decls.resolve_annotation_ty(a))
@@ -200,7 +201,7 @@ impl Own {
         // An instance method's receiver is its first parameter: a method it calls on it may run
         // what it is handed.
         let receiver_class = (f.owner_class_qualname.as_deref())
-            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]))
+            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any))
             .filter(|_| f.params.first().is_some_and(|p| !p.is_vararg && !p.kw_only))
             .map(|class| format!("{}.{class}", decls.module_name));
         for kind in f.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.kind) {
