@@ -9,6 +9,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ContextDecorator
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
 import os
@@ -1814,6 +1815,42 @@ def decorated_atomic_tp(node: FreshNode) -> None:
 def decorated_audited_tn(node: FreshNode) -> None:
     # MUST NOT report EFF201: a library decorator heki does not know may hand other arguments
     _flag_audited(node)
+
+
+class _Traced(ContextDecorator):
+    def __enter__(self) -> _Traced:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class _TracedFresh(_Traced):
+    def __call__(self, fn):
+        def wrapper(*args, **kwargs):
+            return fn(FreshNode(), *args[1:], **kwargs)
+
+        return wrapper
+
+
+@_Traced()
+def _flag_traced(node) -> None:
+    node.flag = True
+
+
+@_TracedFresh()
+def _flag_traced_fresh(node) -> None:
+    node.flag = True
+
+
+def decorated_traced_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the context decorator runs the function with the call's arguments)
+    _flag_traced(node)
+
+
+def decorated_traced_fresh_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: the subclass's own __call__ may hand the function other arguments
+    _flag_traced_fresh(node)
 
 
 # ==============================================================================

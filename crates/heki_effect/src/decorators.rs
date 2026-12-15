@@ -295,6 +295,28 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         takes_arguments: true,
         hands_on: false,
     },
+    // OpenTelemetry's `Tracer.start_as_current_span(name, ...)`, applied as a decorator
+    // (`@tracer.start_as_current_span("upsert")`), returns a manager `contextmanager` or
+    // `_agnosticcontextmanager` makes, a `contextlib.ContextDecorator`: each call runs the
+    // function inside a new span with the call's arguments. The tracer is a module global, so
+    // the row is found through the class of the instance it holds.
+    Decorator {
+        name: "start_as_current_span",
+        modules: Some(&[
+            "opentelemetry.trace.Tracer",
+            "opentelemetry.trace.ProxyTracer",
+            "opentelemetry.trace.NoOpTracer",
+            "opentelemetry.sdk.trace.Tracer",
+        ]),
+        keeps_call: false,
+        keeps_arguments: true,
+        keeps_return: false,
+        getter: false,
+        beside_cache: false,
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: true,
+        hands_on: false,
+    },
 ];
 
 /// The decorator of the table that `decorator` (its source text, on a function of the module
