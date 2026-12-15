@@ -87,7 +87,8 @@ set that a cached function returned:
   leaves the receiver one candidate only, also past later tests on the same path, and the report
   is heuristic. So does a value the tested one flows into, whatever its declarations say: a join
   of it with another value, and what a method call, an attribute or item read, iteration,
-  `await`, or `with` gives from it. A receiver
+  `await`, or `with` gives from it, until a true test of an ordinary class that leaves only its
+  instances decides its class (`if not isinstance(p, Provider): p = Provider()` too). A receiver
   that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
   iterating the subject yields: a stored item of a builtin container, also of a subclass that
   defines `__getitem__`, what `__getitem__` gives where the class takes `__iter__` from
