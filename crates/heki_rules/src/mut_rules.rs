@@ -5179,9 +5179,13 @@ impl ReadOnlyReturns {
         let producers = ReadOnlyProducers::new(cx.config)?;
         let property = |k: &FuncKey, s: &EffectSummary| {
             cx.decls.module(&k.module).is_some_and(|m| {
-                s.decorators
-                    .iter()
-                    .any(|d| m.decorator_is(d, &["property", "cached_property"]))
+                s.decorators.iter().any(|d| {
+                    m.decorator_is(
+                        d,
+                        &["property", "cached_property"],
+                        heki_ast::Branches::Every,
+                    )
+                })
             })
         };
         let getters = cx
@@ -5603,6 +5607,8 @@ struct Mut202Fn<'a> {
     ix: FnIndex<'a>,
     key: FuncKey,
     types: FxHashMap<VarId, Val>,
+    /// What the checks give the values of `types` in the blocks they guard.
+    narrowed: heki_effect::NarrowedVals,
     ro: FxHashMap<VarId, Ro>,
     /// The tuples each value may be, as project functions return them ([`Self::tuple_facts`]).
     tuples: Answer<FxHashMap<VarId, TupleOrigins<'a>>>,
@@ -5796,6 +5802,7 @@ impl<'a> Mut202Fn<'a> {
         f: &'a IrFunction,
     ) -> Self {
         let key = CheckContext::key(unit, f);
+        let (types, narrowed) = tcx.infer_narrowed(f);
         Self {
             cx,
             unit,
@@ -5807,7 +5814,8 @@ impl<'a> Mut202Fn<'a> {
             ix: FnIndex::new(f, &unit.input.ir.constants),
             sites: sites.of(&key.qualname),
             key,
-            types: tcx.infer(f),
+            types,
+            narrowed,
             ro: FxHashMap::default(),
             tuples: Answer::Known(FxHashMap::default()),
             facts_by_call: std::cell::OnceCell::new(),
@@ -5845,7 +5853,7 @@ impl<'a> Mut202Fn<'a> {
                     };
                     let value = match &inst.kind {
                         InstKind::Copy { .. } => MustResult::Unset,
-                        _ => self.call_result(inst),
+                        _ => self.call_result(b.id, inst),
                     };
                     state.insert(dst, value);
                 }
@@ -5897,22 +5905,24 @@ impl<'a> Mut202Fn<'a> {
         (!runs_only_project).then_some(recv)
     }
 
-    /// What the call instruction `inst` is the result of: the one project function it resolves
-    /// to, or other when it resolves to several or to one with no summary. Whether the targets
-    /// are every implementation the call can run is decided once for every project call
-    /// ([`TypeCtx::inst_targets_complete`]: no protocol receiver, base heki knows nothing of,
-    /// unresolved member of a union, or name the project binds to another object, R1, R2, R5).
-    /// An instruction that is no call with a project callee gives nothing open.
-    fn call_result(&self, inst: &'a Inst) -> MustResult<'a> {
+    /// What the call instruction `inst`, in block `bb`, is the result of: the one project
+    /// function it resolves to, or other when it resolves to several or to one with no summary.
+    /// Whether the targets are every implementation the call can run is decided once for every
+    /// project call ([`TypeCtx::inst_targets_complete`]: no protocol receiver, base heki knows
+    /// nothing of, unresolved member of a union, or name the project binds to another object, R1,
+    /// R2, R5), with the values the checks guarding the block narrow, as the call's site is, but
+    /// one a true `isinstance` test of a class another class may pass narrows
+    /// ([`heki_effect::NarrowedVals::certain_val_at`]). An instruction that is no call with a
+    /// project callee gives nothing open.
+    fn call_result(&self, bb: BlockId, inst: &'a Inst) -> MustResult<'a> {
         let shape = self.shape();
         let callees = result_call(&|v| shape.inst(v), self.sites, inst)
             .filter(|call| call.result_step() == Some(ReturnStep::ITSELF))
             .and_then(|call| call.site)
             .map_or(&[][..], |site| site.project_callees());
+        let val = |v| self.narrowed.certain_val_at(bb, v, self.types.get(&v));
         let complete = callees.is_empty()
-            || self
-                .tcx
-                .inst_targets_complete(&inst.kind, (shape, &self.types), |v| self.types.get(&v));
+            || (self.tcx).inst_targets_complete(&inst.kind, (shape, &self.types), val);
         match callees {
             [bc] if self.cx.index.summary(&bc.callee).is_some() => MustResult::Of {
                 callee: &bc.callee,
