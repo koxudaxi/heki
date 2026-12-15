@@ -665,6 +665,135 @@ fn mut108_dataclass_transform_classes_and_fresh_branches() {
     );
 }
 
+// ========================================================= conditional decorators
+
+const CONDITIONAL_MODEL: &str = r#"import dataclasses
+import sys
+from dataclasses import dataclass, field
+
+SLOTS = sys.version_info >= (3, 10)
+FROZEN = sys.platform == "win32"
+
+
+def identity(cls):
+    return cls
+
+
+@(dataclass(frozen=True, slots=True) if SLOTS else dataclass(frozen=True))
+class Both:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclasses.dataclass(frozen=True) if SLOTS else (dataclass(frozen=True, eq=False) if FROZEN else dataclass(frozen=True)))
+class Nested:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclass(frozen=True) if SLOTS else dataclass(frozen=False))
+class SecondUnfrozen:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclass(frozen=False) if SLOTS else dataclass(frozen=True))
+class FirstUnfrozen:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclass(frozen=True) if SLOTS else dataclass)
+class SecondBare:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclass(frozen=True) if SLOTS else identity)
+class SecondNotDataclass:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclass(frozen=True) if SLOTS else dataclass(frozen=FROZEN))
+class SecondUnread:
+    tags: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Plain:
+    tags: list[str] = field(default_factory=list)
+
+
+class Derived(Both):
+    pass
+"#;
+
+const CONDITIONAL_USE: &str = r#"from pkg.model import (
+    Both,
+    Derived,
+    FirstUnfrozen,
+    Nested,
+    Plain,
+    SecondBare,
+    SecondNotDataclass,
+    SecondUnfrozen,
+    SecondUnread,
+)
+
+
+def both(c: Both) -> None:
+    c.tags.append("x")
+
+
+def nested(c: Nested) -> None:
+    c.tags.append("x")
+
+
+def second_unfrozen(c: SecondUnfrozen) -> None:
+    c.tags.append("x")
+
+
+def first_unfrozen(c: FirstUnfrozen) -> None:
+    c.tags.append("x")
+
+
+def second_bare(c: SecondBare) -> None:
+    c.tags.append("x")
+
+
+def second_not_dataclass(c: SecondNotDataclass) -> None:
+    c.tags.append("x")
+
+
+def second_unread(c: SecondUnread) -> None:
+    c.tags.append("x")
+
+
+def plain(c: Plain) -> None:
+    c.tags.append("x")
+
+
+def derived(c: Derived) -> None:
+    c.tags.append("x")
+"#;
+
+/// A dataclass decorator written as a conditional expression (`@(dataclass(frozen=True,
+/// slots=True) if SLOTS else dataclass(frozen=True))`) makes a frozen class when every branch is
+/// a dataclass call that passes `frozen=True`, however deep the branches nest and in whichever
+/// module the class is changed.
+#[test]
+fn mut108_conditional_dataclass_decorator_freezes_when_every_branch_does() {
+    let p = Project::new("mut108_conditional");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/model.py", CONDITIONAL_MODEL)
+        .write("pkg/use.py", CONDITIONAL_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT108"])),
+        vec![
+            d(u, 15, "both", "Both.tags"),
+            d(u, 19, "nested", "Nested.tags"),
+            d(u, 43, "plain", "Plain.tags"),
+            d(u, 47, "derived", "Both.tags"),
+        ]
+    );
+}
+
 // ========================================================= defaults, suppressions, `heki rule`
 
 #[test]

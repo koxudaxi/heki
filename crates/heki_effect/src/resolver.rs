@@ -1233,8 +1233,9 @@ pub struct ClassDecl {
     /// defines one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_stores: Option<Box<RestoreStores>>,
-    /// `@dataclass(frozen=True)` / `@dataclasses.dataclass(frozen=True)`, or a `NamedTuple`:
-    /// the class promises immutable instances (`MUT108`). Classes a PEP 681
+    /// `@dataclass(frozen=True)` / `@dataclasses.dataclass(frozen=True)` (on every branch of a
+    /// conditional decorator), or a `NamedTuple`: the class promises immutable instances
+    /// (`MUT108`). Classes a PEP 681
     /// `dataclass_transform(frozen_default=True)` builds are frozen too, and the subclasses of a
     /// frozen class keep the promise for its fields: both are resolved across modules
     /// (`ProjectDecls::readonly_attr`).
@@ -4535,14 +4536,61 @@ fn common_specifiers(a: &[String], b: &[String]) -> Box<[String]> {
         .collect()
 }
 
-/// Whether the class decorator `text` (its source) is `dataclass` / `dataclasses.dataclass`
-/// (resolved through the module's imports), and then whether it passes `frozen=True`.
-pub(crate) fn dataclass_decorator(
-    text: &str,
+/// The arguments the class decorator `text` (its source) passes to `dataclass` /
+/// `dataclasses.dataclass` (resolved through the module's imports), `None` for any other
+/// decorator. A conditional decorator decorates with one branch on each path
+/// ([`heki_ast::decorator_uses`]), so it is a dataclass decorator when every branch is, and its
+/// arguments are those every branch passes alike: a keyword some branch passes otherwise or not
+/// at all reads as `key=?`, a value that is no literal, so each fact read from the arguments
+/// (`frozen`, `slots`, `init`, `kw_only`, `eq`) takes only what every branch gives.
+pub(crate) fn dataclass_args<'t>(
+    text: &'t str,
     resolve: &impl Fn(&str) -> Option<String>,
-) -> Option<bool> {
+) -> Option<Cow<'t, str>> {
+    let is_dataclass = |head: &str| resolve(head).is_some_and(|fqn| fqn == "dataclasses.dataclass");
     let (head, args) = decorator_parts(text);
-    (resolve(head)? == "dataclasses.dataclass").then(|| keyword_bool(args, "frozen") == Some(true))
+    if !head.is_empty() {
+        return is_dataclass(head).then_some(Cow::Borrowed(args));
+    }
+    let branches = (heki_ast::decorator_uses(text).iter())
+        .map(|branch| {
+            let (head, args) = decorator_parts(&branch.as_ref()?.2);
+            is_dataclass(head).then(|| args.to_owned())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let args: Vec<&str> = branches.iter().map(String::as_str).collect();
+    Some(Cow::Owned(common_args(&args)))
+}
+
+/// The arguments `branches` (the source between the parentheses of each call) pass alike, and
+/// `key=?` for each keyword that a branch passes with another text or does not pass.
+fn common_args(branches: &[&str]) -> String {
+    let passed: Vec<Vec<&str>> = (branches.iter())
+        .map(|args| {
+            (split_top_level(args, ',').into_iter())
+                .filter(|a| !a.is_empty())
+                .collect()
+        })
+        .collect();
+    fn key(arg: &str) -> &str {
+        arg.split_once('=').map_or(arg, |(k, _)| k.trim())
+    }
+    fn argument<'a>(args: &[&'a str], k: &str) -> Option<&'a str> {
+        args.iter().copied().find(|a| key(a) == k)
+    }
+    let mut keys: Vec<&str> = passed.iter().flatten().map(|a| key(a)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let joined: Vec<String> = (keys.into_iter())
+        .map(|k| {
+            let first = passed.first().and_then(|args| argument(args, k));
+            match first {
+                Some(a) if passed.iter().all(|args| argument(args, k) == Some(a)) => a.to_owned(),
+                _ => format!("{k}=?"),
+            }
+        })
+        .collect();
+    joined.join(", ")
 }
 
 /// Whether the decorator `text` is PEP 681 `typing.dataclass_transform` /
@@ -16140,11 +16188,9 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let mut found: Vec<Found> = Vec::new();
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        let decorator = body
-            .decorators
-            .iter()
-            .find_map(|d| Some((d, dataclass_decorator(d, &resolve)?)));
-        let dataclass = decorator.map(|(_, frozen)| frozen);
+        let dataclass_call = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
+        let dataclass =
+            (dataclass_call.as_deref()).map(|args| keyword_bool(args, "frozen") == Some(true));
         let named_tuple = decls.classes.get(&body.qualname).is_some_and(|c| {
             c.bases
                 .iter()
@@ -16176,16 +16222,15 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                     head: resolve(head).or_else(|| head.is_empty().then(String::new))?,
                     frozen: keyword_bool(args, "frozen"),
                     kw_only: PassedFlag::of_args(args, "kw_only"),
-                    hash: (dataclass_decorator(d, &resolve).is_some())
-                        .then(|| DataclassHash::of_args(args)),
+                    hash: dataclass_args(d, &resolve).map(|args| DataclassHash::of_args(&args)),
                 })
             })
             .collect();
         found.push(Found {
             qualname: body.qualname.clone(),
             is_frozen: named_tuple || dataclass == Some(true),
-            dataclass: decorator.map(|(text, _)| {
-                if keyword_bool(decorator_parts(text).1, "slots") == Some(true) {
+            dataclass: dataclass_call.map(|args| {
+                if keyword_bool(&args, "slots") == Some(true) {
                     Dataclass::Slots
                 } else {
                     Dataclass::Defaults

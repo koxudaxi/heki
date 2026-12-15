@@ -4,8 +4,8 @@
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, const_literal, dataclass_decorator, decorator_parts,
-    is_summarized_function, literal_value, qualifiers, split_top_level,
+    ModuleDecls, NamedAttr, PartialAttr, const_literal, dataclass_args, is_summarized_function,
+    literal_value, qualifiers, split_top_level,
 };
 use crate::ModuleInput;
 use crate::types::{Getter, HeldKeywords};
@@ -335,13 +335,10 @@ fn class_body_names(
                 .push((bb.id, inst.span.start, binding));
         }
     }
-    let dataclass = body
-        .decorators
-        .iter()
-        .find(|d| dataclass_decorator(d, &resolve).is_some());
+    let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
     // The `__init__` a stdlib `@dataclass` generates stores each field it takes: `init` left on,
     // and no `__init__` of the class's own, which it would keep.
-    let generated_init = dataclass.is_some_and(|d| init_left_on(decorator_parts(d).1))
+    let generated_init = dataclass.as_deref().is_some_and(init_left_on)
         && !bindings.contains_key("__init__")
         && !decls
             .functions
