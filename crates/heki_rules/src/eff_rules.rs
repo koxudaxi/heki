@@ -6,9 +6,10 @@ use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
-    call_verb, contract_places, counts_references, group_texts, helper_changes_field,
-    initializes_itself, parse_call_targets, parse_read_targets, parse_targets, project_classes,
-    reports_unresolved, site_callee, split_item, write_attribute, write_hits,
+    call_verb, called_members, contract_places, counts_references, group_texts,
+    helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
+    parse_targets, project_classes, reports_unresolved, site_callee, split_item, write_attribute,
+    write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -3587,6 +3588,10 @@ struct Found {
     /// What each of [`Self::sites`] is, for the kinds whose reports list their sites (what a
     /// boundary cannot judge, `Diagnostic::unresolved_sites`); empty for the others.
     listed: BTreeMap<SiteId, Listed>,
+    /// What each of [`Self::sites`] of a `forbid-calls` report calls of the targets it matches,
+    /// as a baseline keys the report ([`called_members`]): the targets may name it by a glob
+    /// or by another spelling. Empty for the other kinds, which name what they reach.
+    called: BTreeMap<SiteId, String>,
 }
 
 /// A site a report lists, at `span` of `path`: its line and column are rendered with the report.
@@ -3694,10 +3699,26 @@ fn note<K: Ord>(
             entry: None,
             sites: BTreeSet::new(),
             listed: BTreeMap::new(),
+            called: BTreeMap::new(),
         }
     });
     found.sites.insert(site);
     found
+}
+
+impl Found {
+    /// What a `forbid-calls` report reaches ([`Found::called`]), each callee with the sites
+    /// calling it, `None` for a report of another kind.
+    fn called_reached(&self) -> Option<Vec<Reached>> {
+        let mut sites: BTreeMap<String, u32> = BTreeMap::new();
+        for called in self.called.values() {
+            *sites.entry(format!("calls:{called}")).or_default() += 1;
+        }
+        let reached = sites
+            .into_iter()
+            .map(|(name, sites)| Reached { name, sites });
+        (!self.called.is_empty()).then(|| reached.collect())
+    }
 }
 
 /// [`note`] for a site the report lists, which `listed` describes ([`Found::listed`]).
@@ -3734,6 +3755,7 @@ fn note_environment(
             entry: None,
             sites: BTreeSet::new(),
             listed: BTreeMap::new(),
+            called: BTreeMap::new(),
         };
         (found, how, name)
     });
@@ -4754,7 +4776,9 @@ impl<'a> Reach<'a> {
         let caller = self.name_of(i, func).clone();
         for group in b.forbid_calls.called(cx.decls, site) {
             let nodes = &self.nodes;
-            note(&mut self.calls, group, (func.fqn(), site.span), || {
+            let called = called_members(&b.forbid_calls, &group, site);
+            let id = (func.fqn(), site.span);
+            let found = note(&mut self.calls, group, id.clone(), || {
                 let mut chain = chain_to(nodes, i);
                 chain.push(CallHop {
                     caller: caller.clone(),
@@ -4764,6 +4788,7 @@ impl<'a> Reach<'a> {
                 });
                 (chain, site.span, call_verb(site, reference))
             });
+            found.called.insert(id, called);
         }
     }
 
@@ -6312,9 +6337,10 @@ impl<'a> Reach<'a> {
                 _ => (Vec::new(), None),
             };
             for t in calls {
-                note(&mut self.calls, vec![t], site.clone(), || {
+                let found = note(&mut self.calls, vec![t], site.clone(), || {
                     (chain(), a.span, a.kind.describe())
                 });
+                found.called.insert(site.clone(), a.name.clone());
             }
             if let Some((text, entry)) = read {
                 let found = note(&mut self.reads, text, site.clone(), || {
@@ -6546,7 +6572,10 @@ impl<'a> Reach<'a> {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
                 d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
-                reaching(d, target);
+                match found.called_reached() {
+                    Some(called) => d.reached = called,
+                    None => reaching(d, target),
+                }
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
