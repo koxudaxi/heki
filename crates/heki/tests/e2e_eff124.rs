@@ -1653,6 +1653,30 @@ def store(data: str) -> None:
         send(data, backup=True)
 "#;
 
+/// A module bound by a relative import in a package and by a plain import run as a script, whose
+/// exception class a clause names: on both paths it does not take the `ValueError`.
+const DUAL: &str = r#"if __package__:
+    from . import errors
+else:
+    import errors
+
+
+def parse(text: str) -> str:
+    print(text)
+    if not text:
+        raise ValueError(text)
+    return text
+
+
+def load(text: str) -> str:
+    try:
+        return parse(text)
+    except errors.Refused:
+        raise
+    except ValueError:
+        return parse(text + "x")
+"#;
+
 const BRANCHES: &str = r#"import sys
 
 
@@ -1704,6 +1728,8 @@ fn a_name_bound_on_several_paths_is_each_of_its_classes() {
     p.write("pkg/switched.py", SWITCHED);
     p.write("pkg/client.py", CLIENT);
     p.write("pkg/ev.py", BRANCHES);
+    p.write("pkg/errors.py", "class Refused(Exception):\n    pass\n");
+    p.write("pkg/dual.py", DUAL);
     let last_derives = BRANCHES
         .replace("sys.platform == \"linux\"", "sys.platform != \"linux\"")
         .replace("class Busy(Retry)", "class Busy(Other)")
@@ -1715,6 +1741,7 @@ fn a_name_bound_on_several_paths_is_each_of_its_classes() {
     // `ev.store` and `ev_last.store` (`Busy` derives from `Retry` on Linux only). In `save`,
     // `except Exception` takes the exception on every path.
     let expected = [
+        "pkg/dual.py:20: This second attempt of `parse` over the same input may repeat what the call at line 16 changed before it raised `ValueError`: the output",
         "pkg/ev.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
         "pkg/ev_last.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
         "pkg/fallback.py:26: This second attempt of `parse` over the same input may repeat what the call at line 24 changed before it raised `ValueError`: the output",

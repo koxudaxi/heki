@@ -203,13 +203,13 @@ pub fn classes_named(
     test: BlockId,
     v: VarId,
 ) -> Vec<String> {
-    let named = match defined_in(shape, test, v) {
+    match defined_in(shape, test, v) {
         Some(InstKind::AttrLoad { obj, attr, .. }) => {
             member_named(shape, tcx, decls, test, *obj, attr)
         }
-        kind => kind.and_then(|kind| global_named(tcx, kind)),
-    };
-    named.map_or_else(Vec::new, |named| named.named().to_vec())
+        kind => (kind.and_then(|kind| global_named(tcx, kind)))
+            .map_or_else(Vec::new, |named| named.named().to_vec()),
+    }
 }
 
 /// The fqn of the one object of `named`, when there is one.
@@ -217,9 +217,9 @@ fn one_named(mut named: Vec<String>) -> Option<String> {
     (named.len() == 1).then(|| named.pop()).flatten()
 }
 
-/// What `obj.attr` names when the value `obj` (computed in block `at`) names a module or a class
-/// ([`classes_named`]): each object of a name bound on several paths
-/// ([`ProjectDecls::named_on_paths`]).
+/// The fqns of the objects `obj.attr` names when the value `obj` (computed in block `at`) names
+/// modules or classes ([`classes_named`]): per object `obj` may be, each object of a name bound
+/// on several paths ([`ProjectDecls::named_on_paths`]).
 fn member_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -227,15 +227,19 @@ fn member_named(
     at: BlockId,
     obj: VarId,
     attr: &str,
-) -> Option<Ty> {
-    let Ty::Ref(owner) = global_named(tcx, defined_in(shape, at, obj)?)? else {
-        return None;
+) -> Vec<String> {
+    let Some(owners) = defined_in(shape, at, obj).and_then(|kind| global_named(tcx, kind)) else {
+        return Vec::new();
     };
-    let name = format!("{owner}.{attr}");
-    Some(
-        (decls.named_on_paths(&name, tcx.asker()))
-            .unwrap_or_else(|| Ty::Ref(decls.object_named(&name, tcx.asker()))),
-    )
+    (owners.named().iter())
+        .flat_map(|owner| {
+            let name = format!("{owner}.{attr}");
+            (decls.named_on_paths(&name, tcx.asker()))
+                .unwrap_or_else(|| Ty::Ref(decls.object_named(&name, tcx.asker())))
+                .named()
+                .to_vec()
+        })
+        .collect()
 }
 
 /// The instruction computing `v` in block `at`.
@@ -294,8 +298,7 @@ impl WithExit<'_> {
                     star_from,
                     ..
                 } => (
-                    (member_named(shape, tcx, decls, at, *recv, method))
-                        .and_then(|named| one_named(named.named().to_vec())),
+                    one_named(member_named(shape, tcx, decls, at, *recv, method)),
                     args,
                     star_from,
                 ),
