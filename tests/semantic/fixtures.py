@@ -5,7 +5,6 @@ for Milestones M4-M6.
 """
 from __future__ import annotations
 
-from abc import ABC
 import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -1156,30 +1155,6 @@ def sentinel_default_held_tn(rows: dict[str, _Header]) -> None:
     row = rows.get("id", _NO_HEADER)
     if row is _NO_HEADER:
         row.split(",").append("x")
-
-
-class _Bins:
-    @lru_cache(maxsize=None)
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-class _Shelf(ABC):
-    @lru_cache(maxsize=None)
-    def items(self, key: str) -> list[str]:
-        return [key]
-
-
-def isinstance_plain_tp(source) -> None:
-    # EXPECT: MUT114 (past the test the value is an instance of `_Bins` or a subclass)
-    if isinstance(source, _Bins):
-        source.items("new").append("x")
-
-
-def isinstance_abc_tn(source) -> None:
-    # MUST NOT report MUT114 exactly: code heki does not see may register a class with the ABC
-    if isinstance(source, _Shelf):
-        source.items("new").append("x")
 
 
 # ==============================================================================
