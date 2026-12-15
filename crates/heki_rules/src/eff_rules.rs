@@ -297,28 +297,23 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
-                d.finding = Some(claimed_finding(r, tier));
+                d.finding = claimed_finding(r, tier);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
     }
 }
 
-/// What an `EFF101` or `EFF105` report claims ([`blocking_finding`]): the chain its exact claim
-/// establishes and the calls with the effect it names, one per implementation, or else the
-/// chain it shows and the call ending it.
-fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> String {
-    match &r.must {
-        Some(must) if tier == Certainty::Exact && !must.witnesses.is_empty() => {
-            let chain: Vec<&CallHop> = must.chain.iter().map(|h| &**h).collect();
-            let sinks: Vec<&CallHop> = must.witnesses.iter().map(|h| &**h).collect();
-            blocking_finding(r.effect, &chain, &sinks)
-        }
-        _ => {
-            let chain: Vec<&CallHop> = r.chain.iter().collect();
-            blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..])
-        }
-    }
+/// What an `EFF101` or `EFF105` report claims ([`blocking_finding`]): the chain it shows and the
+/// call ending it, for an exact report only a blocking call the reported call is itself. An
+/// exact claim through helpers establishes that the blocking call runs, not that it runs through
+/// the calls a boundary's chain shows: another implementation of a method, or a helper the
+/// boundary allows, may make it.
+fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> Option<String> {
+    let chain: Vec<&CallHop> = r.chain.iter().collect();
+    let direct = r.must.as_ref().is_some_and(|must| must.chain.len() == 1);
+    (tier == Certainty::Heuristic || direct)
+        .then(|| blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..]))
 }
 
 /// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect, each call of

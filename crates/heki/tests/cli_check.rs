@@ -2266,13 +2266,12 @@ fn naming_a_configuration_file_shows_every_report() {
         "from app.slow import refresh\n\n__all__ = [\"refresh\"]\n",
     )
     .write("app/concat.py", SLOW);
-    // A contract added to the configuration reports in `app/api.py`, in place of the `EFF101`
-    // report of the same call.
+    // A contract added to the configuration reports in `app/api.py`.
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"quick\"\nscopes = [\"app.api.handler\"]\nforbid = [\"sleep\"]\n",
     );
-    let every = ["app/api.py:5:5", "app/concat.py:4:9"];
+    let every = ["app/api.py:5:5", "app/api.py:5:5", "app/concat.py:4:9"];
     for named in [
         &["--touched", "pyproject.toml"][..],
         &["--touched", "./pyproject.toml", "app/backend.py"],
@@ -2286,7 +2285,7 @@ fn naming_a_configuration_file_shows_every_report() {
         );
         assert!(stdout.contains("EFF201"), "{named:?}: {stdout}");
         assert!(
-            stderr.contains("Found 1 error(s) and 1 warning(s) in 6 file(s)."),
+            stderr.contains("Found 2 error(s) and 1 warning(s) in 6 file(s) (1 heuristic)."),
             "{named:?}: {stderr}"
         );
         assert!(!stderr.contains("warning:"), "{named:?}: {stderr}");

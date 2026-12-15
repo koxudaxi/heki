@@ -39,8 +39,9 @@ const UTIL: &str = r#"import time
 import requests
 
 
-def wait_and_fetch() -> None:
-    time.sleep(1)
+def wait_and_fetch(retry: bool) -> None:
+    if retry:
+        time.sleep(1)
     requests.get("https://example.com")
 
 
@@ -83,8 +84,8 @@ async def sleeps() -> None:
     time.sleep(1)
 
 
-async def through_helper() -> None:
-    wait_and_fetch()
+async def through_helper(retry: bool) -> None:
+    wait_and_fetch(retry)
 
 
 async def reads_file(path: str) -> str:
@@ -109,12 +110,13 @@ async def steps() -> None:
 "#;
 
 /// An effect boundary's report of a blocking call takes the place of the `EFF101` or `EFF105`
-/// report of the same call: one report, exact where the default rule's is, and an error where
-/// either is. A blocking call of another effect, or another call of the same effect (the call
-/// `fetch` always runs beside the one the boundary's chain shows, the allowed `throttle`'s
-/// `time.sleep` beside the one `work` makes only on a retry), or the same call through another
-/// path (the allowed `paced` beside `step`'s retry), stays the default rule's, and so do the
-/// calls the boundary reports nowhere (`f.read()` after `open`, one report per effect).
+/// report of the same call through the same calls: one report, exact where the default rule's
+/// is for a call the `async def` makes itself, heuristic through a helper, and an error where
+/// either is. An exact report through a helper stays beside the boundary's (`requests.get` in
+/// `wait_and_fetch`, the call `fetch` always runs beside the one the boundary's chain shows, the
+/// allowed `throttle`'s `time.sleep` beside the one `work` makes only on a retry, the allowed
+/// `paced` beside `step`'s retry), and so do the calls the boundary reports nowhere (`f.read()`
+/// after `open`, one report per effect).
 #[test]
 fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
     let p = Project::new("twins_effects");
@@ -136,8 +138,9 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
         found(&p, h, &[]),
         vec![
             taken(7, "error"),
-            taken(11, "error"),
-            taken(11, "error"),
+            blocking(11),
+            own(11, "error"),
+            own(11, "error"),
             taken(15, "error"),
             read.clone(),
             // A comment suppressing the boundary's report leaves the default rule's.
@@ -156,7 +159,7 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
         vec![
             blocking(7),
             blocking(11),
-            blocking(11),
+            r(11, "EFF101", "heuristic", "warning"),
             r(15, "EFF105", "exact", "warning"),
             read.clone(),
             blocking(20),
@@ -185,8 +188,9 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
         found(&p, h, &[]),
         vec![
             taken(7, "error"),
-            taken(11, "error"),
-            taken(11, "error"),
+            blocking(11),
+            own(11, "warning"),
+            own(11, "warning"),
             taken(15, "warning"),
             read,
             blocking(20),
