@@ -667,20 +667,19 @@ fn reaching(
 }
 
 /// Whether the code from block `from` can go round loop `li` (an index into the loops of the
-/// function of `shape`): reach its header without leaving its body ([`reaches`]), through
-/// blocks `here` holds for, by the normal edges `taken` holds for.
-fn goes_round(
-    shape: &FnShape<'_>,
-    budget: &Budget,
-    li: usize,
-    from: BlockId,
-    raising: Raising,
-    here: impl Fn(BlockId) -> bool,
-    taken: impl Fn(BlockId, BlockId) -> bool,
-) -> Answer<bool> {
+/// function of `shape`): reach its header without leaving its body ([`reaches`]), a `raise`
+/// going on where its exception goes.
+fn goes_round(shape: &FnShape<'_>, budget: &Budget, li: usize, from: BlockId) -> Answer<bool> {
     let header = shape.f.loops[li].header;
-    let inside = |b| shape.in_loop(li, b) && here(b);
-    reaches(shape, budget, from, header, raising, inside, taken)
+    reaches(
+        shape,
+        budget,
+        from,
+        header,
+        Raising::Raise,
+        |b| shape.in_loop(li, b),
+        |_, _| true,
+    )
 }
 
 /// Which blocks of a walk ([`reaches`]) go on where their exception goes.
@@ -738,7 +737,7 @@ pub const MAX_CLASS_RETURNS: usize = 16;
 /// gives (of a returned `and`, `or` or other phi, the value each live edge brings), what it is,
 /// and the instances the checks before it leave its parameters. A call whose arguments are
 /// instances of a class returns only the values where its parameters may be such instances
-/// ([`Self::gives`]).
+/// ([`Self::returned_for`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ReturnsByClass(pub Vec<ClassReturn>);
@@ -789,8 +788,8 @@ pub enum Returned {
     Other,
 }
 
-/// What a call gives ([`ReturnsByClass::gives`]): whether it is `None`, whether it is true, and
-/// whether it is the exception an argument holds; `None` where it may be either.
+/// What a call gives ([`ReturnsByClass::returned_for`]): whether it is `None`, whether it is
+/// true, and whether it is the exception an argument holds; `None` where it may be either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gives {
     pub none: Option<bool>,
@@ -815,7 +814,7 @@ impl ReturnsByClass {
     /// an exception of the class whose MRO is `mro`, or of a subclass: what the values give
     /// whose narrowed parameters may be such an exception there ([`admits`]). `None` when no
     /// value is left.
-    pub fn gives(&self, tcx: &TypeCtx<'_>, mro: &[String], holding: u64) -> Option<Gives> {
+    pub fn returned_for(&self, tcx: &TypeCtx<'_>, mro: &[String], holding: u64) -> Option<Gives> {
         let held = |p: u8| p < 64 && holding & (1u64 << p) != 0;
         (self.0.iter())
             .filter(|r| {
@@ -823,7 +822,7 @@ impl ReturnsByClass {
                     !held(*p) || (may_be.iter()).any(|i| admits(tcx, mro, &i.class, &i.excluded))
                 })
             })
-            .map(|r| r.value.gives(tcx, mro, &held))
+            .map(|r| r.value.outcome_for(tcx, mro, &held))
             .reduce(Gives::join)
     }
 }
@@ -831,7 +830,7 @@ impl ReturnsByClass {
 impl Returned {
     /// What the value gives where the parameters `held` holds hold an exception of the class
     /// whose MRO is `mro`: `isinstance` gives a `bool`, and an exception is no `None`.
-    fn gives(&self, tcx: &TypeCtx<'_>, mro: &[String], held: &dyn Fn(u8) -> bool) -> Gives {
+    fn outcome_for(&self, tcx: &TypeCtx<'_>, mro: &[String], held: &dyn Fn(u8) -> bool) -> Gives {
         let (none, truthy, exception) = match self {
             Self::None => (Some(true), Some(false), false),
             Self::Constant(truth) => (Some(false), Some(*truth), false),
@@ -899,7 +898,7 @@ impl Attempt<'_> {
             Some(li) => shape.in_loop(li, b),
             None => shape.dominators().dominates(clause.body, b),
         };
-        let walk = ClassWalk::of(
+        let walk = ClassWalk::in_clause(
             shape,
             budget,
             flow,
@@ -925,7 +924,7 @@ impl Attempt<'_> {
 /// What the checks of an exception of one class leave open in a clause
 /// ([`Attempt::runs_again_as`]). The values holding the exception are the name the clause binds
 /// and the results of the calls of project functions giving back the argument that holds it
-/// ([`ReturnsByClass::gives`]). The checks narrow each as type inference says
+/// ([`ReturnsByClass::returned_for`]). The checks narrow each as type inference says
 /// ([`Inferred::ty_in`]), and a block where one holds only instances the exception surely is
 /// not ([`admits`]) is one it never reaches. A branch on what such a call gives (`if
 /// plan(error) is None:`, `if not retryable(error):`) takes the edge that outcome decides.
@@ -946,7 +945,7 @@ impl<'w, 't> ClassWalk<'w, 't> {
     /// reverse postorder visits a value's definition before its uses), within the budget: past
     /// it the calls left unread decide nothing.
     #[allow(clippy::too_many_arguments)]
-    fn of<'h>(
+    fn in_clause<'h>(
         shape: &'w FnShape<'w>,
         budget: &Budget,
         flow: &'w Values<'_>,
@@ -996,7 +995,7 @@ impl<'w, 't> ClassWalk<'w, 't> {
             }
             let Some(given) = helpers(inst.span).and_then(|callees| {
                 (callees.iter())
-                    .map(|h| h.gives(tcx, mro, &call, &holds))
+                    .map(|h| h.call_returns(tcx, mro, &call, &holds))
                     .reduce(|a, b| Some(a?.join(b?)))?
             }) else {
                 continue;
@@ -1085,11 +1084,11 @@ impl<'w, 't> ClassWalk<'w, 't> {
 
 impl Helper<'_> {
     /// What the call `call` gives where the values `holds` holds hold an exception of the class
-    /// whose MRO is `mro` ([`ReturnsByClass::gives`]): the parameters it binds them to are the
-    /// positions past the receiver it binds ([`Self::binds_recv`], not to a static method), and
-    /// those keywords name. `None` when the function has no such fact or the call binds no
-    /// holder.
-    fn gives(
+    /// whose MRO is `mro` ([`ReturnsByClass::returned_for`]): the parameters it binds them to
+    /// are the positions past the receiver it binds ([`Self::binds_recv`], not to a static
+    /// method), and those keywords name. `None` when the function has no such fact or the call
+    /// binds no holder.
+    fn call_returns(
         &self,
         tcx: &TypeCtx<'_>,
         mro: &[String],
@@ -1107,7 +1106,7 @@ impl Helper<'_> {
             .filter(|p| *p < 64)
             .fold(0u64, |bits, p| bits | 1u64 << p);
         (holding != 0)
-            .then(|| returns.gives(tcx, mro, holding))
+            .then(|| returns.returned_for(tcx, mro, holding))
             .flatten()
     }
 }
@@ -1285,15 +1284,7 @@ fn retries<'f, K: Eq + std::hash::Hash>(
                 let round = match rounds.get(&(clause.body, li)).copied() {
                     Some(round) => round,
                     None => {
-                        let round = goes_round(
-                            shape,
-                            budget,
-                            li,
-                            clause.body,
-                            Raising::Raise,
-                            |_| true,
-                            |_, _| true,
-                        );
+                        let round = goes_round(shape, budget, li, clause.body);
                         let round = known(round)?;
                         rounds.insert((clause.body, li), round);
                         round
