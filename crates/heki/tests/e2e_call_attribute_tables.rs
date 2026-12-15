@@ -121,6 +121,34 @@ fn a_key_is_refused_with_its_help() {
     );
 }
 
+/// An `exclude` entry naming a key (a table with `key`, a target ending in one, or one nested in
+/// an `exclude` table) would leave the method selected, as a call names no key: it is refused as
+/// a key of the table itself is.
+#[test]
+fn a_keyed_exclude_entry_is_refused() {
+    let excluded = [
+        r#"{ classes = "pkg.core.store.Store", attributes = "_reset", key = "a" }"#,
+        r#"'pkg.core.store.Store._reset["a"]'"#,
+        r#"{ classes = "pkg.core.store.Store", attributes = "_[!_]*", exclude = ["pkg.core.store.Store._bump['a']"] }"#,
+    ];
+    for (i, entry) in excluded.into_iter().enumerate() {
+        let p = project(
+            &format!("call_attr_exclude_key_{i}"),
+            &format!(
+                "targets = [{{ classes = {{ modules = [\"pkg.core.*\"] }}, attributes = \"_[!_]*\", exclude = [{entry}] }}]"
+            ),
+        );
+        let (code, out) = lines(&p, &[]);
+        assert_eq!(code, 2, "{entry}: {out:?}");
+        assert!(
+            out.join("\n").contains(
+                "a call target names a method, not a key: remove the key from its `exclude` entry"
+            ),
+            "{entry}: {out:?}"
+        );
+    }
+}
+
 #[test]
 fn a_group_with_a_key_is_refused_too() {
     let p = project("call_attr_group_key", "targets = [\"@keyed\"]");
