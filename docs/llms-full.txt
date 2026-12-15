@@ -3394,6 +3394,10 @@ a generator function, an `async def` the call does not await, or a function an o
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
 
+A `contextmanager` generator's body runs where a `with` enters the manager its call makes (at the call
+in `with transaction(db):`, at a later `with tx:` over a name bound to it, or at `ExitStack.enter_context`), not
+at the call: a manager the caller returns, stores, or hands to another call runs nothing there.
+
 A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
 so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
 `heki check` withholds it (on a project with no heki configuration, it says how many heuristic reports it did not show). `--heuristic`, `lint.heuristic = true`,
