@@ -30,7 +30,7 @@ use crate::CheckContext;
 use heki_ast::Span;
 use heki_ast::text;
 use heki_diagnostics::Diagnostic;
-use heki_effect::attempts::{Attempt, AttemptKind, CallAt, Values, attempts};
+use heki_effect::attempts::{Attempt, AttemptKind, CallAt, Helper, Values, attempts};
 use heki_effect::handlers::{Takes, clause_takes};
 use heki_effect::raises::Targets;
 use heki_effect::{BoundCallee, CallSite, FuncKey, SiteRole, TypeCtx, Val};
@@ -171,7 +171,7 @@ impl Judge<'_, '_> {
                     continue;
                 };
                 let repeated = pair.shared(&sides.before);
-                if repeated.is_empty() || finding.class.is_some() || !self.runs_again(a, mro) {
+                if repeated.is_empty() || finding.class.is_some() || !self.runs_again(a, mro, own) {
                     continue;
                 }
                 finding.class = Some(class.clone());
@@ -205,10 +205,35 @@ impl Judge<'_, '_> {
     }
 
     /// Whether the attempt runs again after an exception of a class with the MRO `mro` that its
-    /// last clause takes ([`Attempt::runs_again_as`]): a check of the exception in the clause
-    /// may raise it again or leave the loop. Past the budget it gives no report.
-    fn runs_again(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
-        (a.runs_again_as(self.shape, self.budget, &self.values, self.tcx, mro)).open_means(false)
+    /// last clause takes ([`Attempt::runs_again_as`]): a check of the exception in the clause,
+    /// also through what the project functions of the calls `own` give it return, may raise it
+    /// again or leave the loop. Past the budget it gives no report.
+    fn runs_again(
+        &self,
+        a: &Attempt<'_>,
+        mro: Option<&[String]>,
+        own: &FxHashMap<Span, &CallSite>,
+    ) -> bool {
+        let (index, decls) = (self.cx.index, self.cx.decls);
+        // A construction gives the instance, not what `__init__` returns.
+        let helpers = |span: Span| {
+            let site = own.get(&span).filter(|s| s.constructs.is_none())?;
+            let callees = site.project_callees().iter().map(|bc| Helper {
+                returns: (index.summary(&bc.callee)).and_then(|s| s.returns_by_class.as_deref()),
+                decl: decls.function_decl(&bc.callee),
+                binds_recv: site.binds_recv,
+            });
+            Some(callees.collect())
+        };
+        (a.runs_again_as(
+            self.shape,
+            self.budget,
+            &self.values,
+            self.tcx,
+            mro,
+            &helpers,
+        ))
+        .open_means(false)
     }
 }
 

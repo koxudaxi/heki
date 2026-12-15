@@ -404,6 +404,13 @@ impl Inferred {
         }
     }
 
+    /// [`Self::ty_in`] where the checks guarding block `bb` narrow `var`, `None` where they do
+    /// not.
+    pub(crate) fn narrowed_in(&self, bb: BlockId, var: VarId) -> Option<Option<&Ty>> {
+        let value = self.value_of.get(&var).copied().unwrap_or(var);
+        (self.narrowed.contains_key(&(bb, value))).then(|| self.ty_in(bb, var))
+    }
+
     /// The type of the value a store of `var` binds: `None` when no value reaches it (`None`,
     /// on which every call raises), `Some(None)` when its type is unknown.
     pub(crate) fn stored(&self, var: VarId) -> Option<Option<&Ty>> {
