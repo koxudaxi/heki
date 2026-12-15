@@ -4685,9 +4685,6 @@ fn named_writes<'c>(
                     }) {
                         return;
                     }
-                    let Some(unit) = cx.unit(r.file(cx.index, key)) else {
-                        return;
-                    };
                     let quoted = format!("`{named}`");
                     let name = Named {
                         target: &t.text,
@@ -4720,7 +4717,7 @@ fn named_writes<'c>(
                     let note = rule.note.as_deref().or(hold.as_deref());
                     let n = (contract, name, member.as_str());
                     reports.add(
-                        &unit.input.path,
+                        r.file(cx.index, key),
                         &r.func,
                         span,
                         n,
@@ -5053,10 +5050,6 @@ pub(crate) fn mut201(
     let delegations = Delegations::default();
     for path in paths {
         let file = &cx.index.files[path];
-        let Some(unit) = cx.unit(path) else {
-            continue;
-        };
-        let _judging = crate::allowance_uses::Judging::file(path);
         let mut funcs: Vec<_> = file.functions.iter().collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         for (key, s) in funcs {
@@ -5177,7 +5170,7 @@ pub(crate) fn mut201(
                         let lock = rule.allowance.guarded_by();
                         let hold = lock.map(|l| format!("hold `{}`", l.text));
                         reports.add(
-                            &unit.input.path,
+                            path,
                             &judged,
                             span,
                             (r, name, &member),

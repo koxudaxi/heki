@@ -19798,6 +19798,65 @@ fn strict_model(written: &str) -> String {
     )
 }
 
+// ------------------------------------- writes outside the project through a helper of another file
+
+// A write a `write-owners` target names outside the project (`os.environ["APP_*"]`) that a
+// private helper of another module hands to its callers: `MUT201` reports it at the call in the
+// caller's file, from the helper's file, as the helper adds and drops the write and a module
+// calling it comes and goes.
+const HELPER_WRITES_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\nheuristic = true\n\n[[tool.heki.write-owners]]\nname = \"settings\"\ntargets = ['os.environ[\"APP_*\"]']\nallowed-writers = [\"pkg.api.configure\"]\n";
+const HELPER_WRITES: &str = "import os\n\n\ndef _configure(debug):\n    if debug:\n        os.environ[\"APP_MODE\"] = \"test\"\n    else:\n        os.environ[\"APP_MODE\"] = \"prod\"\n";
+const HELPER_WRITES_NOTHING: &str = "import os\n\n\ndef _configure(debug):\n    pass\n";
+const HELPER_WRITES_API: &str = "import os\n\nfrom pkg.helper import _configure\n\n\ndef start(debug):\n    _configure(debug)\n    os.environ[\"APP_X\"] = \"1\"\n\n\ndef configure(debug):\n    _configure(debug)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_writes_a_helper_of_another_file_hands_on() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/helper.py", HELPER_WRITES.to_owned()),
+        ("pkg/api.py", HELPER_WRITES_API.to_owned()),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_helper_writes",
+        HELPER_WRITES_CONFIG,
+        files,
+        false,
+    );
+    let both: Reported = &[(7, "MUT201"), (8, "MUT201")];
+    let own: Reported = &[(8, "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/api.py", both),
+        Step::new(
+            "the helper stops writing the environment",
+            vec![save("pkg/helper.py", HELPER_WRITES_NOTHING)],
+        )
+        .reported("pkg/api.py", own),
+        Step::new(
+            "the helper writes it again",
+            vec![save("pkg/helper.py", HELPER_WRITES)],
+        )
+        .reported("pkg/api.py", both),
+        Step::new(
+            "another module calls the helper",
+            vec![Action::Create(
+                "pkg/cli.py",
+                "from pkg.helper import _configure\n\n\ndef main():\n    _configure(False)\n"
+                    .to_owned(),
+            )],
+        )
+        .reported("pkg/cli.py", &[(5, "MUT201")]),
+        Step::new(
+            "the helper stops writing the environment again",
+            vec![save("pkg/helper.py", HELPER_WRITES_NOTHING)],
+        )
+        .reported("pkg/api.py", own)
+        .absent(&[("pkg/cli.py", "MUT201")]),
+        Step::new("that module is deleted", vec![Action::Delete("pkg/cli.py")])
+            .reported("pkg/api.py", own),
+    ];
+    run_steps(s, &steps);
+}
+
 // ------------------------------------------------ builders of a library base class (session)
 
 // A class call target, met by `model_construct` / `model_validate` calls on a model of another
