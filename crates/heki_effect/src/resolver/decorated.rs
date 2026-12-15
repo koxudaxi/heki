@@ -5,11 +5,9 @@
 //! arguments on as a decorator ([`HandsCallOn`]). [`ProjectDecls::binds_call_arguments`] reads
 //! the two through the project, wherever the decorator is defined.
 
-use super::{
-    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, decorator_parts,
-    is_called_as_defined,
-};
+use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, is_called_as_defined};
 use crate::decorators;
+use crate::types::Ty;
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{
     BlockId, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId,
@@ -68,17 +66,36 @@ impl CallArguments {
         let replacing = (f.decorators.iter().enumerate())
             .filter(|(_, d)| !decorators::keeps_arguments(d, decls));
         for (at, d) in replacing {
-            let (head, _) = decorator_parts(d);
-            let first = head.split('.').next().unwrap_or(head);
-            let named = (decls.resolve_dotted(head, false))
-                .filter(|_| scopes.reads_global(f, ir, at, first));
-            let Some(object) = named else {
-                return Self::Unknown;
-            };
-            uses.push(DecoratorUse {
-                object: object.into(),
-                called: d.contains('('),
-            });
+            // The expression's own structure: only a call binds arguments through the called
+            // factory, and a conditional expression decorates with either branch, one of
+            // another kind with what heki does not know.
+            for branch in heki_ast::decorator_uses(d) {
+                let Some((head, called, branch)) = branch else {
+                    return Self::Unknown;
+                };
+                // A branch the table keeps the arguments of binds them itself.
+                if decorators::keeps_arguments(&branch, decls) {
+                    continue;
+                }
+                let first = head.split('.').next().unwrap_or(&head);
+                // A module global the module binds itself (`tracer = trace.get_tracer(...)`)
+                // decorates with what its object is where the call binds
+                // ([`ProjectDecls::binds_call_arguments`]).
+                let own_global = || {
+                    (decls.unknown_globals.contains(first))
+                        .then(|| format!("{}.{head}", decls.module_name))
+                };
+                let named = (decls.resolve_dotted(&head, false))
+                    .or_else(own_global)
+                    .filter(|_| scopes.reads_global(f, ir, at, first));
+                let Some(object) = named else {
+                    return Self::Unknown;
+                };
+                uses.push(DecoratorUse {
+                    object: object.into(),
+                    called,
+                });
+            }
         }
         if uses.is_empty() {
             Self::AsWritten
@@ -167,12 +184,20 @@ pub enum HandsCallOn {
     Decorator,
     /// `@d(...)`: every `return` of `d` gives a function defined in it that is such a decorator.
     Factory,
+    /// `@d(...)` where `d` is a generator function that `contextmanager` decorates
+    /// ([`decorators::makes_context_manager`]): calling `d` returns a
+    /// `contextlib.ContextDecorator`, which runs the function it decorates with the call's
+    /// arguments inside a fresh copy of the manager.
+    ContextManager,
 }
 
 impl HandsCallOn {
     /// What `f`, a function of `ir` in the module `decls` describes, does as a decorator. A
     /// factory's decorator is a decorator, never a factory again.
     pub(super) fn of(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<Self> {
+        if decorators::makes_context_manager(f, decls) {
+            return Some(Self::ContextManager);
+        }
         if decorates(f, ir, decls) {
             return Some(Self::Decorator);
         }
@@ -342,8 +367,8 @@ impl ProjectDecls {
     /// binds the parameter `decl` lists for it: every decorator keeps them, a project one by
     /// handing them on wherever it is defined ([`CallArguments`], [`HandsCallOn`]), an offloading
     /// one of the catalog ([`FunctionDecl::offloaded_by`]) by running the definition with them. A
-    /// decorator that is also decorated by one replacing it, or that has definitions binding
-    /// otherwise, may hand any.
+    /// decorator that is also decorated by one replacing it (but `contextmanager`, whose call
+    /// is known), or that has definitions binding otherwise, may hand any.
     pub fn binds_call_arguments(&self, decl: &FunctionDecl) -> bool {
         let uses = match &decl.call_arguments {
             CallArguments::AsWritten => return true,
@@ -355,15 +380,52 @@ impl ProjectDecls {
             // An offloading decorator of the catalog runs the definition on a worker with the
             // call's arguments (`sync_to_async`).
             let offloads = decl.offloaded_by.as_deref() == Some(object.as_str());
-            let Symbol::Function(_, d) = self.symbol(&object) else {
-                return offloads;
+            let d = match self.symbol(&object) {
+                Symbol::Function(_, d) => d,
+                // `@traced()`: the instance a call of the class makes.
+                Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
+                _ => return offloads || self.held_method_keeps_arguments(&object, u.called),
             };
-            let wanted = if u.called {
-                HandsCallOn::Factory
-            } else {
-                HandsCallOn::Decorator
+            let hands_on = match d.hands_call_on {
+                Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
+                Some(HandsCallOn::Factory) => u.called && d.called_as_defined,
+                // `contextmanager` replaces the generator function with one whose call is known.
+                Some(HandsCallOn::ContextManager) => u.called,
+                None => false,
             };
-            d.hands_call_on == Some(wanted) && d.called_as_defined && !d.definitions_differ
+            hands_on && !d.definitions_differ
         })
     }
+
+    /// Whether an instance of the project class `class` decorates as a
+    /// `contextlib.ContextDecorator` does: its `__call__` runs the function it decorates with the
+    /// call's arguments inside a fresh copy of the manager. Every class before that base in the
+    /// MRO is a project class defining no `__call__` of its own.
+    fn is_context_decorator(&self, class: &str) -> bool {
+        let mro = self.mro(class);
+        let base = mro.iter().position(|c| c == CONTEXT_DECORATOR);
+        base.is_some_and(|at| {
+            (mro[..at].iter())
+                .all(|c| self.is_project_class(c) && self.own_method(c, "__call__").is_none())
+        })
+    }
+
+    /// Whether `method`, a method of the object the module global `object` names holds
+    /// (`app.tracer.start_as_current_span`), is a decorator of the table that keeps the
+    /// arguments, applied as written (`called`): the global holds an instance of a library class.
+    fn held_method_keeps_arguments(&self, method: &str, called: bool) -> bool {
+        // `method` is a dotted name under a module, so it always has a head.
+        let (global, name) = method.rsplit_once('.').unwrap_or((method, ""));
+        let Symbol::Global(Ty::Inst(obj)) = self.symbol(global) else {
+            return false;
+        };
+        let row = (!self.is_project_class(&obj.class))
+            .then(|| decorators::of_symbol(&format!("{}.{name}", obj.class)))
+            .flatten();
+        row.is_some_and(|d| d.keeps_arguments && (!called || d.takes_arguments))
+    }
 }
+
+/// The `contextlib` base whose `__call__` makes an instance a decorator handing the function the
+/// call's arguments.
+const CONTEXT_DECORATOR: &str = "contextlib.ContextDecorator";

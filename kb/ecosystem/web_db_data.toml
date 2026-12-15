@@ -9347,6 +9347,14 @@ symbol = "opentelemetry.context.attach"
 context_token = { reset = "opentelemetry.context.detach" }
 opaque_to_layer3 = true
 
+# `get_tracer` is annotated to return a `Tracer`: a module's `tracer = trace.get_tracer(__name__)`
+# holds one, whose `start_as_current_span` may also decorate a function.
+
+[[entries]]
+symbol = "opentelemetry.trace.get_tracer"
+return_type = "opentelemetry.trace.Tracer"
+opaque_to_layer3 = true
+
 # The tracers of the API (the abstract base, the proxy `get_tracer` gives before a provider is
 # set, the no-op one) and of the SDK all make the span current through `use_span`. Before
 # opentelemetry-api 1.40 the no-op tracer yielded its invalid span without making it current;

@@ -1948,8 +1948,13 @@ const BUILTIN_CONTAINERS: &[&str] = &[
     "collections.Counter",
 ];
 
+/// Whether a decorator of `f` is one of `names` on every branch of a conditional one: each
+/// fact read with it makes a claim stronger (the result is kept and handed out again).
 fn decorated_as(module: &ModuleDecls, f: &IrFunction, names: &[&str]) -> bool {
-    f.decorators.iter().any(|d| module.decorator_is(d, names))
+    let every = heki_ast::Branches::Every;
+    f.decorators
+        .iter()
+        .any(|d| module.decorator_is(d, names, every))
 }
 
 /// Whether `text` is a dotted name (`get`, `handler`, `self.on_done`).
@@ -2052,8 +2057,8 @@ impl<'a> Extractor<'a> {
                 uses.entry(op).or_default().push(&inst.kind);
             }
         }
-        let is_method =
-            f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod", "classmethod"]);
+        let is_method = f.owner_class_qualname.is_some()
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any);
         let self_vars = match (is_method, f.params.first()) {
             (true, Some(p)) => self_aliases(f, p.var),
             _ => FxHashSet::default(),
@@ -2281,7 +2286,8 @@ impl<'a> Extractor<'a> {
         {
             return;
         }
-        let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+        let receiver = f.owner_class_qualname.is_some()
+            && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let class_of = |v: VarId| match self.types.get(&v) {
             Some(Val::Inst(class, _)) => Some(class.as_str()),
             _ => None,
@@ -2758,19 +2764,9 @@ impl<'a> Extractor<'a> {
         self.val_in(self.pos.0, var)
     }
 
-    /// [`Self::val`] in block `bb`.
-    ///
-    /// A check narrows the value, so a variable whose own class is already within the narrowed
-    /// ones keeps it (a copy of the value typed `a: A = x`), and one the checks leave of unknown
-    /// class has none, as `Engine::need` does.
+    /// [`Self::val`] in block `bb` ([`crate::infer::NarrowedVals::val_at`]).
     fn val_in(&self, bb: BlockId, var: VarId) -> Option<&Val> {
-        let own = self.types.get(&var);
-        match (self.narrowed.get(bb, var), own) {
-            (Some(None), _) => None,
-            (Some(Some(narrowed)), Some(own)) if own.within(narrowed) => Some(own),
-            (Some(Some(narrowed)), _) => Some(narrowed),
-            (None, own) => own,
-        }
+        self.narrowed.val_at(bb, var, self.types.get(&var))
     }
 
     /// The class of `var` when it is an instance of one class.
@@ -4485,6 +4481,9 @@ impl<'a> Extractor<'a> {
             {
                 self.computed_read(&owner, ReadKind::DictDirect, span);
             }
+        }
+        if self.opt_in.site_paths() {
+            self.join_finally_copies();
         }
         let raised = self.raised_classes();
         self.construct_raised(raised);
@@ -10311,9 +10310,75 @@ impl<'a> Extractor<'a> {
             );
             seen
         });
-        !normal.get(bb.0 as usize).copied().unwrap_or(true)
-            || (self.f.finally_bodies.iter())
-                .any(|body| body.start <= span.start && span.end <= body.end)
+        !normal.get(bb.0 as usize).copied().unwrap_or(true) || self.in_finally_body(span)
+    }
+
+    /// Whether code at `span` is in a `finally` body, built once per way out of its `try`.
+    fn in_finally_body(&self, span: Span) -> bool {
+        (self.f.finally_bodies.iter()).any(|body| body.start <= span.start && span.end <= body.end)
+    }
+
+    /// The copies of a call in a `finally` body are one call, which runs on every way out of its
+    /// `try`: a name rebound or narrowed on one way holds another object on another. A copy's
+    /// site has as its targets every implementation the call can run (`CallSite::complete`) only
+    /// when every copy on a way some path takes has complete targets, all of them among its own.
+    fn join_finally_copies(&mut self) {
+        let f = self.f;
+        if f.finally_bodies.is_empty() {
+            return;
+        }
+        let mut copies: FxHashMap<(Span, std::mem::Discriminant<InstKind>), Vec<Position>> =
+            FxHashMap::default();
+        for bb in (f.blocks.iter()).filter(|bb| !self.dead_blocks.contains(&bb.id)) {
+            for (index, inst) in bb.insts.iter().enumerate() {
+                if crate::anchors_call_site(&inst.kind) && self.in_finally_body(inst.span) {
+                    let key = (inst.span, std::mem::discriminant(&inst.kind));
+                    copies.entry(key).or_default().push((bb.id, index));
+                }
+            }
+        }
+        // By place, the project functions the copies there run, which a site's targets must
+        // hold: `None` when a copy's targets are not complete or are no project functions.
+        let mut joined: FxHashMap<Span, Option<FxHashSet<FuncKey>>> = FxHashMap::default();
+        for ((span, _), at) in copies {
+            let first = self.callees.get(&at[0]);
+            let complete = at.iter().filter(|p| self.targets_complete_at(**p)).count();
+            // No copy's site claims anything where none has complete targets (the iteration of a
+            // call's result, at the call's place), and copies that agree claim what each does.
+            let same = || at.iter().all(|p| self.callees.get(p) == first);
+            if complete == 0 || (complete == at.len() && same()) {
+                continue;
+            }
+            let union = (complete == at.len()).then(|| {
+                (at.iter())
+                    .map(|p| self.callees.get(p).cloned().and_then(Callee::into_project))
+                    .try_fold(FxHashSet::default(), |mut all, keys| {
+                        all.extend(keys?.0);
+                        Some(all)
+                    })
+            });
+            let slot = joined
+                .entry(span)
+                .or_insert_with(|| Some(FxHashSet::default()));
+            *slot = slot
+                .take()
+                .zip(union.flatten())
+                .map(|(all, more)| &all | &more);
+        }
+        for site in &mut self.sites {
+            let at = |span: Span| joined.get(&span);
+            let Some(claim) = at(site.span).or_else(|| site.made_by.and_then(at)) else {
+                continue;
+            };
+            let covers = claim.as_ref().is_some_and(|all| {
+                matches!(&site.target, CallTarget::Project(callees)
+                    if all.iter().all(|k| callees.iter().any(|bc| &bc.callee == k)))
+            });
+            if !covers {
+                site.complete = false;
+                site.unlocked = false;
+            }
+        }
     }
 
     fn hop(&self, callee: String, span: Span) -> CallHop {
@@ -14280,8 +14345,10 @@ impl<'a> Extractor<'a> {
             self.summary.add_way(e, Vec::new(), false, chain, true);
         }
         if let Some(k) = entry.offloads_blocking_arg {
-            let bound_first =
-                self.f.owner_class_qualname.is_some() && !self.f.has_decorator(&["staticmethod"]);
+            let static_method = self
+                .f
+                .has_decorator(&["staticmethod"], heki_ast::Branches::Any);
+            let bound_first = self.f.owner_class_qualname.is_some() && !static_method;
             let p = u32::from(k) + u32::from(bound_first);
             if p < 64 {
                 self.summary.offloads_blocking_params |= 1u64 << p;
