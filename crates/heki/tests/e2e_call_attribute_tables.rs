@@ -180,3 +180,26 @@ fn baseline_keys_are_the_same_in_both_forms() {
     assert!(!keys(&group).is_empty(), "{group}");
     assert_eq!(keys(&group), keys(&function));
 }
+
+#[test]
+fn a_glob_that_does_not_parse_is_a_configuration_error() {
+    let p = project(
+        "call_attr_bad_glob",
+        "targets = [{ classes = { modules = [\"pkg.core.*\"] }, attributes = \"_[\" }]",
+    );
+    let (code, out) = lines(&p, &[]);
+    assert_eq!(code, 2, "{out:?}");
+    assert!(out.join("\n").contains("_["), "{out:?}");
+}
+
+#[test]
+fn an_entry_that_is_neither_a_pattern_nor_a_table_says_what_is_taken() {
+    let p = project("call_attr_number", "targets = [1]");
+    let (code, out) = lines(&p, &[]);
+    assert_eq!(code, 2, "{out:?}");
+    assert!(
+        out.join("\n")
+            .contains("a function pattern, or a table selecting functions or methods"),
+        "{out:?}"
+    );
+}
