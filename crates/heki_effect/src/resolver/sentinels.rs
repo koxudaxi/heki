@@ -779,10 +779,12 @@ pub(super) fn abc_registrations(
     }
     // `@cls.register` on a class a class method defines, or a function nested in it, registers
     // with the method's class: the function holding the class statement reads `cls`.
-    for g in input.ir.functions.iter().filter(|g| g.is_class_body) {
-        let Some(holder) = g.enclosing.map(|id| input.ir.function(id)) else {
-            continue;
-        };
+    // A class body is always lowered inside the scope holding its statement, the module body
+    // included, so it has an `enclosing` function.
+    for (g, holder) in (input.ir.functions.iter())
+        .filter(|g| g.is_class_body)
+        .filter_map(|g| Some((g, input.ir.function(g.enclosing?))))
+    {
         for name in g
             .decorators
             .iter()
