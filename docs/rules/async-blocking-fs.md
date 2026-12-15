@@ -45,7 +45,7 @@ Its premises:
   off, and the cases listed above, are left out.
 - **Every implementation**: each call on the chain has as its targets every implementation it
   can run (assumptions R1, R2, and R5), each a synchronous function run as written, and each
-  has the fact. A call made by a function that applies a patch
+  has the fact. A call made while a patch the function applies is in force
   (`mock.patch("builtins.open", ...)`, `monkeypatch.setattr`) has no fact, as for `EFF101`.
   Open in a heuristic report: through a method call, one candidate implementation that leads on
   is enough.
