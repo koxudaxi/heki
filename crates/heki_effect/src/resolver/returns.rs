@@ -1017,15 +1017,16 @@ fn may_be_named(decls: &ModuleDecls, shape: &FnShape<'_>, v: VarId) -> bool {
     }
 }
 
-/// The positions of the parameters of `f` that default to `None` with no annotation, passed by
-/// position or keyword (not `*args` or `**kwargs`), the first 64: those a call may leave out
-/// or pass anything to, which a return may hand on ([`ReturnFacts::forwarding_type`]).
-fn forwardable_params(f: &IrFunction) -> Vec<usize> {
+/// The positions of the parameters of `f` that default to `None` and whose annotation, if any,
+/// names no class (`names_class` false: `Any`, `object`, a type variable), passed by position or
+/// keyword (not `*args` or `**kwargs`), the first 64: those a call may leave out or pass anything
+/// to, which a return may hand on ([`ReturnFacts::forwarding_type`]).
+fn forwardable_params(f: &IrFunction, names_class: impl Fn(&str) -> bool) -> Vec<usize> {
     (f.params.iter().take(64).enumerate())
         .filter(|(_, p)| {
             !p.is_vararg
                 && !p.is_kwarg
-                && p.annotation.is_none()
+                && !p.annotation.as_deref().is_some_and(&names_class)
                 && matches!(p.default, Some(heki_ir::ConstLiteral::None))
         })
         .map(|(i, _)| i)
@@ -1270,7 +1271,7 @@ impl<'f> ReturnFacts<'_, 'f> {
         let Returned::Called = d.returned else {
             return None;
         };
-        let params = forwardable_params(d.f);
+        let params = forwardable_params(d.f, |a| self.cx.annotation_names_class(d.f, a));
         if params.is_empty() {
             return None;
         }

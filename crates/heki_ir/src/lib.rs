@@ -1325,14 +1325,10 @@ impl IrFunction {
         self.a1_hazards.iter().any(|h| h.kind == UNMODELED)
     }
 
-    /// Check whether any decorator ends with one of the provided names (e.g. `cached_property`).
-    pub fn has_decorator(&self, names: &[&str]) -> bool {
-        self.decorators.iter().any(|d| {
-            let base = d.split('(').next().unwrap_or(d).trim();
-            names
-                .iter()
-                .any(|n| base == *n || base.ends_with(&format!(".{n}")))
-        })
+    /// Whether a decorator decorates with one of `names` (`staticmethod`, `classmethod`) on the
+    /// branches of a conditional one that `branches` takes ([`heki_ast::decorated_with`]).
+    pub fn has_decorator(&self, names: &[&str], branches: heki_ast::Branches) -> bool {
+        heki_ast::decorated_with(&self.decorators, names, branches)
     }
 
     /// Compute predecessors for every block (including `exc_target` edges).
