@@ -218,6 +218,7 @@ async def aentered():
                 "entered_by_hand".to_owned()
             ),
             (at("first, second = "), "entered_from_a_tuple".to_owned()),
+            (at("first, second = "), "entered_from_a_tuple".to_owned()),
         ]
     );
 }
