@@ -232,6 +232,17 @@ class Chained(Named):
         super().flush()
 
 
+class Stored(Backend):
+    pass
+
+
+Stored.flush = quiet
+
+
+class Copied:
+    flush = Stored.flush
+
+
 async def alias():
     Memory().flush()
 
@@ -282,15 +293,20 @@ async def a_method_a_base_inherits():
 
 async def super_past_a_function_a_class_binds():
     Chained().flush()
+
+
+async def a_method_the_module_stores_again():
+    Copied().flush()
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
 /// hides the bases' methods of the name: an alias of a method of the body runs that method, an
 /// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
-/// class's lookup finds, a function of the module (`flush = close`, read before the body's
-/// `def close`) that function, which `super()` past the class does not name either, and any
-/// other binding an object heki does not name, also for a subclass of a class binding it. A
-/// class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
+/// class's lookup finds (unless the module stores it on that class again), a function of the
+/// module (`flush = close`, read before the body's `def close`) that function, which `super()`
+/// past the class does not name either, and any other binding an object heki does not name,
+/// also for a subclass of a class binding it. A class binding nothing, or only under
+/// `if TYPE_CHECKING:`, runs the base's method.
 #[test]
 fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
     check_marks(
