@@ -3063,7 +3063,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                     }
                 };
                 let classes: Vec<String> = classes.iter().map(|&c| c.to_owned()).collect();
-                self.narrow_value(n, subject, (&classes, true, false), from, &mut out);
+                // `Sequence` and `Mapping` are ABCs: a class registered with them matches too,
+                // so the value is open as after a true test of an ABC.
+                self.narrow_value(n, subject, (&classes, true, true), from, &mut out);
             }
             return out;
         }

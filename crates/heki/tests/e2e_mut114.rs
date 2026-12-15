@@ -3403,7 +3403,7 @@ from collections import OrderedDict
 from contextlib import AbstractContextManager
 from functools import cache
 from threading import Thread
-from typing import Generic, TypeIs, TypeVar
+from typing import Generic, Protocol, TypeIs, TypeVar
 
 from vendored_orm import ModelBase, Table
 
@@ -3789,6 +3789,22 @@ def still_open(source):
 def open_then_ordinary(source):
     if isinstance(source, Catalog) and isinstance(source, Shared):
         source.items("new").append("x")
+
+
+class Fields(Protocol):
+    def fields(self, sep: str) -> list[str]: ...
+
+
+class CachedRow(tuple):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+def matched_sequence(row: CachedRow | Fields):
+    match row:
+        case [_, *_]:
+            row.fields(",").append("x")
 "#;
 
 /// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
@@ -3934,6 +3950,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("tested_apart", "exact"),
             ("still_open", "heuristic"),
             ("open_then_ordinary", "heuristic"),
+            ("matched_sequence", "heuristic"),
         ],
         "{diags:#?}"
     );
