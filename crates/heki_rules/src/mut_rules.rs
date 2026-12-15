@@ -6748,10 +6748,11 @@ impl<'a> Mut202Fn<'a> {
                     _ => (root, true),
                 }
             };
-            let once = |v: VarId| match shape.def(v) {
-                Def::Param => true,
-                Def::Inst(b, _) | Def::Phi(b, _) => shape.innermost_index(b).is_none(),
-                Def::None => false,
+            let once = |v: VarId| {
+                let def = shape.def(v);
+                let outside_loops = |b: BlockId| shape.innermost_index(b).is_none();
+                def == Def::Param
+                    || matches!(def, Def::Inst(b, _) | Def::Phi(b, _) if outside_loops(b))
             };
             let mut decided = Vec::new();
             for bb in &self.f.blocks {
