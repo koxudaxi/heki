@@ -5751,14 +5751,23 @@ fn steps_sentinel_identity() -> Vec<Step> {
 
 /// A call on a value a true `isinstance` test of an ABC narrows runs the ABC's method only while
 /// no module registers another class with it: the report turns heuristic once another module
-/// calls `register`, and exact again once that call goes. The server and the CLI are compared on
-/// certainty and message at each step.
+/// calls `register`, and exact again once that call goes, and so does a report in a third module
+/// once a class decorator turns conditional with a branch registering with the tested ABC,
+/// unsaved and saved. The server and the CLI are compared on certainty and message at each step.
 fn steps_registered_instance_test() -> Vec<Step> {
     const BASE: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Catalog(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
     const LIVE: &str =
         "class LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
     const REGISTERED: &str = "from pkg.catalog_base import Catalog\n\n\nclass LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nCatalog.register(LiveCatalog)\n";
     const REPORTED: Reported = &[(13, "MUT114")];
+    const SHELF: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Shelf(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nclass Archive(ABC):\n    pass\n";
+    const STOCK: &str = "import os\n\nfrom pkg.shelf_base import Archive, Shelf\n\n\n@Archive.register\nclass Stock:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
+    const USE: &str = "from pkg.shelf_base import Shelf\n\n\ndef update(source):\n    if isinstance(source, Shelf):\n        source.items(\"new\").append(\"x\")\n";
+    const USED: Reported = &[(6, "MUT114")];
+    let conditional = STOCK.replace(
+        "@Archive.register",
+        "@Shelf.register if os.getenv(\"LIVE\") else Archive.register",
+    );
     vec![
         Step::new(
             "a true isinstance test of an ABC nothing registers with leaves its instances",
@@ -5778,6 +5787,30 @@ fn steps_registered_instance_test() -> Vec<Step> {
             vec![save("pkg/catalog_live.py", LIVE)],
         )
         .reported("pkg/catalog_base.py", REPORTED),
+        Step::new(
+            "a class decorator in a third module registers a class with another ABC",
+            vec![
+                Action::Create("pkg/shelf_base.py", SHELF.to_owned()),
+                Action::Create("pkg/shelf_stock.py", STOCK.to_owned()),
+                Action::Create("pkg/shelf_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/shelf_use.py", USED),
+        Step::new(
+            "an unsaved edit makes the decorator conditional, a branch registering with the ABC",
+            vec![Action::Change("pkg/shelf_stock.py", conditional.clone())],
+        )
+        .reported("pkg/shelf_use.py", USED),
+        Step::new(
+            "the conditional decorator is saved",
+            vec![save("pkg/shelf_stock.py", &conditional)],
+        )
+        .reported("pkg/shelf_use.py", USED),
+        Step::new(
+            "the decorator registers with the other ABC again",
+            vec![save("pkg/shelf_stock.py", STOCK)],
+        )
+        .reported("pkg/shelf_use.py", USED),
     ]
 }
 

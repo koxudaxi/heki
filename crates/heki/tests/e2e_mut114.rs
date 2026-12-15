@@ -3019,6 +3019,49 @@ class Wires(ABC):
         return cls.register(plugin)
 
 
+class Books(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+register_books = Books.register
+
+
+@register_books
+class BookStock:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Music(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Music.register if os.getenv("LIVE") else (lambda cls: cls)
+class MusicStock:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Games(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@(
+    Games.register
+    if os.getenv("LIVE")
+    else Archive.register
+)
+class GameStock:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
 class HeaderMeta(type):
     def __instancecheck__(cls, obj):
         return True
@@ -3483,6 +3526,21 @@ def mounted_conditionally(source):
 def wired(source):
     if isinstance(source, Wires):
         source.items("new").append("x")
+
+
+def registered_by_alias(source):
+    if isinstance(source, Books):
+        source.items("new").append("x")
+
+
+def registered_beside_lambda(source):
+    if isinstance(source, Music):
+        source.items("new").append("x")
+
+
+def registered_over_lines(source):
+    if isinstance(source, Games):
+        source.items("new").append("x")
 "#;
 
 /// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
@@ -3551,9 +3609,10 @@ def change_plain():
 /// the test. A metaclass may define `__instancecheck__`, and `abc.ABCMeta` passes a class
 /// registered with the tested class or with a subclass of it (by a call or as a decorator), and
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
-/// and the claim is heuristic (a conditional class decorator registers with either branch, and
-/// `cls` registers in a method that a branch of a conditional decorator, or a decorator heki
-/// does not know, may make a class method), also past a failed identity test with a sentinel and under a
+/// and the claim is heuristic (a conditional class decorator registers with either branch, also
+/// beside a branch of another kind and over lines, a decorator bound to a `register` method
+/// registers too, and `cls` registers in a method that a branch of a conditional decorator, or
+/// a decorator heki does not know, may make a class method), also past a failed identity test with a sentinel and under a
 /// class pattern, for a registration through `cls` in a class method an ABC inherits from a
 /// plain mixin and calls on a subclass, also in the decorator such a method returns, and
 /// `@cls.register` on a class a class method or a function nested in it defines, or through a
@@ -3609,6 +3668,9 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("registered_conditionally", "heuristic"),
             ("mounted_conditionally", "heuristic"),
             ("wired", "heuristic"),
+            ("registered_by_alias", "heuristic"),
+            ("registered_beside_lambda", "heuristic"),
+            ("registered_over_lines", "heuristic"),
         ],
         "{diags:#?}"
     );

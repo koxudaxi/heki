@@ -66,11 +66,12 @@ impl CallArguments {
             .filter(|(_, d)| !decorators::keeps_arguments(d, decls));
         for (at, d) in replacing {
             // The expression's own structure: only a call binds arguments through the called
-            // factory, and a conditional expression decorates with either branch.
-            let Some(written) = heki_ast::decorator_uses(d) else {
-                return Self::Unknown;
-            };
-            for (head, called, branch) in written {
+            // factory, and a conditional expression decorates with either branch, one of
+            // another kind with what heki does not know.
+            for branch in heki_ast::decorator_uses(d) {
+                let Some((head, called, branch)) = branch else {
+                    return Self::Unknown;
+                };
                 // A branch the table keeps the arguments of binds them itself.
                 if decorators::keeps_arguments(&branch, decls) {
                     continue;

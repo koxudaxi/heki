@@ -773,9 +773,10 @@ pub(super) fn abc_registrations(
             || !super::is_called_as_defined(owner, decls);
         (position == 0 && class_method).then(|| format!("{}.{class}", decls.module_name))
     };
-    // A class decorator registers the class with what each branch names: `@Mapping.register`,
-    // or `@cls.register` on a class a class method defines, or a function nested in it, with
-    // the method's class (the function holding the class statement reads `cls`).
+    // A class decorator registers the class with what each branch names: `@Mapping.register`
+    // (or `@register_books` after `register_books = Books.register`), or `@cls.register` on a
+    // class a class method defines, or a function nested in it, with the method's class (the
+    // function holding the class statement reads `cls`).
     // A class body is always lowered inside the scope holding its statement, the module body
     // included, so it has an `enclosing` function.
     for (g, holder) in (input.ir.functions.iter())
@@ -785,15 +786,16 @@ pub(super) fn abc_registrations(
         let uses = g
             .decorators
             .iter()
-            .filter_map(|d| heki_ast::decorator_uses(d));
+            .flat_map(|d| heki_ast::decorator_uses(d));
         for (head, _, _) in uses.flatten() {
-            let Some(name) = head.strip_suffix(".register") else {
-                continue;
-            };
-            let at = match holder.params.iter().position(|p| p.name == name) {
-                Some(position) => Some((holder, position)),
-                None => (cells().param(input.ir, holder, name)).map(|(o, p)| (o, usize::from(p))),
-            };
+            let at = head.strip_suffix(".register").and_then(|name| {
+                match holder.params.iter().position(|p| p.name == name) {
+                    Some(position) => Some((holder, position)),
+                    None => {
+                        (cells().param(input.ir, holder, name)).map(|(o, p)| (o, usize::from(p)))
+                    }
+                }
+            });
             if let Some((owner, position)) = at {
                 through_cls.extend(classmethod_class(owner, position));
             } else if let Some(receiver) = (decls.resolve_dotted(&head, true))

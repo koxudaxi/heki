@@ -62,10 +62,10 @@ const ORM_PACKAGES: &[&str] = &["sqlalchemy", "django.db", "sqlmodel"];
 /// `boundary_reports_in` only reports call sites of the files it is given.
 const REPORTS_OF_UNITS: &str = "boundary reports come from the checked files";
 
-/// Whether a decorator of `s` decorates with `name`, on any branch of a conditional one: each
-/// relaxes a report.
+/// Whether a decorator of `s` decorates with `name`, on every branch of a conditional one: a
+/// relaxation drops a report.
 fn has_decorator(s: &EffectSummary, name: &str) -> bool {
-    heki_ast::decorated_with(&s.decorators, &[name], heki_ast::Branches::Any)
+    heki_ast::decorated_with(&s.decorators, &[name], heki_ast::Branches::Every)
 }
 
 /// Default context relaxations: CLI commands (`click` / `typer`), ASGI lifespans, and tests.
