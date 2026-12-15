@@ -163,6 +163,9 @@ pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Res
         Some(Kind::Function) if is_passed_to(table) && key == "scopes" => {
             passed_to_table(table).map(drop)
         }
+        Some(Kind::Function) if is_call_targets(contract, key) && is_methods_table(table) => {
+            methods_table(table).map(drop)
+        }
         Some(Kind::Function) => function_table(table).map(drop),
         Some(Kind::Attribute) if is_names_table(table) => names_table(table).map(drop),
         Some(Kind::Attribute) => attribute_table(table).map(drop),
@@ -599,6 +602,97 @@ fn class_entry(value: &toml::Value) -> Result<ClassEntry, String> {
         _ => Err(format!(
             "an `{EXCLUDE}` entry is a class pattern or a table selecting classes"
         )),
+    }
+}
+
+/// Whether the key `key` of a `contract` table is the list of `call-owners` targets, whose
+/// entries are also attribute tables.
+fn is_call_targets(contract: &str, key: &str) -> bool {
+    (contract, key) == ("call-owners", "targets")
+}
+
+/// Whether `table` is an attribute table: it has a key only attribute tables take.
+fn is_methods_table(table: &toml::Table) -> bool {
+    table_kind(table) == Some(ATTRIBUTE)
+}
+
+/// The attribute table `table`, as an entry of the `call-owners` `targets` takes it: it names
+/// methods, so it has no `key`.
+fn methods_table(table: &toml::Table) -> Result<AttributeTable, String> {
+    let attributes = attribute_table(table)?;
+    match attributes.key {
+        None => Ok(attributes),
+        Some(_) => {
+            Err("a call target names a method, not a key: remove `key` from the table".to_owned())
+        }
+    }
+}
+
+/// An entry of the `targets` of a `call-owners` contract: a function pattern or table, as the
+/// other lists of functions take it, or an attribute table, which names the methods the
+/// classes it selects define whose names match its `attributes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum CallOwnerTarget {
+    Entry(FunctionEntry),
+    Methods(Box<AttributeTable>),
+}
+
+impl CallOwnerTarget {
+    /// The entry as reports and baselines name it: the pattern, or the table in its inline
+    /// form.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Entry(entry) => entry.text(),
+            Self::Methods(table) => &table.text,
+        }
+    }
+
+    /// The pattern, when the entry is one.
+    pub fn pattern(&self) -> Option<&str> {
+        match self {
+            Self::Entry(entry) => entry.pattern(),
+            Self::Methods(_) => None,
+        }
+    }
+}
+
+impl<T: Into<FunctionEntry>> From<T> for CallOwnerTarget {
+    fn from(entry: T) -> Self {
+        Self::Entry(entry.into())
+    }
+}
+
+impl<'de> Deserialize<'de> for CallOwnerTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = CallOwnerTarget;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a function pattern, or a table selecting functions or methods")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
+                Ok(CallOwnerTarget::Entry(FunctionEntry::Pattern(
+                    pattern.to_owned(),
+                )))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                match is_methods_table(&table) {
+                    true => methods_table(&table).map(|t| CallOwnerTarget::Methods(Box::new(t))),
+                    false => function_table(&table)
+                        .map(|t| CallOwnerTarget::Entry(FunctionEntry::Table(Box::new(t)))),
+                }
+                .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
     }
 }
 

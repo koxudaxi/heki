@@ -3,7 +3,9 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, selected_functions};
+use crate::selector::{
+    FunctionSelector, attribute_target, selected_by_entry, selected_functions, selected_methods,
+};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
     def_spellings, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
@@ -27,7 +29,7 @@ use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNRESOLVED, UNRESOLVED_OWNERS,
 };
-use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig};
+use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
     self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -2586,16 +2588,26 @@ impl CallTargetText {
 /// rules and the contract roles read targets from here alone.
 pub(crate) fn call_owner_targets(
     cx: &CheckContext<'_>,
-    entries: &[FunctionEntry],
+    entries: &[CallOwnerTarget],
     context: &'static str,
 ) -> Result<Vec<CallTargetText>, RuleConfigError> {
     let mut texts = Vec::new();
     for entry in entries {
-        let FunctionEntry::Table(table) = entry else {
-            texts.push(CallTargetText::pattern(entry.text()));
-            continue;
+        let selected = match entry {
+            CallOwnerTarget::Entry(FunctionEntry::Table(table)) => {
+                selected_functions(cx, (entry.text(), table), context, false)?
+            }
+            CallOwnerTarget::Methods(table) => Arc::new(selected_methods(
+                cx,
+                &project_classes(cx),
+                (entry.text(), table),
+                context,
+            )?),
+            CallOwnerTarget::Entry(pattern) => {
+                texts.push(CallTargetText::pattern(pattern.text()));
+                continue;
+            }
         };
-        let selected = selected_functions(cx, (entry.text(), table), context, false)?;
         let mut keys: Vec<&FuncKey> = selected.iter().collect();
         keys.sort();
         texts.extend(keys.iter().map(|k| CallTargetText {
@@ -2608,7 +2620,7 @@ pub(crate) fn call_owner_targets(
 
 /// A `call-owners` target as the summaries read it, before the project's functions are listed:
 /// the methods of a selector table are known with the project only, so any name may be one.
-pub(crate) fn summary_call_target(entry: &FunctionEntry) -> &str {
+pub(crate) fn summary_call_target(entry: &CallOwnerTarget) -> &str {
     entry.pattern().unwrap_or("*")
 }
 

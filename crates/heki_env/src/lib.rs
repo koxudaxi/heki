@@ -36,9 +36,9 @@ pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use schema::{RemovedFrom, removed_contract_keys};
 pub use selector::{
-    AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo, ScopeEntry,
-    names_table_text, takes_function_tables, takes_names_tables,
+    AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, FunctionEntry,
+    FunctionTable, GroupEntry, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo,
+    ScopeEntry, names_table_text, takes_function_tables, takes_names_tables,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -485,7 +485,7 @@ pub struct CallOwnerRule {
     /// Project functions, methods (`Class.method`, overrides in subclasses included), or classes
     /// (constructing them), as dotted names or globs. A selector table, as `allowed-callers`
     /// takes it, makes each function it selects a target (a table reading a `source`: the methods its rows name).
-    pub targets: Vec<FunctionEntry>,
+    pub targets: Vec<CallOwnerTarget>,
     pub allowed_callers: Vec<FunctionEntry>,
     /// When set, only calls by these functions are reported (see `WriteOwnerRule`).
     pub forbidden_callers: Vec<FunctionEntry>,

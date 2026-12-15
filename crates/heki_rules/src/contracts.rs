@@ -28,7 +28,8 @@ use heki_effect::{
     OverrideRoles, ProjectDecls, TypedWrites,
 };
 use heki_env::{
-    AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, NameEntry, PassedTo, ScopeEntry,
+    AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, NameEntry, PassedTo,
+    ScopeEntry,
 };
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
@@ -318,7 +319,7 @@ impl ExternalNames {
         };
         // A selector table names project functions only, no name outside the project.
         let call_owners = (config.call_owners.iter())
-            .flat_map(|r| r.targets.iter().filter_map(FunctionEntry::pattern));
+            .flat_map(|r| r.targets.iter().filter_map(CallOwnerTarget::pattern));
         // A selector table names members of project classes only, no name outside the project.
         let read_owners: Vec<String> = (config.read_owners.iter())
             .flat_map(|r| r.targets.iter().filter_map(AttributeEntry::pattern))
@@ -579,7 +580,7 @@ impl ConfigContracts {
 /// entries of the boundaries.
 fn call_target_texts(config: &HekiConfig) -> impl Iterator<Item = &str> {
     let calls = (config.call_owners.iter())
-        .flat_map(|r| r.targets.iter().filter_map(FunctionEntry::pattern));
+        .flat_map(|r| r.targets.iter().filter_map(CallOwnerTarget::pattern));
     let boundaries = config
         .effect_boundaries
         .iter()
@@ -1216,6 +1217,12 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             .map(|p| (p, p))
             .collect()
     }
+    fn call_targets(entries: &[CallOwnerTarget]) -> Vec<Named<'_>> {
+        (entries.iter())
+            .filter_map(CallOwnerTarget::pattern)
+            .map(|p| (p, p))
+            .collect()
+    }
     // A selector table gives no single name.
     fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
@@ -1244,7 +1251,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     for r in &config.call_owners {
         let lists = [
-            ("targets", functions(&r.targets)),
+            ("targets", call_targets(&r.targets)),
             ("allowed-callers", functions(&r.allowed_callers)),
             ("forbidden-callers", functions(&r.forbidden_callers)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
