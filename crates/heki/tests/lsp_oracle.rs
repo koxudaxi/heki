@@ -1078,6 +1078,9 @@ const EXACT_BASE_PATCHING: &str = "from unittest import mock\n\nimport requests\
 const EXACT_SUB: &str = "class Quiet:\n    def fetch(self, url):\n        return url\n";
 const EXACT_SUB_OVERRIDING: &str = "from pkg.exact_base import Base\n\n\nclass Quiet(Base):\n    def fetch(self, url):\n        return url\n";
 const EXACT_SUB_BLOCKING: &str = "import requests\n\nfrom pkg.exact_base import Base\n\n\nclass Quiet(Base):\n    def fetch(self, url):\n        return requests.post(url)\n";
+const EXACT_UNION_USE: &str = "import curl_cffi.requests\nimport requests\n\n\ndef read(client: curl_cffi.requests.Session | requests.Session, url):\n    return client.get(url)\n\n\nasync def fetch(client, url):\n    return read(client, url)\n";
+const EXACT_ONE_USE: &str = "import requests\n\n\ndef read(client: requests.Session, url):\n    return client.get(url)\n\n\nasync def fetch(client, url):\n    return read(client, url)\n";
+const EXACT_OFFLINE: &str = "import requests\n\n\nclass Offline(requests.Session):\n    def get(self, url):\n        return {}\n";
 const EXACT_USE: &str =
     "from pkg.exact_base import Base\n\n\nasync def serve(b: Base):\n    b.fetch(\"u\")\n";
 // A loop over the rows a function of another module returns (`FunctionDecl::returns`).
@@ -3280,6 +3283,52 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")])
         .absent(&[("pkg/exact_fallback_use.py", "EFF101")]),
+        // A call on a value of one of two library classes runs one of their methods
+        // (`TypeCtx::alternative_method_callees`), each every implementation while no project
+        // subclass of the classes overrides it (`TypeCtx::union_targets_complete`), as a call on
+        // a value of one library class.
+        Step::new(
+            "helpers call a method of a value of two library classes and of one",
+            vec![
+                Action::Create("pkg/exact_union_use.py", EXACT_UNION_USE.to_owned()),
+                Action::Create("pkg/exact_one_use.py", EXACT_ONE_USE.to_owned()),
+            ],
+        )
+        .present(&[
+            ("pkg/exact_union_use.py", "EFF101"),
+            ("pkg/exact_one_use.py", "EFF101"),
+        ])
+        .absent(&[
+            ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "another module subclasses one of the classes, overriding the method",
+            vec![Action::Create(
+                "pkg/exact_offline.py",
+                EXACT_OFFLINE.to_owned(),
+            )],
+        )
+        .present(&[
+            ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[
+            ("pkg/exact_union_use.py", "EFF101"),
+            ("pkg/exact_one_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "the subclass stops overriding it",
+            vec![save("pkg/exact_offline.py", "import requests\n")],
+        )
+        .present(&[
+            ("pkg/exact_union_use.py", "EFF101"),
+            ("pkg/exact_one_use.py", "EFF101"),
+        ])
+        .absent(&[
+            ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
+        ]),
     ]
 }
 

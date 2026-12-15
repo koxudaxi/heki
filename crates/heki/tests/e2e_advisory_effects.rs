@@ -233,10 +233,10 @@ fn eff101_resolves_receivers_through_imports_globals_annotations_and_classes() {
             d(h, 16, "EFF101", "app.plugins.x.run"),
             // A module global holding an instance.
             d(h, 20, "EFF101", "requests.Session.get"),
-            // `Union[T, None]` is `T`; a union of two types runs the method of one of them,
-            // both of which wait.
+            // `Union[T, None]` is `T`; a union of two types runs the method of one of them, of
+            // a client whose transport the union does not tell (line 36).
             d(h, 32, "EFF101", "requests.Session.get"),
-            d(h, 36, "EFF101", "httpx.Client.get"),
+            d(h, 36, "EFF101 [heuristic]", "httpx.Client.get"),
             // A callable instance imported from another module (`__call__`).
             d(h, 40, "EFF101", "app.models.Fetcher.__call__"),
             // An unbound call through the class (`Base.missing` does not exist).
@@ -373,9 +373,9 @@ fn eff101_resolves_pipe_and_optional_annotations_super_returns_and_overrides() {
             // `from .util import helper` inside a package.
             d(a, 36, "EFF101", "pkg.util.helper"),
             // `T | None` and `Optional[T]` are `T`; a union of two types runs the method of
-            // one of them, both of which wait.
+            // one of them, of a client whose transport the union does not tell (line 44).
             d(a, 40, "EFF101", "httpx.Client.get"),
-            d(a, 44, "EFF101", "httpx.Client.get"),
+            d(a, 44, "EFF101 [heuristic]", "httpx.Client.get"),
             d(a, 48, "EFF101", "httpx.Client.get"),
             // A method's return annotation types its result.
             d(a, 52, "EFF101", "httpx.Client.get"),

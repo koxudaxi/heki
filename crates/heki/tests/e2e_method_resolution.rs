@@ -667,9 +667,12 @@ fn a_module_name_is_what_its_module_binds_last() {
 /// the name is none of them. A session made from either module, or by a class imported with a
 /// fallback, is an instance of one of the two session classes, also as a `with` statement enters
 /// it, and so is a parameter declared as a union: a call of its method runs one of each class's.
-/// A `functools.partial` object of the name calls one of its objects.
+/// One of them a library class whose catalog tells states apart (`httpx.Client`, by its
+/// transport) leaves the call open, as the state is not the union's. A `functools.partial`
+/// object of the name calls one of its objects.
 const COMPAT: &str = r#"from functools import partial
 
+import httpx
 import requests
 
 try:
@@ -693,7 +696,7 @@ except ImportError:
     from requests import get as download
 
 try:
-    from httpx import Client
+    from curl_cffi.requests import Session as Client
 except ImportError:
     from requests import Session as Client
 
@@ -767,6 +770,10 @@ async def constructed(url):
 async def held(url):
     get_slowly = partial(get, timeout=30)
     get_slowly(url)  # EFF101
+
+
+async def stateful(client: httpx.Client | requests.Session, url):
+    client.get(url)  # EFF101 [heuristic]
 "#;
 
 /// A name bound to a library function or a project function by an `if`: a query the project
