@@ -5808,6 +5808,17 @@ struct Mut202Fn<'a> {
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
 }
 
+/// The builtin classes whose instances keep their truth: no change of an instance turns it.
+const FIXED_TRUTH_CLASSES: &[&str] = &[
+    "builtins.bool",
+    "builtins.bytes",
+    "builtins.complex",
+    "builtins.float",
+    "builtins.int",
+    "builtins.str",
+    "builtins.tuple",
+];
+
 /// A block only one outcome of a test leads to: only the edge of that outcome enters it.
 struct Decided {
     target: BlockId,
@@ -6731,8 +6742,10 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// The blocks only one outcome of a test leads to, with the condition tested and the
-    /// outcome, for the conditions two tests read that keep one value for the whole call: a
-    /// parameter, or a value defined outside every loop (built on the first need).
+    /// outcome, for the conditions two tests read that keep one value for the whole call (a
+    /// parameter, or a value defined outside every loop) whose truth no change can turn: a
+    /// `bool`, a number, a string, or a tuple. A list or a dict can be filled between the tests
+    /// (built on the first need).
     fn decided(&self) -> &[Decided] {
         self.decided.get_or_init(|| {
             let shape = &self.ix.shape;
@@ -6748,11 +6761,14 @@ impl<'a> Mut202Fn<'a> {
                     _ => (root, true),
                 }
             };
-            let once = |v: VarId| {
+            let fixed = |v: VarId| {
                 let def = shape.def(v);
                 let outside_loops = |b: BlockId| shape.innermost_index(b).is_none();
-                def == Def::Param
-                    || matches!(def, Def::Inst(b, _) | Def::Phi(b, _) if outside_loops(b))
+                let immutable = matches!(self.types.get(&v), Some(Val::Inst(class, _))
+                    if FIXED_TRUTH_CLASSES.contains(&class.as_str()));
+                immutable
+                    && (def == Def::Param
+                        || matches!(def, Def::Inst(b, _) | Def::Phi(b, _) if outside_loops(b)))
             };
             let mut decided = Vec::new();
             for bb in &self.f.blocks {
@@ -6782,7 +6798,7 @@ impl<'a> Mut202Fn<'a> {
                     .or_default()
                     .insert(shape.preds(d.target)[0]);
             }
-            decided.retain(|d| tests[&d.cond].len() > 1 && once(d.cond));
+            decided.retain(|d| tests[&d.cond].len() > 1 && fixed(d.cond));
             decided
         })
     }

@@ -1473,13 +1473,23 @@ def rebound_flag(lang, preview: bool = False):
     if preview:
         data["title"] = "Preview"
     return data
+
+
+def filled_between(lang, overrides: dict, debug: bool = False):
+    data = plain(lang).copy() if overrides else plain(lang)
+    if debug:
+        overrides["debug"] = True
+    if overrides:
+        data.update(overrides)
+    return data
 "#;
 
 /// A change under a test of a condition that also chose, by the same outcome, a copy over the
 /// shared value is a change of the copy: no report under `MUT114` or `MUT202`, for a conditional
 /// expression and an `if` statement, a negated test, and a helper changing its argument. The
 /// change is still reported under a test of another condition, on the side that keeps the shared
-/// value, for a condition a loop sets again, and for one rebound between the tests.
+/// value, for a condition a loop sets again, for one rebound between the tests, and for a
+/// dictionary whose truth a change between the tests can turn.
 #[test]
 fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
     let p = Project::new("mut114_flag_chosen_copies");
@@ -1488,14 +1498,17 @@ fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
         "[project]\nname = \"m\"\n\n[[tool.heki.readonly-returns]]\nname = \"shared\"\nproducers = [\"m.settings\", \"m.Holder.table\"]\n",
     )
     .write("m.py", FLAG_CHOSEN_COPIES);
-    let found: Vec<(u64, String)> = (diagnostics(&p, &["--heuristic"]).iter())
+    let found: Vec<(u64, String)> = (diagnostics(&p, &[]).iter())
         .map(|d| {
             let line = d["line"].as_u64().unwrap();
             (line, d["rule_code"].as_str().unwrap().to_owned())
         })
         .collect();
     let cached = |line: u64| (line, "MUT114".to_owned());
-    assert_eq!(found, vec![cached(60), cached(67), cached(76), cached(83)]);
+    assert_eq!(
+        found,
+        vec![cached(60), cached(67), cached(76), cached(83), cached(92)]
+    );
 }
 
 const MEMO_OR_DECLARED: &str = r#"_CACHE = {}
