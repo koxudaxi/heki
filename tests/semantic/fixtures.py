@@ -9,6 +9,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ContextDecorator
 from functools import cached_property, lru_cache, wraps
 from operator import attrgetter, itemgetter
 import os
@@ -1223,6 +1224,35 @@ def connect_per_item_tp(names: list[str]) -> list[str]:
     return out
 
 
+def _check_row(row: dict[str, str], errors: list[str]) -> None:
+    if not row:
+        errors.append("empty row")
+
+
+def _save_row(row: dict[str, str], errors: list[str]) -> None:
+    _check_row(row, errors)
+    if errors:
+        sqlite3.connect(":memory:").close()
+
+
+def _log_row(row: dict[str, str], errors: list[str]) -> None:
+    print(row, len(errors))
+    if errors:
+        sqlite3.connect(":memory:").close()
+
+
+def save_checked_rows_tp(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        # EXPECT: EFF102 (the helper may fill the list before the test)
+        _save_row(row, [])
+
+
+def log_checked_rows_tn(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        # MUST NOT report EFF102: only library calls get the list, which stays empty at the test
+        _log_row(row, [])
+
+
 class _KeptConnection:
     def __init__(self) -> None:
         self._inner = None
@@ -1814,6 +1844,42 @@ def decorated_atomic_tp(node: FreshNode) -> None:
 def decorated_audited_tn(node: FreshNode) -> None:
     # MUST NOT report EFF201: a library decorator heki does not know may hand other arguments
     _flag_audited(node)
+
+
+class _Traced(ContextDecorator):
+    def __enter__(self) -> _Traced:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class _TracedFresh(_Traced):
+    def __call__(self, fn):
+        def wrapper(*args, **kwargs):
+            return fn(FreshNode(), *args[1:], **kwargs)
+
+        return wrapper
+
+
+@_Traced()
+def _flag_traced(node) -> None:
+    node.flag = True
+
+
+@_TracedFresh()
+def _flag_traced_fresh(node) -> None:
+    node.flag = True
+
+
+def decorated_traced_tp(node: FreshNode) -> None:
+    # EXPECT: EFF201 (the context decorator runs the function with the call's arguments)
+    _flag_traced(node)
+
+
+def decorated_traced_fresh_tn(node: FreshNode) -> None:
+    # MUST NOT report EFF201: the subclass's own __call__ may hand the function other arguments
+    _flag_traced_fresh(node)
 
 
 # ==============================================================================

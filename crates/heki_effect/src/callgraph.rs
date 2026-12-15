@@ -2964,6 +2964,8 @@ fn transfer(
         facts,
         drops,
     } = *edge;
+    // The binding the callee's tests read: `bc` itself stays the site's callee.
+    let tested = guards::tested_binding(bc, facts);
     let origin = |k: usize| bc.params.get(k);
 
     // A recursion raises on the stack it runs on: a worker thread's is not the caller's.
@@ -3009,7 +3011,7 @@ fn transfer(
         let handed = index.handed_call(site);
         let Some(mut through) = guards::through_call(
             site,
-            bc,
+            &tested,
             facts.exec_guards.get(e),
             handed.map(|(by, call)| (&by.helper, &call.guards)),
             &index.param_capacities,
@@ -3166,7 +3168,7 @@ fn transfer(
         for (lock, acq) in &callee.acquires {
             if let Some((lock, mut acq)) = crate::locks::through_call(
                 site,
-                bc,
+                &tested,
                 lock,
                 acq,
                 lead,

@@ -7,6 +7,7 @@
 
 use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, is_called_as_defined};
 use crate::decorators;
+use crate::types::Ty;
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{
     BlockId, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId,
@@ -77,7 +78,15 @@ impl CallArguments {
                     continue;
                 }
                 let first = head.split('.').next().unwrap_or(&head);
+                // A module global the module binds itself (`tracer = trace.get_tracer(...)`)
+                // decorates with what its object is where the call binds
+                // ([`ProjectDecls::binds_call_arguments`]).
+                let own_global = || {
+                    (decls.unknown_globals.contains(first))
+                        .then(|| format!("{}.{head}", decls.module_name))
+                };
                 let named = (decls.resolve_dotted(&head, false))
+                    .or_else(own_global)
                     .filter(|_| scopes.reads_global(f, ir, at, first));
                 let Some(object) = named else {
                     return Self::Unknown;
@@ -371,8 +380,11 @@ impl ProjectDecls {
             // An offloading decorator of the catalog runs the definition on a worker with the
             // call's arguments (`sync_to_async`).
             let offloads = decl.offloaded_by.as_deref() == Some(object.as_str());
-            let Symbol::Function(_, d) = self.symbol(&object) else {
-                return offloads;
+            let d = match self.symbol(&object) {
+                Symbol::Function(_, d) => d,
+                // `@traced()`: the instance a call of the class makes.
+                Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
+                _ => return offloads || self.held_method_keeps_arguments(&object, u.called),
             };
             let hands_on = match d.hands_call_on {
                 Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
@@ -384,4 +396,38 @@ impl ProjectDecls {
             hands_on && !d.definitions_differ
         })
     }
+
+    /// Whether an instance of the project class `class` decorates as a
+    /// `contextlib.ContextDecorator` does: its `__call__` runs the function it decorates with the
+    /// call's arguments inside a fresh copy of the manager. Every class before that base in the
+    /// MRO is a project class binding no `__call__` of its own (a `def` or an assignment).
+    fn is_context_decorator(&self, class: &str) -> bool {
+        let mro = self.mro(class);
+        let base = mro.iter().position(|c| c == CONTEXT_DECORATOR);
+        base.is_some_and(|at| {
+            (mro[..at].iter()).all(|c| {
+                self.class(c)
+                    .is_some_and(|d| !d.members.contains("__call__"))
+            })
+        })
+    }
+
+    /// Whether `method`, a method of the object the module global `object` names holds
+    /// (`app.tracer.start_as_current_span`), is a decorator of the table that keeps the
+    /// arguments, applied as written (`called`): the global holds an instance of a library class.
+    fn held_method_keeps_arguments(&self, method: &str, called: bool) -> bool {
+        // `method` is a dotted name under a module, so it always has a head.
+        let (global, name) = method.rsplit_once('.').unwrap_or((method, ""));
+        let Symbol::Global(Ty::Inst(obj)) = self.symbol(global) else {
+            return false;
+        };
+        let row = (!self.is_project_class(&obj.class))
+            .then(|| decorators::of_symbol(&format!("{}.{name}", obj.class)))
+            .flatten();
+        row.is_some_and(|d| d.keeps_arguments && (!called || d.takes_arguments))
+    }
 }
+
+/// The `contextlib` base whose `__call__` makes an instance a decorator handing the function the
+/// call's arguments.
+const CONTEXT_DECORATOR: &str = "contextlib.ContextDecorator";

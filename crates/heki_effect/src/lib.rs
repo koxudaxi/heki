@@ -5194,6 +5194,7 @@ impl ProjectIndex {
                     };
                     let lead = callgraph::lead_hops(site, path, &bc.callee, d.via);
                     let rewrite = callgraph::rewrites(callee, d.from);
+                    let tested = guards::tested_binding(bc, facts);
                     let effects: BTreeSet<ExecEffectKind> = facts
                         .direct_exec_effects
                         .iter()
@@ -5216,7 +5217,7 @@ impl ProjectIndex {
                         };
                         let Some(through) = guards::through_call(
                             site,
-                            bc,
+                            &tested,
                             guards,
                             (self.handed_call(site)).map(|(by, call)| (&by.helper, &call.guards)),
                             &self.param_capacities,

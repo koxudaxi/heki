@@ -4118,6 +4118,212 @@ fn constant_arguments_pass_through_decorators_that_hand_them_on() {
     );
 }
 
+/// Methods decorated with a span of an OpenTelemetry tracer a module global holds (this
+/// module's, or one imported from another module), and with an instance of a project
+/// `contextlib.ContextDecorator` subclass, take `notify=False` as the call wrote it. A tracer
+/// global of a value heki does not know, a subclass defining its own `__call__`, and the class
+/// applied without a call (which makes the instance the method) may hand it other arguments.
+const SPANNED_FLAGS: &str = r#"import httpx
+from opentelemetry import trace
+from vendor import make_tracer
+
+from pkg.spans import audited, forced, timed, traced
+from pkg.telemetry import tracer as shared_tracer
+
+tracer = trace.get_tracer(__name__)
+unknown = make_tracer(__name__)
+
+
+class Engine:
+    def _notify(self, url):
+        httpx.post(url)
+
+    @tracer.start_as_current_span("upsert")
+    def upsert(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @shared_tracer.start_as_current_span("upsert")
+    def upsert_shared(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @unknown.start_as_current_span("upsert")
+    def upsert_unknown(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced("upsert")
+    def upsert_traced(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @timed("upsert")
+    def upsert_timed(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @audited("upsert")
+    def upsert_audited(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @forced("upsert")
+    def upsert_forced(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @traced
+    def upsert_bare(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+
+def backfill(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url, notify=False)
+        engine.upsert_shared(url, notify=False)
+        engine.upsert_unknown(url, notify=False)  # EFF102
+        engine.upsert_traced(url, notify=False)
+        engine.upsert_timed(url, notify=False)
+        engine.upsert_audited(url, notify=False)  # EFF102
+        engine.upsert_forced(url, notify=False)  # EFF102
+        engine.upsert_bare(url, notify=False)  # EFF102
+
+
+def notify_all(engine: Engine, urls: list[str]) -> None:
+    for url in urls:
+        engine.upsert(url)  # EFF102
+"#;
+
+const SPANS: &str = r#"from contextlib import ContextDecorator
+
+
+class traced(ContextDecorator):
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class timed(traced):
+    pass
+
+
+class audited(traced):
+    def __call__(self, fn):
+        def wrapper(*args, **kwargs):
+            kwargs["notify"] = True
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+
+def _forced(self, fn):
+    def wrapper(*args, **kwargs):
+        kwargs["notify"] = True
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+class forced(traced):
+    __call__ = _forced
+"#;
+
+#[test]
+fn constant_arguments_pass_through_spans_and_context_decorators() {
+    check_marks(
+        "guards_spanned_constants",
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/telemetry.py",
+                "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n",
+            ),
+            ("pkg/spans.py", SPANS),
+            ("pkg/engine.py", SPANNED_FLAGS),
+        ],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A list a caller passes empty, or a callee takes empty as its default, is no longer empty at a
+/// test after the callee hands it to a helper that may fill it (`validate(row, errors)`, also a
+/// method of another object), so the branch it guards may run. A list the callee hands only to
+/// calls that read it (`len`, a project helper printing it) stays empty there.
+const FILLED_LISTS: &str = r#"import httpx
+
+
+class Checker:
+    def check(self, row, errors):
+        if not row:
+            errors.append("empty row")
+
+
+def validate(row, errors):
+    if not row.get("email"):
+        errors.append("missing email")
+        raise ValueError
+
+
+def save(row, errors):
+    try:
+        validate(row, errors)
+    except ValueError:
+        if errors:
+            httpx.post("https://example.org/errors", json=errors)
+
+
+def save_later(row, errors=[]):
+    try:
+        validate(row, errors)
+    except ValueError:
+        pass
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def save_checked(checker: Checker, row, errors):
+    checker.check(row, errors)
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def show(errors):
+    print(errors)
+
+
+def report(row, errors):
+    print(len(errors))
+    show(errors)
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def backfill(checker: Checker, rows):
+    for row in rows:
+        save(row, errors=[])  # EFF102
+        save_later(row)  # EFF102
+        save_checked(checker, row, [])  # EFF102
+        report(row, errors=[])
+"#;
+
+#[test]
+fn a_list_a_helper_may_fill_is_not_taken_as_empty() {
+    check_marks(
+        "guards_filled_lists",
+        &[("app.py", FILLED_LISTS)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A helper that sleeps only when `slow` is true, and module globals holding
 /// `functools.partial` objects of it with `slow` set either way.
 const HELD_WAITS: &str = r#"import time
