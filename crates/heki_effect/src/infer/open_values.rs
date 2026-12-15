@@ -13,10 +13,12 @@ const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 /// narrow its inputs, and a value read from one through its class ([`read_through_class`]). A
 /// class the test lets through need not define a method or an attribute as the tested class
 /// declares it, so what is read so is of a class known no better than the open value's,
-/// whatever the declarations say.
+/// whatever the declarations say. Where a true test decides the class of such a value
+/// (`decided_at(bb, var)`), what is read from it there rests on that test alone.
 pub(super) fn open_values(
     shape: &FnShape<'_>,
     open_at: impl Fn(BlockId, VarId) -> bool,
+    decided_at: impl Fn(BlockId, VarId) -> bool,
 ) -> FxHashSet<VarId> {
     let f = shape.f;
     let mut starts = Vec::new();
@@ -33,6 +35,7 @@ pub(super) fn open_values(
     let next = |v: VarId, out: &mut Vec<VarId>| {
         for u in shape.readers(v) {
             match *u {
+                Use::Phi(bb, _) | Use::Inst(bb, _) if decided_at(bb, v) => {}
                 Use::Phi(bb, i) => out.push(f.block(bb).phis[i as usize].dst),
                 Use::Inst(bb, i) => out.extend(
                     read_through_class(&f.block(bb).insts[i as usize].kind)

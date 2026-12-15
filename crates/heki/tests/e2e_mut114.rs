@@ -3545,7 +3545,12 @@ const OPEN_VALUE_FLOWS: &str = r#"import abc
 from functools import cache, lru_cache
 
 
-class Provider:
+class Source:
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Provider(Source):
     @lru_cache(maxsize=None)
     def items(self, key: str) -> list[str]:
         return []
@@ -3569,6 +3574,9 @@ class Catalog(abc.ABC):
 
     @abc.abstractmethod
     def provider(self) -> Provider: ...
+
+    @abc.abstractmethod
+    def source(self) -> Source: ...
 
     @property
     def current(self) -> Provider:
@@ -3706,6 +3714,36 @@ def rebound_result(source):
 def handed_to_a_function(source):
     if isinstance(source, Catalog):
         make(source).items("k").append("v")
+
+
+def decided(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if isinstance(provider, Provider):
+            provider.items("k").append("v")
+
+
+def decided_subclass(source):
+    if isinstance(source, Catalog):
+        found = source.source()
+        if isinstance(found, Provider):
+            found.items("k").append("v")
+
+
+def decided_on_one_branch(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if isinstance(provider, Provider):
+            print(provider)
+        provider.items("k").append("v")
+
+
+def failed_test(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if isinstance(provider, Session):
+            return
+        provider.items("k").append("v")
 "#;
 
 /// A value a true `isinstance` test of an ABC let through stays open where it flows: a phi
