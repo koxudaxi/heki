@@ -3189,7 +3189,8 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// What a test that the value `value` names is an instance of one of `classes` being
     /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
-    /// The value is open where a true test is `open`, or a false one leaves it open.
+    /// The value is open where the test is `open`, and where it was: a later test narrows what
+    /// the open one left.
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
@@ -3200,7 +3201,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     ) {
         let (x, (current, was_open)) = self.narrowed_at(n, value, from);
         if let Some(t) = self.narrow(current, classes, truth) {
-            out.insert(x, (t, if truth { open } else { was_open }));
+            out.insert(x, (t, open || was_open));
             n.tested.borrow_mut().insert(value);
         }
     }

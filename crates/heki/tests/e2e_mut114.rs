@@ -3107,6 +3107,14 @@ class Mixed(Mixin, ABC):
     pass
 
 
+class Shared:
+    pass
+
+
+class Stocked(Catalog, Shared):
+    pass
+
+
 class Registry:
     kinds: dict[str, type] = {}
 
@@ -3246,6 +3254,11 @@ def still_open(source):
         if isinstance(source, Other):
             return
         source.items("new").append("x")
+
+
+def open_then_ordinary(source):
+    if isinstance(source, Catalog) and isinstance(source, Shared):
+        source.items("new").append("x")
 "#;
 
 /// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
@@ -3340,7 +3353,8 @@ def change_stacked():
 /// only makes its instances (a singleton), and a class with its own `register` method keep the
 /// claim exact, and so do a function declared `-> TypeIs[C]`, whose declaration heki takes as
 /// an annotation, a failed test leaving an ABC, and a test of an ordinary class beside a test
-/// of an ABC on another branch. A failed test past a true test of an ABC leaves the value open.
+/// of an ABC on another branch. A failed test, or a true test of an ordinary class, past a true
+/// test of an ABC leaves the value open.
 #[test]
 fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
     let p = Project::new("mut114_open_instance_tests");
@@ -3380,6 +3394,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("own_register", "exact"),
             ("tested_apart", "exact"),
             ("still_open", "heuristic"),
+            ("open_then_ordinary", "heuristic"),
         ],
         "{diags:#?}"
     );
