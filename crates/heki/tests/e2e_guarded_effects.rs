@@ -4235,6 +4235,77 @@ fn constant_arguments_pass_through_spans_and_context_decorators() {
     );
 }
 
+/// A list a caller passes empty, or a callee takes empty as its default, is no longer empty at a
+/// test after the callee hands it to a helper that may fill it (`validate(row, errors)`, also a
+/// method of another object), so the branch it guards may run. A list the callee hands only to
+/// calls that read it (`len`, a project helper printing it) stays empty there.
+const FILLED_LISTS: &str = r#"import httpx
+
+
+class Checker:
+    def check(self, row, errors):
+        if not row:
+            errors.append("empty row")
+
+
+def validate(row, errors):
+    if not row.get("email"):
+        errors.append("missing email")
+        raise ValueError
+
+
+def save(row, errors):
+    try:
+        validate(row, errors)
+    except ValueError:
+        if errors:
+            httpx.post("https://example.org/errors", json=errors)
+
+
+def save_later(row, errors=[]):
+    try:
+        validate(row, errors)
+    except ValueError:
+        pass
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def save_checked(checker: Checker, row, errors):
+    checker.check(row, errors)
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def show(errors):
+    print(errors)
+
+
+def report(row, errors):
+    print(len(errors))
+    show(errors)
+    if errors:
+        httpx.post("https://example.org/errors", json=errors)
+
+
+def backfill(checker: Checker, rows):
+    for row in rows:
+        save(row, errors=[])  # EFF102
+        save_later(row)  # EFF102
+        save_checked(checker, row, [])  # EFF102
+        report(row, errors=[])
+"#;
+
+#[test]
+fn a_list_a_helper_may_fill_is_not_taken_as_empty() {
+    check_marks(
+        "guards_filled_lists",
+        &[("app.py", FILLED_LISTS)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A helper that sleeps only when `slow` is true, and module globals holding
 /// `functools.partial` objects of it with `slow` set either way.
 const HELD_WAITS: &str = r#"import time

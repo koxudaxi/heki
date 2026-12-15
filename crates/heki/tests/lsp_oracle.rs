@@ -14637,10 +14637,11 @@ fn steps_guarded_effects() -> Vec<Step> {
     ]
 }
 
-/// Constant arguments through decorators of other modules: a method under a span of a tracer
-/// another module holds, or under a `ContextDecorator` another module defines, takes
+/// Constant arguments through decorators and helpers of other modules: a method under a span
+/// of a tracer another module holds, or under a `ContextDecorator` another module defines, takes
 /// `notify=False` as written until the tracer becomes a value heki does not know or the class
-/// defines its own `__call__`.
+/// defines its own `__call__`; a list a caller passes empty is no longer empty at the callee's
+/// test while a helper of another module the callee hands it to fills it.
 fn steps_handed_guards() -> Vec<Step> {
     const TRACER: &str = "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n";
     const MARKS: &str = "from contextlib import ContextDecorator\n\n\nclass traced(ContextDecorator):\n    def __enter__(self):\n        return self\n\n    def __exit__(self, *exc):\n        return False\n";
@@ -14648,18 +14649,26 @@ fn steps_handed_guards() -> Vec<Step> {
     const ENGINE: &str = "import httpx\n\nfrom pkg.span_marks import traced\nfrom pkg.span_tracer import tracer\n\n\nclass Engine:\n    @tracer.start_as_current_span(\"upsert\")\n    def upsert(self, url, notify=True):\n        if notify:\n            httpx.post(url)\n\n    @traced()\n    def upsert_traced(self, url, notify=True):\n        if notify:\n            httpx.post(url)\n";
     const SPAN_USE: &str = "from pkg.span_engine import Engine\n\n\ndef backfill(engine: Engine, urls: list[str]) -> None:\n    for url in urls:\n        engine.upsert(url, notify=False)\n";
     const TRACED_USE: &str = "from pkg.span_engine import Engine\n\n\ndef backfill(engine: Engine, urls: list[str]) -> None:\n    for url in urls:\n        engine.upsert_traced(url, notify=False)\n";
+    const CHECK: &str =
+        "def validate(row, errors):\n    if not row:\n        errors.append(\"empty row\")\n";
+    const SAVE: &str = "import httpx\n\nfrom pkg.fill_check import validate\n\n\ndef save(row, errors):\n    validate(row, errors)\n    if errors:\n        httpx.post(\"https://example.org/errors\", json=errors)\n";
+    const FILL_USE: &str = "from pkg.fill_save import save\n\n\ndef backfill(rows):\n    for row in rows:\n        save(row, errors=[])\n";
     vec![
         Step::new(
-            "a span of another module's tracer and a context decorator of another module",
+            "a span of another module's tracer, a context decorator of another module and a helper filling the list",
             vec![
                 Action::Create("pkg/span_tracer.py", TRACER.to_owned()),
                 Action::Create("pkg/span_marks.py", MARKS.to_owned()),
                 Action::Create("pkg/span_engine.py", ENGINE.to_owned()),
                 Action::Create("pkg/span_use.py", SPAN_USE.to_owned()),
                 Action::Create("pkg/traced_use.py", TRACED_USE.to_owned()),
+                Action::Create("pkg/fill_check.py", CHECK.to_owned()),
+                Action::Create("pkg/fill_save.py", SAVE.to_owned()),
+                Action::Create("pkg/fill_use.py", FILL_USE.to_owned()),
             ],
         )
-        .absent(&[("pkg/span_use.py", "EFF102"), ("pkg/traced_use.py", "EFF102")]),
+        .absent(&[("pkg/span_use.py", "EFF102"), ("pkg/traced_use.py", "EFF102")])
+        .present(&[("pkg/fill_use.py", "EFF102")]),
         Step::new(
             "the tracer module makes its tracer with a function heki does not know",
             vec![save(
@@ -14683,6 +14692,19 @@ fn steps_handed_guards() -> Vec<Step> {
             vec![save("pkg/span_marks.py", MARKS)],
         )
         .absent(&[("pkg/traced_use.py", "EFF102")]),
+        Step::new(
+            "the helper only prints the list",
+            vec![save(
+                "pkg/fill_check.py",
+                &CHECK.replace("errors.append(\"empty row\")", "print(errors)"),
+            )],
+        )
+        .absent(&[("pkg/fill_use.py", "EFF102")]),
+        Step::new(
+            "the helper fills the list again",
+            vec![save("pkg/fill_check.py", CHECK)],
+        )
+        .present(&[("pkg/fill_use.py", "EFF102")]),
     ]
 }
 

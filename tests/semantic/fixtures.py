@@ -1224,6 +1224,35 @@ def connect_per_item_tp(names: list[str]) -> list[str]:
     return out
 
 
+def _check_row(row: dict[str, str], errors: list[str]) -> None:
+    if not row:
+        errors.append("empty row")
+
+
+def _save_row(row: dict[str, str], errors: list[str]) -> None:
+    _check_row(row, errors)
+    if errors:
+        sqlite3.connect(":memory:").close()
+
+
+def _log_row(row: dict[str, str], errors: list[str]) -> None:
+    print(row, len(errors))
+    if errors:
+        sqlite3.connect(":memory:").close()
+
+
+def save_checked_rows_tp(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        # EXPECT: EFF102 (the helper may fill the list before the test)
+        _save_row(row, [])
+
+
+def log_checked_rows_tn(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        # MUST NOT report EFF102: only library calls get the list, which stays empty at the test
+        _log_row(row, [])
+
+
 class _KeptConnection:
     def __init__(self) -> None:
         self._inner = None
