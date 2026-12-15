@@ -283,7 +283,7 @@ resolve is not followed:
 - a call with more than eight possible overrides;
 - a method name a class along the MRO binds in its body, before any class defining it, to an
   object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths
-  only); a name bound to a method of a class of the module (`flush = close`,
+  only). A name bound to a method of a class of the module (`flush = close`,
   `fetch = Client.fetch`) runs that method, and a binding under `if TYPE_CHECKING:` binds
   nothing;
 - a method no project class along a class's MRO defines, when a base of the class is a value

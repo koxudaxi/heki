@@ -10381,15 +10381,16 @@ impl ProjectDecls {
     }
 
     /// What the body of the project class `class` leaves `name` bound to, which a lookup of the
-    /// name along an MRO finds there: another method of the body the name holds on every path
-    /// (`flush = close`, [`NamedAttr::body_method`]); with `follow`, what the lookup along the
-    /// MRO of a class of the module finds for an attribute the name holds on every path (`fetch =
-    /// Client.fetch`, [`NamedAttr::body_member`], looked up without following such names again);
-    /// the class's own `def` when no binding the body runs may replace it
-    /// ([`ClassDecl::may_replace_method`]); nothing when the body runs no binding of it (one under
-    /// `if TYPE_CHECKING:` never runs); named objects ([`NamedAttr::names_objects`]), which the
-    /// class alias lookup resolves ([`Self::class_aliases`]); or an object heki does not name (any
-    /// other assignment, a binding on some paths, an import).
+    /// name along an MRO finds there. A name the body binds on every path to another method of
+    /// its own (`flush = close`, [`NamedAttr::body_method`]) holds that method. With `follow`, a
+    /// name it binds on every path to an attribute of a class of the module (`fetch =
+    /// Client.fetch`, [`NamedAttr::body_member`]) holds what the lookup along that class's MRO
+    /// finds, without following such names again. Otherwise the class's own `def` counts when no
+    /// binding the body runs may replace it ([`ClassDecl::may_replace_method`]), and the body
+    /// binds nothing when it runs no binding of the name (one under `if TYPE_CHECKING:` never
+    /// runs). Named objects ([`NamedAttr::names_objects`]) are for the class alias lookup
+    /// ([`Self::class_aliases`]). Any other binding (an assignment, a binding on some paths, an
+    /// import) holds an object heki does not name.
     fn own_binding(&self, class: &str, name: &str, follow: bool) -> Own {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let def = self.own_method(class, name);
