@@ -123,6 +123,126 @@ fn methods_are_found_along_the_c3_linearization() {
     check_marks("mro_c3", &[("pkg/diamond.py", DIAMOND)], &["EFF101"]);
 }
 
+const BACKEND: &str = r#"import time
+
+
+class Backend:
+    def flush(self):
+        time.sleep(1)
+"#;
+
+/// Subclasses of `Backend`, in another module, binding `flush` in their bodies.
+const BOUND_IN_BODIES: &str = r#"import time
+
+from pkg.backend import Backend
+
+
+def build():
+    return None
+
+
+def close(self):
+    time.sleep(1)
+
+
+class Memory(Backend):
+    def close(self):
+        pass
+
+    flush = close
+
+
+class Draining(Backend):
+    def drain(self):
+        time.sleep(1)
+
+    flush = drain
+
+
+class Built(Backend):
+    flush = build()
+
+
+class Middle(Backend):
+    flush = build()
+
+
+class Leaf(Middle):
+    pass
+
+
+class Maybe(Backend):
+    def close(self):
+        pass
+
+    if time.time() > 0:
+        flush = close
+
+
+class Early(Backend):
+    flush = close
+
+    def close(self):
+        pass
+
+
+class Plain(Backend):
+    def close(self):
+        pass
+
+
+async def alias():
+    Memory().flush()
+
+
+async def alias_through_the_class(obj):
+    Memory.flush(obj)
+
+
+async def alias_of_a_waiting_method():
+    Draining().flush()  # EFF101
+
+
+async def alias_on_a_parameter(d: Draining):
+    d.flush()  # EFF101
+
+
+async def unknown():
+    Built().flush()
+
+
+async def shadowed_in_a_middle_class():
+    Leaf().flush()
+
+
+async def bound_on_some_paths():
+    Maybe().flush()
+
+
+async def a_global_read_before_the_def():
+    Early().flush()  # EFF101 [heuristic]
+
+
+async def the_base_method():
+    Plain().flush()  # EFF101
+"#;
+
+/// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
+/// hides the bases' methods of the name: an alias of a method of the body runs that method,
+/// any other binding an object heki does not name, also for a subclass of a class binding
+/// it. A class binding nothing runs the base's method.
+#[test]
+fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
+    check_marks(
+        "class_body_binding",
+        &[
+            ("pkg/backend.py", BACKEND),
+            ("pkg/stores.py", BOUND_IN_BODIES),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time

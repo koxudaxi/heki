@@ -221,6 +221,7 @@ impl NamedAttr {
         self.body_partial = self.body_partial.take().or(other.body_partial);
         self.body_call = self.body_call.take().or(other.body_call);
         self.body_getter = self.body_getter.take().or(other.body_getter);
+        self.body_method = self.body_method.take().or(other.body_method);
         self.annotated |= other.annotated;
         self.validates_default |= other.validates_default;
         self.held.extend(other.held);
@@ -372,6 +373,14 @@ fn class_body_names(
                 let Binding::Copy(value) = binds[i].2 else {
                     continue;
                 };
+                if let Some(method) = method_copy(&shape, value, decls).filter(|_| !field) {
+                    let attr = NamedAttr {
+                        body_method: Some(method),
+                        ..NamedAttr::default()
+                    };
+                    found.push((body.qualname.clone(), name.to_owned(), attr));
+                    continue;
+                }
                 // `attr: T = field(default=NAME)`: a stdlib dataclass makes `NAME` the class
                 // attribute, and `init=False` leaves the field out of `__init__`.
                 let (named, init, body_static) = match field_default(&shape, value, &resolve) {
@@ -449,6 +458,19 @@ fn class_body_names(
         };
         found.push((body.qualname.clone(), name.to_owned(), attr));
     }
+}
+
+/// The method of the class body `shape` that `value` holds (`flush = close`), by the name of
+/// its `def`: a copy of the function the `def` binds ([`NamedAttr::body_method`]).
+fn method_copy(shape: &FnShape<'_>, value: VarId, decls: &ModuleDecls) -> Option<String> {
+    let root = shape.copy_root(value);
+    let Some(InstKind::MakeClosure { .. }) = shape.inst(root).map(|i| &i.kind) else {
+        return None;
+    };
+    let name = shape.f.var_name(root)?;
+    (decls.functions)
+        .contains_key(&format!("{}.{name}", shape.f.qualname))
+        .then(|| name.to_owned())
 }
 
 /// [`NamedAttr::body_paths`] and [`NamedAttr::body_defined`] of the bindings of one name that

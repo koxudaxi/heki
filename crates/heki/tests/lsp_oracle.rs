@@ -5050,6 +5050,52 @@ fn steps_method_lookups() -> Vec<Step> {
     ]
 }
 
+const CB_BASE: &str =
+    "import time\n\n\nclass Backend:\n    def flush(self):\n        time.sleep(1)\n";
+const CB_STORE: &str = "from pkg.cb_base import Backend\n\n\nclass Memory(Backend):\n    def close(self):\n        pass\n";
+const CB_STORE_ALIAS: &str = "from pkg.cb_base import Backend\n\n\nclass Memory(Backend):\n    def close(self):\n        pass\n\n    flush = close\n";
+const CB_STORE_BUILT: &str = "from pkg.cb_base import Backend\n\n\ndef build():\n    return None\n\n\nclass Memory(Backend):\n    flush = build()\n";
+const CB_USE: &str =
+    "from pkg.cb_store import Memory\n\n\nasync def handle():\n    Memory().flush()\n";
+
+/// A name the body of a subclass in another module binds hides the base's method of the name
+/// (`ProjectDecls::own_binding`): an alias of a method of the body runs that method, another
+/// binding an object heki does not name, and without the binding the base's method runs again.
+fn steps_class_body_bindings() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a subclass in another module takes the base's method",
+            vec![
+                Action::Create("pkg/cb_base.py", CB_BASE.to_owned()),
+                Action::Create("pkg/cb_store.py", CB_STORE.to_owned()),
+                Action::Create("pkg/cb_use.py", CB_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the subclass binds the name to another method of its body",
+            vec![save("pkg/cb_store.py", CB_STORE_ALIAS)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "the subclass binds the name to what a call returns",
+            vec![save("pkg/cb_store.py", CB_STORE_BUILT)],
+        )
+        .absent(&[
+            ("pkg/cb_use.py", "EFF101"),
+            ("pkg/cb_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "the subclass binds the name no more",
+            vec![save("pkg/cb_store.py", CB_STORE)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101")]),
+    ]
+}
+
 const XN_BASE: &str = "class Root:\n    pass\n";
 const XN_BASE_NEW: &str =
     "class Root:\n    def __new__(cls):\n        return object.__new__(cls)\n";
@@ -17507,6 +17553,7 @@ sessions!(editing, Session::start, {
     imported_constants: steps_imported_constants,
     equality_guards: steps_equality_guards,
     method_lookups: steps_method_lookups,
+    class_body_bindings: steps_class_body_bindings,
     exact_instances: steps_exact_instances,
     override_cycles: steps_override_cycles,
     injected_receivers: steps_injected_receivers,

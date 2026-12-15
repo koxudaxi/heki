@@ -1492,6 +1492,11 @@ pub struct NamedAttr {
     /// descriptor: the class and its instances read the object itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_getter: Option<Box<Getter>>,
+    /// The class body binds the attribute last, on every path, to another method it defines
+    /// (`flush = close`), by the name of its `def`, and annotates no field of the name: `body`
+    /// is then `None` ([`ProjectDecls::own_binding`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_method: Option<String>,
     /// The class body annotates the attribute outside `ClassVar` and `InitVar`: a field, where
     /// a base the project does not define may build an `__init__` that stores the default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -10374,6 +10379,30 @@ impl ProjectDecls {
         line
     }
 
+    /// What the body of the project class `class` leaves `name` bound to, which a lookup of the
+    /// name along an MRO finds there ([`ClassDecl::body_binds`]): the method another name of the
+    /// body holds on every path (`flush = close`, [`NamedAttr::body_method`]), the class's own
+    /// `def` when no other binding of the body may replace it ([`ClassDecl::may_replace_method`]),
+    /// nothing, or an object heki does not name (any other assignment, a binding on some paths,
+    /// an import).
+    fn own_binding(&self, class: &str, name: &str) -> Own {
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        let def = self.own_method(class, name);
+        let Some(decl) = self.class(class) else {
+            return def.map_or(Own::Unbound, Own::Method);
+        };
+        let alias = decl
+            .named_attrs
+            .get(name)
+            .and_then(|n| n.body_method.as_deref());
+        match (alias.and_then(|m| self.own_method(class, m)), def) {
+            (Some(k), _) => Own::Method(k),
+            (None, Some(k)) if !decl.may_replace_method(name) => Own::Method(k),
+            (None, None) if !decl.body_binds(name) => Own::Unbound,
+            _ => Own::Other,
+        }
+    }
+
     /// The method `name` defined directly in project class `class`.
     fn own_method(&self, class: &str, name: &str) -> Option<FuncKey> {
         let (m, rest) = self.split_module(class)?;
@@ -10601,11 +10630,20 @@ impl ProjectDecls {
             let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
             // Unmetered: one step per class of the MRO, once per class and name.
             let mro = self.mro_with(class, how);
-            mro.iter().skip(usize::from(skip_self)).find_map(|c| {
+            let classes = (mro.iter().skip(usize::from(skip_self))).inspect(|_| {
                 budget.take(1);
-                self.own_method(c, name)
-            })
+            });
+            self.first_binding(classes, name).method()
         })
+    }
+
+    /// The binding of `name` the first class along `classes` (an MRO, or the part of one after
+    /// a class) that binds it has ([`Self::own_binding`]): [`Own::Unbound`] when none does.
+    fn first_binding<'c>(&self, classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
+        classes
+            .map(|c| self.own_binding(c, name))
+            .find(|own| *own != Own::Unbound)
+            .unwrap_or(Own::Unbound)
     }
 
     /// The type a declaration names (an annotation, or a type stored in the declarations), with
@@ -10885,7 +10923,7 @@ impl ProjectDecls {
                 |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
                 |c| {
                     if c != class
-                        && let Some(k) = self.own_method(c, name)
+                        && let Some(k) = self.own_binding(c, name).method()
                     {
                         found.push((c.to_owned(), k));
                     }
@@ -10995,7 +11033,15 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Inherited {
         for c in mro.iter().skip(usize::from(skip_self)) {
-            if self.is_project_class(c) || (name == "__new__" && defines_no_new(c)) {
+            // A project class binding the name holds an object heki does not name: a method
+            // would have been found ([`Self::own_binding`]).
+            if self.is_project_class(c) {
+                match self.own_binding(c, name) {
+                    Own::Unbound => continue,
+                    _ => return Inherited::Unknown,
+                }
+            }
+            if name == "__new__" && defines_no_new(c) {
                 continue;
             }
             let builtin = runtime_builtin(c);
@@ -11657,7 +11703,7 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c)?;
             if decl.members.contains(name) {
-                return self.own_method(c, name);
+                return self.own_binding(c, name).method();
             }
         }
         None
@@ -11841,7 +11887,10 @@ impl ProjectDecls {
             for c in &classes {
                 let mro = self.mro(c);
                 let after = &mro[after_owner(&mro, &owner)?..];
-                found.extend(after.iter().find_map(|m| self.own_method(m, name)));
+                match self.first_binding(after.iter(), name) {
+                    Own::Other => return None,
+                    own => found.extend(own.method()),
+                }
             }
             found.sort();
             found.dedup();
@@ -17783,6 +17832,26 @@ enum Inherited {
     Unknown,
     /// No class of the MRO has it.
     Absent,
+}
+
+/// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Own {
+    /// Nothing: a lookup along an MRO goes on to the next class.
+    Unbound,
+    /// A method of the class.
+    Method(FuncKey),
+    /// An object heki does not name.
+    Other,
+}
+
+impl Own {
+    fn method(self) -> Option<FuncKey> {
+        match self {
+            Self::Method(k) => Some(k),
+            Self::Unbound | Self::Other => None,
+        }
+    }
 }
 
 impl Inherited {
