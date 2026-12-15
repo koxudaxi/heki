@@ -112,8 +112,9 @@ async def via_with():
 
 /// Calling a `contextmanager` generator only makes the manager: its body runs where the caller
 /// enters it (a `with` over the call or over a name bound to it, `ExitStack.enter_context`,
-/// `__enter__` called by hand), reported at the call. A manager the caller returns, stores or
-/// hands on runs nothing there. An `asynccontextmanager` body runs on the event loop and is
+/// `__enter__` called by hand, a list or tuple of managers, the manager as a decorator), reported
+/// at the call. A manager the caller only returns, stores or hands to another call runs nothing
+/// there. An `asynccontextmanager` body runs on the event loop and is
 /// reported in its own function, entered or not.
 #[test]
 fn a_context_manager_generator_blocks_where_a_with_enters_it() {
@@ -174,6 +175,22 @@ async def entered_from_a_tuple(db):
         pass
 
 
+async def entered_from_a_list(dbs):
+    managers = [transaction(db) for db in dbs]
+    with ExitStack() as stack:
+        for manager in managers:
+            stack.enter_context(manager)
+
+
+async def decorating(db, rows):
+    @transaction(db)
+    def insert(row):
+        print(row)
+
+    for row in rows:
+        insert(row)
+
+
 class Holder:
     async def store(self, db):
         self.tx = transaction(db)
@@ -219,6 +236,8 @@ async def aentered():
             ),
             (at("first, second = "), "entered_from_a_tuple".to_owned()),
             (at("first, second = "), "entered_from_a_tuple".to_owned()),
+            (at("managers = [transaction"), "entered_from_a_list".to_owned()),
+            (at("    @transaction(db)"), "decorating".to_owned()),
         ]
     );
 }
