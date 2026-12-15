@@ -116,6 +116,7 @@ pub(crate) mod tables {
         pub(crate) ElsewhereOnClassesBuilt = "index ProjectDecls::elsewhere.on_classes_built";
         pub(crate) ElsewhereUnnamedOnClasses = "index ProjectDecls::elsewhere.unnamed_on_classes";
         pub(crate) ElsewhereHookedClasses = "index ProjectDecls::elsewhere.hooked_classes";
+        pub(crate) ElsewhereStateSetOn = "index ProjectDecls::elsewhere.state_set_on";
         pub(crate) ElsewhereHookParamClasses = "index ProjectDecls::elsewhere.hook_param_classes";
     }
 }
@@ -967,9 +968,11 @@ pub struct StoresElsewhere {
     /// type is left as its own module's stores decide it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_on: BTreeSet<String>,
-    /// Where it binds an attribute hook ([`ATTR_HOOKS`]) through a receiver that may be a
-    /// class object, here or in its own module: the places `heki_rules::attr_hook_notes`
-    /// lists. The decisions read [`Self::on_classes`] and the stores filed under the classes.
+    /// Where it binds a special method under a constant name, or an attribute hook
+    /// ([`ATTR_HOOKS`]) under a name built at run time, through a receiver that may be a class
+    /// object, here or in its own module: the hook stores are the places
+    /// `heki_rules::attr_hook_notes` lists. The decisions read [`Self::on_classes`] and the
+    /// stores filed under the classes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_sites: Vec<HookSite>,
     /// The project classes, by fqn, its calls hand as class objects to a parameter of a project
@@ -977,16 +980,24 @@ pub struct StoresElsewhere {
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_classes: BTreeSet<(String, u8, String)>,
+    /// The project classes, by fqn, whose instances its code may give a state the catalog rows
+    /// of their library base do not describe, which heki does not read: it constructs one
+    /// passing an argument a case of the library constructor's row tests to pick the state
+    /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
+    /// may, or calls a catalog method setting the state on one
+    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub state_set_on: BTreeSet<String>,
 }
 
 /// The names of the special methods a store on an instance runs
 /// ([`ProjectDecls::attr_write_hook`]).
 pub const ATTR_HOOKS: [&str; 2] = ["__setattr__", "__delattr__"];
 
-/// A store binding an attribute hook after a class body ([`StoresElsewhere::hook_sites`]).
+/// A store binding a special method after a class body ([`StoresElsewhere::hook_sites`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookSite {
-    /// `__setattr__` or `__delattr__`.
+    /// The special method's name (`__setattr__`, `__exit__`).
     pub name: String,
     /// The byte offset of the store in its module.
     pub start: u32,
@@ -996,7 +1007,7 @@ pub struct HookSite {
     pub classes: Vec<String>,
     /// The function, by fqn, and the position of its own parameter the receiver is, when
     /// `classes` is empty: the classes a class decorator naming the function or a call of it
-    /// hands to that parameter take the hook ([`StoresElsewhere::handed_classes`]).
+    /// hands to that parameter take the method ([`StoresElsewhere::handed_classes`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through_param: Option<(String, u8)>,
 }
@@ -8723,7 +8734,7 @@ impl ProjectDecls {
     /// What may run code when the code `asker` names stores or deletes `attr` on an instance of
     /// the project class `class` ([`Self::attr_write_runs_code`]): [`WriteHook::OnClass`] when
     /// the class's metaclass, a class along its MRO, or a store on one after its body that
-    /// `asker` sees ([`Self::bound_on_class`], [`Self::hooked_class`]) binds it,
+    /// `asker` sees ([`Self::bound_on_class`]) binds it,
     /// [`WriteHook::Open`] when only a store through a receiver that may be a class object binds
     /// one on some class ([`Self::bound_on_classes`]): a parameter, which the callers may hand
     /// any class, or the class object of another class, which [`Self::bound_on_classes`] keeps
@@ -8739,7 +8750,6 @@ impl ProjectDecls {
                         || names
                             .iter()
                             .any(|n| decl.members.contains(*n) || self.bound_on_class(c, n, asker))
-                        || self.hooked_class(c, asker)
                 })
             });
         if on_class {
@@ -11916,7 +11926,9 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, or a project
+    /// elsewhere, code may give an instance of such a class a state the library's rows do not
+    /// describe ([`Self::state_set_on`]: a transport passed to the inherited constructor, an
+    /// adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -11947,7 +11959,10 @@ impl ProjectDecls {
             self.class(c)
                 .is_some_and(|d| names.iter().any(|n| d.members.contains(*n)))
         };
-        own.into_iter().any(binds) || names.iter().any(|n| self.lookup_rebound(before, n, asker))
+        let state_set = |c: &String| self.state_set_on(c, asker);
+        own.clone().any(binds)
+            || names.iter().any(|n| self.lookup_rebound(before, n, asker))
+            || own.into_iter().any(state_set)
     }
 
     /// Whether a project class deriving from the library class `base` may run code of its own,
@@ -18884,22 +18899,27 @@ impl<'a> TypeCtx<'a> {
                 let owner = self.project.canonical(owner);
                 let mro = self.project.mro(&owner);
                 let after = mro.iter().position(|c| *c == owner).map_or(0, |i| i + 1);
-                let replaced = |symbol: &str| {
-                    let names = !replaceable_names(self.kb, symbol).is_empty();
-                    let effect_through = self.kb.effect_through(symbol).is_some();
-                    (names || effect_through)
-                        && (self.project.value_classes(&owner).iter()).any(|c| {
-                            let mro = self.project.mro(c);
-                            self.project
-                                .replaces_delegate(&mro, symbol, self.kb, self.asker())
-                        })
-                };
                 !self
                     .project
                     .lookup_rebound(&mro[after..], method, self.asker())
-                    && !matches!(callee, Callee::External(symbol) if replaced(symbol))
+                    && !matches!(callee, Callee::External(symbol) if self.runs_replaced(&owner, symbol))
             }
         }
+    }
+
+    /// Whether the library method `symbol`, run on an instance of `class` (of any class the
+    /// value may be, R2), may run what a project class binds instead of what its row describes
+    /// ([`ProjectDecls::replaces_delegate`]): the call `super()` makes in a method of the
+    /// class, and the one through the library class object with the instance passed first
+    /// (`httpx.Client.get(self, url)`), which runs the same method on the same instance.
+    fn runs_replaced(&self, class: &str, symbol: &str) -> bool {
+        let names = !replaceable_names(self.kb, symbol).is_empty();
+        let effect_through = self.kb.effect_through(symbol).is_some();
+        (names || effect_through)
+            && (self.project.value_classes(class).iter()).any(|c| {
+                let mro = self.project.mro(c);
+                (self.project).replaces_delegate(&mro, symbol, self.kb, self.asker())
+            })
     }
 
     /// Whether the call or the property read `kind` has as its targets every implementation it
@@ -18948,7 +18968,17 @@ impl<'a> TypeCtx<'a> {
                     }
                     _ => None,
                 };
-                self.method_targets_complete(recv, method, &callee) && getter != Some(false)
+                // `httpx.Client.get(self, url)` runs the library method on the instance passed
+                // first, as `super().get(url)` does.
+                let replaced = match (recv, &callee, args.first().and_then(|a| val(*a))) {
+                    (Some(Val::Ref(_)), Callee::External(symbol), Some(Val::Inst(class, _))) => {
+                        self.runs_replaced(class, symbol)
+                    }
+                    _ => false,
+                };
+                self.method_targets_complete(recv, method, &callee)
+                    && getter != Some(false)
+                    && !replaced
             }
             // A comprehension in a frame of its own (before Python 3.12) runs the code written
             // there and no other.

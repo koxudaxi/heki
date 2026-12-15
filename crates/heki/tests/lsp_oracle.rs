@@ -5340,6 +5340,59 @@ fn steps_stdlib_inherited_members() -> Vec<Step> {
 /// transport heki does not read, and a subclass of `requests.Session` with an `__exit__` of its
 /// own may swallow what a `with` body raises. Either leaves the caller's claim open, and the
 /// claim holds again once the subclass only adds another method.
+/// What the project does to instances of library subclasses in another module
+/// (`StoresElsewhere::state_set_on`, the special methods a class decorator stores): a module
+/// constructing the client subclass with a transport leaves the caller's claim open, as does a
+/// decorator storing `__exit__` on the session subclass, and each claim holds again once the
+/// construction passes no transport and the decorator is gone.
+fn steps_library_state_set() -> Vec<Step> {
+    const CLASSES: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    pass\n\n\nclass Quiet(requests.Session):\n    pass\n";
+    const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libstate_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(client, url):\n    read(client, url)\n\n\nasync def pause(session, disabled):\n    wait(session, disabled)\n";
+    const MAKE: &str = "import httpx\n\nfrom pkg.libstate_classes import Offline\n\n\ndef make():\n    return Offline(transport=httpx.MockTransport(print))\n";
+    const DECORATE: &str =
+        "def swallow(cls):\n    cls.__exit__ = lambda self, *exc: True\n    return cls\n";
+    let decorated = format!("from pkg.libstate_decorate import swallow\n{CLASSES}")
+        .replace("class Quiet(", "@swallow\nclass Quiet(");
+    vec![
+        Step::new(
+            "the subclasses add nothing",
+            vec![
+                Action::Create("pkg/libstate_classes.py", CLASSES.to_owned()),
+                Action::Create("pkg/libstate_decorate.py", DECORATE.to_owned()),
+                Action::Create("pkg/libstate_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/libstate_use.py", &[(20, "EFF101"), (24, "EFF101")]),
+        Step::new(
+            "another module builds the client subclass with a transport",
+            vec![Action::Create("pkg/libstate_make.py", MAKE.to_owned())],
+        )
+        .reported(
+            "pkg/libstate_use.py",
+            &[(20, "EFF101 [heuristic]"), (24, "EFF101")],
+        ),
+        Step::new(
+            "a decorator stores `__exit__` on the session subclass",
+            vec![save("pkg/libstate_classes.py", &decorated)],
+        )
+        .reported(
+            "pkg/libstate_use.py",
+            &[(20, "EFF101 [heuristic]"), (24, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the construction passes no transport and the decorator goes",
+            vec![
+                save(
+                    "pkg/libstate_make.py",
+                    &MAKE.replace("transport=httpx.MockTransport(print)", ""),
+                ),
+                save("pkg/libstate_classes.py", CLASSES),
+            ],
+        )
+        .reported("pkg/libstate_use.py", &[(20, "EFF101"), (24, "EFF101")]),
+    ]
+}
+
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
@@ -17460,6 +17513,7 @@ sessions!(editing, Session::start, {
     typed_dict_items: steps_typed_dict_items,
     stdlib_inherited_members: steps_stdlib_inherited_members,
     library_subclass_state: steps_library_subclass_state,
+    library_state_set: steps_library_state_set,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,

@@ -706,6 +706,13 @@ pub struct EcosystemEntry {
     /// describes a call on an instance of a subclass only when no class before this one along
     /// the subclass's MRO binds one of them; otherwise the call runs what the subclass binds.
     pub delegates_to: Vec<String>,
+    /// The method may give its receiver a state the catalog rows of the receiver's class do not
+    /// describe (`requests.Session.mount` mounts an adapter that sends the requests of its
+    /// prefix): `Some` with the cases of the arguments that keep the state (an adapter heki
+    /// establishes as the one the class mounts itself), empty when none does. A row of the
+    /// class describes a call on an instance of a project subclass only while no code heki
+    /// reads calls the method on one.
+    pub sets_receiver_state: Option<Vec<ArgCase>>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
     /// class ([`EffectiveEcosystemKb::class_aliases`]).
@@ -2337,6 +2344,12 @@ pub struct EffectiveEcosystemKb {
     /// Every name some class's [`EcosystemEntry::effect_methods`] lists.
     #[serde(default)]
     pub effect_method_names: BTreeSet<String>,
+    /// The last name of every method with an [`EcosystemEntry::sets_receiver_state`] (`mount`),
+    /// and the parameters the cases of a class with states test to pick one (`transport`): a
+    /// call passing none of them, through a name heki cannot type, sets no state
+    /// ([`Self::may_set_state`]).
+    #[serde(default)]
+    pub state_names: BTreeSet<String>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2403,9 +2416,21 @@ impl EffectiveEcosystemKb {
         let effect_method_names = (entries.values())
             .flat_map(|e| e.effect_methods.iter().cloned())
             .collect();
+        let has_states = |symbol: &String| api_classes.values().any(|l| l == symbol);
+        let state_names = (entries.values())
+            .flat_map(|e| {
+                let method = (e.sets_receiver_state.as_ref())
+                    .map(|_| e.symbol.rsplit('.').next().unwrap_or(&e.symbol).to_owned());
+                let params = (e.cases.iter())
+                    .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
+                    .filter_map(|c| c.param.clone());
+                method.into_iter().chain(params)
+            })
+            .collect();
         Self {
             class_aliases,
             effect_method_names,
+            state_names,
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2744,6 +2769,12 @@ impl EffectiveEcosystemKb {
     /// [`EcosystemEntry::result_of`].
     pub fn may_hand_back(&self, name: &str) -> bool {
         self.result_of_names.contains(name)
+    }
+
+    /// Whether a call of a method named `name`, or one passing an argument named `name`, may set
+    /// the state of a catalog class's instance ([`Self::state_names`]).
+    pub fn may_set_state(&self, name: &str) -> bool {
+        self.state_names.contains(name)
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a

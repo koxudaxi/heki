@@ -2062,6 +2062,320 @@ async def tn_session(session, disabled):
         ),
         vec![d(26, "EFF101 [heuristic]", "tn_session", "time.sleep")]
     );
+    // A class decorator storing `__exit__` on the class it is handed binds it as the class body
+    // would. One storing another special method, or storing `__exit__` on a class that is no
+    // session's subclass, leaves the session's exit as it is.
+    assert_eq!(
+        check(
+            "cat_subclass_exit_decorated",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def swallow_value_error(cls):
+    def close(self, exc_type, exc, tb):
+        self.close()
+        return exc_type is ValueError
+
+    cls.__exit__ = close
+    return cls
+
+
+def with_repr(cls):
+    cls.__repr__ = lambda self: "session"
+    return cls
+
+
+def with_session(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_session(session, disabled):
+    with_session(session, disabled)
+
+
+@swallow_value_error
+class Quiet(requests.Session):
+    pass
+"#,
+            "EFF101"
+        ),
+        vec![d(28, "EFF101 [heuristic]", "tn_session", "time.sleep")]
+    );
+    assert_eq!(
+        check(
+            "cat_subclass_exit_decorated_elsewhere",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def swallow_value_error(cls):
+    cls.__exit__ = lambda self, *exc: True
+    return cls
+
+
+def with_repr(cls):
+    cls.__repr__ = lambda self: "session"
+    return cls
+
+
+def with_session(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tp_session(session, disabled):
+    with_session(session, disabled)
+
+
+@with_repr
+class Named(requests.Session):
+    pass
+
+
+@swallow_value_error
+class Buffer:
+    pass
+"#,
+            "EFF101"
+        ),
+        vec![d(24, "EFF101", "tp_session", "time.sleep")]
+    );
+}
+
+#[test]
+fn a_client_the_project_changes_unread_leaves_its_requests_unestablished() {
+    // A subclass of `httpx.Client` overriding `get` with a call through the class
+    // (`httpx.Client.get(self, ...)`, as `super()` would), one built with a transport through the
+    // constructor it inherits (a keyword, a class method's `cls(...)`, unpacked options), one
+    // overriding `request`, which `get` runs, and a subclass of `requests.Session` mounting an
+    // adapter heki does not read, in `__init__` or through a helper, run the library's requests
+    // on a transport or an adapter heki does not read: heuristic. A session subclass overriding
+    // `get` through the class, one mounting the library's own `HTTPAdapter`, one overriding
+    // `close`, and a client built with another keyword keep the exact reports.
+    assert_eq!(
+        check(
+            "cat_client_state_unread",
+            "app.py",
+            r#"import httpx
+import requests
+from requests.adapters import HTTPAdapter
+
+
+def handler(request):
+    return httpx.Response(200)
+
+
+class FakeAdapter(requests.adapters.BaseAdapter):
+    def send(self, request, **kw):
+        return requests.Response()
+
+    def close(self):
+        pass
+
+
+class Direct(httpx.Client):
+    def get(self, url, **kw):
+        return httpx.Client.get(self, url, **kw)
+
+
+class Mocked(httpx.Client):
+    def describe(self):
+        return "mocked"
+
+
+class Factory(httpx.Client):
+    @classmethod
+    def offline(cls):
+        return cls(transport=httpx.MockTransport(handler))
+
+
+class Unpacked(httpx.Client):
+    pass
+
+
+class Dispatching(httpx.Client):
+    def request(self, method, url, **kw):
+        return httpx.Response(200)
+
+
+class Timeout(httpx.Client):
+    pass
+
+
+class Offline(requests.Session):
+    def __init__(self):
+        super().__init__()
+        self.mount("http://", FakeAdapter())
+
+
+class Mounted(requests.Session):
+    pass
+
+
+class Retrying(requests.Session):
+    def request(self, method, url, **kw):
+        kw.setdefault("timeout", 10)
+        return super().request(method, url, **kw)
+
+
+class Pooled(requests.Session):
+    def __init__(self):
+        super().__init__()
+        self.mount("https://", HTTPAdapter(max_retries=3))
+
+
+class Timed(requests.Session):
+    def get(self, url, **kw):
+        return requests.Session.get(self, url, timeout=5, **kw)
+
+
+class Closing(requests.Session):
+    def close(self):
+        super().close()
+
+
+def build(options):
+    return Unpacked(**options)
+
+
+def mounted(adapter):
+    session = Mounted()
+    session.mount("http://", adapter)
+    return session
+
+
+def short():
+    return Timeout(timeout=5)
+
+
+async def tn_direct(url):
+    return Direct().get(url)
+
+
+async def tn_mocked(url):
+    return Mocked(transport=httpx.MockTransport(handler)).get(url)
+
+
+async def tn_mocked_parameter(client: Mocked, url):
+    return client.get(url)
+
+
+async def tn_factory(client: Factory, url):
+    return client.get(url)
+
+
+async def tn_unpacked(client: Unpacked, url):
+    return client.get(url)
+
+
+async def tn_dispatching(client: Dispatching, url):
+    return client.get(url)
+
+
+async def tn_offline(session: Offline, url):
+    return session.get(url)
+
+
+async def tn_mounted(session: Mounted, url):
+    return session.get(url)
+
+
+async def tn_retrying(session: Retrying, url):
+    return session.get(url)
+
+
+async def tp_timeout(client: Timeout, url):
+    return client.get(url)
+
+
+async def tp_pooled(session: Pooled, url):
+    return session.get(url)
+
+
+async def tp_timed(session: Timed, url):
+    return session.get(url)
+
+
+async def tp_closing(session: Closing, url):
+    return session.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(94, "EFF101 [heuristic]", "tn_direct", "httpx.Client.get"),
+            d(98, "EFF101 [heuristic]", "tn_mocked", "httpx.Client.get"),
+            d(
+                102,
+                "EFF101 [heuristic]",
+                "tn_mocked_parameter",
+                "httpx.Client.get"
+            ),
+            d(106, "EFF101 [heuristic]", "tn_factory", "httpx.Client.get"),
+            d(110, "EFF101 [heuristic]", "tn_unpacked", "httpx.Client.get"),
+            d(
+                114,
+                "EFF101 [heuristic]",
+                "tn_dispatching",
+                "httpx.Client.get"
+            ),
+            d(
+                118,
+                "EFF101 [heuristic]",
+                "tn_offline",
+                "requests.Session.get"
+            ),
+            d(
+                122,
+                "EFF101 [heuristic]",
+                "tn_mounted",
+                "requests.Session.get"
+            ),
+            d(
+                126,
+                "EFF101 [heuristic]",
+                "tn_retrying",
+                "requests.Session.get"
+            ),
+            d(130, "EFF101", "tp_timeout", "httpx.Client.get"),
+            d(134, "EFF101", "tp_pooled", "requests.Session.get"),
+            d(138, "EFF101", "tp_timed", "requests.Session.get"),
+            d(142, "EFF101", "tp_closing", "requests.Session.get"),
+        ]
+    );
+    // A transport a test module passes leaves production code's client as it was.
+    assert_eq!(
+        check_files(
+            "cat_client_state_in_tests",
+            &[
+                (
+                    "app/client.py",
+                    "import httpx\n\n\nclass Extra(httpx.Client):\n    pass\n\n\ndef fetch(client: Extra):\n    return client.get(\"http://example.com\")\n\n\nasync def run(client):\n    fetch(client)\n",
+                ),
+                (
+                    "tests/test_client.py",
+                    "import httpx\n\nfrom app.client import Extra, fetch\n\n\ndef test_fetch():\n    fetch(Extra(transport=httpx.MockTransport(print)))\n",
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![(
+            "app/client.py".to_owned(),
+            13,
+            "EFF101".to_owned(),
+            "run".to_owned(),
+            "httpx.Client.get".to_owned(),
+        )]
+    );
 }
 
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a

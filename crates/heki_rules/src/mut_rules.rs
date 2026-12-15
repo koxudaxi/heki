@@ -8562,7 +8562,9 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
         .flat_map(|f| {
             let stores = f.decls.stores_elsewhere.as_deref();
             let sites = stores.map_or(&[][..], |s| &s.hook_sites[..]);
-            (sites.iter()).map(move |s| (f.path.as_path(), f.decls.test_module, s))
+            (sites.iter())
+                .filter(|s| heki_effect::ATTR_HOOKS.contains(&s.name.as_str()))
+                .map(move |s| (f.path.as_path(), f.decls.test_module, s))
         })
         .collect();
     if sites.is_empty() {
