@@ -5797,6 +5797,19 @@ fn steps_registered_instance_test() -> Vec<Step> {
         )
         .reported("pkg/shelf_use.py", USED),
         Step::new(
+            "the decorator registers with the tested ABC",
+            vec![save(
+                "pkg/shelf_stock.py",
+                &STOCK.replace("@Archive", "@Shelf"),
+            )],
+        )
+        .reported("pkg/shelf_use.py", USED),
+        Step::new(
+            "it registers with the other ABC again",
+            vec![save("pkg/shelf_stock.py", STOCK)],
+        )
+        .reported("pkg/shelf_use.py", USED),
+        Step::new(
             "an unsaved edit makes the decorator conditional, a branch registering with the ABC",
             vec![Action::Change("pkg/shelf_stock.py", conditional.clone())],
         )

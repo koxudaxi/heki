@@ -3062,6 +3062,24 @@ class GameStock:
         return [key]
 
 
+class Tapes(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+if os.getenv("LIVE"):
+    register_tape = Tapes.register
+else:
+    register_tape = Archive.register
+
+
+@register_tape
+class TapeStock:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
 class HeaderMeta(type):
     def __instancecheck__(cls, obj):
         return True
@@ -3541,12 +3559,17 @@ def registered_beside_lambda(source):
 def registered_over_lines(source):
     if isinstance(source, Games):
         source.items("new").append("x")
+
+
+def registered_by_either_alias(source):
+    if isinstance(source, Tapes):
+        source.items("new").append("x")
 "#;
 
 /// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
-/// else lru_cache(4096)`): the report is heuristic, as no one decorator gives the arguments the
-/// exact claim reads. With a branch that keeps no result there is no report, and a plain cache
-/// keeps the claim exact.
+/// else lru_cache(4096)`), and the claim is exact when each branch, by its own arguments, keeps
+/// results, also over lines. With a branch that keeps no result there is no report, and two
+/// caches stacked on one function leave the claim heuristic.
 #[test]
 fn mut114_reads_a_conditional_cache_decorator_on_every_branch() {
     let p = Project::new("mut114_conditional_cache");
@@ -3570,8 +3593,18 @@ def one(key: str) -> list[str]:
     return key.split(",")
 
 
+@(
+    lru_cache(maxsize=128, typed=True)
+    if os.getenv("LOW_MEMORY")
+    else lru_cache(maxsize=4096, typed=True)
+)
+def sized(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=None)
 @lru_cache(maxsize=4096)
-def plain(key: str) -> list[str]:
+def stacked(key: str) -> list[str]:
     return key.split(",")
 
 
@@ -3583,8 +3616,12 @@ def change_one():
     one("a").append("b")
 
 
-def change_plain():
-    plain("a").append("b")
+def change_sized():
+    sized("a").append("b")
+
+
+def change_stacked():
+    stacked("a").append("b")
 "#,
     );
     let diags = diagnostics(&p, &["--select", "MUT114"]);
@@ -3599,7 +3636,11 @@ def change_plain():
         .collect();
     assert_eq!(
         reports,
-        [("change_both", "heuristic"), ("change_plain", "exact")],
+        [
+            ("change_both", "exact"),
+            ("change_sized", "exact"),
+            ("change_stacked", "heuristic"),
+        ],
         "{diags:#?}"
     );
 }
@@ -3611,7 +3652,7 @@ def change_plain():
 /// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
 /// and the claim is heuristic (a conditional class decorator registers with either branch, also
 /// beside a branch of another kind and over lines, a decorator bound to a `register` method
-/// registers too, and `cls` registers in a method that a branch of a conditional decorator, or
+/// registers too, also one bound to a different one on each path, and `cls` registers in a method that a branch of a conditional decorator, or
 /// a decorator heki does not know, may make a class method), also past a failed identity test with a sentinel and under a
 /// class pattern, for a registration through `cls` in a class method an ABC inherits from a
 /// plain mixin and calls on a subclass, also in the decorator such a method returns, and
@@ -3671,6 +3712,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("registered_by_alias", "heuristic"),
             ("registered_beside_lambda", "heuristic"),
             ("registered_over_lines", "heuristic"),
+            ("registered_by_either_alias", "heuristic"),
         ],
         "{diags:#?}"
     );

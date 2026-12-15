@@ -1240,18 +1240,24 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
 /// one keeps the cache's results ([`crate::decorators::Decorator::beside_cache`]) and the cache
 /// keeps results (no `maxsize` of the literal `0`). `@lru_cache` and `@lru_cache()` keep 128.
 pub(crate) fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
-    let (keeper, args) = functools_cache(decorators, module)?;
+    let branches = functools_cache(decorators, module)?;
     // The cache keeps results when `maxsize` is left out (128), `None`, or a literal number
     // above 0; any other expression may be 0.
-    let keeps = cache_arguments(args)
-        .filter_map(|(i, part)| {
-            part.strip_prefix("maxsize")
-                .map_or((i == 0 && !part.contains('=')).then_some(part), |rest| {
-                    rest.trim_start().strip_prefix('=').map(str::trim)
-                })
-        })
-        .all(|v| v == "None" || v.parse::<u64>().is_ok_and(|n| n > 0));
-    keeps.then_some(keeper)
+    let keeps = |args: Option<&str>| {
+        cache_arguments(args)
+            .filter_map(|(i, part)| {
+                part.strip_prefix("maxsize")
+                    .map_or((i == 0 && !part.contains('=')).then_some(part), |rest| {
+                        rest.trim_start().strip_prefix('=').map(str::trim)
+                    })
+            })
+            .all(|v| v == "None" || v.parse::<u64>().is_ok_and(|n| n > 0))
+    };
+    // A conditional cache names one decorator only when every branch is the same.
+    let keeper = branches[0].0;
+    (branches.iter())
+        .all(|(k, args)| *k == keeper && keeps(args.as_deref()))
+        .then_some(keeper)
 }
 
 /// Whether the `functools` cache of a function of `module` ([`cache_decorator`]) never evicts
@@ -1259,9 +1265,12 @@ pub(crate) fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Op
 /// `typed`. A bounded cache (`@lru_cache` keeps 128) may evict an entry before its key comes
 /// again, and an unpacked argument may set any size.
 pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    let Some((keeper, args)) = functools_cache(decorators, module) else {
-        return false;
-    };
+    functools_cache(decorators, module)
+        .is_some_and(|branches| (branches.iter()).all(|(k, args)| unbounded(*k, args.as_deref())))
+}
+
+/// Whether one cache of [`unbounded_cache`], with the text of its arguments, never evicts.
+fn unbounded(keeper: Keeper, args: Option<&str>) -> bool {
     let mut unbounded = keeper == Keeper::Cache;
     for (i, part) in cache_arguments(args) {
         let value = |name: &str| {
@@ -1281,12 +1290,8 @@ pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bo
 /// `@cache`, or `@lru_cache` without `typed=True` (`f(1)` then returns what `f(True)` cached). A
 /// `typed` argument that is no literal `False` may key by type, and so does an unpacked one.
 pub(crate) fn untyped_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    let Some((_, args)) = functools_cache(decorators, module) else {
-        return false;
-    };
-    // `maxsize=0` keeps nothing.
-    cache_decorator(decorators, module).is_some()
-        && cache_arguments(args).all(|(i, part)| {
+    let untyped = |args: Option<&str>| {
+        cache_arguments(args).all(|(i, part)| {
             let typed = part
                 .strip_prefix("typed")
                 .and_then(|rest| rest.trim_start().strip_prefix('='))
@@ -1296,31 +1301,53 @@ pub(crate) fn untyped_cache(decorators: &[String], module: &ModuleDecls) -> bool
                 None => !part.starts_with('*') && (i != 1 || part == "False"),
             }
         })
+    };
+    // `maxsize=0` keeps nothing.
+    cache_decorator(decorators, module).is_some()
+        && functools_cache(decorators, module)
+            .is_some_and(|branches| (branches.iter()).all(|(_, args)| untyped(args.as_deref())))
 }
 
-/// The one `functools` cache among the decorators of a function of `module`, with the text of
-/// its arguments, when every other decorator keeps the cache's results.
-fn functools_cache<'d>(
-    decorators: &'d [String],
-    module: &ModuleDecls,
-) -> Option<(Keeper, Option<&'d str>)> {
+/// A `functools` cache with the text of its arguments.
+type CacheBranch = (Keeper, Option<String>);
+
+/// The one `functools` cache among the decorators of a function of `module`, when every other
+/// decorator keeps the cache's results: each branch of a conditional one, which caches by its
+/// own arguments on each path, so a claim needs every branch.
+fn functools_cache(decorators: &[String], module: &ModuleDecls) -> Option<Vec<CacheBranch>> {
     let mut found = None;
     for d in decorators {
-        let args = match d.split_once('(') {
-            Some((_, rest)) => Some(rest.trim_end().strip_suffix(')')?),
-            None => None,
+        let Some(branches) = cache_branches(d, module) else {
+            if crate::decorators::is(d, module, |k| k.beside_cache) {
+                continue;
+            }
+            return None;
         };
-        let decorator = match module.decorator_symbol(d).as_deref() {
-            Some("functools.lru_cache") => Keeper::LruCache,
-            Some("functools.cache") if args.is_none() => Keeper::Cache,
-            _ if crate::decorators::is(d, module, |k| k.beside_cache) => continue,
-            _ => return None,
-        };
-        if found.replace((decorator, args)).is_some() {
+        if found.replace(branches).is_some() {
             return None;
         }
     }
     found
+}
+
+/// The branches of the decorator `text` of a function of `module`, when each is a `functools`
+/// cache ([`heki_ast::decorator_uses`]).
+fn cache_branches(text: &str, module: &ModuleDecls) -> Option<Vec<CacheBranch>> {
+    (heki_ast::decorator_uses(text).into_iter())
+        .map(|branch| {
+            let (_, _, text) = branch?;
+            let args = match text.split_once('(') {
+                Some((_, rest)) => Some(rest.trim_end().strip_suffix(')')?.to_owned()),
+                None => None,
+            };
+            let keeper = match module.decorator_symbol(&text).as_deref() {
+                Some("functools.lru_cache") => Keeper::LruCache,
+                Some("functools.cache") if args.is_none() => Keeper::Cache,
+                _ => return None,
+            };
+            Some((keeper, args))
+        })
+        .collect()
 }
 
 /// The arguments of a cache decorator, by position, from the text inside its parentheses.

@@ -773,6 +773,7 @@ pub(super) fn abc_registrations(
             || !super::is_called_as_defined(owner, decls);
         (position == 0 && class_method).then(|| format!("{}.{class}", decls.module_name))
     };
+    let bound = register_bindings(input, decls);
     // A class decorator registers the class with what each branch names: `@Mapping.register`
     // (or `@register_books` after `register_books = Books.register`), or `@cls.register` on a
     // class a class method defines, or a function nested in it, with the method's class (the
@@ -798,15 +799,21 @@ pub(super) fn abc_registrations(
             });
             if let Some((owner, position)) = at {
                 through_cls.extend(classmethod_class(owner, position));
-            } else if let Some(receiver) = (decls.resolve_dotted(&head, true))
-                .and_then(|r| Some(r.strip_suffix(".register")?.to_owned()))
+                continue;
+            }
+            // A name the module binds to a `register` method on every path it binds it on, as
+            // a called name is read.
+            let resolved = (decls.resolve_dotted(&head, true))
+                .and_then(|r| Some(r.strip_suffix(".register")?.to_owned()));
+            for receiver in resolved
+                .into_iter()
+                .chain(register_names(decls, &bound, &head))
             {
                 (out.entry(receiver).or_default())
                     .insert(format!("{}.{}", decls.module_name, g.qualname));
             }
         }
     }
-    let bound = register_bindings(input, decls);
     for f in &input.ir.functions {
         let mentions = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
             InstKind::MethodCall { method, .. } => method == "register",
