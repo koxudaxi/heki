@@ -3556,6 +3556,10 @@ class Provider(Source):
         return []
 
 
+class Fast(Provider):
+    pass
+
+
 class Session:
     def __enter__(self) -> Provider: ...
 
@@ -3577,6 +3581,9 @@ class Catalog(abc.ABC):
 
     @abc.abstractmethod
     def source(self) -> Source: ...
+
+    @abc.abstractmethod
+    def listed(self) -> list[Provider]: ...
 
     @property
     def current(self) -> Provider:
@@ -3743,6 +3750,44 @@ def failed_test(source):
         provider = source.provider()
         if isinstance(provider, Session):
             return
+        provider.items("k").append("v")
+
+
+def tested_with_another(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if isinstance(provider, (Provider, Source)):
+            provider.items("k").append("v")
+
+
+def container_tested(source):
+    if isinstance(source, Catalog):
+        providers = source.listed()
+        if isinstance(providers, list):
+            providers[0].items("k").append("v")
+
+
+def fallback(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if not isinstance(provider, Provider):
+            provider = Provider()
+        provider.items("k").append("v")
+
+
+def fallback_past_a_subclass(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if not isinstance(provider, Fast):
+            provider = Provider()
+        provider.items("k").append("v")
+
+
+def fallback_past_another_class(source):
+    if isinstance(source, Catalog):
+        provider = source.provider()
+        if not isinstance(provider, Session):
+            provider = Provider()
         provider.items("k").append("v")
 "#;
 

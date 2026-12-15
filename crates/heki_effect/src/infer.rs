@@ -3063,8 +3063,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// Each phi and predecessor whose input a true test decides the class of on the edge it
-    /// comes in by ([`Certainty::Decided`]), to the type the phi takes it as, in a function where
-    /// a test leaves a value open: what [`open_values::open_values`] reads of a phi's inputs.
+    /// comes in by ([`Certainty::Decided`]), within the type the phi takes it as, in a function
+    /// where a test leaves a value open: what [`open_values::open_values`] reads of a phi's inputs.
     /// The phi takes an input as the checks guarding its own block narrow it, or as inferred.
     fn decided_inputs(&self) -> FxHashSet<(VarId, BlockId)> {
         let mut out = FxHashSet::default();
@@ -3085,9 +3085,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             for &p in self.shape.preds(b.id) {
                 let edge = self.edge(n, p, b.id).unwrap_or_default();
+                // The phi takes the input as a class the decided one is within.
                 let decided = |v: VarId| {
-                    (edge.get(n.value(v)))
-                        .is_some_and(|(t, c)| *c == Certainty::Decided && *t == taken(v))
+                    (edge.get(n.value(v))).is_some_and(|(t, c)| {
+                        *c == Certainty::Decided
+                            && (taken(v).zip(t.as_ref())).is_some_and(|(k, t)| k.join(t) == Some(k))
+                    })
                 };
                 for phi in &b.phis {
                     if (phi.incoming.iter()).any(|(q, v)| *q == p && decided(*v)) {
