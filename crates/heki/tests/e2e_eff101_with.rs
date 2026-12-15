@@ -168,9 +168,19 @@ async def entered_by_hand(db):
     tx.__enter__()
 
 
+async def entered_from_a_tuple(db):
+    first, second = transaction(db), transaction(db)
+    with first, second:
+        pass
+
+
 class Holder:
     async def store(self, db):
         self.tx = transaction(db)
+
+
+async def registered(db, registry):
+    registry["tx"] = transaction(db)
 
 
 async def kept(db):
@@ -207,6 +217,7 @@ async def aentered():
                 at("    tx = transaction(db)\n    tx.__enter__"),
                 "entered_by_hand".to_owned()
             ),
+            (at("first, second = "), "entered_from_a_tuple".to_owned()),
         ]
     );
 }

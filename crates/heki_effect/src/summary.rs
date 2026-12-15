@@ -6522,17 +6522,23 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        // Context managers the function enters (`with transaction():`, `tx = transaction();
-        // with tx:`, `stack.enter_context(transaction())`, `tx.__enter__()`): a `contextmanager`
-        // generator's body runs, counted at the call making the manager.
-        for bb in &f.blocks {
-            for (index, inst) in bb.insts.iter().enumerate() {
-                let callee = flow.callees.get(&(bb.id, index));
-                if let Some(mgr) = entered_manager(&inst.kind, callee) {
-                    for c in calls_in(&flow.expand_steps(&[mgr])) {
-                        self.sites[self.project_calls[c].site].enters_result = true;
-                    }
-                }
+        // A `contextmanager` generator's body runs where the manager its call makes is entered,
+        // counted at the call. Only a function its decorators replace may be one, and the caller
+        // enters the manager unless it only hands it on: returns it, stores it, or passes it to a
+        // call other than `ExitStack.enter_context`. Any other use may enter it (`with tx:`,
+        // `tx.__enter__()`, a tuple of managers a loop enters).
+        let replaced = (self.project_calls.iter()).any(|c| {
+            (self.sites[c.site].project_callees().iter()).any(|bc| {
+                (self.cx.project.function_decl(&bc.callee)).is_some_and(|d| !d.called_as_defined)
+            })
+        });
+        let entering = (f.blocks.iter().filter(|_| replaced)).flat_map(|bb| {
+            (bb.insts.iter().enumerate())
+                .flat_map(|(i, inst)| entering_operands(&inst.kind, flow.callees.get(&(bb.id, i))))
+        });
+        for v in entering.collect::<Vec<_>>() {
+            for c in calls_in(&flow.expand_steps(&[v])) {
+                self.sites[self.project_calls[c].site].enters_result = true;
             }
         }
         // Results passed to a project call (`consume(rows())`, `chunked(rows(), 100)`).
@@ -15436,19 +15442,26 @@ const ENTERS_CONTEXT: &[&str] = &[
     "contextlib.AsyncExitStack.enter_context",
 ];
 
-/// The context manager the instruction `kind` (calling `callee`) enters: the one a `with` enters,
-/// the one whose `__enter__` it calls, or the one handed to `ExitStack.enter_context`.
-fn entered_manager(kind: &InstKind, callee: Option<&Callee>) -> Option<VarId> {
-    match (kind, callee) {
-        (InstKind::EnterWith { mgr, .. }, _) => Some(*mgr),
-        (InstKind::MethodCall { recv, method, .. }, _) if method == "__enter__" => Some(*recv),
-        (InstKind::MethodCall { args, .. }, Some(Callee::External(symbol)))
-            if ENTERS_CONTEXT.contains(&symbol.as_str()) =>
-        {
-            args.first().copied()
+/// The operands through which the instruction `kind` (calling `callee`) may enter a context
+/// manager: all but the values it only hands on (copies, stored values, and the arguments of a
+/// call other than `ExitStack.enter_context`).
+fn entering_operands(kind: &InstKind, callee: Option<&Callee>) -> Vec<VarId> {
+    let enters_context = matches!(callee,
+        Some(Callee::External(symbol)) if ENTERS_CONTEXT.contains(&symbol.as_str()));
+    let hands_on = |v: VarId| match kind {
+        InstKind::Copy { .. } => true,
+        InstKind::StoreGlobal { value, .. }
+        | InstKind::StoreDeref { value, .. }
+        | InstKind::AttrStore { value, .. }
+        | InstKind::SubscriptStore { value, .. } => v == *value,
+        InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
+            !enters_context && (args.contains(&v) || kwargs.iter().any(|(_, a)| *a == v))
         }
-        _ => None,
-    }
+        _ => false,
+    };
+    (kind.operands().into_iter())
+        .filter(|v| !hands_on(*v))
+        .collect()
 }
 
 /// Another site of the callees of the call site `site`, for a use of the object the call
