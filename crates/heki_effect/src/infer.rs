@@ -52,6 +52,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use var_map::VarMap;
+
+mod var_map;
 
 /// The arguments a call passes, as written (for the catalog's argument cases).
 #[derive(Clone, Copy, Default)]
@@ -347,15 +350,13 @@ pub(crate) struct Inferred {
     /// The closure cells the function binds, by name: every value bound to each.
     cells: FxHashMap<String, Fact>,
     /// The types `isinstance` checks give values in the blocks they guard, where they differ
-    /// from the value's own, by the variable naming the value ([`values_named`]) ([`Narrowed`]).
-    narrowed: FxHashMap<(BlockId, VarId), Option<Ty>>,
+    /// from the value's own, by block and the variable naming the value ([`values_named`])
+    /// ([`Narrowed`]). Empty when they give none.
+    narrowed: Vec<Narrowed>,
     /// [`Narrowing::value_of`].
     value_of: FxHashMap<VarId, VarId>,
     /// [`Narrowing::tested`].
     tested: FxHashSet<VarId>,
-    /// The blocks and values of `narrowed` a true test of a class another class may pass
-    /// narrows ([`Narrowed`]).
-    opened: FxHashSet<(BlockId, VarId)>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
     /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
@@ -399,7 +400,7 @@ impl Inferred {
     pub(crate) fn ty_in(&self, bb: BlockId, var: VarId) -> Option<&Ty> {
         let own = self.ty(var);
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        match self.narrowed.get(&(bb, value)) {
+        match (self.narrowed.get(bb.0 as usize)).and_then(|m| Some(&m.get(value)?.0)) {
             None => own,
             Some(None) => None,
             Some(Some(t)) if own.is_some_and(|o| o.join(t).as_ref() == Some(t)) => own,
@@ -411,7 +412,8 @@ impl Inferred {
     /// not.
     pub(crate) fn narrowed_in(&self, bb: BlockId, var: VarId) -> Option<Option<&Ty>> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        (self.narrowed.contains_key(&(bb, value))).then(|| self.ty_in(bb, var))
+        let narrows = (self.narrowed.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some());
+        narrows.then(|| self.ty_in(bb, var))
     }
 
     /// The type of the value a store of `var` binds: `None` when no value reaches it (`None`,
@@ -426,41 +428,28 @@ impl Inferred {
 
     /// The values consumers see of the variables `isinstance` checks narrow, by block.
     pub(crate) fn narrowed_vals(&self) -> NarrowedVals {
-        let by_value: FxHashMap<_, _> = self
-            .narrowed
-            .iter()
-            .filter_map(|(k, t)| match t {
-                Some(t) => Some((*k, Some(t.val()?))),
-                None => Some((*k, None)),
-            })
-            .collect();
-        let (value_of, tested, opened) = if by_value.is_empty() {
+        let mut by_value = VarMap::filter_map_each(&self.narrowed, |_, (t, _)| match t {
+            Some(t) => Some(Some(t.val()?)),
+            None => Some(None),
+        });
+        let (value_of, tested, opened) = if by_value.iter().all(VarMap::is_empty) {
+            by_value.clear();
             Default::default()
         } else {
             (
                 self.value_of.clone(),
                 self.tested.clone(),
-                self.opened.clone(),
+                VarMap::filter_map_each(&self.narrowed, |_, (_, open)| open.then_some(())),
             )
         };
-        let mut by_block: FxHashMap<BlockId, Vec<(VarId, Option<Val>)>> = FxHashMap::default();
-        for (&(bb, value), val) in &by_value {
-            by_block.entry(bb).or_default().push((value, val.clone()));
-        }
-        let mut scopes: FxHashMap<Vec<(VarId, Option<Val>)>, usize> = FxHashMap::default();
-        let mut scope_of = FxHashMap::default();
-        for (bb, mut vals) in by_block {
-            vals.sort_unstable_by_key(|(value, _)| *value);
-            let next = scopes.len() + 1;
-            scope_of.insert(bb, *scopes.entry(vals).or_insert(next));
-        }
+        let (scope_of, scopes) = VarMap::numbered(&by_value);
         NarrowedVals {
             by_value,
             value_of,
             tested,
             opened,
             scope_of,
-            scopes: scopes.len() + 1,
+            scopes,
             copies_narrowed: FxHashMap::default(),
             steps: OnceCell::new(),
         }
@@ -532,16 +521,17 @@ const NARROWS_NAME_OWNER: &str = "heki_effect::infer::NarrowedVals::narrows_name
 /// What `isinstance` checks give variables in the blocks they guard, as consumers see it.
 pub struct NarrowedVals {
     /// By block and the variable naming the value ([`values_named`]), `None` where the checks
-    /// leave its class unknown ([`Narrowed`]).
-    by_value: FxHashMap<(BlockId, VarId), Option<Val>>,
+    /// leave its class unknown ([`Narrowed`]). Empty when they give no value.
+    by_value: Vec<VarMap<Option<Val>>>,
     /// [`Narrowing::value_of`].
     value_of: FxHashMap<VarId, VarId>,
     /// [`Narrowing::tested`].
     tested: FxHashSet<VarId>,
-    /// [`Inferred::opened`].
-    opened: FxHashSet<(BlockId, VarId)>,
-    /// [`Self::scope`] of each block the checks narrow a value in.
-    scope_of: FxHashMap<BlockId, usize>,
+    /// By block, the values of `by_value` a true test of a class another class may pass narrows
+    /// ([`Narrowed`]).
+    opened: Vec<VarMap<()>>,
+    /// [`Self::scope`] of each block.
+    scope_of: Vec<usize>,
     /// [`Self::scopes`].
     scopes: usize,
     /// By each copy [`Self::narrows_name`] walked past, whether the name it copies is narrowed
@@ -556,7 +546,8 @@ impl NarrowedVals {
     /// unknown: a check narrows a value, so it narrows every copy of it as well.
     pub(crate) fn get(&self, bb: BlockId, var: VarId) -> Option<Option<&Val>> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        self.by_value.get(&(bb, value)).map(Option::as_ref)
+        let at = self.by_value.get(bb.0 as usize)?;
+        at.get(value).map(Option::as_ref)
     }
 
     /// The value of `var` in block `bb`, where `own` is what it holds before the checks: a
@@ -582,7 +573,9 @@ impl NarrowedVals {
     ) -> Option<&'v Val> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
         match self.get(bb, var) {
-            Some(_) if self.opened.contains(&(bb, value)) => None,
+            Some(_) if (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) => {
+                None
+            }
             _ => self.val_at(bb, var, own),
         }
     }
@@ -628,7 +621,7 @@ impl NarrowedVals {
     /// the values of the block it is asked in keeps its answers per scope and value, not per
     /// block.
     pub(crate) fn scope(&self, bb: BlockId) -> usize {
-        self.scope_of.get(&bb).copied().unwrap_or(0)
+        self.scope_of.get(bb.0 as usize).copied().unwrap_or(0)
     }
 
     /// How many narrowing scopes the function's blocks fall into ([`Self::scope`]).
@@ -1916,17 +1909,14 @@ fn instance_of(class: &str) -> Obj {
 /// both, or one leaves its class unknown and the other does not) has its own class where they
 /// join: a call through it reaches that class on a path that does not rule it out.
 fn intersect(a: Narrowed, b: &Narrowed) -> Narrowed {
-    a.into_iter()
-        .filter_map(|(v, (t, open))| {
-            let (other, other_open) = b.get(&v)?;
-            let joined = match (t, other) {
-                (None, None) => None,
-                (Some(t), Some(other)) => Some(t.join(other)?),
-                _ => return None,
-            };
-            Some((v, (joined, open || *other_open)))
-        })
-        .collect()
+    a.meet(b, |(t, open), (other, other_open)| {
+        let joined = match (t, other) {
+            (None, None) => None,
+            (Some(t), Some(other)) => Some(t.join(other)?),
+            _ => return None,
+        };
+        Some((joined, *open || *other_open))
+    })
 }
 
 /// What awaiting a value of type `t` gives: a coroutine's result, a future's or a task's where
@@ -1971,7 +1961,8 @@ fn pair(a: Elem, b: Elem) -> Elem {
 /// something else, so the branch stays reachable and only calls through the value are unknown.
 /// Beside each type, whether it rests on a true test of a class another class may pass
 /// ([`ProjectDecls::instance_test_open`]), on some path ([`NarrowedVals::certain_val_at`]).
-type Narrowed = FxHashMap<VarId, (Option<Ty>, bool)>;
+/// The maps of the blocks share what they agree on ([`VarMap`]).
+type Narrowed = VarMap<(Option<Ty>, bool)>;
 
 /// The catalog APIs handing back what a callable returns (`asyncio.to_thread(f, x)`) that one
 /// call is followed through, each running the next (`to_thread(run_in_threadpool, f)`).
@@ -2328,7 +2319,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             added_changed: false,
             cells_deferred: Cell::new(false),
             narrowing: None,
-            cur: FxHashMap::default(),
+            cur: Narrowed::default(),
             implied_memo: RefCell::default(),
             call_depth: Cell::new(0),
             lambda_bodies: RefCell::default(),
@@ -2765,28 +2756,25 @@ impl<'e, 'a> Engine<'e, 'a> {
                 (name.clone(), fact)
             })
             .collect();
-        let mut narrowed = FxHashMap::default();
+        let mut narrowed = Vec::new();
         let mut value_of = FxHashMap::default();
         let mut tested = FxHashSet::default();
-        let mut opened = FxHashSet::default();
         if let Some(n) = self.narrowing.take() {
-            for (b, entry) in (0u32..).zip(&n.entry) {
-                for (v, (t, open)) in entry.iter().flatten() {
-                    // An unknown class is kept even where the fact is already unknown: a copy
-                    // declared with a class gets it back from its declaration without the entry.
-                    if t.is_none()
-                        || facts[v.0 as usize] != t.clone().map_or(Fact::Unknown, Fact::Known)
-                    {
-                        narrowed.insert((BlockId(b), *v), t.clone());
-                        if *open {
-                            opened.insert((BlockId(b), *v));
-                        }
-                    }
-                }
-            }
-            if !narrowed.is_empty() {
+            let entries: Vec<Narrowed> =
+                n.entry.into_iter().map(Option::unwrap_or_default).collect();
+            // An unknown class is kept even where the fact is already unknown: a copy declared
+            // with a class gets it back from its declaration without the entry.
+            narrowed = VarMap::filter_map_each(&entries, |v, (t, open)| {
+                let own = t
+                    .as_ref()
+                    .is_some_and(|t| matches!(&facts[v.0 as usize], Fact::Known(f) if f == t));
+                (!own).then(|| (t.clone(), *open))
+            });
+            if narrowed.iter().any(|m| !m.is_empty()) {
                 value_of = n.value_of;
                 tested = n.tested.into_inner();
+            } else {
+                narrowed.clear();
             }
         }
         let exact = exact_instances(self.f, shape, &facts, self.cx);
@@ -2808,7 +2796,6 @@ impl<'e, 'a> Engine<'e, 'a> {
             narrowed,
             value_of,
             tested,
-            opened,
             exact,
             guessed,
         }
@@ -2826,7 +2813,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let own = self.unnarrowed(var);
         if !self.cur.is_empty()
             && let Some(n) = &self.narrowing
-            && let Some((narrowed, _)) = self.cur.get(&n.value(var))
+            && let Some((narrowed, _)) = self.cur.get(n.value(var))
         {
             let Some(t) = narrowed else {
                 return Ok(None);
@@ -3027,7 +3014,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         depth: u8,
     ) -> Narrowed {
-        let mut out = FxHashMap::default();
+        let mut out = Narrowed::default();
         if depth > 8 {
             return out;
         }
@@ -3170,7 +3157,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
     ) -> (VarId, (Option<&'n Ty>, bool)) {
         let x = n.value(value);
-        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
+        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(x)) {
             Some((narrowed, open)) => (narrowed.as_ref(), *open),
             None => (self.need(value).ok().flatten(), false),
         };
