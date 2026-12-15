@@ -1184,7 +1184,8 @@ pub(crate) fn cached_result<'t>(
     }
     let keeper = cache_decorator(&f.decorators, module)?;
     let resolve = |text: &str| module.resolve_dotted(text, false);
-    let receiver = f.owner_class_qualname.is_some() && !f.has_decorator(&["staticmethod"]);
+    let receiver = f.owner_class_qualname.is_some()
+        && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
     if f.params.len() <= usize::from(receiver) {
         return None;
     }
@@ -1240,8 +1241,12 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
 /// one keeps the cache's results ([`crate::decorators::Decorator::beside_cache`]) and the cache
 /// keeps results ([`keeps`]). `@lru_cache` and `@lru_cache()` keep 128.
 pub(crate) fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
-    let (keeper, [size, _]) = functools_cache(decorators, module)?;
-    keeps(size).then_some(keeper)
+    let branches = functools_cache(decorators, module)?;
+    // A conditional cache names one decorator only when every branch is the same.
+    let keeper = branches[0].0;
+    (branches.iter())
+        .all(|&(k, [size, _])| k == keeper && keeps(size))
+        .then_some(keeper)
 }
 
 /// Whether a cache given `size` as its `maxsize` keeps results: left out (128), `None`, or an
@@ -1255,9 +1260,11 @@ fn keeps(size: Argument) -> bool {
 /// a literal `typed`. A bounded cache (`@lru_cache` keeps 128) may evict an entry before its key
 /// comes again.
 pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    functools_cache(decorators, module).is_some_and(|(keeper, [size, typed])| {
-        (keeper == Keeper::Cache || size == Argument::None)
-            && matches!(typed, Argument::Absent | Argument::Bool(_))
+    functools_cache(decorators, module).is_some_and(|branches| {
+        (branches.iter()).all(|&(keeper, [size, typed])| {
+            (keeper == Keeper::Cache || size == Argument::None)
+                && matches!(typed, Argument::Absent | Argument::Bool(_))
+        })
     })
 }
 
@@ -1265,36 +1272,58 @@ pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bo
 /// entries by value only: `@cache`, or `@lru_cache` without `typed=True` (`f(1)` then returns
 /// what `f(True)` cached). A `typed` argument that is no literal `False` may key by type.
 pub(crate) fn untyped_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    functools_cache(decorators, module).is_some_and(|(_, [size, typed])| {
-        keeps(size) && matches!(typed, Argument::Absent | Argument::Bool(false))
-    })
+    cache_decorator(decorators, module).is_some()
+        && functools_cache(decorators, module).is_some_and(|branches| {
+            (branches.iter())
+                .all(|(_, [_, typed])| matches!(typed, Argument::Absent | Argument::Bool(false)))
+        })
 }
 
+/// A `functools` cache with what it passes for `maxsize` and `typed` ([`cache_branches`]).
+type CacheBranch = (Keeper, [Argument; 2]);
+
 /// The one `functools` cache among the decorators of a function of `module`, when every other
-/// decorator keeps the cache's results, with what it passes for `maxsize` and `typed`, read from
-/// its parsed call ([`heki_ast::call_arguments`]): neither when it is applied as it is (`@cache`,
-/// `@lru_cache`), and an unknown value where an unpacked `**options` may pass it.
-fn functools_cache(decorators: &[String], module: &ModuleDecls) -> Option<(Keeper, [Argument; 2])> {
+/// decorator keeps the cache's results: each branch of a conditional one, which caches by its
+/// own arguments on each path, so a claim needs every branch.
+fn functools_cache(decorators: &[String], module: &ModuleDecls) -> Option<Vec<CacheBranch>> {
     let mut found = None;
     for d in decorators {
-        let keeper = match module.decorator_symbol(d).as_deref() {
-            Some("functools.lru_cache") => Keeper::LruCache,
-            Some("functools.cache") => Keeper::Cache,
-            _ if crate::decorators::is(d, module, |k| k.beside_cache) => continue,
-            _ => return None,
+        let Some(branches) = cache_branches(d, module) else {
+            if crate::decorators::is(d, module, |k| k.beside_cache) {
+                continue;
+            }
+            return None;
         };
-        let passed = match heki_ast::call_arguments(d, &["maxsize", "typed"])? {
-            Applied::Directly => [Argument::Absent; 2],
-            // `functools.cache` takes the function only.
-            Applied::Called(passed) => (keeper == Keeper::LruCache)
-                .then_some(passed)
-                .and_then(|p| p.try_into().ok())?,
-        };
-        if found.replace((keeper, passed)).is_some() {
+        if found.replace(branches).is_some() {
             return None;
         }
     }
     found
+}
+
+/// The branches of the decorator `text` of a function of `module`, when each is a `functools`
+/// cache ([`heki_ast::decorator_uses`]), with what each passes for `maxsize` and `typed`, read
+/// from its parsed call ([`heki_ast::call_arguments`]): neither when it is applied as it is
+/// (`@cache`, `@lru_cache`), and an unknown value where an unpacked `**options` may pass it.
+fn cache_branches(text: &str, module: &ModuleDecls) -> Option<Vec<CacheBranch>> {
+    (heki_ast::decorator_uses(text).into_iter())
+        .map(|branch| {
+            let (_, _, text) = branch?;
+            let keeper = match module.decorator_symbol(&text).as_deref() {
+                Some("functools.lru_cache") => Keeper::LruCache,
+                Some("functools.cache") => Keeper::Cache,
+                _ => return None,
+            };
+            let passed = match heki_ast::call_arguments(&text, &["maxsize", "typed"])? {
+                Applied::Directly => [Argument::Absent; 2],
+                // `functools.cache` takes the function only.
+                Applied::Called(passed) => (keeper == Keeper::LruCache)
+                    .then_some(passed)
+                    .and_then(|p| p.try_into().ok())?,
+            };
+            Some((keeper, passed))
+        })
+        .collect()
 }
 
 /// The container kind every value in `returned` is built as, through copies and phis (along

@@ -2660,6 +2660,9 @@ const OWN_GETS: &str = r#"import sys
 from collections import ChainMap, OrderedDict, UserDict
 from collections.abc import Mapping
 from functools import cache
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 
 class Header:
@@ -2788,6 +2791,26 @@ class Versioned(dict[str, Header]):
             return dict.get(self, key.lower(), default)
 
 
+class AnyDefault(dict[str, Header]):
+    def get(self, key, default: Any = None):
+        return super().get(key.lower(), default)
+
+
+class ObjectDefault(dict[str, Header]):
+    def get(self, key: str, default: object = None):
+        return super().get(key.lower(), default)
+
+
+class VarDefault(dict[str, Header]):
+    def get(self, key: str, default: T = None):
+        return super().get(key.lower(), default)
+
+
+class ParamDefault(dict[str, Header]):
+    def get[D](self, key: str, default: D = None):
+        return super().get(key.lower(), default)
+
+
 class Lowered(dict[str, Header]):
     def __getitem__(self, key):
         return super().__getitem__(key.lower())
@@ -2898,6 +2921,26 @@ def versioned_keyword(headers: Versioned, fallback: Other) -> None:
     headers.get("content", default=fallback).fields(",").append("x")
 
 
+def any_default(headers: AnyDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def any_default_other(headers: AnyDefault, fallback: Other) -> None:
+    headers.get("content", fallback).fields(",").append("x")
+
+
+def object_default(headers: ObjectDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def var_default(headers: VarDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
+def param_default(headers: ParamDefault) -> None:
+    headers.get("content").fields(",").append("x")
+
+
 def lowered(headers: Lowered) -> None:
     headers["content"].fields(",").append("x")
 
@@ -2930,7 +2973,9 @@ def untyped(headers, key: str) -> None:
 /// `__missing__` a subclass may define, nor for `dict.values(self)`. A project base's `get`
 /// called through its class (`Viewed.get(self, key)`) gives what that `get` declares. A default
 /// passed by keyword to `ChainMap.get`, which takes it by name too, joins the value, and a value
-/// of two classes handed on as the default of an own `get` leaves what it returns open.
+/// of two classes handed on as the default of an own `get` leaves what it returns open. A default
+/// annotated `Any`, `object` or a type variable, also one the method declares itself, which
+/// names no class, is handed on as an unannotated one.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -2963,6 +3008,11 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
             ("ordered", "exact"),
             ("through_base", "exact"),
             ("chain_keyword", "heuristic"),
+            ("any_default", "exact"),
+            ("any_default_other", "heuristic"),
+            ("object_default", "exact"),
+            ("var_default", "exact"),
+            ("param_default", "exact"),
             ("elsewhere", "exact"),
             ("elsewhere_pattern", "exact"),
         ],
@@ -3042,6 +3092,830 @@ fn mut114_types_a_lambda_parameter_by_its_own_default_beside_a_keyword() {
     assert_eq!(
         reports,
         [("kept_default.<locals>.<lambda>", 40, "exact")],
+        "{diags:#?}"
+    );
+}
+
+const SENTINEL_GETS: &str = r#"from collections import ChainMap
+from collections.abc import MutableMapping
+from functools import cache
+
+import marks
+from marks import MISSING as IMPORTED
+from vendor import Unknown
+
+MISSING = object()
+DEFAULT = object()
+TWICE = object()
+TWICE = object()
+
+
+class Header:
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Holder:
+    def __init__(self, header: Header) -> None:
+        self.header = header
+
+
+class Bare:
+    header: object
+
+
+class Other:
+    def fields(self, sep: str) -> list[str]:
+        return [sep]
+
+
+OVERRIDES: dict[str, object] = {"content": Other()}
+
+
+def lookup(headers: dict[str, Header], key: str, default=None):
+    return headers.get(key, default)
+
+
+def overridden(headers: dict[str, Header], key: str, default: object = None) -> Header | object:
+    return OVERRIDES.get(key, headers.get(key, default))
+
+
+def instance_tested(value: Header | Other) -> None:
+    if isinstance(value, Other):
+        return
+    value.fields(",").append("x")
+
+
+def instance_unknown(value: Header | Other) -> None:
+    if isinstance(value, Unknown):
+        value.fields(",").append("x")
+
+
+def returned(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def raised(headers: dict[str, Header]) -> None:
+    value = headers.pop("content", MISSING)
+    if value is MISSING:
+        raise KeyError("content")
+    value.fields(",").append("x")
+
+
+def tested_apart(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def swapped(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if MISSING is not value:
+        value.fields(",").append("x")
+
+
+def combined(headers: dict[str, Header], strict: bool) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING and strict:
+        value.fields(",").append("x")
+
+
+def chained(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", default=MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def chained_apart(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", default=MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def chained_positional(headers: ChainMap[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def keyed_by_sentinel(headers: dict[object, Header]) -> None:
+    value = headers.get(DEFAULT, MISSING)
+    if value is MISSING:
+        return
+    if value is DEFAULT:
+        raise KeyError("default")
+    value.fields(",").append("x")
+
+
+def mutable(headers: MutableMapping[str, Header]) -> None:
+    value = headers.pop("content", default=MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def imported(headers: dict[str, Header]) -> None:
+    value = headers.get("content", IMPORTED)
+    if value is IMPORTED:
+        return
+    value.fields(",").append("x")
+
+
+def module_member(headers: dict[str, Header]) -> None:
+    value = headers.get("content", marks.MISSING)
+    if value is marks.MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def iterated(headers: list[Header]) -> None:
+    value = next(iter(headers), MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def attribute(holder: Holder) -> None:
+    value = getattr(holder, "header", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def narrowed_holder(holder: Holder | Bare) -> None:
+    if not isinstance(holder, Holder):
+        return
+    value = getattr(holder, "header", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def any_holder(holder: Holder | Bare) -> None:
+    value = getattr(holder, "header", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def handed_on(headers: dict[str, Header]) -> None:
+    value = lookup(headers, "content", MISSING)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def declared_object(headers: dict[str, Header]) -> None:
+    value = overridden(headers, "content", default=MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def stored_object(headers: dict[str, Header | object]) -> None:
+    value = headers.get("content", MISSING)
+    if value is not MISSING:
+        value.fields(",").append("x")
+
+
+def forwarded(headers: dict[str, Header], default: object = MISSING) -> None:
+    value = headers.get("content", default)
+    if value is MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def parameter(header=MISSING) -> None:
+    if header is MISSING:
+        return
+    header.fields(",").append("x")
+
+
+class Store:
+    missing = object()
+
+    def __init__(self, headers: dict[str, Header]) -> None:
+        self.headers = headers
+
+    def through_self(self) -> None:
+        value = self.headers.get("content", self.missing)
+        if value is self.missing:
+            return
+        value.fields(",").append("x")
+
+    def through_class(self) -> None:
+        value = self.headers.get("content", Store.missing)
+        if value is Store.missing:
+            return
+        value.fields(",").append("x")
+
+
+def rebound(headers: dict[str, Header]) -> None:
+    value = headers.get("content", TWICE)
+    if value is TWICE:
+        return
+    value.fields(",").append("x")
+
+
+def compared(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value == MISSING:
+        return
+    value.fields(",").append("x")
+
+
+def held(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is MISSING:
+        value.fields(",").append("x")
+
+
+def copied(headers: dict[str, Header]) -> None:
+    value = headers.get("content", MISSING)
+    if value is MISSING:
+        return
+    list(value.fields(",")).append("x")
+"#;
+
+/// A `get` or `pop` given an `object()` sentinel as its default gives the stored header or the
+/// sentinel, and where an identity test with the sentinel fails, only the header is left: after
+/// `if value is MISSING: return` or `raise`, under `is not` with the operands either way and
+/// joined by `and`, also beside a test with another sentinel the call is given as its key,
+/// through `ChainMap` and `MutableMapping` with `default=`, for a sentinel
+/// another module binds, imported by name or read as a member of its module, for `next` and
+/// `getattr` given the sentinel (also on a receiver an `isinstance` test narrowed), and for a
+/// helper handing it on to `get`. Nothing where the default is a parameter declared `object`,
+/// which a caller may pass anything, where the call may give another instance of `object` (a
+/// helper declared `-> Header | object`, a stored value or an attribute declared `object`), for
+/// a parameter defaulting to the sentinel, of no known
+/// class, for a sentinel a class body binds, for a name bound twice, which is no sentinel, for `==`,
+/// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
+/// sentinel, and for a change of a copy. The call on the narrowed value runs every
+/// implementation the narrowed class has, as past a failed `isinstance` test, so the claim is
+/// exact. A test of a class heki does not know leaves the value of no known class, so its call
+/// is heuristic.
+#[test]
+fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
+    let p = Project::new("mut114_sentinel_gets");
+    p.write("marks.py", "MISSING = object()\n")
+        .write("sentinels.py", SENTINEL_GETS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("instance_tested", "exact"),
+            ("instance_unknown", "heuristic"),
+            ("returned", "exact"),
+            ("raised", "exact"),
+            ("tested_apart", "exact"),
+            ("swapped", "exact"),
+            ("combined", "exact"),
+            ("chained", "exact"),
+            ("chained_apart", "exact"),
+            ("chained_positional", "exact"),
+            ("keyed_by_sentinel", "exact"),
+            ("mutable", "exact"),
+            ("imported", "exact"),
+            ("module_member", "exact"),
+            ("iterated", "exact"),
+            ("attribute", "exact"),
+            ("narrowed_holder", "exact"),
+            ("handed_on", "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
+import enum
+from abc import ABC, ABCMeta
+from collections import OrderedDict
+from contextlib import AbstractContextManager
+from functools import cache
+from threading import Thread
+from typing import Generic, TypeIs, TypeVar
+
+from vendored_orm import ModelBase, Table
+
+MISSING = object()
+T = TypeVar("T")
+
+
+class HeaderMeta(type):
+    def __instancecheck__(cls, obj):
+        return True
+
+
+class Header(metaclass=HeaderMeta):
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Plain:
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Boxed(Generic[T]):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Singleton(type):
+    instances: dict[type, object] = {}
+
+    def __call__(cls):
+        if cls not in cls.instances:
+            cls.instances[cls] = super().__call__()
+        return cls.instances[cls]
+
+
+class Settings(metaclass=Singleton):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class RecordMeta(ModelBase):
+    pass
+
+
+class Record(metaclass=RecordMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class ChoiceMeta(enum.EnumMeta):
+    pass
+
+
+class Choices(enum.Enum, metaclass=ChoiceMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Direct(metaclass=ModelBase):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Rows(Table):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Job(Thread):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Ordered(OrderedDict):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class CheckedMeta(type):
+    def __subclasscheck__(cls, other):
+        return hasattr(other, "fields")
+
+
+class Checked(metaclass=CheckedMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+def make_base():
+    return type("Made", (), {})
+
+
+Made = make_base()
+
+
+class Model(Made):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Other:
+    def fields(self, sep: str) -> list[str]:
+        return [sep]
+
+
+class Catalog(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class LiveCatalog:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Indexed(metaclass=ABCMeta):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class PluginMeta(ABCMeta):
+    pass
+
+
+class Plugin(metaclass=PluginMeta):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Sized(collections.abc.Sized):
+    def __len__(self) -> int:
+        return 0
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Session(AbstractContextManager):
+    def __exit__(self, *args):
+        return None
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Base(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Child(Base):
+    pass
+
+
+class Mixin:
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Mixed(Mixin, ABC):
+    pass
+
+
+class Shared:
+    pass
+
+
+class Stocked(Catalog, Shared):
+    pass
+
+
+class Registry:
+    kinds: dict[str, type] = {}
+
+    @classmethod
+    def register(cls, kind):
+        cls.kinds[kind.__name__] = kind
+        return kind
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Registry.register
+class Listed(Registry):
+    pass
+
+
+def meta_unknown(value):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def meta_known(value: Header | Other):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def plain(value):
+    if isinstance(value, Plain):
+        value.fields(",").append("x")
+
+
+def generic(value):
+    if isinstance(value, Boxed):
+        value.fields(",").append("x")
+
+
+def singleton(value):
+    if isinstance(value, Settings):
+        value.fields(",").append("x")
+
+
+def enum_meta(value):
+    if isinstance(value, Choices):
+        value.fields(",").append("x")
+
+
+def direct_meta(value):
+    if isinstance(value, Direct):
+        value.fields(",").append("x")
+
+
+def library_meta(value):
+    if isinstance(value, Record):
+        value.fields(",").append("x")
+
+
+def library_base(value):
+    if isinstance(value, Rows):
+        value.fields(",").append("x")
+
+
+def made(value):
+    if isinstance(value, Model):
+        value.fields(",").append("x")
+
+
+def threaded(value):
+    if isinstance(value, Job):
+        value.fields(",").append("x")
+
+
+def ordered(value):
+    if isinstance(value, Ordered):
+        value.fields(",").append("x")
+
+
+def subclass_checked(value):
+    if isinstance(value, Checked):
+        value.fields(",").append("x")
+
+
+def abstract(source):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def abstract_known(source: Catalog | LiveCatalog):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def abstract_past_sentinel(rows: dict[str, object]):
+    value = rows.get("main", MISSING)
+    if value is MISSING:
+        return
+    if isinstance(value, Catalog):
+        value.items("new").append("x")
+
+
+def abstract_matched(source):
+    match source:
+        case Catalog():
+            source.items("new").append("x")
+
+
+def is_catalog(source) -> TypeIs[Catalog]:
+    return isinstance(source, Catalog)
+
+
+def declared(source):
+    if is_catalog(source):
+        source.items("new").append("x")
+
+
+def abstract_failed(source: Catalog | Other):
+    if isinstance(source, Other):
+        return
+    source.items("new").append("x")
+
+
+def by_metaclass(source):
+    if isinstance(source, Indexed):
+        source.items("new").append("x")
+
+
+def by_derived_metaclass(source):
+    if isinstance(source, Plugin):
+        source.items("new").append("x")
+
+
+def collection(source):
+    if isinstance(source, Sized):
+        source.items("new").append("x")
+
+
+def context(source):
+    if isinstance(source, Session):
+        source.items("new").append("x")
+
+
+def inherited(source):
+    if isinstance(source, Child):
+        source.items("new").append("x")
+
+
+def mixin(source):
+    if isinstance(source, Mixin):
+        source.items("new").append("x")
+
+
+def own_register(source):
+    if isinstance(source, Registry):
+        source.items("new").append("x")
+
+
+def tested_apart(source: Mixin | Catalog):
+    if isinstance(source, Mixin):
+        source.items("new").append("x")
+    elif isinstance(source, Catalog):
+        print(source)
+
+
+def still_open(source):
+    if isinstance(source, Catalog):
+        if isinstance(source, Other):
+            return
+        source.items("new").append("x")
+
+
+def open_then_ordinary(source):
+    if isinstance(source, Catalog) and isinstance(source, Shared):
+        source.items("new").append("x")
+"#;
+
+/// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
+/// else lru_cache(4096)`), and the claim is exact when each branch, by its own arguments, keeps
+/// results, also over lines. With a branch that keeps no result there is no report, and two
+/// caches stacked on one function leave the claim heuristic.
+#[test]
+fn mut114_reads_a_conditional_cache_decorator_on_every_branch() {
+    let p = Project::new("mut114_conditional_cache");
+    p.write(
+        "sized.py",
+        r#"import os
+from functools import lru_cache
+
+
+def traced(fn):
+    return fn
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else lru_cache(maxsize=4096)
+def both(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else traced
+def one(key: str) -> list[str]:
+    return key.split(",")
+
+
+@(
+    lru_cache(maxsize=128, typed=True)
+    if os.getenv("LOW_MEMORY")
+    else lru_cache(maxsize=4096, typed=True)
+)
+def sized(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=None)
+@lru_cache(maxsize=4096)
+def stacked(key: str) -> list[str]:
+    return key.split(",")
+
+
+def change_both():
+    both("a").append("b")
+
+
+def change_one():
+    one("a").append("b")
+
+
+def change_sized():
+    sized("a").append("b")
+
+
+def change_stacked():
+    stacked("a").append("b")
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("change_both", "exact"),
+            ("change_sized", "exact"),
+            ("change_stacked", "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A true `isinstance` test leaves a value of no known class, or of a class the test does not
+/// take, an instance of the tested class and its subclasses only where no other class passes
+/// the test. `abc.ABCMeta` passes a class registered with the tested class, which code heki does
+/// not see may register, and a metaclass may define `__instancecheck__`, so a call on the value
+/// may run another class's method and the claim is heuristic: for an ABC (also of
+/// `metaclass=ABCMeta`, a metaclass deriving from it, a `collections.abc` base, a standard
+/// library base the bundled stubs derive from `abc.ABC`, a project base), past a failed
+/// identity test with a sentinel and under a class pattern, for a class whose base heki cannot
+/// name or the bundled stubs do not hold, whose metaclass is unknown, and for one whose
+/// metaclass derives from a library metaclass heki does not read. An ordinary class, a generic
+/// one, one deriving from a standard library class made by `type` (also one the stubs derive
+/// from a builtin, as `OrderedDict` from `dict`), a plain mixin of an ABC, a
+/// class whose metaclass only makes its instances (a singleton) or only checks subclasses, and
+/// a class with its own `register` method keep the claim exact, and so do a function declared
+/// `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed test leaving an ABC,
+/// and a test of an ordinary class beside a test of an ABC on another branch. A failed test, or
+/// a true test of an ordinary class, past a true test of an ABC leaves the value open.
+#[test]
+fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
+    let p = Project::new("mut114_open_instance_tests");
+    p.write("catalogs.py", OPEN_INSTANCE_TESTS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("meta_unknown", "heuristic"),
+            ("meta_known", "heuristic"),
+            ("plain", "exact"),
+            ("generic", "exact"),
+            ("singleton", "exact"),
+            ("enum_meta", "heuristic"),
+            ("direct_meta", "heuristic"),
+            ("library_meta", "heuristic"),
+            ("library_base", "heuristic"),
+            ("made", "heuristic"),
+            ("threaded", "exact"),
+            ("ordered", "exact"),
+            ("subclass_checked", "exact"),
+            ("abstract", "heuristic"),
+            ("abstract_known", "heuristic"),
+            ("abstract_past_sentinel", "heuristic"),
+            ("abstract_matched", "heuristic"),
+            ("declared", "exact"),
+            ("abstract_failed", "exact"),
+            ("by_metaclass", "heuristic"),
+            ("by_derived_metaclass", "heuristic"),
+            ("collection", "heuristic"),
+            ("context", "heuristic"),
+            ("inherited", "heuristic"),
+            ("mixin", "exact"),
+            ("own_register", "exact"),
+            ("tested_apart", "exact"),
+            ("still_open", "heuristic"),
+            ("open_then_ordinary", "heuristic"),
+        ],
         "{diags:#?}"
     );
 }

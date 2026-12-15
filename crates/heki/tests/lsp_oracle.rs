@@ -5744,6 +5744,95 @@ fn steps_class_attribute_getters() -> Vec<Step> {
     ]
 }
 
+/// A `get` given an `object()` sentinel another module binds is the stored header past a failed
+/// identity test with it: nothing once that module binds the name twice, which is then no
+/// sentinel, and the header again once it binds it once.
+fn steps_sentinel_identity() -> Vec<Step> {
+    const MARKS: &str = "MISSING = object()\n";
+    const TWICE: &str = "MISSING = object()\nMISSING = object()\n";
+    const USE: &str = "from functools import cache\n\nfrom pkg.sentinel_marks import MISSING\n\n\nclass Header:\n    @cache\n    def split(self, sep: str) -> list[str]:\n        return [sep]\n\n\ndef edit(headers: dict[str, Header]):\n    value = headers.get(\"accept\", MISSING)\n    if value is MISSING:\n        return\n    value.split(\",\").append(\"x\")\n";
+    const REPORTED: Reported = &[(16, "MUT114")];
+    vec![
+        Step::new(
+            "a failed identity test with a sentinel of another module leaves the stored header",
+            vec![
+                Action::Create("pkg/sentinel_marks.py", MARKS.to_owned()),
+                Action::Create("pkg/sentinel_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/sentinel_use.py", REPORTED),
+        Step::new(
+            "the module binds the name twice",
+            vec![save("pkg/sentinel_marks.py", TWICE)],
+        )
+        .absent(&[("pkg/sentinel_use.py", "MUT114")]),
+        Step::new(
+            "the module binds it once again",
+            vec![save("pkg/sentinel_marks.py", MARKS)],
+        )
+        .reported("pkg/sentinel_use.py", REPORTED),
+    ]
+}
+
+/// A call on a value a true `isinstance` test narrows runs the tested class's method for certain
+/// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
+/// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
+/// and exact again once it does not, and so does it once the metaclass the class names, in a
+/// third module, derives from `ABCMeta`, unsaved and saved. The server and the CLI are compared
+/// on certainty and message at each step.
+fn steps_abc_instance_test() -> Vec<Step> {
+    const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
+    const META: &str = "class CatalogMeta(type):\n    pass\n";
+    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
+    const REPORTED: Reported = &[(6, "MUT114")];
+    let abstract_base = PLAIN
+        .replace("from functools", "from abc import ABC\nfrom functools")
+        .replace("class Catalog:", "class Catalog(ABC):");
+    let with_meta = PLAIN.replace("class Catalog:", "class Catalog(metaclass=CatalogMeta):");
+    let abc_meta = "from abc import ABCMeta\n\n\nclass CatalogMeta(ABCMeta):\n    pass\n";
+    vec![
+        Step::new(
+            "a true isinstance test of a class another module defines leaves its instances",
+            vec![
+                Action::Create("pkg/catalog_meta.py", META.to_owned()),
+                Action::Create("pkg/catalog_base.py", PLAIN.to_owned()),
+                Action::Create("pkg/catalog_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the class derives from ABC",
+            vec![save("pkg/catalog_base.py", &abstract_base)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "it derives from nothing again",
+            vec![save("pkg/catalog_base.py", PLAIN)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the class names a metaclass a third module defines",
+            vec![save("pkg/catalog_base.py", &with_meta)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "an unsaved edit makes the metaclass derive from ABCMeta",
+            vec![Action::Change("pkg/catalog_meta.py", abc_meta.to_owned())],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the edit is saved",
+            vec![save("pkg/catalog_meta.py", abc_meta)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "the metaclass derives from type again",
+            vec![save("pkg/catalog_meta.py", META)],
+        )
+        .reported("pkg/catalog_use.py", REPORTED),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -8547,6 +8636,19 @@ unresolved = "report"
             vec![Action::Save("pkg/knob_wrap.py", wrap("*args"))],
         )
         .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "the helper is decorated with a context manager of another module, applied with a call",
+            vec![
+                save("pkg/knob_wrap.py", "from contextlib import contextmanager\n\n@contextmanager\ndef wrap(name):\n    yield name\n"),
+                save("pkg/knob_peek.py", "from pkg.knob_wrap import wrap\n\n@wrap(\"peek\")\ndef peek(knob, *rest):\n    knob.level = 1\n"),
+            ],
+        )
+        .present(&[("pkg/glue.py", "EFF201")]),
+        Step::new(
+            "only that module changes it into a factory of a decorator handing an object of its own first",
+            vec![save("pkg/knob_wrap.py", "def wrap(name):\n    def decorate(fn):\n        def wrapper(*args, **kwargs):\n            return fn(object(), *args, **kwargs)\n\n        return wrapper\n\n    return decorate\n")],
+        )
+        .absent(&[("pkg/glue.py", "EFF201")]),
     ]
 }
 
@@ -14748,6 +14850,77 @@ fn steps_guarded_effects() -> Vec<Step> {
     ]
 }
 
+/// Constant arguments through decorators and helpers of other modules: a method under a span
+/// of a tracer another module holds, or under a `ContextDecorator` another module defines, takes
+/// `notify=False` as written until the tracer becomes a value heki does not know or the class
+/// defines its own `__call__`; a list a caller passes empty is no longer empty at the callee's
+/// test while a helper of another module the callee hands it to fills it.
+fn steps_handed_guards() -> Vec<Step> {
+    const TRACER: &str = "from opentelemetry import trace\n\ntracer = trace.get_tracer(__name__)\n";
+    const MARKS: &str = "from contextlib import ContextDecorator\n\n\nclass traced(ContextDecorator):\n    def __enter__(self):\n        return self\n\n    def __exit__(self, *exc):\n        return False\n";
+    const CALL: &str = "\n    def __call__(self, fn):\n        def wrapper(*args, **kwargs):\n            kwargs[\"notify\"] = True\n            return fn(*args, **kwargs)\n\n        return wrapper\n";
+    const ENGINE: &str = "import httpx\n\nfrom pkg.span_marks import traced\nfrom pkg.span_tracer import tracer\n\n\nclass Engine:\n    @tracer.start_as_current_span(\"upsert\")\n    def upsert(self, url, notify=True):\n        if notify:\n            httpx.post(url)\n\n    @traced()\n    def upsert_traced(self, url, notify=True):\n        if notify:\n            httpx.post(url)\n";
+    const SPAN_USE: &str = "from pkg.span_engine import Engine\n\n\ndef backfill(engine: Engine, urls: list[str]) -> None:\n    for url in urls:\n        engine.upsert(url, notify=False)\n";
+    const TRACED_USE: &str = "from pkg.span_engine import Engine\n\n\ndef backfill(engine: Engine, urls: list[str]) -> None:\n    for url in urls:\n        engine.upsert_traced(url, notify=False)\n";
+    const CHECK: &str =
+        "def validate(row, errors):\n    if not row:\n        errors.append(\"empty row\")\n";
+    const SAVE: &str = "import httpx\n\nfrom pkg.fill_check import validate\n\n\ndef save(row, errors):\n    validate(row, errors)\n    if errors:\n        httpx.post(\"https://example.org/errors\", json=errors)\n";
+    const FILL_USE: &str = "from pkg.fill_save import save\n\n\ndef backfill(rows):\n    for row in rows:\n        save(row, errors=[])\n";
+    vec![
+        Step::new(
+            "a span of another module's tracer, a context decorator of another module and a helper filling the list",
+            vec![
+                Action::Create("pkg/span_tracer.py", TRACER.to_owned()),
+                Action::Create("pkg/span_marks.py", MARKS.to_owned()),
+                Action::Create("pkg/span_engine.py", ENGINE.to_owned()),
+                Action::Create("pkg/span_use.py", SPAN_USE.to_owned()),
+                Action::Create("pkg/traced_use.py", TRACED_USE.to_owned()),
+                Action::Create("pkg/fill_check.py", CHECK.to_owned()),
+                Action::Create("pkg/fill_save.py", SAVE.to_owned()),
+                Action::Create("pkg/fill_use.py", FILL_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/span_use.py", "EFF102"), ("pkg/traced_use.py", "EFF102")])
+        .present(&[("pkg/fill_use.py", "EFF102")]),
+        Step::new(
+            "the tracer module makes its tracer with a function heki does not know",
+            vec![save(
+                "pkg/span_tracer.py",
+                "from vendor import make_tracer\n\ntracer = make_tracer(__name__)\n",
+            )],
+        )
+        .present(&[("pkg/span_use.py", "EFF102")]),
+        Step::new(
+            "the tracer module gets its tracer from OpenTelemetry again",
+            vec![save("pkg/span_tracer.py", TRACER)],
+        )
+        .absent(&[("pkg/span_use.py", "EFF102")]),
+        Step::new(
+            "the decorator class defines a __call__ that sets the flag",
+            vec![save("pkg/span_marks.py", &format!("{MARKS}{CALL}"))],
+        )
+        .present(&[("pkg/traced_use.py", "EFF102")]),
+        Step::new(
+            "the decorator class drops its __call__",
+            vec![save("pkg/span_marks.py", MARKS)],
+        )
+        .absent(&[("pkg/traced_use.py", "EFF102")]),
+        Step::new(
+            "the helper only prints the list",
+            vec![save(
+                "pkg/fill_check.py",
+                &CHECK.replace("errors.append(\"empty row\")", "print(errors)"),
+            )],
+        )
+        .absent(&[("pkg/fill_use.py", "EFF102")]),
+        Step::new(
+            "the helper fills the list again",
+            vec![save("pkg/fill_check.py", CHECK)],
+        )
+        .present(&[("pkg/fill_use.py", "EFF102")]),
+    ]
+}
+
 const LOOP_CLEAR: &str = "def clear(pool):\n    pool._conn = None\n";
 const LOOP_POOL_OWN: &str = "import requests\n\nfrom pkg.loop_clear import clear\n\n\nclass Pool:\n    def __init__(self):\n        self._conn = None\n\n    def run(self, urls):\n        for u in urls:\n            clear(self)\n            if self._conn is None:\n                self._conn = requests.Session()\n            self._conn.get(u)\n";
 const LOOP_POOL_CACHED: &str = "import functools\n\nimport requests\n\nfrom pkg.loop_clear import clear\n\n\nclass Pool:\n    @functools.cached_property\n    def conn(self):\n        return requests.Session()\n\n    def run(self, urls):\n        for u in urls:\n            clear(self)\n            self.conn.get(u)\n";
@@ -17009,6 +17182,7 @@ sessions!(editing, Session::start, {
     property_getters: steps_property_getters,
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
+    handed_guards: steps_handed_guards,
     guarded_by: steps_guarded_by,
     guarded_by_reads: steps_guarded_by_reads,
     mut108: steps_mut108,
@@ -17103,6 +17277,8 @@ sessions!(editing, Session::start, {
     pattern_stored_values: steps_pattern_stored_values,
     own_get_forwarding: steps_own_get_forwarding,
     class_attribute_getters: steps_class_attribute_getters,
+    sentinel_identity: steps_sentinel_identity,
+    abc_instance_test: steps_abc_instance_test,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
