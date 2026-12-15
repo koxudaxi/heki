@@ -3799,8 +3799,11 @@ def fallback_past_another_class(source):
 /// values of an ordinary class, a value rebound to a new instance after the join, a result read
 /// through an ordinary class, and the result of a function the open value is handed to keep the
 /// claim exact, and so does a true test of an ordinary class that leaves only its instances
-/// (also of a subclass of the declared class). A failed test, or a test on one branch only,
-/// leaves the value open after it.
+/// (also of a subclass of the declared class), also on the edge into a join with a new instance
+/// (`if not isinstance(p, Provider): p = Provider()`) where the join takes the value as that
+/// class or a base of it. A failed test, a test on one branch only, a test of a tuple of classes
+/// leaving only one of them, a test of a container class, and a test of another class before a
+/// join leave the value open after it.
 #[test]
 fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
     let p = Project::new("mut114_open_value_flows");
@@ -3819,28 +3822,33 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
     assert_eq!(
         reports,
         [
-            ("joined_with_new", 69, "heuristic"),
-            ("joined_two_open", 79, "heuristic"),
-            ("joined_in_loop", 88, "heuristic"),
-            ("call_result", 93, "heuristic"),
-            ("named_result", 99, "heuristic"),
-            ("attribute", 105, "heuristic"),
-            ("property_read", 110, "heuristic"),
-            ("held_method", 116, "heuristic"),
-            ("item", 121, "heuristic"),
-            ("iterated", 127, "heuristic"),
-            ("awaited", 132, "heuristic"),
-            ("entered", 138, "heuristic"),
-            ("joined_plain", 146, "exact"),
-            ("rebound_after_join", 155, "exact"),
-            ("plain_result", 160, "exact"),
-            ("plain_result", 161, "exact"),
-            ("rebound_result", 168, "exact"),
-            ("handed_to_a_function", 173, "exact"),
-            ("decided", 180, "exact"),
-            ("decided_subclass", 187, "exact"),
-            ("decided_on_one_branch", 195, "heuristic"),
-            ("failed_test", 203, "heuristic"),
+            ("joined_with_new", 76, "heuristic"),
+            ("joined_two_open", 86, "heuristic"),
+            ("joined_in_loop", 95, "heuristic"),
+            ("call_result", 100, "heuristic"),
+            ("named_result", 106, "heuristic"),
+            ("attribute", 112, "heuristic"),
+            ("property_read", 117, "heuristic"),
+            ("held_method", 123, "heuristic"),
+            ("item", 128, "heuristic"),
+            ("iterated", 134, "heuristic"),
+            ("awaited", 139, "heuristic"),
+            ("entered", 145, "heuristic"),
+            ("joined_plain", 153, "exact"),
+            ("rebound_after_join", 162, "exact"),
+            ("plain_result", 167, "exact"),
+            ("plain_result", 168, "exact"),
+            ("rebound_result", 175, "exact"),
+            ("handed_to_a_function", 180, "exact"),
+            ("decided", 187, "exact"),
+            ("decided_subclass", 194, "exact"),
+            ("decided_on_one_branch", 202, "heuristic"),
+            ("failed_test", 210, "heuristic"),
+            ("tested_with_another", 217, "heuristic"),
+            ("container_tested", 224, "heuristic"),
+            ("fallback", 232, "exact"),
+            ("fallback_past_a_subclass", 240, "exact"),
+            ("fallback_past_another_class", 248, "heuristic"),
         ],
         "{diags:#?}"
     );
