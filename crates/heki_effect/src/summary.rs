@@ -4479,6 +4479,9 @@ impl<'a> Extractor<'a> {
                 self.computed_read(&owner, ReadKind::DictDirect, span);
             }
         }
+        if self.opt_in.site_paths() {
+            self.join_finally_copies();
+        }
         let raised = self.raised_classes();
         self.construct_raised(raised);
         self.must_through_one_of();
@@ -10225,9 +10228,75 @@ impl<'a> Extractor<'a> {
             );
             seen
         });
-        !normal.get(bb.0 as usize).copied().unwrap_or(true)
-            || (self.f.finally_bodies.iter())
-                .any(|body| body.start <= span.start && span.end <= body.end)
+        !normal.get(bb.0 as usize).copied().unwrap_or(true) || self.in_finally_body(span)
+    }
+
+    /// Whether code at `span` is in a `finally` body, built once per way out of its `try`.
+    fn in_finally_body(&self, span: Span) -> bool {
+        (self.f.finally_bodies.iter()).any(|body| body.start <= span.start && span.end <= body.end)
+    }
+
+    /// The copies of a call in a `finally` body are one call, which runs on every way out of its
+    /// `try`: a name rebound or narrowed on one way holds another object on another. A copy's
+    /// site has as its targets every implementation the call can run (`CallSite::complete`) only
+    /// when every copy on a way some path takes has complete targets, all of them among its own.
+    fn join_finally_copies(&mut self) {
+        let f = self.f;
+        if f.finally_bodies.is_empty() {
+            return;
+        }
+        let mut copies: FxHashMap<(Span, std::mem::Discriminant<InstKind>), Vec<Position>> =
+            FxHashMap::default();
+        for bb in (f.blocks.iter()).filter(|bb| !self.dead_blocks.contains(&bb.id)) {
+            for (index, inst) in bb.insts.iter().enumerate() {
+                if crate::anchors_call_site(&inst.kind) && self.in_finally_body(inst.span) {
+                    let key = (inst.span, std::mem::discriminant(&inst.kind));
+                    copies.entry(key).or_default().push((bb.id, index));
+                }
+            }
+        }
+        // By place, the project functions the copies there run, which a site's targets must
+        // hold: `None` when a copy's targets are not complete or are no project functions.
+        let mut joined: FxHashMap<Span, Option<FxHashSet<FuncKey>>> = FxHashMap::default();
+        for ((span, _), at) in copies {
+            let first = self.callees.get(&at[0]);
+            let complete = at.iter().filter(|p| self.targets_complete_at(**p)).count();
+            // No copy's site claims anything where none has complete targets (the iteration of a
+            // call's result, at the call's place), and copies that agree claim what each does.
+            let same = || at.iter().all(|p| self.callees.get(p) == first);
+            if complete == 0 || (complete == at.len() && same()) {
+                continue;
+            }
+            let union = (complete == at.len()).then(|| {
+                (at.iter())
+                    .map(|p| self.callees.get(p).cloned().and_then(Callee::into_project))
+                    .try_fold(FxHashSet::default(), |mut all, keys| {
+                        all.extend(keys?.0);
+                        Some(all)
+                    })
+            });
+            let slot = joined
+                .entry(span)
+                .or_insert_with(|| Some(FxHashSet::default()));
+            *slot = slot
+                .take()
+                .zip(union.flatten())
+                .map(|(all, more)| &all | &more);
+        }
+        for site in &mut self.sites {
+            let at = |span: Span| joined.get(&span);
+            let Some(claim) = at(site.span).or_else(|| site.made_by.and_then(at)) else {
+                continue;
+            };
+            let covers = claim.as_ref().is_some_and(|all| {
+                matches!(&site.target, CallTarget::Project(callees)
+                    if all.iter().all(|k| callees.iter().any(|bc| &bc.callee == k)))
+            });
+            if !covers {
+                site.complete = false;
+                site.unlocked = false;
+            }
+        }
     }
 
     fn hop(&self, callee: String, span: Span) -> CallHop {
