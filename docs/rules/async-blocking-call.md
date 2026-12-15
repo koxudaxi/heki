@@ -199,10 +199,11 @@ Each step of the chain is established, not assumed:
   the function (`@mock.patch("time.sleep")`, `@patch.object(time, "sleep")`,
   `@patch.multiple(...)`, also one decorating its class when its name starts with `test`), a
   `with` statement entering one (`with mock.patch(...)`), or a patch call before the call
-  (`monkeypatch.setattr(...)`, `mocker.patch(...)`, `patcher.start()`). While the patch lasts,
-  any name the call rests on may be bound to a double, the waiting call or a helper leading to
-  it included, whatever name the patch names. So such a call is not established, also where a
-  synchronous function makes it for the `async def` calling that function.
+  (`monkeypatch.setattr(...)`, `mocker.patch(...)`, `patcher.start()`, up to the patcher's
+  `stop()`). While the patch lasts, any name the call rests on may be bound to a double, the
+  waiting call or a helper leading to it included, whatever name the patch names. So such a
+  call is not established, also where a synchronous function makes it for the `async def`
+  calling that function. A patch of items (`patch.dict(os.environ, ...)`) binds no name.
 - the waiting call is in the ecosystem catalog, waits on every call (a database call that may be
   answered by a session's identity map, a cache, an open connection, or that sends only pending
   changes does not), and no argument that may come from the caller can make it return at once
