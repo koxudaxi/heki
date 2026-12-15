@@ -92,10 +92,10 @@ impl ForwardingCall {
         Self::binding(callee, Vec::new(), args, kwargs, star_from, param)
     }
 
-    /// The call `kind` of a `functools.partial` object holding a module global and positional
-    /// arguments only (`finish = partial(settle, lock)`, then `finish(value)`), as the call of
-    /// the global it makes (`settle(lock, value)`), each argument the parameter `param` says
-    /// it is ([`Self::of`]). The object is made in the function `f`, or held by a closure cell
+    /// The call `kind` of a `functools.partial` object holding a module global and no `*`
+    /// unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of the
+    /// global it makes (`settle(lock, value)`), each argument the parameter `param` says it is
+    /// ([`Self::of`]). A keyword the object holds passes none of the function's parameters. The object is made in the function `f`, or held by a closure cell
     /// that the nearest function around `f` capturing it binds once
     /// ([`crate::infer::cell_bindings`]). An argument that function holds in it is none of
     /// `f`'s parameters.
@@ -141,18 +141,16 @@ impl ForwardingCall {
             InstKind::Call {
                 callee_var: Some(p),
                 args,
-                kwargs,
                 star_from: None,
                 ..
-            } if kwargs.is_empty() && functools(p, "functools.partial") => args,
+            } if functools(p, "functools.partial") => args,
             InstKind::MethodCall {
                 recv,
                 method,
                 args,
-                kwargs,
                 star_from: None,
                 ..
-            } if method == "partial" && kwargs.is_empty() && functools(recv, "functools") => args,
+            } if method == "partial" && functools(recv, "functools") => args,
             _ => return None,
         };
         let (callable, held) = held.split_first()?;

@@ -1299,8 +1299,9 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
 
 /// A call handing back the argument it is handed returns the status the clause passes it: a
 /// helper returning its parameter (a method too), a `functools.partial` object of one, a
-/// closure returning a call of such an object the function around it makes, a helper returning
-/// a call of a partial object it makes, and a reporting helper returning a status through one.
+/// closure returning a call of such an object the function around it makes (one holding a
+/// keyword too), a helper returning a call of a partial object it makes, and a reporting helper
+/// returning a status through one.
 /// A text handed back, a helper returning another value, a closure returning a call of another
 /// closure, and a closure over a name bound to two partial objects keep the report.
 const HANDED_BACK: &str = r#"import functools
@@ -1335,6 +1336,11 @@ def _settled(lock, result):
     return done(result)
 
 
+def _settle_quietly(lock, result, quiet=False):
+    lock.release()
+    return result
+
+
 def _summary(lock, result):
     lock.release()
     return str(result)
@@ -1355,6 +1361,19 @@ def through_a_helper(children, lock):
 
 def through_a_closure_over_a_partial(children, lock):
     finish = functools.partial(_settle, lock)
+
+    def cleanup_and_return(result):
+        return finish(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_a_partial_with_a_keyword(children, lock):
+    finish = partial(_settle_quietly, lock, quiet=True)
 
     def cleanup_and_return(result):
         return finish(result)
