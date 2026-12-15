@@ -102,7 +102,6 @@ struct Indexes {
     changed_paths: BTreeMap<String, PathChange>,
     copy_registered: FxHashSet<String>,
     families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
-    open_instance_tests: FxHashSet<String>,
     setstate_called: bool,
     pytest_modules: FxHashMap<String, Vec<String>>,
     rebound_owners: FxHashSet<String>,
@@ -258,16 +257,6 @@ const MAX_STAR_IMPORT_DEPTH: usize = 128;
 /// statement and its place among the bases (`<unknown pkg.mod.Left 0>`), so two unknown bases
 /// never order each other in an MRO, as two distinct classes do not.
 const UNKNOWN_BASE: &str = "<unknown";
-
-/// The classes along the MRO of a metaclass that decide nothing themselves: `type`, which
-/// `abc.ABCMeta` derives from, and `object`.
-const PLAIN_METACLASS_MRO: [&str; 5] = [
-    "type",
-    "builtins.type",
-    "abc.ABCMeta",
-    "object",
-    "builtins.object",
-];
 
 /// Whether the base `base` of a [`ClassDecl`] is one heki names no class for
 /// ([`UNKNOWN_BASE`]).
@@ -2628,15 +2617,6 @@ pub struct ModuleDecls {
     /// for a class heki cannot name ([`ProjectDecls::implementers`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub abc_registrations: BTreeMap<String, BTreeSet<String>>,
-    /// The classes whose class methods register a class with `cls` (`cls.register(plugin)`),
-    /// by fqn: a call through the class or a subclass registers with that class.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub cls_registrations: BTreeSet<String>,
-    /// The classes whose own `def register`, which a `register` call through them or a
-    /// subclass runs in place of `ABCMeta.register`, calls nothing but builtins, as a plugin
-    /// table filling a dict does: it registers no class with the ABC. By fqn.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub table_registers: BTreeSet<String>,
     /// What the module binds its globals to (in its body, and in functions declaring them
     /// `global`), for the globals one binding of which is a queue: the join of every binding
     /// (`crate::capacity`). Any other global has an unknown capacity.
@@ -4923,9 +4903,6 @@ pub struct ProjectDecls {
     /// For each family and level of the container families, the project classes a value may be
     /// in the code of each asker (`Self::family_members`).
     families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
-    /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
-    /// a class not deriving from them (`Self::open_instance_tests`).
-    open_instance_tests: FxHashSet<String>,
     recorder: Recorder,
     /// The MROs computed so far, by how the bases are named (`Self::mro`,
     /// `Self::declared_mro`) and class; cleared with the indexes they read
@@ -5382,7 +5359,6 @@ impl ProjectDecls {
                     changed_paths,
                     copy_registered,
                     families,
-                    open_instance_tests,
                     setstate_called,
                     pytest_modules,
                     rebound_owners,
@@ -5422,7 +5398,6 @@ impl ProjectDecls {
             changed_paths,
             copy_registered,
             families,
-            open_instance_tests,
             recorder: Default::default(),
             mros: Default::default(),
             lines: Default::default(),
@@ -5554,11 +5529,6 @@ impl ProjectDecls {
             &self.copy_registered,
         );
         differ(
-            KeyKind::ClassFact,
-            &before.open_instance_tests,
-            &self.open_instance_tests,
-        );
-        differ(
             KeyKind::ReboundOwner,
             &before.rebound_owners,
             &self.rebound_owners,
@@ -5639,7 +5609,6 @@ impl ProjectDecls {
             changed_paths: self.changed_paths.clone(),
             copy_registered: self.copy_registered.clone(),
             families: self.families.clone(),
-            open_instance_tests: self.open_instance_tests.clone(),
             setstate_called: self.setstate_called,
             pytest_modules: self.pytest_modules.clone(),
             rebound_owners: self.rebound_owners.clone(),
@@ -5813,7 +5782,6 @@ impl ProjectDecls {
             .flat_map(|m| &m.copy_registrations)
             .map(|c| self.canonical(c))
             .collect();
-        self.open_instance_tests = self.open_instance_tests();
         // Last: what a name of another module is reads every index above.
         let mut aliased: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for m in self.modules.values() {
@@ -8370,46 +8338,49 @@ impl ProjectDecls {
     }
 
     /// Whether a true `isinstance` test of the project class `class` may pass for a value of a
-    /// class that does not derive from it: a metaclass heki does not know may define
-    /// `__instancecheck__` ([`Self::has_custom_metaclass`]), and `abc.ABCMeta` passes the
-    /// classes registered with it or with a subclass and those a `__subclasshook__` accepts
-    /// ([`Self::open_instance_tests`]).
+    /// class that does not derive from it. `abc.ABCMeta` passes the classes registered with the
+    /// class, which code heki does not see may register (a library, a plugin, a test), and those
+    /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class may be
+    /// `abc.ABCMeta` or derive from it, or decide the test in code heki does not read: a class
+    /// along its MRO is `abc.ABC`, or another class outside the project but a builtin or a plain
+    /// base ([`PLAIN_BASES`]), whose metaclass heki does not know, or it names a metaclass heki
+    /// cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no
+    /// class for, unpacked keywords), or one along whose MRO a class is `abc.ABCMeta`, a class
+    /// outside the project but `type` and `object`, or a project class naming a metaclass of its
+    /// own or defining `__instancecheck__` or `__subclasscheck__`. A metaclass that only makes
+    /// instances (`__call__` of a singleton) leaves the test to `type`.
     pub fn instance_test_open(&self, class: &str) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
-        self.metaclass_checks_instances(&class) || self.open_instance_tests.contains(&class)
-    }
-
-    /// Whether the metaclass of the project class `class` may decide its `isinstance` tests in
-    /// code heki does not read: a class along its MRO names a metaclass heki cannot read
-    /// ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no class for,
-    /// unpacked keywords), or one along whose MRO a class other than [`PLAIN_METACLASS_MRO`]'s
-    /// is no project class, names a metaclass of its own, or defines `__instancecheck__` or
-    /// `__subclasscheck__`. A metaclass that only makes instances (`__call__` of a singleton)
-    /// leaves the test to `type`.
-    fn metaclass_checks_instances(&self, class: &str) -> bool {
-        let checks = |m: &String| match self.class(m) {
-            Some(d) => {
-                let hooks = ["__instancecheck__", "__subclasscheck__"];
-                d.custom_metaclass || hooks.iter().any(|h| d.members.contains(*h))
+        let decides = |m: &String| {
+            self.read(|k| k.note(KeyKind::ClassFact, m));
+            match self.class(m) {
+                Some(d) => {
+                    let hooks = ["__instancecheck__", "__subclasscheck__"];
+                    d.custom_metaclass || hooks.iter().any(|h| d.members.contains(*h))
+                }
+                None => !matches!(
+                    m.as_str(),
+                    "type" | "builtins.type" | "object" | "builtins.object"
+                ),
             }
-            None => !PLAIN_METACLASS_MRO.contains(&m.as_str()),
         };
-        self.mro(class).iter().any(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            let Some(decl) = self.class(c).filter(|d| d.custom_metaclass) else {
-                return false;
-            };
-            let Some(meta) = decl.metaclass.as_deref() else {
-                return true;
-            };
-            decl.unpacks_keywords
-                || decl.bases.iter().any(|b| is_unknown_base(b))
-                || self.mro(&self.canonical(meta)).iter().any(|m| {
-                    self.read(|k| k.note(KeyKind::ClassFact, m));
-                    checks(m)
-                })
-        })
+        self.is_project_class(&class)
+            && self.mro(&class).iter().any(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                let Some(decl) = self.class(c) else {
+                    return c == "abc.ABC"
+                        || !(c.starts_with("builtins.") || PLAIN_BASES.contains(&c.as_str()));
+                };
+                match decl.metaclass.as_deref() {
+                    None => decl.custom_metaclass,
+                    Some(meta) => {
+                        decl.unpacks_keywords
+                            || decl.bases.iter().any(|b| is_unknown_base(b))
+                            || self.mro(&self.canonical(meta)).iter().any(decides)
+                    }
+                }
+            })
     }
 
     /// Whether the metaclass the class statement of `decl` names may run code heki does not
@@ -8436,7 +8407,14 @@ impl ProjectDecls {
         for c in mro.iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(d) = self.class(c) else {
-                if PLAIN_METACLASS_MRO.contains(&c.as_str()) {
+                let plain = [
+                    "type",
+                    "builtins.type",
+                    "abc.ABCMeta",
+                    "object",
+                    "builtins.object",
+                ];
+                if plain.contains(&c.as_str()) {
                     continue;
                 }
                 return true;
@@ -9016,64 +8994,6 @@ impl ProjectDecls {
         ContainerFamily::nominal_abc(class).is_some_and(|(kind, level)| {
             self.implementers(kind, level, Asker::Tests).open.is_none()
         })
-    }
-
-    /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
-    /// a class not deriving from them. It passes the classes registered with the class or with
-    /// a subclass (`ModuleDecls::abc_registrations`, and through `cls` with the class of the
-    /// method or any subclass, an ABC below a plain mixin too, `ModuleDecls::cls_registrations`,
-    /// where the class may be an ABC: one
-    /// [`Self::nominal_classes`] leaves to `type`, or one along whose MRO a project class defines
-    /// a `register` calling nothing but builtins, runs its own `register`), and those a
-    /// `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
-    /// registered with or taking a hook is one, with the project classes along its MRO.
-    fn open_instance_tests(&self) -> FxHashSet<String> {
-        let tables: FxHashSet<String> = (self.modules.values())
-            .flat_map(|m| &m.table_registers)
-            .map(|c| self.canonical(c))
-            .collect();
-        // A `register` call through the class may run `ABCMeta.register`: the first project
-        // class along its MRO that defines `register`, if any, is no plugin table.
-        let abc = |r: &String| {
-            let along = self.mro(r);
-            let defines = |c: &&String| {
-                self.class(c)
-                    .is_some_and(|d| d.members.contains("register"))
-            };
-            self.is_project_class(r)
-                && !self.nominal_classes(std::slice::from_ref(r))
-                && along
-                    .iter()
-                    .find(defines)
-                    .is_none_or(|d| !tables.contains(d))
-        };
-        let with_subclasses = |class: String| {
-            let below = self.subclasses_of(&class, Asker::Tests);
-            std::iter::once(class).chain(below)
-        };
-        let registered = (self.modules.values())
-            .flat_map(|m| m.abc_registrations.keys())
-            .map(|r| self.canonical(r))
-            .filter(abc);
-        let through_cls = (self.modules.values())
-            .flat_map(|m| &m.cls_registrations)
-            .map(|r| self.canonical(r))
-            .flat_map(with_subclasses)
-            .filter(abc);
-        let hooked = (self.modules.values()).flat_map(|m| {
-            (m.classes.iter())
-                .filter(|(_, d)| d.members.contains("__subclasshook__"))
-                .map(|(qualname, _)| format!("{}.{qualname}", m.module_name))
-        });
-        let seeds: Vec<String> = (registered.chain(through_cls))
-            .chain(hooked.flat_map(with_subclasses))
-            .collect();
-        let mut out = FxHashSet::default();
-        for class in seeds {
-            let along = self.mro(&class);
-            out.extend(along.iter().filter(|c| self.is_project_class(c)).cloned());
-        }
-        out
     }
 
     /// [`Self::implementers`] of every family and level.
@@ -13206,11 +13126,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
-    (
-        decls.abc_registrations,
-        decls.cls_registrations,
-        decls.table_registers,
-    ) = sentinels::abc_registrations(input, &decls);
+    decls.abc_registrations = sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);
     getattr_exports::record(input, &mut decls, kb);
     decls
@@ -17738,8 +17654,6 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     object_sentinels: BTreeSet::new(),
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
-    cls_registrations: BTreeSet::new(),
-    table_registers: BTreeSet::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
     sparse: None,
