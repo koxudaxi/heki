@@ -297,11 +297,32 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
-                d.finding = Some(format!("{}:{}", effect_name(r.effect), d.target.as_str()));
+                d.finding = Some(blocking_finding(r.effect, &claimed_calls(r, tier)));
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
     }
+}
+
+/// The calls an `EFF101` or `EFF105` report claims the reported call reaches: the calls with the
+/// effect that its exact claim names, one per implementation, or the end of its chain.
+fn claimed_calls(r: &BoundaryReport, tier: Certainty) -> Vec<&CallHop> {
+    match &r.must {
+        Some(must) if tier == Certainty::Exact && !must.witnesses.is_empty() => {
+            must.witnesses.iter().map(|h| &**h).collect()
+        }
+        _ => r.chain.last().into_iter().collect(),
+    }
+}
+
+/// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect and each call
+/// with its place, so that a report of one call never stands for another call of the same
+/// function, which may not run.
+fn blocking_finding(effect: ExecEffectKind, calls: &[&CallHop]) -> String {
+    let calls: Vec<String> = (calls.iter())
+        .map(|h| format!("{}@{}:{}", h.callee, h.path.display(), h.span.start))
+        .collect();
+    format!("{}:{}", effect_name(effect), calls.join(", "))
 }
 
 /// Async boundaries reaching one blocking root cause are folded into the first beyond this many.
@@ -6596,7 +6617,10 @@ impl<'a> Reach<'a> {
                 name.to_owned(),
                 message,
                 forbid(b.effects.get(effect).copied()),
-                Some(format!("{name}:{sink}")),
+                Some(blocking_finding(
+                    *effect,
+                    &found.chain.last().into_iter().collect::<Vec<_>>(),
+                )),
             );
         }
         let via_first = |found: &Found| {
