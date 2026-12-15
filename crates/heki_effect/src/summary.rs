@@ -982,6 +982,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         guarded.thread_starts.extend(starts.iter().cloned());
     }
     into.environment_types |= other.environment_types;
+    into.applies_patches |= other.applies_patches;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
     }
@@ -2113,6 +2114,8 @@ impl<'a> Extractor<'a> {
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
             decorator_may_replace: !keeps_returned_value(&f.decorators, cx.module),
+            applies_patches: opt_in.must_effects
+                && patches::decorated_by_patcher(cx.ir(), cx.module, cx.kb, f),
             // `eval`, `exec`, `locals()`, frame introspection (Assumption A1): code heki cannot
             // follow runs here, or reads and changes this frame's state.
             unknown_calls: !f.a1_hazards.is_empty(),
@@ -14297,6 +14300,7 @@ impl<'a> Extractor<'a> {
         if let Some(patch) = self.cx.kb.patch(&symbol) {
             // A patcher used as a decorator replaces its target in the function it decorates.
             if !(patch.patcher && self.decorates(span)) {
+                self.summary.applies_patches |= self.opt_in.must_effects;
                 let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
                     .map(|(k, v)| (k.as_deref(), *v))
                     .collect();

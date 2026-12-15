@@ -2047,6 +2047,13 @@ pub struct EffectSummary {
     /// bindings (`MustGap::Decorated`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decorator_may_replace: bool,
+    /// The function applies a patch of the catalog while it runs: a patcher decorates it
+    /// (`@mock.patch("time.sleep")`, also on its class for a `test` method), or it calls one
+    /// (`with mock.patch(...)`, `monkeypatch.setattr(...)`, `mocker.patch(...)`). Any name its
+    /// calls rest on may be bound to a double meanwhile, so no must-fact is established through
+    /// them (`callgraph::MustGap::IncompleteTargets`; local, set only with must-facts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub applies_patches: bool,
 
     /// The guards every occurrence of an execution effect depends on (`guards`); an effect
     /// without an entry runs whenever the function does.

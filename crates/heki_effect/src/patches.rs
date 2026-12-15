@@ -272,6 +272,27 @@ pub(crate) fn decorator_writes<A: Copy>(
     out
 }
 
+/// Whether a patcher of the catalog replaces its target while `f` runs from a decorator: one of
+/// `f`'s own (`@mock.patch("time.sleep")`), or one of its class's when `f` is a method whose name
+/// starts with `test`, which a patcher decorating a class decorates (`patch.TEST_PREFIX`).
+pub(crate) fn decorated_by_patcher(
+    ir: &heki_ir::ModuleIr,
+    module: &ModuleDecls,
+    kb: &EffectiveEcosystemKb,
+    f: &heki_ir::IrFunction,
+) -> bool {
+    let patcher = |text: &String| {
+        (module.decorator_symbol(text))
+            .and_then(|s| kb.patch(&s))
+            .is_some_and(|patch| patch.patcher)
+    };
+    let class = || {
+        let class = (f.owner_class_qualname.as_ref()).filter(|_| f.name.starts_with("test"))?;
+        (ir.functions.iter()).find(|c| c.is_class_body && c.qualname == *class)
+    };
+    f.decorators.iter().any(patcher) || class().is_some_and(|c| c.decorators.iter().any(patcher))
+}
+
 /// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,
 /// `pkg.api.__dict__`).
 fn namespace_text(text: &str) -> bool {
