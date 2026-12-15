@@ -400,13 +400,15 @@ impl ProjectDecls {
     /// Whether an instance of the project class `class` decorates as a
     /// `contextlib.ContextDecorator` does: its `__call__` runs the function it decorates with the
     /// call's arguments inside a fresh copy of the manager. Every class before that base in the
-    /// MRO is a project class defining no `__call__` of its own.
+    /// MRO is a project class binding no `__call__` of its own (a `def` or an assignment).
     fn is_context_decorator(&self, class: &str) -> bool {
         let mro = self.mro(class);
         let base = mro.iter().position(|c| c == CONTEXT_DECORATOR);
         base.is_some_and(|at| {
-            (mro[..at].iter())
-                .all(|c| self.is_project_class(c) && self.own_method(c, "__call__").is_none())
+            (mro[..at].iter()).all(|c| {
+                self.class(c)
+                    .is_some_and(|d| !d.members.contains("__call__"))
+            })
         })
     }
 
