@@ -1235,10 +1235,9 @@ pub struct ClassDecl {
     pub restore_stores: Option<Box<RestoreStores>>,
     /// `@dataclass(frozen=True)` / `@dataclasses.dataclass(frozen=True)` (on every branch of a
     /// conditional decorator), or a `NamedTuple`: the class promises immutable instances
-    /// (`MUT108`). Classes a PEP 681
-    /// `dataclass_transform(frozen_default=True)` builds are frozen too, and the subclasses of a
-    /// frozen class keep the promise for its fields: both are resolved across modules
-    /// (`ProjectDecls::readonly_attr`).
+    /// (`MUT108`). Classes a PEP 681 `dataclass_transform(frozen_default=True)` builds are
+    /// frozen too, and the subclasses of a frozen class keep the promise for its fields: both
+    /// are resolved across modules (`ProjectDecls::readonly_attr`).
     pub is_frozen: bool,
     /// The class-body names that hold a container, the fields of a frozen class: annotated with
     /// a container type (`list`, `dict`, `set`, `Sequence`, `Mapping`, ... after `Optional` /
