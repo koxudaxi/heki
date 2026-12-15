@@ -15504,7 +15504,8 @@ fn module_aliases(
 /// running a scope that binds the definition under `global` binds the definition itself
 /// ([`BodyBindings`]). A name another function stores or deletes, or one of those bindings
 /// binds to anything but a named object, is none, and neither is an imported name all of whose
-/// bindings bind one object (`import os`, `import os.path`), nor any name where a
+/// bindings bind one object (`import os`, `import os.path`; a `typing` name and its
+/// `typing_extensions` fallback), nor any name where a
 /// star import, `exec`, or `globals()` may bind any. A definition of the module among the
 /// objects is the object its statement made, whatever its name holds later
 /// ([`ProjectDecls::named_on_paths`]).
@@ -15537,6 +15538,13 @@ fn definitions_bound_again<'i>(
         let Some(mut objects) = objects else { continue };
         objects.sort();
         objects.dedup();
+        // `typing_extensions` gives the object `typing` does where both define it (a backport
+        // of it, or the same object): a fallback from one to the other binds one object.
+        let typing = objects.clone();
+        objects.retain(|o| {
+            !o.strip_prefix("typing_extensions.")
+                .is_some_and(|rest| typing.contains(&format!("typing.{rest}")))
+        });
         let least = 1 + usize::from(decls.imports.contains_key(*name));
         if (least..=crate::types::MAX_NAMED).contains(&objects.len()) {
             out.push((*name, objects));
@@ -18446,16 +18454,6 @@ impl<'a> TypeCtx<'a> {
             None => self
                 .project
                 .canonical(&format!("{}.{name}", self.module_name())),
-        }
-    }
-
-    /// The fqn of the object a module-level name read inside this module names (a class, a
-    /// function, a module, or a builtin), as [`Self::global`] gives it; `None` for a name
-    /// holding an instance.
-    pub fn named_object(&self, name: &str) -> Option<String> {
-        match self.global(name) {
-            Ty::Ref(fqn) => Some(fqn),
-            _ => None,
         }
     }
 

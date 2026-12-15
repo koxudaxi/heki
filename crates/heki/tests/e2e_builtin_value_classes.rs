@@ -82,8 +82,9 @@ def two_groups(match: re.Match[str]) -> str:
     return match.group(1, 2).lower()
 
 
+# A group or a tuple of groups: the call runs `str.lower` or raises, running nothing.
 def unpacked_groups(match: re.Match[str], names: list[str]) -> str:
-    return match.group(*names).lower()  # unresolved
+    return match.group(*names).lower()
 
 
 def untyped_match(match) -> str:

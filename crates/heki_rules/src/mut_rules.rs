@@ -5599,7 +5599,9 @@ fn result_call<'i>(
 }
 
 /// A getter of several attributes can call several methods at the same instruction. A subscript
-/// `obj[k]` is the call `obj.__getitem__(k)` its own site records ([`CallSite::gives`]).
+/// `obj[k]` is the call `obj.__getitem__(k)` its own site records ([`CallSite::gives`]). A site of
+/// one of the targets of a call running one of several ([`CallSite::one_of`]) is not the call's:
+/// the call is one heki resolves to no one function, as when it records no site.
 fn site_calls<'s, 'i: 's>(
     def: &'s dyn Fn(VarId) -> Option<&'i Inst>,
     sites: FnSites<'s, 'i>,
@@ -5619,6 +5621,7 @@ fn site_calls<'s, 'i: 's>(
             s.role == SiteRole::Call
                 && s.runner == runner
                 && (!worker || s.per_item.is_none())
+                && s.one_of.is_none()
                 && !s.project_callees().is_empty()
         })
         .filter_map(move |site| {

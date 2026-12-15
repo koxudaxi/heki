@@ -166,13 +166,13 @@ def run_base_by_public_name(task: asyncio.Task[int]) -> int:
 /// What stays unresolved: a result the stubs leave open (`Any`, a function's own type
 /// variable, an overload of no one type), a library outside the standard library, an
 /// enumeration whose `__new__` may give the value another class, the value of an enumeration
-/// that mixes in no type when a member is bound to a call (`auto()`), the members' classes have
-/// no method in common, a member may hold a class or a function (a nested class before Python
-/// 3.13, a function decorated `member`), a decorator may make a method a member (a function of
-/// the module returning a number, a library's), `_missing_` may make a member of any value,
-/// `__init__` stores `self._value_`, a library class may be the data type (`Decimal`), or the
-/// body hands its namespace to other code (`vars()`), and the subject past a class pattern that
-/// failed.
+/// that mixes in no type when a member is bound to a call (`auto()`), a member may hold a class
+/// or a function (a nested class before Python 3.13, a function decorated `member`), a
+/// decorator may make a method a member (a function of the module returning a number, a
+/// library's), `_missing_` may make a member of any value, `__init__` stores `self._value_`, a
+/// library class may be the data type (`Decimal`), or the body hands its namespace to other code
+/// (`vars()`), and the subject past a class pattern that failed. A value of the members'
+/// classes (`Mixed`) runs the method of one of them.
 const LIMITS: &str = r#"import json
 import os.path
 from decimal import Decimal
@@ -285,7 +285,7 @@ def enum_auto() -> int:
 
 
 def enum_mixed() -> str:
-    return Mixed.NAME.value.upper()  # unresolved
+    return Mixed.NAME.value.upper()
 
 
 def enum_nested() -> str:
