@@ -6526,18 +6526,23 @@ impl<'a> Extractor<'a> {
         // counted at the call. Only a function its decorators replace may be one, and the caller
         // enters the manager unless it only hands it on: returns it, stores it, or passes it to a
         // call other than `ExitStack.enter_context`. Any other use may enter it (`with tx:`,
-        // `tx.__enter__()`, a tuple of managers a loop enters).
+        // `tx.__enter__()`, a tuple of managers a loop enters, a decorator the manager is).
         let replaced = (self.project_calls.iter()).any(|c| {
             (self.sites[c.site].project_callees().iter()).any(|bc| {
                 (self.cx.project.function_decl(&bc.callee)).is_some_and(|d| !d.called_as_defined)
             })
         });
-        let entering = (f.blocks.iter().filter(|_| replaced)).flat_map(|bb| {
-            (bb.insts.iter().enumerate())
-                .flat_map(|(i, inst)| entering_operands(&inst.kind, flow.callees.get(&(bb.id, i))))
-        });
+        let statement_uses = self.cx.ir().statement_uses_of(f.id).map(|(v, _)| v);
+        let entering = (f.blocks.iter().filter(|_| replaced))
+            .flat_map(|bb| {
+                (bb.insts.iter().enumerate()).flat_map(|(i, inst)| {
+                    entering_operands(&inst.kind, flow.callees.get(&(bb.id, i)))
+                })
+            })
+            .chain(statement_uses.filter(|_| replaced));
         for v in entering.collect::<Vec<_>>() {
-            for c in calls_in(&flow.expand_steps(&[v])) {
+            let roots = (flow.root_of.get(&v)).map_or_else(|| flow.may_roots(v), |&r| vec![r]);
+            for c in calls_in(&roots) {
                 self.sites[self.project_calls[c].site].enters_result = true;
             }
         }
@@ -15444,24 +15449,25 @@ const ENTERS_CONTEXT: &[&str] = &[
 
 /// The operands through which the instruction `kind` (calling `callee`) may enter a context
 /// manager: all but the values it only hands on (copies, stored values, and the arguments of a
-/// call other than `ExitStack.enter_context`).
+/// call other than `ExitStack.enter_context`). The element a comprehension appends stays one: a
+/// list of managers is made to be entered.
 fn entering_operands(kind: &InstKind, callee: Option<&Callee>) -> Vec<VarId> {
     let enters_context = matches!(callee,
         Some(Callee::External(symbol)) if ENTERS_CONTEXT.contains(&symbol.as_str()));
-    let hands_on = |v: VarId| match kind {
-        InstKind::Copy { .. } => true,
-        InstKind::StoreGlobal { value, .. }
-        | InstKind::StoreDeref { value, .. }
-        | InstKind::AttrStore { value, .. }
-        | InstKind::SubscriptStore { value, .. } => v == *value,
-        InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
-            !enters_context && (args.contains(&v) || kwargs.iter().any(|(_, a)| *a == v))
+    match kind {
+        InstKind::Copy { .. } | InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. } => {
+            Vec::new()
         }
-        _ => false,
-    };
-    (kind.operands().into_iter())
-        .filter(|v| !hands_on(*v))
-        .collect()
+        InstKind::AttrStore { obj, .. } => vec![*obj],
+        InstKind::SubscriptStore { obj, index, .. } => vec![*obj, *index],
+        InstKind::Call { callee_var, .. } => callee_var.iter().copied().collect(),
+        InstKind::MethodCall {
+            recv,
+            synthesized: false,
+            ..
+        } if !enters_context => vec![*recv],
+        _ => kind.operands(),
+    }
 }
 
 /// Another site of the callees of the call site `site`, for a use of the object the call
