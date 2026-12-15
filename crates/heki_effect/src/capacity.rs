@@ -930,7 +930,10 @@ pub(crate) fn record(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut Modu
             match (&f.owner_class_qualname, f.params.first()) {
                 (Some(owner), Some(p))
                     if is_summarized_function(f)
-                        && !f.has_decorator(&["staticmethod", "classmethod"]) =>
+                        && !f.has_decorator(
+                            &["staticmethod", "classmethod"],
+                            heki_ast::Branches::Any,
+                        ) =>
                 {
                     Some((owner.clone(), self_aliases(f, p.var)))
                 }

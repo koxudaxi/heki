@@ -195,6 +195,9 @@ covers constant arguments and the literal defaults of omitted ones (`False`, `No
 empty displays), also where the branch compares the value with literals
 (`if mode == "offline": return`), tests the caller has already made on the same value
 (`isinstance`, `is None`, truthiness), and wrappers that pass the value on.
+An empty list, dict or set display, passed or taken as the default, decides no truthiness test
+of a callee that changes it in place, also through a helper: `save(row, errors=[])` reaches the
+branch under `if errors:` when `validate(row, errors)` in `save` may append to `errors`.
 An `isinstance` test is also decided by the caller's own parameter passed on as itself. `self`
 is an instance of its method's class or of a subclass, and so is a parameter annotated with one
 class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or
