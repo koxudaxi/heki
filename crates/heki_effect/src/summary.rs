@@ -3198,8 +3198,7 @@ impl<'a> Extractor<'a> {
     fn accounts_for(&self, var: VarId) -> bool {
         match self.shape.def(var) {
             Def::Phi(..) | Def::Param => true,
-            Def::None => false,
-            Def::Inst(..) => match self.shape.inst(var).map(|i| &i.kind) {
+            Def::Inst(..) | Def::None => match self.shape.inst(var).map(|i| &i.kind) {
                 Some(InstKind::LoadDeref { name, .. }) => self.captured_bit(name) != 0,
                 Some(InstKind::IterNext { iter, .. }) => matches!(
                     self.shape.inst(*iter).map(|i| &i.kind),
@@ -3210,8 +3209,9 @@ impl<'a> Extractor<'a> {
                     | InstKind::LoadName { .. }
                     | InstKind::Yield { .. }
                     | InstKind::YieldFrom { .. },
-                ) => false,
-                _ => true,
+                )
+                | None => false,
+                Some(_) => true,
             },
         }
     }

@@ -2707,8 +2707,9 @@ def by_positions(rows, positions):
 /// handing its parameter or a copy of it on) changes them as a loop over the copy would, on
 /// purpose. One that indexes an element, iterates an item, iterates a view, or does both is
 /// reported, and so is a part of the copy handed over, and one that also changes an element it
-/// removes, that a call returns (also in a helper it calls), that it picks from a list it fills,
-/// or that a nested function indexes, and one that changes an item of a container or generator
+/// removes, that a call returns (also in a helper it calls, or awaited), that it picks from a
+/// list it fills or a nested function reads, or that a nested function indexes, and one that
+/// changes an item of a container or generator
 /// it builds (grouping, a filtered list handed to a helper, `next(...)` of a generator) or
 /// fills (`list()`, `deque()`, `dict()`, a `defaultdict(list)` group, a list attribute).
 const ITERATING_HELPERS: &str = r#"class Leaf:
@@ -2930,6 +2931,29 @@ class Keeper:
             self.seen.append(leaf)
         if self.seen:
             self.seen[0].orphaned = False
+
+
+async def header_async(leaves: list[Leaf]) -> Leaf:
+    return leaves[0]
+
+
+async def headed_async(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    header = await header_async(leaves)
+    header.orphaned = False
+
+
+def counted(leaves: list[Leaf]) -> None:
+    tagged = [leaf for leaf in leaves if leaf.tags]
+
+    def count() -> int:
+        return len(tagged)
+
+    for leaf in leaves:
+        leaf.orphaned = True
+    if count():
+        tagged[0].orphaned = False
 "#;
 
 const ITERATING_CALLERS: &str = r#"from pkg.leaves import (
@@ -3100,6 +3124,17 @@ def first_slotted_of(leaves: list[Leaf]) -> None:
 
 def kept_by_keeper(keeper: Keeper, leaves: list[Leaf]) -> None:
     keeper.keep(leaves[1:])
+
+
+from pkg.leaves import counted, headed_async
+
+
+async def headed_async_of(leaves: list[Leaf]) -> None:
+    await headed_async(leaves[1:])
+
+
+def counted_of(leaves: list[Leaf]) -> None:
+    counted(leaves[:])
 "#;
 
 #[test]
@@ -3140,7 +3175,9 @@ fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
             (156, false),
             (160, false),
             (164, false),
-            (168, false)
+            (168, false),
+            (175, false),
+            (179, false)
         ],
         "{diags:#?}"
     );
