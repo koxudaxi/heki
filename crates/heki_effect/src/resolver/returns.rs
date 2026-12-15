@@ -811,6 +811,7 @@ fn returned_self_attrs<'f>(
     decls: &ModuleDecls,
 ) -> Vec<(&'f str, Box<str>)> {
     let mut each: FxHashMap<&str, Option<Box<str>>> = FxHashMap::default();
+    let mut cells = super::forwarded::Cells::new(input.ir);
     for f in input
         .ir
         .functions
@@ -819,7 +820,7 @@ fn returned_self_attrs<'f>(
     {
         let on_instance = (decls.functions.get(&f.qualname))
             .is_some_and(|d| d.is_method && !d.is_staticmethod && !d.is_classmethod);
-        let attr = match on_instance.then(|| super::handed_back_param(f, input.ir, decls)) {
+        let attr = match on_instance.then(|| super::handed_back_param(f, &mut cells, decls)) {
             Some(Some((0, Some(attr)))) => Some(Box::from(attr)),
             _ => None,
         };

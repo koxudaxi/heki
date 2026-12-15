@@ -13064,6 +13064,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     // Definitions sharing a qualname (a property's setter, conditional definitions) must agree.
     let mut returned_params: FxHashMap<&str, Option<HandedBack>> = FxHashMap::default();
+    let mut cells = forwarded::Cells::new(input.ir);
     let mut returned_imports: FxHashMap<&str, Option<Box<str>>> = FxHashMap::default();
     let import_targets = import_statement_targets(input);
     for f in input
@@ -13072,7 +13073,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .iter()
         .filter(|f| is_summarized_function(f))
     {
-        let returned = returned_param(f, input.ir, &decls);
+        let returned = returned_param(f, &mut cells, &decls);
         returned_params
             .entry(&f.qualname)
             .and_modify(|r| {
@@ -14682,28 +14683,36 @@ enum HandedBack {
 /// assignment can replace. Every `return` may also return the same entry under a constant key
 /// of the container that attribute holds ([`HandedBack::Entry`]), in a function that stores or
 /// deletes no entry either.
-fn returned_param(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<HandedBack> {
+fn returned_param<'i>(
+    f: &'i IrFunction,
+    cells: &mut forwarded::Cells<'i>,
+    decls: &ModuleDecls,
+) -> Option<HandedBack> {
     (f.kind == FunctionKind::Sync)
-        .then(|| handed_back(f, ir, decls))
+        .then(|| handed_back(f, cells, decls))
         .flatten()
 }
 
 /// What every `return` of one definition, a function or a coroutine function, hands back of its
 /// parameters, as [`returned_param`] decides it without excluding a coroutine: awaiting the
 /// coroutine gives what the body returns (`ReturnFact::self_attr`).
-fn handed_back_param(
-    f: &IrFunction,
-    ir: &ModuleIr,
+fn handed_back_param<'i>(
+    f: &'i IrFunction,
+    cells: &mut forwarded::Cells<'i>,
     decls: &ModuleDecls,
 ) -> Option<(u8, Option<String>)> {
-    match handed_back(f, ir, decls)? {
+    match handed_back(f, cells, decls)? {
         HandedBack::Param(param, attr) => Some((param, attr)),
         HandedBack::Entry(_) | HandedBack::Forwarded(_) => None,
     }
 }
 
 /// [`handed_back_param`], with the returns giving a call's result ([`HandedBack::Forwarded`]).
-fn handed_back(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<HandedBack> {
+fn handed_back<'i>(
+    f: &'i IrFunction,
+    cells: &mut forwarded::Cells<'i>,
+    decls: &ModuleDecls,
+) -> Option<HandedBack> {
     if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
         || !decorators::keeps_returned_value(&f.decorators, decls)
     {
@@ -14761,8 +14770,9 @@ fn handed_back(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> Option<Han
         let def = defs.get(&root).copied();
         let mut param = |var: VarId| param_of(handed_back_from(var));
         let call = def.and_then(|kind| {
-            ForwardingCall::of(kind, &defs, decls, &mut param)
-                .or_else(|| ForwardingCall::through_partial(kind, f, ir, &defs, decls, &mut param))
+            ForwardingCall::of(kind, &defs, decls, &mut param).or_else(|| {
+                ForwardingCall::through_partial(kind, f, cells, &defs, decls, &mut param)
+            })
         });
         if let Some(call) = call {
             calls.insert(call);

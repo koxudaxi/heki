@@ -1303,7 +1303,8 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
 /// keyword too), a helper returning a call of a partial object it makes, and a reporting helper
 /// returning a status through one.
 /// A text handed back, a helper returning another value, a closure returning a call of another
-/// closure, and a closure over a name bound to two partial objects keep the report.
+/// closure, and a closure over a name bound to two partial objects, or one another scope binds
+/// with `nonlocal`, keep the report.
 const HANDED_BACK: &str = r#"import functools
 import traceback
 from functools import partial
@@ -1458,6 +1459,24 @@ def through_a_closure_over_a_nested_helper(children, lock):
         return cleanup_and_return(_error_with_traceback())
 
 
+def through_a_closure_over_a_partial_another_scope_rebinds(children, lock):
+    finish = partial(_settle, lock)
+
+    def cleanup_and_return(result):
+        return finish(result)
+
+    def summarize():
+        nonlocal finish
+        finish = partial(_summary, lock)
+
+    try:
+        summarize()
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
 def through_a_closure_over_two_partials(children, lock, quiet):
     finish = partial(_settle, lock)
     if quiet:
@@ -1492,6 +1511,7 @@ fn a_status_handed_back_through_a_call_makes_a_cli_boundary() {
             "text_through_a_helper",
             "through_a_helper_returning_another_value",
             "through_a_closure_over_a_nested_helper",
+            "through_a_closure_over_a_partial_another_scope_rebinds",
             "through_a_closure_over_two_partials",
         ]
     );

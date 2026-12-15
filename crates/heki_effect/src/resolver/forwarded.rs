@@ -8,8 +8,8 @@ use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol};
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
 use heki_ir::walk::{Budget, Facts, Join, Sparse, Visit, fixpoint, reach};
-use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
-use rustc_hash::FxHashMap;
+use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, VarId};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 /// The owner of the budget of a module's [`complete`].
@@ -95,15 +95,15 @@ impl ForwardingCall {
     /// The call `kind` of a `functools.partial` object holding a module global and no `*`
     /// unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of the
     /// global it makes (`settle(lock, value)`), each argument the parameter `param` says it is
-    /// ([`Self::of`]). A keyword the object holds passes none of the function's parameters. The object is made in the function `f`, or held by a closure cell
-    /// that the nearest function around `f` capturing it binds once
-    /// ([`crate::infer::cell_bindings`]). An argument that function holds in it is none of
-    /// `f`'s parameters.
-    pub(super) fn through_partial(
+    /// ([`Self::of`]). A keyword the object holds passes none of the function's parameters. The
+    /// object is made in the function `f`, or held by a closure cell the function around `f`
+    /// binds once ([`Cells::binding`]). An argument that function holds in it is none of `f`'s
+    /// parameters.
+    pub(super) fn through_partial<'i>(
         kind: &InstKind,
-        f: &IrFunction,
-        ir: &ModuleIr,
-        defs: &FxHashMap<VarId, &InstKind>,
+        f: &'i IrFunction,
+        cells: &mut Cells<'i>,
+        defs: &FxHashMap<VarId, &'i InstKind>,
         decls: &ModuleDecls,
         param: &mut dyn FnMut(VarId) -> Option<u8>,
     ) -> Option<Self> {
@@ -117,16 +117,10 @@ impl ForwardingCall {
         else {
             return None;
         };
-        let outer_defs;
         let (object, defs, own) = match defs.get(c) {
             Some(InstKind::LoadDeref { name, .. }) => {
-                let outer = (ir.enclosing_functions(f))
-                    .find(|g| g.captured_vars.iter().any(|n| n == name))?;
-                let [object] = crate::infer::cell_bindings(outer).get(name.as_str())?[..] else {
-                    return None;
-                };
-                outer_defs = definitions(outer);
-                (object, &outer_defs, false)
+                let (object, outer) = cells.binding(f, name)?;
+                (object, outer, false)
             }
             _ => (*c, defs, true),
         };
@@ -238,11 +232,70 @@ fn called_global<'d>(
     global(var, defs).filter(|n| (imported(n) || own(n)) && !decls.classes.contains_key(*n))
 }
 
-/// The instruction defining each value of `f`.
-fn definitions(f: &IrFunction) -> FxHashMap<VarId, &InstKind> {
-    (f.blocks.iter().flat_map(|b| &b.insts))
-        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
-        .collect()
+/// What the functions of a module bind to the closure cells their nested scopes read, found once
+/// per enclosing function for every closure of the module ([`ForwardingCall::through_partial`]).
+pub(super) struct Cells<'i> {
+    ir: &'i ModuleIr,
+    /// The cells a scope nested in the function binding them binds again (`nonlocal`, or an
+    /// assignment expression in a comprehension), by that function and name: such a cell may
+    /// hold what the nested scope stored.
+    rebound: Option<FxHashSet<(FunctionId, &'i str)>>,
+    /// Per enclosing function, the variables binding each of its cells
+    /// ([`crate::infer::cell_bindings`]) and the instruction defining each of its values.
+    outer: FxHashMap<FunctionId, OuterCells<'i>>,
+}
+
+/// [`Cells::outer`] of one function.
+type OuterCells<'i> = (
+    FxHashMap<&'i str, Vec<VarId>>,
+    FxHashMap<VarId, &'i InstKind>,
+);
+
+impl<'i> Cells<'i> {
+    pub(super) fn new(ir: &'i ModuleIr) -> Self {
+        Self {
+            ir,
+            rebound: None,
+            outer: FxHashMap::default(),
+        }
+    }
+
+    /// The one variable the nearest function around `f` capturing the cell `name` binds it to,
+    /// with the instructions defining that function's values. `None` when it binds the cell more
+    /// than once, or another scope may rebind it.
+    fn binding(
+        &mut self,
+        f: &'i IrFunction,
+        name: &str,
+    ) -> Option<(VarId, &FxHashMap<VarId, &'i InstKind>)> {
+        let ir = self.ir;
+        let binder = |g: &'i IrFunction, name: &str| {
+            (ir.enclosing_functions(g)).find(|o| o.captured_vars.iter().any(|n| n == name))
+        };
+        let rebound = self.rebound.get_or_insert_with(|| {
+            let stores = ir.functions.iter().flat_map(|g| {
+                (g.blocks.iter().flat_map(|b| &b.insts)).filter_map(move |i| match &i.kind {
+                    InstKind::StoreDeref { name, .. } => Some((g, name.as_str())),
+                    _ => None,
+                })
+            });
+            (stores.filter_map(|(g, name)| Some((binder(g, name)?.id, name)))).collect()
+        });
+        let outer = binder(f, name)?;
+        if rebound.contains(&(outer.id, name)) {
+            return None;
+        }
+        let (bindings, defs) = self.outer.entry(outer.id).or_insert_with(|| {
+            let defs = (outer.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
+                .collect();
+            (crate::infer::cell_bindings(outer), defs)
+        });
+        let [object] = bindings.get(name)?[..] else {
+            return None;
+        };
+        Some((object, defs))
+    }
 }
 
 /// What a function of the fixpoint of [`complete`] returns: the same parameter (or attribute of
