@@ -664,10 +664,13 @@ fn a_module_name_is_what_its_module_binds_last() {
 /// calls one of them: a library function or a member of a library module either way, a project
 /// function of another module or a library one, a project function or a name heki does not
 /// resolve. The call has a fact when every object has it, also through a helper. A parameter of
-/// the name is none of them. A session made from either module is an instance of one of the two
-/// session classes, also as a `with` statement enters it, and so is a parameter declared as a
-/// union: a call of its method runs one of each class's.
-const COMPAT: &str = r#"import requests
+/// the name is none of them. A session made from either module, or by a class imported with a
+/// fallback, is an instance of one of the two session classes, also as a `with` statement enters
+/// it, and so is a parameter declared as a union: a call of its method runs one of each class's.
+/// A `functools.partial` object of the name calls one of its objects.
+const COMPAT: &str = r#"from functools import partial
+
+import requests
 
 try:
     from httpx import get
@@ -688,6 +691,11 @@ try:
     from pkg.waits import download
 except ImportError:
     from requests import get as download
+
+try:
+    from httpx import Client
+except ImportError:
+    from requests import Session as Client
 
 
 def sync_get(url):
@@ -749,6 +757,16 @@ class Quiet:
 
 async def either(client: Quiet | requests.Session, url):
     client.get(url)  # EFF101 [heuristic]
+
+
+async def constructed(url):
+    with Client() as client:
+        client.get(url)  # EFF101
+
+
+async def held(url):
+    get_slowly = partial(get, timeout=30)
+    get_slowly(url)  # EFF101
 "#;
 
 /// A name bound to a library function or a project function by an `if`: a query the project
@@ -4444,9 +4462,11 @@ fn a_call_of_an_async_def_is_a_coroutine_of_what_awaiting_it_gives() {
 }
 
 /// A module global's type is what every store binds it to: the module body's, a function's
-/// after `global client`, and another module's. A store of another class, of a value of unknown
-/// type, or through `globals()` leaves the call unresolved; one of the same class, or `None` (on
-/// which the call raises), keeps it. An annotated global keeps its declaration.
+/// after `global client`, and another module's. After a store of another class the call runs
+/// the method of one of the two classes, so it waits on some paths only (`httpx.AsyncClient.get`
+/// does not); a store of a value of unknown type, or through `globals()`, leaves the call
+/// unresolved; one of the same class, or `None` (on which the call raises), keeps it. An
+/// annotated global keeps its declaration.
 const REBOUND_GLOBALS: &str = r#"import httpx
 
 from pkg.factory import make
@@ -4460,7 +4480,7 @@ def configure() -> None:
 
 
 async def rebound() -> None:
-    client.get("https://example.com")
+    client.get("https://example.com")  # EFF101 [heuristic]
 
 
 same = httpx.Client()
@@ -4517,14 +4537,14 @@ inner_client = httpx.Client()
 
 
 async def through_nested() -> None:
-    inner_client.get("https://example.com")
+    inner_client.get("https://example.com")  # EFF101 [heuristic]
 
 
 elsewhere = httpx.Client()
 
 
 async def from_another_module() -> None:
-    elsewhere.get("https://example.com")
+    elsewhere.get("https://example.com")  # EFF101 [heuristic]
 
 
 pool = [httpx.Client()]
@@ -4552,7 +4572,7 @@ def rebind() -> None:
 
 
 async def read_across() -> None:
-    rebound.client.get("https://example.com")
+    rebound.client.get("https://example.com")  # EFF101 [heuristic]
     same.get("https://example.com")  # EFF101
     rebound.same.get("https://example.com")  # EFF101
 "#;
@@ -4687,7 +4707,8 @@ fn a_global_has_the_type_every_store_of_it_binds() {
 /// holds when the method rebinds `self`). A store of the
 /// same class, of `None`, of a value computed from the attribute that keeps its type, or one
 /// that only `__init__` makes keeps it, and so does an annotation; a namespace written under a
-/// key naming another attribute does too.
+/// key naming another attribute does too. After a store of another class a call of a method of
+/// the attribute runs the method of one of the two classes.
 const REBOUND_ATTRS: &str = r#"import httpx
 
 
@@ -4699,7 +4720,7 @@ class Swapped:
         self.client = httpx.AsyncClient()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Kept:
@@ -4727,7 +4748,7 @@ class OnlyInit:
 
 
 async def through_parameter(a: Swapped, b: OnlyInit) -> None:
-    a.client.get("https://example.com")
+    a.client.get("https://example.com")  # EFF101 [heuristic]
     b.client.get("https://example.com")  # EFF101
 
 
@@ -4747,7 +4768,7 @@ class Base:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class AsyncChild(Base):
@@ -4764,7 +4785,7 @@ class SetAttr:
         setattr(self, "client", httpx.AsyncClient())
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Options:
@@ -4811,7 +4832,7 @@ class Callback:
         return swap
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Lent:
@@ -4819,7 +4840,7 @@ class Lent:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Lender:
@@ -4881,8 +4902,9 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
 /// method binds (`self.active = self.session`), and in a class whose base is `object`. A
 /// class-level binding of the name (in a body of the family, on the class object),
 /// `__getattr__`, a base outside the project (`unittest.TestCase`, `argparse.Namespace`,
-/// `threading.local`), which may bind any name, another class stored by another method, a
-/// subclass or another module, and a value of unknown type leave them untyped.
+/// `threading.local`), which may bind any name, and a value of unknown type leave them untyped.
+/// Another class stored by another method, a subclass or another module makes them one of the
+/// two classes, whose method calls run the method of one of them.
 const LATER_ATTRS: &str = r#"import argparse
 import threading
 import unittest
@@ -4977,7 +4999,7 @@ class Swapping:
         self.client = httpx.AsyncClient()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Handed:
@@ -5029,7 +5051,7 @@ class Base:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class AsyncChild(Base):
@@ -5054,7 +5076,7 @@ class Patched:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 "#;
 
 /// Another module reads an attribute `connect` stores, and stores another class into one.
@@ -5141,7 +5163,7 @@ class ThroughModule:
         builtins.setattr(self, "client", httpx.AsyncClient())
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class ThroughModuleVars:
@@ -5152,7 +5174,7 @@ class ThroughModuleVars:
         builtins.vars(self)["client"] = httpx.AsyncClient()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Plain:
@@ -5160,7 +5182,7 @@ class Plain:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class ThroughClass(Plain):
@@ -5210,7 +5232,7 @@ class Base:
         self.active = self.client
 
     async def handle(self) -> None:
-        self.active.get("https://example.com")
+        self.active.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Child(Base):
@@ -5306,7 +5328,8 @@ fn a_store_reading_a_name_binds_what_every_store_of_that_name_gives() {
 
 /// Another module stores into a global through any receiver the inference types as the
 /// module: an import in a function, `setattr`, and the module's namespace. A store of the same
-/// class keeps the type.
+/// class keeps the type, and one of another class makes a method call run the method of one of
+/// the two classes.
 const STORED_INTO: &str = r#"import httpx
 
 local_import = httpx.Client()
@@ -5316,9 +5339,9 @@ same = httpx.Client()
 
 
 async def handle() -> None:
-    local_import.get("https://example.com")
-    by_setattr.get("https://example.com")
-    by_namespace.get("https://example.com")
+    local_import.get("https://example.com")  # EFF101 [heuristic]
+    by_setattr.get("https://example.com")  # EFF101 [heuristic]
+    by_namespace.get("https://example.com")  # EFF101 [heuristic]
     same.get("https://example.com")  # EFF101
 "#;
 
@@ -5409,7 +5432,7 @@ class SuperSetattr:
         super().__setattr__("client", httpx.AsyncClient())
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class AliasSet:
@@ -5420,7 +5443,7 @@ class AliasSet:
         _set(self, "client", httpx.AsyncClient())
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class FinalName:
@@ -5445,7 +5468,7 @@ class Factory:
         return inst
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Helper:
@@ -5454,7 +5477,7 @@ class Helper:
         use_async(self)
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 def use_async(obj: Helper) -> None:
@@ -5469,7 +5492,7 @@ class KeywordUpdate:
         self.__dict__.update(client=httpx.AsyncClient())
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Deleted:
@@ -5508,7 +5531,7 @@ class Owner:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 def swap(reset: Reset) -> None:
@@ -5534,7 +5557,7 @@ class Held:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class HeldGlobally:
@@ -5542,7 +5565,7 @@ class HeldGlobally:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class HeldPastTheRounds:
@@ -5550,7 +5573,7 @@ class HeldPastTheRounds:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Kept:
@@ -6946,7 +6969,7 @@ class ImportedSetattr:
         put(self, "client", client)
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 def fill(namespace) -> None:
@@ -6999,7 +7022,7 @@ class SetItem:
         self.__dict__.__setitem__("client", httpx.AsyncClient())
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Unnamed:
@@ -7018,7 +7041,7 @@ class Left:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 class Right:
@@ -7026,7 +7049,7 @@ class Right:
         self.client = httpx.Client()
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")
+        self.client.get("https://example.com")  # EFF101 [heuristic]
 
 
 def swap_either(obj: Left | Right) -> None:
@@ -7060,7 +7083,7 @@ def grow_pool() -> None:
 
 
 async def module_reads() -> None:
-    module_client.get("https://example.com")
+    module_client.get("https://example.com")  # EFF101 [heuristic]
     for c in module_items:
         c.get("https://example.com")  # EFF101
     for c in pool:

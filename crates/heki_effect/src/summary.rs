@@ -8420,7 +8420,8 @@ impl<'a> Extractor<'a> {
                     span,
                 };
                 self.deep_copy(&callee, call.passed(), span);
-                // A member of one of several objects (`_http.get(url)`): each object's.
+                // A member of one of several objects (`_http.get(url)`), or a method of an
+                // instance of one of several classes: each object's or class's.
                 let alternatives = match (&callee, self.val(*recv)) {
                     (Callee::Unresolved, Some(recv)) if !calls_property => {
                         self.cx.alternative_method_callees(recv, method)
@@ -8596,7 +8597,16 @@ impl<'a> Extractor<'a> {
                 held: &held,
                 span,
             };
-            self.call_inst((bb, index), callee, target, &call);
+            // A callable of one of several named objects (`partial(get, timeout=30)`, `get`
+            // imported with a fallback) is each of them, as when the call names it.
+            let alternatives = match (&target, recv_var, self.val(partial.callable)) {
+                (Callee::Unresolved, None, Some(value)) => self.cx.alternative_callees(value),
+                _ => None,
+            };
+            match alternatives {
+                Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+                None => self.call_inst((bb, index), callee, target, &call),
+            }
             return;
         }
         let callee_val = callee_var.and_then(|v| self.val(v));
@@ -8688,9 +8698,11 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The call at `(bb, index)` of a value that is one of several named objects no one callee
-    /// covers, by the targets of each (`TypeCtx::alternative_callees`): each target's sites are
-    /// the call's, none complete, each marked with the target it is of ([`CallSite::one_of`]).
+    /// The call at `(bb, index)` of a value that is one of several named objects, or of a method
+    /// of an instance of one of several classes, no one callee covers, by the targets of each
+    /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
+    /// sites are the call's, none complete, each marked with the target it is of
+    /// ([`CallSite::one_of`]).
     fn one_of_calls(
         &mut self,
         (bb, index): Position,
