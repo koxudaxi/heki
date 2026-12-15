@@ -2965,3 +2965,527 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
         "{diags:#?}"
     );
 }
+
+const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
+import enum
+from abc import ABC, ABCMeta
+from collections import OrderedDict
+from contextlib import AbstractContextManager
+from functools import cache
+from threading import Thread
+from typing import Generic, TypeIs, TypeVar
+
+from vendored_orm import ModelBase, Table
+
+MISSING = object()
+T = TypeVar("T")
+
+
+class HeaderMeta(type):
+    def __instancecheck__(cls, obj):
+        return True
+
+
+class Header(metaclass=HeaderMeta):
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Plain:
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Boxed(Generic[T]):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Singleton(type):
+    instances: dict[type, object] = {}
+
+    def __call__(cls):
+        if cls not in cls.instances:
+            cls.instances[cls] = super().__call__()
+        return cls.instances[cls]
+
+
+class Settings(metaclass=Singleton):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class RecordMeta(ModelBase):
+    pass
+
+
+class Record(metaclass=RecordMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class ChoiceMeta(enum.EnumMeta):
+    pass
+
+
+class Choices(enum.Enum, metaclass=ChoiceMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Direct(metaclass=ModelBase):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Rows(Table):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Job(Thread):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Ordered(OrderedDict):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class CheckedMeta(type):
+    def __subclasscheck__(cls, other):
+        return hasattr(other, "fields")
+
+
+class Checked(metaclass=CheckedMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+def make_base():
+    return type("Made", (), {})
+
+
+Made = make_base()
+
+
+class Model(Made):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Other:
+    def fields(self, sep: str) -> list[str]:
+        return [sep]
+
+
+class Catalog(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class LiveCatalog:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Indexed(metaclass=ABCMeta):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class PluginMeta(ABCMeta):
+    pass
+
+
+class Plugin(metaclass=PluginMeta):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Sized(collections.abc.Sized):
+    def __len__(self) -> int:
+        return 0
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Session(AbstractContextManager):
+    def __exit__(self, *args):
+        return None
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Base(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Child(Base):
+    pass
+
+
+class Mixin:
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Mixed(Mixin, ABC):
+    pass
+
+
+class Shared:
+    pass
+
+
+class Stocked(Catalog, Shared):
+    pass
+
+
+class Registry:
+    kinds: dict[str, type] = {}
+
+    @classmethod
+    def register(cls, kind):
+        cls.kinds[kind.__name__] = kind
+        return kind
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Registry.register
+class Listed(Registry):
+    pass
+
+
+def meta_unknown(value):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def meta_known(value: Header | Other):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def plain(value):
+    if isinstance(value, Plain):
+        value.fields(",").append("x")
+
+
+def generic(value):
+    if isinstance(value, Boxed):
+        value.fields(",").append("x")
+
+
+def singleton(value):
+    if isinstance(value, Settings):
+        value.fields(",").append("x")
+
+
+def enum_meta(value):
+    if isinstance(value, Choices):
+        value.fields(",").append("x")
+
+
+def direct_meta(value):
+    if isinstance(value, Direct):
+        value.fields(",").append("x")
+
+
+def library_meta(value):
+    if isinstance(value, Record):
+        value.fields(",").append("x")
+
+
+def library_base(value):
+    if isinstance(value, Rows):
+        value.fields(",").append("x")
+
+
+def made(value):
+    if isinstance(value, Model):
+        value.fields(",").append("x")
+
+
+def threaded(value):
+    if isinstance(value, Job):
+        value.fields(",").append("x")
+
+
+def ordered(value):
+    if isinstance(value, Ordered):
+        value.fields(",").append("x")
+
+
+def subclass_checked(value):
+    if isinstance(value, Checked):
+        value.fields(",").append("x")
+
+
+def abstract(source):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def abstract_known(source: Catalog | LiveCatalog):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def abstract_past_sentinel(rows: dict[str, object]):
+    value = rows.get("main", MISSING)
+    if value is MISSING:
+        return
+    if isinstance(value, Catalog):
+        value.items("new").append("x")
+
+
+def abstract_matched(source):
+    match source:
+        case Catalog():
+            source.items("new").append("x")
+
+
+def is_catalog(source) -> TypeIs[Catalog]:
+    return isinstance(source, Catalog)
+
+
+def declared(source):
+    if is_catalog(source):
+        source.items("new").append("x")
+
+
+def abstract_failed(source: Catalog | Other):
+    if isinstance(source, Other):
+        return
+    source.items("new").append("x")
+
+
+def by_metaclass(source):
+    if isinstance(source, Indexed):
+        source.items("new").append("x")
+
+
+def by_derived_metaclass(source):
+    if isinstance(source, Plugin):
+        source.items("new").append("x")
+
+
+def collection(source):
+    if isinstance(source, Sized):
+        source.items("new").append("x")
+
+
+def context(source):
+    if isinstance(source, Session):
+        source.items("new").append("x")
+
+
+def inherited(source):
+    if isinstance(source, Child):
+        source.items("new").append("x")
+
+
+def mixin(source):
+    if isinstance(source, Mixin):
+        source.items("new").append("x")
+
+
+def own_register(source):
+    if isinstance(source, Registry):
+        source.items("new").append("x")
+
+
+def tested_apart(source: Mixin | Catalog):
+    if isinstance(source, Mixin):
+        source.items("new").append("x")
+    elif isinstance(source, Catalog):
+        print(source)
+
+
+def still_open(source):
+    if isinstance(source, Catalog):
+        if isinstance(source, Other):
+            return
+        source.items("new").append("x")
+
+
+def open_then_ordinary(source):
+    if isinstance(source, Catalog) and isinstance(source, Shared):
+        source.items("new").append("x")
+"#;
+
+/// A conditional cache decorator caches when every branch is a cache (`@lru_cache(128) if c
+/// else lru_cache(4096)`), and the claim is exact when each branch, by its own arguments, keeps
+/// results, also over lines. With a branch that keeps no result there is no report, and two
+/// caches stacked on one function leave the claim heuristic.
+#[test]
+fn mut114_reads_a_conditional_cache_decorator_on_every_branch() {
+    let p = Project::new("mut114_conditional_cache");
+    p.write(
+        "sized.py",
+        r#"import os
+from functools import lru_cache
+
+
+def traced(fn):
+    return fn
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else lru_cache(maxsize=4096)
+def both(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=128) if os.getenv("DEBUG") else traced
+def one(key: str) -> list[str]:
+    return key.split(",")
+
+
+@(
+    lru_cache(maxsize=128, typed=True)
+    if os.getenv("LOW_MEMORY")
+    else lru_cache(maxsize=4096, typed=True)
+)
+def sized(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=None)
+@lru_cache(maxsize=4096)
+def stacked(key: str) -> list[str]:
+    return key.split(",")
+
+
+def change_both():
+    both("a").append("b")
+
+
+def change_one():
+    one("a").append("b")
+
+
+def change_sized():
+    sized("a").append("b")
+
+
+def change_stacked():
+    stacked("a").append("b")
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("change_both", "exact"),
+            ("change_sized", "exact"),
+            ("change_stacked", "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A true `isinstance` test leaves a value of no known class, or of a class the test does not
+/// take, an instance of the tested class and its subclasses only where no other class passes
+/// the test. `abc.ABCMeta` passes a class registered with the tested class, which code heki does
+/// not see may register, and a metaclass may define `__instancecheck__`, so a call on the value
+/// may run another class's method and the claim is heuristic: for an ABC (also of
+/// `metaclass=ABCMeta`, a metaclass deriving from it, a `collections.abc` base, a standard
+/// library base the bundled stubs derive from `abc.ABC`, a project base), past a failed
+/// identity test with a sentinel and under a class pattern, for a class whose base heki cannot
+/// name or the bundled stubs do not hold, whose metaclass is unknown, and for one whose
+/// metaclass derives from a library metaclass heki does not read. An ordinary class, a generic
+/// one, one deriving from a standard library class made by `type` (also one the stubs derive
+/// from a builtin, as `OrderedDict` from `dict`), a plain mixin of an ABC, a
+/// class whose metaclass only makes its instances (a singleton) or only checks subclasses, and
+/// a class with its own `register` method keep the claim exact, and so do a function declared
+/// `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed test leaving an ABC,
+/// and a test of an ordinary class beside a test of an ABC on another branch. A failed test, or
+/// a true test of an ordinary class, past a true test of an ABC leaves the value open.
+#[test]
+fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
+    let p = Project::new("mut114_open_instance_tests");
+    p.write("catalogs.py", OPEN_INSTANCE_TESTS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("meta_unknown", "heuristic"),
+            ("meta_known", "heuristic"),
+            ("plain", "exact"),
+            ("generic", "exact"),
+            ("singleton", "exact"),
+            ("enum_meta", "heuristic"),
+            ("direct_meta", "heuristic"),
+            ("library_meta", "heuristic"),
+            ("library_base", "heuristic"),
+            ("made", "heuristic"),
+            ("threaded", "exact"),
+            ("ordered", "exact"),
+            ("subclass_checked", "exact"),
+            ("abstract", "heuristic"),
+            ("abstract_known", "heuristic"),
+            ("abstract_past_sentinel", "heuristic"),
+            ("abstract_matched", "heuristic"),
+            ("declared", "exact"),
+            ("abstract_failed", "exact"),
+            ("by_metaclass", "heuristic"),
+            ("by_derived_metaclass", "heuristic"),
+            ("collection", "heuristic"),
+            ("context", "heuristic"),
+            ("inherited", "heuristic"),
+            ("mixin", "exact"),
+            ("own_register", "exact"),
+            ("tested_apart", "exact"),
+            ("still_open", "heuristic"),
+            ("open_then_ordinary", "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}

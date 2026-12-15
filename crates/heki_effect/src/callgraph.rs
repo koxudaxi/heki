@@ -4324,11 +4324,13 @@ pub(crate) fn is_private_name(qualname: &str) -> bool {
     name.starts_with('_') && !(name.starts_with("__") && name.ends_with("__"))
 }
 
+/// Whether a decorator of `decorators` is a route (`@app.get(...)`), on any branch of a
+/// conditional one: a framework may call the function.
 fn has_route_decorator(decorators: &[String]) -> bool {
     decorators.iter().any(|d| {
-        let base = d.split('(').next().unwrap_or(d).trim();
-        let last = base.rsplit('.').next().unwrap_or(base);
-        base.contains('.') && ROUTE_DECORATORS.contains(&last)
+        heki_ast::Branches::Any.hold(d, |name, _, _| {
+            (name.rsplit_once('.')).is_some_and(|(_, last)| ROUTE_DECORATORS.contains(&last))
+        })
     })
 }
 

@@ -698,51 +698,87 @@ fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     }
 }
 
-/// What a decorator expression decorates with, as `(dotted name, called)` pairs: a dotted name
-/// is itself (`@a.b`), a call of one is what calling it returns (`@a.b(x)`), and a conditional
-/// expression is either branch's (`@a() if c else b`), so it holds both. `None` for any other
-/// expression, or one with a branch of another kind. Each comes with its own source text.
-pub fn decorator_uses(text: &str) -> Option<Vec<(String, bool, String)>> {
-    fn uses(
-        source: &str,
-        expr: &ruff_python_ast::Expr,
-        out: &mut Vec<(String, bool, String)>,
-    ) -> Option<()> {
-        let written = || {
-            source
-                .get(usize::from(Ranged::start(expr))..usize::from(Ranged::end(expr)))
+/// A branch of a decorator expression ([`decorator_uses`]): its dotted name, whether it is
+/// called, and its own source text.
+pub type DecoratorUse = (String, bool, String);
+
+/// What a decorator expression decorates with, by branch: a dotted name is itself (`@a.b`), a
+/// call of one is what calling it returns (`@a.b(x)`), and a conditional expression is either
+/// branch's (`@a() if c else b`), so it holds both. A branch of another kind (a lambda, a
+/// subscript) is `None`. The text is read inside parentheses: the decorator's own may let it
+/// span lines.
+pub fn decorator_uses(text: &str) -> Vec<Option<DecoratorUse>> {
+    use ruff_python_ast::Expr;
+    fn uses(source: &str, expr: Option<&Expr>, out: &mut Vec<Option<DecoratorUse>>) {
+        let written = |e: &Expr| {
+            (source.get(usize::from(Ranged::start(e))..usize::from(Ranged::end(e))))
                 .map(str::to_owned)
         };
         match expr {
-            ruff_python_ast::Expr::Call(c) => out.push((dotted_name(&c.func)?, true, written()?)),
-            ruff_python_ast::Expr::If(i) => {
-                uses(source, &i.body, out)?;
-                uses(source, &i.orelse, out)?;
+            Some(Expr::If(i)) => {
+                uses(source, Some(&i.body), out);
+                uses(source, Some(&i.orelse), out);
             }
-            other => out.push((dotted_name(other)?, false, written()?)),
+            Some(call @ Expr::Call(c)) => {
+                let name = dotted_name(&c.func);
+                out.push(
+                    name.zip(written(call))
+                        .map(|(name, text)| (name, true, text)),
+                );
+            }
+            other => out.push(other.and_then(|e| Some((dotted_name(e)?, false, written(e)?)))),
         }
-        Some(())
     }
-    let expr = parse_expression(text)?;
+    let source = format!("({text})");
     let mut out = Vec::new();
-    uses(text, &expr, &mut out)?;
-    Some(out)
+    uses(&source, parse_expression(&source).as_ref(), &mut out);
+    out
+}
+
+/// How a fact read from a decorator takes a conditional one (`@a if c else b`), which decorates
+/// with one branch on each path ([`decorator_uses`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Branches {
+    /// The fact holds when it holds for every branch: one that makes a claim stronger (the
+    /// function's result is cached, its body never runs).
+    Every,
+    /// The fact holds when it holds for any branch: one that leaves a claim open (the class is
+    /// registered with an ABC, the first parameter may be no instance).
+    Any,
+}
+
+impl Branches {
+    /// Whether `holds` is true of the branches of the decorator `text` this rule takes, given
+    /// each branch's dotted name, whether it is called, and its own text ([`decorator_uses`]):
+    /// a branch of another kind holds nothing.
+    pub fn hold(self, text: &str, mut holds: impl FnMut(&str, bool, &str) -> bool) -> bool {
+        let mut holds = |branch: &Option<DecoratorUse>| {
+            (branch.as_ref()).is_some_and(|(name, called, written)| holds(name, *called, written))
+        };
+        let uses = decorator_uses(text);
+        match self {
+            Self::Every => uses.iter().all(&mut holds),
+            Self::Any => uses.iter().any(&mut holds),
+        }
+    }
+}
+
+/// Whether one of `decorators` (their source texts) decorates with a dotted name whose last
+/// name is one of `names` (`staticmethod`, `abc.abstractmethod`), called or not, on the
+/// branches of a conditional one that `branches` takes.
+pub fn decorated_with(decorators: &[String], names: &[&str], branches: Branches) -> bool {
+    let named = |name: &str| names.contains(&name.rsplit('.').next().unwrap_or(name));
+    (decorators.iter())
+        // A branch names none of `names` that the text does not hold.
+        .filter(|d| names.iter().any(|n| d.contains(n)))
+        .any(|d| branches.hold(d, |name, _, _| named(name)))
 }
 
 /// Whether the decorator text is a dotted name or a call of one: the only forms whose head,
 /// the text before its first `(`, is what the decorator names.
 pub fn decorator_is_plain(text: &str) -> bool {
-    let text = text.trim();
-    if text
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
-    {
-        return true;
-    }
-    parse_expression(text).is_some_and(|e| match e {
-        ruff_python_ast::Expr::Call(c) => dotted_name(&c.func).is_some(),
-        e => dotted_name(&e).is_some(),
-    })
+    let dotted = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
+    text.trim().chars().all(dotted) || matches!(decorator_uses(text).as_slice(), [Some(_)])
 }
 
 /// The heads of the subscripts in the type expression `text` that hold, past their first
