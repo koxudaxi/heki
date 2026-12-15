@@ -31,8 +31,10 @@ pub fn with_paths<R>(
         // exception.
         let exit = if is_async { "__aexit__" } else { "__exit__" };
         let own_exit = |class: &str| {
+            let rebound =
+                |c: &String| (cx.project).lookup_rebound(std::slice::from_ref(c), exit, cx.asker());
             !(cx.project).method_not_overridden_for(class, exit, false, cx.kb, cx.asker())
-                || cx.project.binds_any(class, &[exit], cx.asker())
+                || (cx.project.value_classes_for(class, cx.asker()).iter()).any(rebound)
         };
         let by_class = match types.get(&mgr) {
             Some(Val::Inst(class, reach)) => {

@@ -1997,6 +1997,35 @@ async def tp_new_session(disabled):
             d(48, "EFF101", "tp_new_session", "time.sleep"),
         ]
     );
+    // A subclass in a test module is none a value of production code may be (R2), and an exit
+    // stored on a class that is no session's subclass leaves the session's exit as it is.
+    assert_eq!(
+        check_files(
+            "cat_subclass_exit_elsewhere",
+            &[
+                (
+                    "app/wait.py",
+                    "import time\n\nimport requests\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def run(session, disabled):\n    wait(session, disabled)\n",
+                ),
+                (
+                    "app/buffers.py",
+                    "from io import BytesIO\n\n\nclass ReusableBuffer(BytesIO):\n    pass\n\n\nReusableBuffer.__exit__ = lambda self, *exc: None\n",
+                ),
+                (
+                    "tests/test_wait.py",
+                    "import requests\n\n\nclass FakeSession(requests.Session):\n    def __exit__(self, *exc):\n        return True\n",
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![(
+            "app/wait.py".to_owned(),
+            14,
+            "EFF101".to_owned(),
+            "run".to_owned(),
+            "time.sleep".to_owned(),
+        )]
+    );
     // An `__exit__` stored on the subclass after its body swallows the exception too.
     assert_eq!(
         check(
