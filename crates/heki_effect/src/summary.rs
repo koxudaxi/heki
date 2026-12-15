@@ -8136,9 +8136,11 @@ impl<'a> Extractor<'a> {
                 ..
             } = kind
         {
-            // One walk per captured variable, until every parameter is counted.
+            // One walk per captured variable, until every parameter is counted. An own parameter
+            // is the call's, whatever its position.
+            let own = |v: &VarId| matches!(self.shape.def(*v), Def::Param);
             let mut kept = 0;
-            for v in captured.iter().filter(|v| self.exact_param(**v) == 0) {
+            for v in (captured.iter()).filter(|v| !own(v) && self.exact_param(**v) == 0) {
                 kept |= self.indexed_params(*v, ItemStep::Items(None));
                 if kept == u64::MAX {
                     break;
