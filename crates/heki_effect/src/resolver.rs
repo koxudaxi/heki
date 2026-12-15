@@ -18856,16 +18856,21 @@ impl<'a> TypeCtx<'a> {
             }
             _ => {
                 let classes = self.dispatch_classes(Some(recv))?;
-                let callees = (classes.iter().filter(has))
-                    .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method));
-                // A library class whose catalog tells states apart (a client's transport, a
-                // connection's database) runs what the instance's state runs, which a call on one
-                // class reads from the value its callers pass (`MustExec::given`) and a member of
-                // a union does not.
-                let stateless = |c: &String| self.kb.states_of(c).next().is_none();
+                let callees: Vec<Callee> = (classes.iter().filter(has))
+                    .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
+                    .collect();
+                // A method of a library class whose catalog tells states apart (a client's
+                // transport, a connection's database), also inherited, runs what the instance's
+                // state runs, which a call on one class reads from the value its callers pass
+                // (`MustExec::given`) and a member of a union does not.
+                let stateless = |c: &Callee| match c {
+                    Callee::External(symbol) => (symbol.rsplit_once('.'))
+                        .is_none_or(|(owner, _)| self.kb.states_of(owner).next().is_none()),
+                    _ => true,
+                };
                 let complete = matches!(recv, Val::Union(members)
-                    if self.union_targets_complete(members, method) && members.iter().all(stateless));
-                (callees.collect(), complete)
+                    if self.union_targets_complete(members, method) && callees.iter().all(stateless));
+                (callees, complete)
             }
         };
         alternatives(callees.into_iter(), complete)
