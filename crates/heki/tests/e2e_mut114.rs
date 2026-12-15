@@ -2965,3 +2965,526 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
         "{diags:#?}"
     );
 }
+
+const OPEN_INSTANCE_TESTS: &str = r#"from abc import ABC, ABCMeta
+from functools import cache
+from typing import TypeIs, final
+
+from vendored_orm import ModelBase
+
+MISSING = object()
+
+
+class HeaderMeta(type):
+    def __instancecheck__(cls, obj):
+        return True
+
+
+class Header(metaclass=HeaderMeta):
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Plain:
+    @classmethod
+    @cache
+    def fields(cls, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Singleton(type):
+    instances: dict[type, object] = {}
+
+    def __call__(cls):
+        if cls not in cls.instances:
+            cls.instances[cls] = super().__call__()
+        return cls.instances[cls]
+
+
+class Settings(metaclass=Singleton):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class RecordMeta(ModelBase):
+    pass
+
+
+class Record(metaclass=RecordMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+def make_base():
+    return type("Made", (), {})
+
+
+Made = make_base()
+
+
+class Model(Made):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Other:
+    def fields(self, sep: str) -> list[str]:
+        return [sep]
+
+
+class Catalog(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class LiveCatalog:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+Catalog.register(LiveCatalog)
+
+
+class Base(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Child(Base):
+    pass
+
+
+@Child.register
+class Remote:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Installs:
+    @classmethod
+    def install(cls, plugin):
+        cls.register(plugin)
+        return plugin
+
+
+class Plugin(Installs, ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Extensions(Plugin):
+    pass
+
+
+@Extensions.install
+class Loaded:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Hosted(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Hosts(Hosted):
+    @classmethod
+    def register(cls, other):
+        return ABCMeta.register(cls, other)
+
+
+Hosts.register(Loaded)
+
+
+class Provides:
+    @classmethod
+    def install(cls, name):
+        def decorate(plugin):
+            cls.register(plugin)
+            plugin.name = name
+            return plugin
+
+        return decorate
+
+
+class Provider(Provides, ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Provider.install("remote")
+class RemoteProvider:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Formats(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def define(cls, suffix: str):
+        @cls.register
+        class Defined:
+            def items(self, key: str) -> list[str]:
+                return [key + suffix]
+
+        return Defined
+
+
+class Adapts(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def adapter(cls, prefix: str):
+        def wrap(fetch):
+            @cls.register
+            class Adapter:
+                def items(self, key: str) -> list[str]:
+                    return fetch(prefix + key)
+
+            return Adapter
+
+        return wrap
+
+
+class Sources(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Plugins(Sources):
+    registry = {}
+
+    @classmethod
+    @final
+    def register(cls, name, plugin):
+        if name in cls.registry:
+            raise KeyError(name)
+        cls.registry[name] = plugin
+
+    @classmethod
+    def named(cls, name):
+        def decorate(plugin):
+            cls.register(name=name, plugin=plugin)
+            return plugin
+
+        return decorate
+
+
+@Plugins.named("csv")
+class CsvReader:
+    pass
+
+
+Plugins.register("json", CsvReader)
+
+
+class Feeds(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Checked(Feeds):
+    @classmethod
+    def install(cls, other):
+        return ABCMeta.register(cls, other)
+
+    @classmethod
+    def register(cls, other):
+        return cls.install(other)
+
+
+@Checked.register
+class Rss:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+def virtual(method):
+    def wrapper(cls, other):
+        method(cls, other)
+        return ABCMeta.register(cls, other)
+
+    return wrapper
+
+
+class Wraps(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Wrapping(Wraps):
+    table = {}
+
+    @classmethod
+    @virtual
+    def register(cls, other):
+        cls.table[other.__name__] = other
+
+
+@Wrapping.register
+class Wrapped:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Streams(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Stream(Streams):
+    def __init__(self, register):
+        self.register = register
+
+
+@Stream.register
+class Atom:
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Structural(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+    @classmethod
+    def __subclasshook__(cls, other):
+        if cls is Structural and any("items" in vars(b) for b in other.__mro__):
+            return True
+        return NotImplemented
+
+
+class Unregistered(ABC):
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+class Registry:
+    kinds: dict[str, type] = {}
+
+    @classmethod
+    def register(cls, kind):
+        cls.kinds[kind.__name__] = kind
+        return kind
+
+    @cache
+    def items(self, key: str) -> list[str]:
+        return [key]
+
+
+@Registry.register
+class Listed(Registry):
+    pass
+
+
+def meta_unknown(value):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def meta_known(value: Header | Other):
+    if isinstance(value, Header):
+        value.fields(",").append("x")
+
+
+def plain(value):
+    if isinstance(value, Plain):
+        value.fields(",").append("x")
+
+
+def singleton(value):
+    if isinstance(value, Settings):
+        value.fields(",").append("x")
+
+
+def library_meta(value):
+    if isinstance(value, Record):
+        value.fields(",").append("x")
+
+
+def made(value):
+    if isinstance(value, Model):
+        value.fields(",").append("x")
+
+
+def registered_known(source: Catalog | LiveCatalog):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def registered_unknown(source):
+    if isinstance(source, Catalog):
+        source.items("new").append("x")
+
+
+def registered_past_sentinel(rows: dict[str, object]):
+    value = rows.get("main", MISSING)
+    if value is MISSING:
+        return
+    if isinstance(value, Catalog):
+        value.items("new").append("x")
+
+
+def registered_matched(source):
+    match source:
+        case Catalog():
+            source.items("new").append("x")
+
+
+def is_catalog(source) -> TypeIs[Catalog]:
+    return isinstance(source, Catalog)
+
+
+def declared(source):
+    if is_catalog(source):
+        source.items("new").append("x")
+
+
+def registered_with_subclass(source):
+    if isinstance(source, Base):
+        source.items("new").append("x")
+
+
+def installed(source):
+    if isinstance(source, Extensions):
+        source.items("new").append("x")
+
+
+def registered_by_override(source):
+    if isinstance(source, Hosted):
+        source.items("new").append("x")
+
+
+def installed_by_decorator(source):
+    if isinstance(source, Provider):
+        source.items("new").append("x")
+
+
+def defined_by_decorator(source):
+    if isinstance(source, Formats):
+        source.items("new").append("x")
+
+
+def adapted(source):
+    if isinstance(source, Adapts):
+        source.items("new").append("x")
+
+
+def kept_by_registry(source):
+    if isinstance(source, Sources):
+        source.items("new").append("x")
+
+
+def fed(source):
+    if isinstance(source, Feeds):
+        source.items("new").append("x")
+
+
+def wrapped(source):
+    if isinstance(source, Wraps):
+        source.items("new").append("x")
+
+
+def streamed(source):
+    if isinstance(source, Streams):
+        source.items("new").append("x")
+
+
+def hooked(source):
+    if isinstance(source, Structural):
+        source.items("new").append("x")
+
+
+def unregistered(source):
+    if isinstance(source, Unregistered):
+        source.items("new").append("x")
+
+
+def own_register(source):
+    if isinstance(source, Registry):
+        source.items("new").append("x")
+"#;
+
+/// A true `isinstance` test leaves a value of no known class, or of a class the test does not
+/// take, an instance of the tested class and its subclasses only where no other class passes
+/// the test. A metaclass may define `__instancecheck__`, and `abc.ABCMeta` passes a class
+/// registered with the tested class or with a subclass of it (by a call or as a decorator), and
+/// a class a `__subclasshook__` accepts, so a call on the value may run another class's method
+/// and the claim is heuristic, also past a failed identity test with a sentinel and under a
+/// class pattern, for a registration through `cls` in a class method an ABC inherits from a
+/// plain mixin and calls on a subclass, also in the decorator such a method returns, and
+/// `@cls.register` on a class a class method or a function nested in it defines, or through a
+/// subclass's own `register` that calls `ABCMeta.register` or another method or has a
+/// decorator that may replace it (one calling nothing but builtins, filling a table, keeps the
+/// test exact, and an instance attribute named `register` takes no call), for a class whose
+/// base heki cannot name, whose metaclass is unknown, and for one whose metaclass derives from
+/// a library metaclass heki does not read. An ordinary class, a class whose metaclass only makes its instances (a singleton), an ABC
+/// nothing is registered with, and a class with no ABC along its MRO whose own `register`
+/// method takes the call keep the claim exact, and so does a function declared `-> TypeIs[C]`,
+/// whose declaration heki takes as an annotation.
+#[test]
+fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
+    let p = Project::new("mut114_open_instance_tests");
+    p.write("catalogs.py", OPEN_INSTANCE_TESTS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("meta_unknown", "heuristic"),
+            ("meta_known", "heuristic"),
+            ("plain", "exact"),
+            ("singleton", "exact"),
+            ("library_meta", "heuristic"),
+            ("made", "heuristic"),
+            ("registered_known", "heuristic"),
+            ("registered_unknown", "heuristic"),
+            ("registered_past_sentinel", "heuristic"),
+            ("registered_matched", "heuristic"),
+            ("declared", "exact"),
+            ("registered_with_subclass", "heuristic"),
+            ("installed", "heuristic"),
+            ("registered_by_override", "heuristic"),
+            ("installed_by_decorator", "heuristic"),
+            ("defined_by_decorator", "heuristic"),
+            ("adapted", "heuristic"),
+            ("kept_by_registry", "exact"),
+            ("fed", "heuristic"),
+            ("wrapped", "heuristic"),
+            ("streamed", "heuristic"),
+            ("hooked", "heuristic"),
+            ("unregistered", "exact"),
+            ("own_register", "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
