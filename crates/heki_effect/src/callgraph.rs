@@ -1742,7 +1742,8 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
                 .flat_map(|m| m.effects.keys().copied().chain(m.given.effects()))
                 .collect(),
         };
-        let kinds = kinds.into_iter().filter(|e| site.made_on_every_return(*e));
+        let kinds =
+            (kinds.into_iter()).filter(|e| made_on_every_return(&index.files[path], site, *e));
         for e in kinds {
             let found = site_steps(index, path, site, e, true, &mut |_| ControlFlow::Break(()));
             let Some(found) = found else {
@@ -2007,8 +2008,7 @@ fn one_of_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
     caller_binds: bool,
     steps: &mut Steps<'_, G>,
 ) -> Option<SiteMust> {
-    let members = (index.files[path].call_sites.iter())
-        .filter(|s| s.span == site.span && s.caller == site.caller)
+    let members = (sites_of_call(&index.files[path].call_sites, site).iter())
         .filter_map(|s| Some((s, s.one_of?.at)));
     let mut seen: Vec<u8> = Vec::new();
     let mut out = SiteMust::default();
@@ -2033,6 +2033,30 @@ fn one_of_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
         return None;
     }
     (!steps.open).then_some(out)
+}
+
+/// Whether the caller of `site`, a call site of `file`, has had the call's effect `e` whenever it
+/// returns ([`CallSite::made_on_every_return`]): of each target's site when the call runs one of
+/// several, each as far as the target needs to have got.
+fn made_on_every_return(file: &crate::FileSummary, site: &CallSite, e: ExecEffectKind) -> bool {
+    if site.one_of.is_none() {
+        return site.made_on_every_return(e);
+    }
+    (sites_of_call(&file.call_sites, site).iter())
+        .filter(|s| s.one_of.is_some())
+        .all(|s| s.made_on_every_return(e))
+}
+
+/// The sites the call of `site` records, a site of `sites`: those next to it at its span, in its
+/// caller, as the extractor records a call's sites one after another. A site of another list has
+/// none.
+fn sites_of_call<'s>(sites: &'s [CallSite], site: &CallSite) -> &'s [CallSite] {
+    let offset = (std::ptr::from_ref(site) as usize).wrapping_sub(sites.as_ptr() as usize);
+    let at = (offset / std::mem::size_of::<CallSite>()).min(sites.len());
+    let of_call = |s: &&CallSite| s.span == site.span && s.caller == site.caller;
+    let start = at - sites[..at].iter().rev().take_while(of_call).count();
+    let end = at + sites[at..].iter().take_while(of_call).count();
+    &sites[start..end]
 }
 
 /// What the targets of `site` have run whenever the call returns ([`site_steps`], past the
