@@ -5029,6 +5029,18 @@ const NO_ATTRIBUTE_BASES: &[&str] = &[
 /// The bases that make a class a protocol (PEP 544, [`ProjectDecls::is_protocol`]).
 pub const PROTOCOL_BASES: &[&str] = &["typing.Protocol", "typing_extensions.Protocol"];
 
+/// The modules of the standard library whose classes but `object`, `Generic` and `NamedTuple`
+/// ([`PLAIN_BASES`]) `abc.ABCMeta` or a subclass of it makes: `abc.ABC`, the `collections.abc`
+/// classes and their `typing` names, the protocols, the numeric tower
+/// ([`ProjectDecls::instance_test_open`]).
+const ABC_MODULES: &[&str] = &[
+    "abc",
+    "collections.abc",
+    "numbers",
+    "typing",
+    "typing_extensions",
+];
+
 /// Where an import looks for the modules under a package ([`ProjectDecls::search_under`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Search {
@@ -8343,13 +8355,13 @@ impl ProjectDecls {
     /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class is
     /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read. A
     /// class along its MRO is outside the project and no builtin, `object`, `Generic` or
-    /// `NamedTuple` ([`PLAIN_BASES`]), and the stubs `kb` bundles list `abc.ABC`, a protocol base
-    /// ([`PROTOCOL_BASES`]) or a `collections.abc` class along its MRO, or do not hold it. Or
-    /// one names a metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot
-    /// resolve, a base it names no class for, unpacked keywords), or one along whose MRO a class
-    /// is a class outside the project but `type` and `object` (`abc.ABCMeta` too), or a project
-    /// class naming a metaclass of its own or defining `__instancecheck__`. A metaclass that only
-    /// makes instances (`__call__` of a singleton) or checks subclasses leaves the test to `type`.
+    /// `NamedTuple` ([`PLAIN_BASES`]), and it, or a class the stubs `kb` bundles list along its
+    /// MRO, is of a module [`ABC_MODULES`] names, or the stubs do not hold it. Or one names a
+    /// metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a
+    /// base it names no class for, unpacked keywords), or one along whose MRO a class is a class
+    /// outside the project but `type` and `object` (`abc.ABCMeta` too), or a project class naming
+    /// a metaclass of its own or defining `__instancecheck__`. A metaclass that only makes
+    /// instances (`__call__` of a singleton) or checks subclasses leaves the test to `type`.
     pub fn instance_test_open(&self, class: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
@@ -8364,17 +8376,25 @@ impl ProjectDecls {
             }
         };
         let stubs = kb.stubs();
+        let ordinary =
+            |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+        let abc_made = |b: &str| {
+            let module = b.rsplit_once('.').map_or("", |(m, _)| m);
+            !ordinary(b) && ABC_MODULES.contains(&module)
+        };
+        // The stubs list a class's bases up to `object`, with no metaclass or protocol base, and
+        // a builtin's bases as the classes it is registered with.
         let outside = |c: &str| {
-            if c.starts_with("builtins.") || (c != "abc.ABC" && PLAIN_BASES.contains(&c)) {
-                return false;
-            }
             let along = stubs.class_mro(c).unwrap_or_default();
-            !stubs.holds_class(c)
-                || std::iter::once(stubs.canonical(c)).chain(along).any(|b| {
-                    b == "abc.ABC"
-                        || b.starts_with("collections.abc.")
-                        || PROTOCOL_BASES.contains(&b)
-                })
+            let along = along
+                .into_iter()
+                .take_while(|b| !b.starts_with("builtins."));
+            !ordinary(c)
+                && (!stubs.holds_class(c)
+                    || [c, stubs.canonical(c)]
+                        .into_iter()
+                        .chain(along)
+                        .any(abc_made))
         };
         self.is_project_class(&class)
             && self.mro(&class).iter().any(|c| {

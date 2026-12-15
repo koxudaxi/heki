@@ -2968,6 +2968,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
 
 const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
 from abc import ABC, ABCMeta
+from collections import OrderedDict
 from contextlib import AbstractContextManager
 from functools import cache
 from threading import Thread
@@ -3036,6 +3037,12 @@ class Rows(Table):
 
 
 class Job(Thread):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class Ordered(OrderedDict):
     @cache
     def fields(self, sep: str) -> list[str]:
         return sep.split(",")
@@ -3203,6 +3210,11 @@ def made(value):
 
 def threaded(value):
     if isinstance(value, Job):
+        value.fields(",").append("x")
+
+
+def ordered(value):
+    if isinstance(value, Ordered):
         value.fields(",").append("x")
 
 
@@ -3393,7 +3405,8 @@ def change_stacked():
 /// identity test with a sentinel and under a class pattern, for a class whose base heki cannot
 /// name or the bundled stubs do not hold, whose metaclass is unknown, and for one whose
 /// metaclass derives from a library metaclass heki does not read. An ordinary class, a generic
-/// one, one deriving from a standard library class made by `type`, a plain mixin of an ABC, a
+/// one, one deriving from a standard library class made by `type` (also one the stubs derive
+/// from a builtin, as `OrderedDict` from `dict`), a plain mixin of an ABC, a
 /// class whose metaclass only makes its instances (a singleton) or only checks subclasses, and
 /// a class with its own `register` method keep the claim exact, and so do a function declared
 /// `-> TypeIs[C]`, whose declaration heki takes as an annotation, a failed test leaving an ABC,
@@ -3425,6 +3438,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("library_base", "heuristic"),
             ("made", "heuristic"),
             ("threaded", "exact"),
+            ("ordered", "exact"),
             ("subclass_checked", "exact"),
             ("abstract", "heuristic"),
             ("abstract_known", "heuristic"),
