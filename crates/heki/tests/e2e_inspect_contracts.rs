@@ -199,7 +199,7 @@ Modules named one function at a time:
     );
     assert_eq!(
         report["baseline"],
-        json!({ "path": "heki-baseline.toml", "version": 7 })
+        json!({ "path": "heki-baseline.toml", "version": 8 })
     );
     let commit = &report["contracts"][1];
     assert_eq!(
@@ -631,7 +631,7 @@ count = 1
     );
     assert_eq!(
         err,
-        "note: `old-baseline.toml` has version 3, whose entries name no contract: `heki baseline upgrade` rewrites it as version 7, which counts the baseline sites of each contract\n"
+        "note: `old-baseline.toml` has version 3, whose entries name no contract: `heki baseline upgrade` rewrites it as version 8, which counts the baseline sites of each contract\n"
     );
 
     // Without a baseline there is nothing to count, and nothing to note.
