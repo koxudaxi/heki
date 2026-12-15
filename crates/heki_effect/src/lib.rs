@@ -4054,10 +4054,13 @@ impl CallSite {
     /// How far the call has to get for the caller to have had its effect `e`: a Layer 2 call
     /// once it was made where a raised call has had it ([`ExecEffectKind::had_when_raised`]),
     /// any other call once it returned (a project callee that raised may not have run its
-    /// effect).
+    /// effect), and so a call running one of several targets ([`Self::one_of`]): another
+    /// target may be a project function that raised before it had the effect.
     pub fn progress_for(&self, e: ExecEffectKind) -> heki_ir::Progress {
         match self.target {
-            CallTarget::Layer2 { .. } if e.had_when_raised() => heki_ir::Progress::Called,
+            CallTarget::Layer2 { .. } if e.had_when_raised() && self.one_of.is_none() => {
+                heki_ir::Progress::Called
+            }
             _ => heki_ir::Progress::Returned,
         }
     }

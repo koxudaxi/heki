@@ -717,6 +717,31 @@ async def shadowed(get, url):
 def each(urls):
     for url in urls:
         _http.get(url)  # EFF102
+
+
+async def aliased(url):
+    post = _http.post
+    post(url)  # EFF101
+"#;
+
+/// A name bound to a library function or a project function by an `if`: a query the project
+/// function may skip by raising, which the loop catches, is no query on every iteration.
+const QUERIES: &str = r#"from pandas import read_sql
+
+
+def checked_query(sql, conn):
+    if not sql.strip():
+        raise ValueError("empty query")
+    return read_sql(sql, conn)
+
+
+def load(queries, conn, validate):
+    query = checked_query if validate else read_sql
+    for sql in queries:
+        try:
+            query(sql, conn)  # EFF103 [heuristic]
+        except ValueError:
+            continue
 "#;
 
 const WAITS: &str = r#"import time
@@ -735,8 +760,12 @@ def download(url):
 fn a_call_of_a_name_bound_on_several_paths_calls_one_of_its_objects() {
     check_marks(
         "fallback_imports",
-        &[("pkg/compat.py", COMPAT), ("pkg/waits.py", WAITS)],
-        &["EFF101", "EFF102"],
+        &[
+            ("pkg/compat.py", COMPAT),
+            ("pkg/waits.py", WAITS),
+            ("pkg/queries.py", QUERIES),
+        ],
+        &["EFF101", "EFF102", "EFF103"],
     );
 }
 

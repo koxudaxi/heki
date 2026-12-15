@@ -3760,6 +3760,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                     None => self.named_attribute(fqn, false, attr),
                 },
                 Some(Ty::Class(fqn)) => self.named_attribute(fqn, true, attr),
+                // An attribute of one of several named objects (`http.post`, `http` one of two
+                // modules) is the attribute of one of them.
+                Some(Ty::OneOf(fqns)) => {
+                    join_all(fqns.iter().map(|f| self.named_attribute(f, false, attr)))
+                }
                 Some(recv) => return self.cx.attribute_step(recv, attr),
                 None => None,
             },
