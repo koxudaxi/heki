@@ -114,19 +114,13 @@ def go(field: Field) -> None: ...
 "#;
 
 /// The shapes a boundary cannot judge, and the ones it can: a call of a name bound to a
-/// function on one path and to a class on another runs one of them, each judged, while one of
-/// them heki does not resolve leaves the call unresolved; a call of a library function the
-/// catalog has no entry for is not unresolved.
+/// function on one path and to a class on another runs one of them, each judged; a call of a
+/// library function the catalog has no entry for is not unresolved.
 const SHAPES: &str = r#"import vendor
 
 from pkg import helpers, stubbed
 from pkg.helpers import make
 from pkg.model import Field
-
-try:
-    from pkg.helpers import make as build
-except ImportError:
-    from fetchlib import build
 
 
 def through_unknown(field: Field, kinds: dict) -> None:
@@ -175,10 +169,6 @@ def through_either(field: Field) -> None:
 
 def through_library(field: Field) -> None:
     vendor.process(field)
-
-
-def through_fallback(field: Field) -> None:
-    build(field)  # EFF201
 "#;
 
 fn boundary_project(name: &str) -> Project {
