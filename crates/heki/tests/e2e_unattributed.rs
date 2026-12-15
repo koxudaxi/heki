@@ -114,8 +114,8 @@ def go(field: Field) -> None: ...
 "#;
 
 /// The shapes a boundary cannot judge, and the ones it can: a call of a name bound to a
-/// function on one path and to a class on another is unresolved; a call of a library function
-/// the catalog has no entry for is not.
+/// function on one path and to a class on another runs one of them, each judged; a call of a
+/// library function the catalog has no entry for is not unresolved.
 const SHAPES: &str = r#"import vendor
 
 from pkg import helpers, stubbed
@@ -164,7 +164,7 @@ def writes_field(field: Field) -> None:
 
 
 def through_either(field: Field) -> None:
-    make(field)  # EFF201
+    make(field)
 
 
 def through_library(field: Field) -> None:
@@ -214,10 +214,6 @@ fn a_boundary_reporting_what_it_cannot_judge_reports_each_shape_with_its_chain()
     assert_eq!(
         message(at("stubbed.go")),
         "`through_stub` reaches a body only a stub declares (via `pkg.stubbed.go`), so effect boundary `checks` cannot tell what it does there"
-    );
-    assert_eq!(
-        message(at("make(field)")),
-        "`through_either` reaches a call heki cannot resolve (`make`), so effect boundary `checks` cannot tell what it does there"
     );
     assert_eq!(reported(&p, "pkg/lenient.py", &["EFF201"]).len(), 1);
 }

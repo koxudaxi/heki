@@ -1730,6 +1730,13 @@ fn steps(n: usize) -> String {
 /// adds a step of another module to each table and a subclass of `Step` there.
 fn runner(n: usize, outside: bool) -> String {
     let mark = if outside { "  # EFF201" } else { "" };
+    // Project functions past the limit, with a library function among them, are more values
+    // than heki lists; up to it the call runs one of them.
+    let mixed_mark = if n > heki_effect::resolver::CHA_CANDIDATE_LIMIT {
+        "  # EFF201"
+    } else {
+        ""
+    };
     let mut names: Vec<String> = (0..n).map(|k| format!("steps.f{k}")).collect();
     if outside {
         names.push("other.extra".to_owned());
@@ -1777,7 +1784,7 @@ def run_either(field: Field, step: Step | Wrap | Zero) -> None:
 
 
 def run_mixed(field: Field, kind: str) -> None:
-    MIXED[kind](field)  # EFF201
+    MIXED[kind](field){mixed_mark}
 
 
 def run_handed(field: Field, more: Callable[[Field], None]) -> None:
@@ -1794,8 +1801,9 @@ def run_handed(field: Field, more: Callable[[Field], None]) -> None:
 /// than heki follows (`resolver::CHA_CANDIDATE_LIMIT`) when `allow-calls` names every one of
 /// them, whatever their number: through the field of a table of dataclass instances, a dict of
 /// functions, and the overrides of a method, also on a union. A value outside `allow-calls`,
-/// or a value set heki cannot list (a value the runner is handed, a library function among the
-/// values), keeps the call unresolved.
+/// or a value set heki cannot list (a value the runner is handed, a library function among more
+/// values than the limit), keeps the call unresolved; a library function among fewer is one of
+/// the values the call runs, judged by its catalog entry.
 #[test]
 fn a_call_whose_every_value_is_an_allowed_callee_is_judged_whatever_the_count() {
     const OTHER: &str = r#"from pkg.model import Field
