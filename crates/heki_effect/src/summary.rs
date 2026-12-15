@@ -6504,41 +6504,33 @@ impl<'a> Extractor<'a> {
             }
         }
         // Coroutines awaited after they are made (`pending = work(); ...; await pending`): the
-        // body runs at the `await`, as for `await work()`. A context manager entered where the
-        // call makes it (`with transaction():`) runs a `contextmanager` body at the call, one
-        // entered later (`tx = transaction(); with tx:`) where it is entered.
+        // body runs at the `await`, as for `await work()`.
         for bb in &f.blocks {
-            let depth = self.shape.loop_depth(bb.id);
             for (index, inst) in bb.insts.iter().enumerate() {
-                if let InstKind::Await { value, .. } = &inst.kind {
-                    for c in calls_in(&flow.expand_steps(&[*value])) {
-                        let site = &self.sites[self.project_calls[c].site];
-                        if !site.is_awaited {
-                            extra.push((
-                                role_site(
-                                    site,
-                                    SiteRole::Call,
-                                    inst.span,
-                                    depth,
-                                    Some((true, false)),
-                                ),
-                                Some((bb.id, index)),
-                            ));
-                        }
+                let InstKind::Await { value, .. } = &inst.kind else {
+                    continue;
+                };
+                for c in calls_in(&flow.expand_steps(&[*value])) {
+                    let site = &self.sites[self.project_calls[c].site];
+                    if !site.is_awaited {
+                        let depth = self.shape.loop_depth(bb.id);
+                        extra.push((
+                            role_site(site, SiteRole::Call, inst.span, depth, Some((true, false))),
+                            Some((bb.id, index)),
+                        ));
                     }
                 }
-                let entering = flow.callees.get(&(bb.id, index));
-                if let Some(mgr) = entered_manager(&inst.kind, entering) {
+            }
+        }
+        // Context managers the function enters (`with transaction():`, `tx = transaction();
+        // with tx:`, `stack.enter_context(transaction())`, `tx.__enter__()`): a `contextmanager`
+        // generator's body runs, counted at the call making the manager.
+        for bb in &f.blocks {
+            for (index, inst) in bb.insts.iter().enumerate() {
+                let callee = flow.callees.get(&(bb.id, index));
+                if let Some(mgr) = entered_manager(&inst.kind, callee) {
                     for c in calls_in(&flow.expand_steps(&[mgr])) {
-                        let site = &mut self.sites[self.project_calls[c].site];
-                        if site.span == inst.span {
-                            site.enters_result = true;
-                        } else {
-                            let mut entered =
-                                role_site(site, SiteRole::Call, inst.span, depth, None);
-                            entered.enters_result = true;
-                            extra.push((entered, Some((bb.id, index))));
-                        }
+                        self.sites[self.project_calls[c].site].enters_result = true;
                     }
                 }
             }
@@ -15445,10 +15437,11 @@ const ENTERS_CONTEXT: &[&str] = &[
 ];
 
 /// The context manager the instruction `kind` (calling `callee`) enters: the one a `with` enters,
-/// or the one handed to `ExitStack.enter_context`.
+/// the one whose `__enter__` it calls, or the one handed to `ExitStack.enter_context`.
 fn entered_manager(kind: &InstKind, callee: Option<&Callee>) -> Option<VarId> {
     match (kind, callee) {
         (InstKind::EnterWith { mgr, .. }, _) => Some(*mgr),
+        (InstKind::MethodCall { recv, method, .. }, _) if method == "__enter__" => Some(*recv),
         (InstKind::MethodCall { args, .. }, Some(Callee::External(symbol)))
             if ENTERS_CONTEXT.contains(&symbol.as_str()) =>
         {

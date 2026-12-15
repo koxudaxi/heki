@@ -118,9 +118,9 @@ a generator function, an `async def` the call does not await, or a function an o
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
 
-A `contextmanager` generator's body runs where a `with` enters the manager its call makes (at the call
-in `with transaction(db):`, at a later `with tx:` over a name bound to it, or at `ExitStack.enter_context`), not
-at the call: a manager the caller returns, stores, or hands to another call runs nothing there.
+A `contextmanager` generator's body runs where the caller enters the manager its call makes (`with transaction(db):`,
+a `with` over a name bound to it, `ExitStack.enter_context`, or `__enter__()` called by hand), and the report is at the
+call. A manager the caller returns, stores, or hands to another call runs nothing there.
 
 A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
 so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default

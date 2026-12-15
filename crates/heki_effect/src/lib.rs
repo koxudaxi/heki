@@ -3673,10 +3673,10 @@ pub struct CallSite {
     pub recv_is_super: bool,
     /// The returned coroutine is driven by hand (`.send(None)` or a `run_sync` driver).
     pub drives_coroutine_manually: bool,
-    /// A `with` enters the object the call returns: right where the call makes it
-    /// (`with transaction():`), or, on a site of that object ([`Self::made_by`]), where a `with`
-    /// over a name bound to it or `ExitStack.enter_context` enters it. A
-    /// [`EffectSummary::makes_context_manager`] callee runs its body only there.
+    /// The caller enters the object the call returns: a `with` over the call or over a name
+    /// bound to it, `ExitStack.enter_context`, or its `__enter__` called by hand. A
+    /// [`EffectSummary::makes_context_manager`] callee runs its body only then (counted at the
+    /// call).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enters_result: bool,
     /// Fqn of the project class the call constructs (`Model(...)`, `cls(...)` in a class
