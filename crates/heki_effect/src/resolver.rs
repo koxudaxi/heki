@@ -1480,8 +1480,8 @@ pub struct NamedAttr {
     /// whether `staticmethod` wraps it. `body` is then `None`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body_paths: Vec<(String, bool)>,
-    /// With `body_paths`: the class's own `def` of the attribute is what it holds on the other
-    /// paths.
+    /// With `body_paths`: the class's own `def` or `class` statement of the attribute is what it
+    /// holds on the other paths.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub body_defined: bool,
     /// The class body binds the attribute last, on every path, to a `functools.partial` object

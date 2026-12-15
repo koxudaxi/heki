@@ -1561,6 +1561,168 @@ fn a_raise_of_an_exception_handed_back_raises_its_class() {
     assert_eq!(reports(&p), expected);
 }
 
+/// A name bound on more than one path: an `ImportError` fallback of a standard-library import
+/// (Python 3 runs the import, so `JSONDecodeError` is `json.JSONDecodeError`, which does not
+/// take the plain `ValueError` `parse` raises), a version switch between a builtin class and an
+/// import, a class-body name bound to a nested class and, on one path, to an imported class, and
+/// a class defined in each branch of an `if`, deriving from `Retry` in the first or in the last.
+const FALLBACK: &str = r#"from contextlib import suppress
+import json
+
+try:
+    from json import JSONDecodeError
+except ImportError:
+    from builtins import ValueError as JSONDecodeError
+
+
+def parse(text, strict=True):
+    print("Parsing config")
+    try:
+        config = json.loads(text)
+        if strict and config["version"] != 1:
+            raise ValueError("unsupported version")
+        return config
+    except (JSONDecodeError, KeyError):
+        pass
+    return {}
+
+
+def load(text):
+    try:
+        return parse(text)
+    except ValueError:
+        return parse(text, strict=False)
+"#;
+
+const SWITCHED: &str = r#"import sys
+
+if sys.version_info >= (3, 11):
+    RequestTimeout = TimeoutError
+else:
+    from pkg.b import RequestTimeout
+
+
+def send(data: str, backup: bool = False) -> None:
+    print(data)
+    if not backup:
+        raise TimeoutError(data)
+
+
+def save(data: str) -> None:
+    try:
+        send(data)
+    except Exception as error:
+        if isinstance(error, RequestTimeout):
+            send(data, backup=True)
+
+
+def store(data: str) -> None:
+    try:
+        send(data)
+    except RequestTimeout:
+        raise
+    except Exception:
+        send(data, backup=True)
+"#;
+
+const CLIENT: &str = r#"import sys
+
+from pkg.b import RequestTimeout as Timeout
+
+
+class Client:
+    class RequestTimeout(Exception):
+        pass
+
+    if sys.version_info >= (3, 11):
+        RequestTimeout = Timeout
+
+
+def send(data: str, backup: bool = False) -> None:
+    print(data)
+    if not backup:
+        raise Timeout(data)
+
+
+def store(data: str) -> None:
+    try:
+        send(data)
+    except Client.RequestTimeout:
+        raise
+    except Exception:
+        send(data, backup=True)
+"#;
+
+const BRANCHES: &str = r#"import sys
+
+
+class Retry(Exception):
+    pass
+
+
+if sys.platform == "linux":
+
+    class Busy(Retry):
+        pass
+
+else:
+
+    class Busy(Exception):
+        pass
+
+
+def write(data: str, backup: bool = False) -> None:
+    print(data)
+    if not backup:
+        raise Busy(data)
+
+
+def save(data: str) -> None:
+    try:
+        write(data)
+    except Exception as error:
+        if isinstance(error, Retry):
+            write(data, backup=True)
+
+
+def store(data: str) -> None:
+    try:
+        write(data)
+    except Retry:
+        raise
+    except Exception:
+        write(data, backup=True)
+"#;
+
+#[test]
+fn a_name_bound_on_several_paths_is_each_of_its_classes() {
+    let p = Project::new("eff124_paths");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/fallback.py", FALLBACK);
+    p.write("pkg/b.py", "class RequestTimeout(Exception):\n    pass\n");
+    p.write("pkg/switched.py", SWITCHED);
+    p.write("pkg/client.py", CLIENT);
+    p.write("pkg/ev.py", BRANCHES);
+    let last_derives = BRANCHES
+        .replace("sys.platform == \"linux\"", "sys.platform != \"linux\"")
+        .replace("class Busy(Retry)", "class Busy(Other)")
+        .replace("class Busy(Exception)", "class Busy(Retry)")
+        .replace("class Busy(Other)", "class Busy(Exception)");
+    p.write("pkg/ev_last.py", &last_derives);
+    // No report where a clause before the retry takes the exception on one path only: `except
+    // RequestTimeout: raise` in `switched.store` and `client.store`, and `except Retry: raise` in
+    // `ev.store` and `ev_last.store` (`Busy` derives from `Retry` on Linux only). In `save`,
+    // `except Exception` takes the exception on every path.
+    let expected = [
+        "pkg/ev.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
+        "pkg/ev_last.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
+        "pkg/fallback.py:26: This second attempt of `parse` over the same input may repeat what the call at line 24 changed before it raised `ValueError`: the output",
+        "pkg/switched.py:20: This second attempt of `send` over the same input may repeat what the call at line 17 changed before it raised `TimeoutError`: the output",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

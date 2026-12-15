@@ -1758,6 +1758,10 @@ const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef lo
 // whose `__len__` could keep the first list (`EFF124`).
 const RETRY_MEASURED: &str = "from pkg.retry_parse import parse\n\n\ndef measured(names: list[str]) -> list[str]:\n    models = parse(names, strict=False)\n    if len(models) == 0:\n        models = parse(names, strict=False)\n    return models\n";
 const RETRY_ROWS: &str = "class Rows(list):\n    def __len__(self) -> int:\n        return 1\n";
+// A class a module defines in each branch of an `if`, deriving from `Retry` on one only, and a
+// function of another module retrying past a clause taking `Retry` (`EFF124`).
+const RETRY_BRANCHES: &str = "import sys\n\n\nclass Retry(Exception):\n    pass\n\n\nif sys.platform == \"linux\":\n\n    class Busy(Retry):\n        pass\n\nelse:\n\n    class Busy(Exception):\n        pass\n\n\ndef write(data: str, backup: bool = False) -> None:\n    print(data)\n    if not backup:\n        raise Busy(data)\n";
+const RETRY_STORE: &str = "from pkg.retry_branches import Retry, write\n\n\ndef store(data: str) -> None:\n    try:\n        write(data)\n    except Retry:\n        raise\n    except Exception:\n        write(data, backup=True)\n";
 // A retry loop that goes round only for the class a type guard of another module names.
 const RETRY_GUARD: &str = "from typing import TypeGuard\n\nfrom pkg.retry_parse import Refused\n\n\nclass Stale(Exception):\n    pass\n\n\ndef retryable(error: BaseException) -> TypeGuard[Refused]:\n    return isinstance(error, Refused)\n";
 const RETRY_GUARDED: &str = "from pkg.retry_guard import retryable\nfrom pkg.retry_parse import parse\n\n\ndef guarded(names: list[str]) -> list[str]:\n    while True:\n        try:\n            return parse(names)\n        except Exception as error:\n            if not retryable(error):\n                raise\n";
@@ -13605,10 +13609,13 @@ fn steps_eff121() -> Vec<Step> {
 /// another module, which stops and starts warning before its raise. Whether `len` of the first
 /// list of a redo runs no `__len__` of the project comes from the subclasses of `list` that other
 /// modules declare. Which classes a retry loop goes round for comes from a type guard of another
-/// module, and from what a helper of another module returns for each class.
+/// module, and from what a helper of another module returns for each class. Whether a clause
+/// before the retry may take the exception comes from the bases of each `class` statement
+/// another module binds the class with.
 fn steps_eff124() -> Vec<Step> {
     let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
     let rows_plain = RETRY_ROWS.replace("Rows(list)", "Rows");
+    let one_base = RETRY_BRANCHES.replace("class Busy(Retry)", "class Busy(Exception)");
     let guard_other = RETRY_GUARD.replace("TypeGuard[Refused]", "TypeGuard[Stale]");
     let plan_other = RETRY_PLAN.replace("isinstance(error, Refused)", "isinstance(error, Stale)");
     vec![
@@ -13694,6 +13701,24 @@ fn steps_eff124() -> Vec<Step> {
             vec![save("pkg/retry_plan.py", RETRY_PLAN)],
         )
         .present(&[("pkg/retry_planned.py", "EFF124")]),
+        Step::new(
+            "a function retries past a clause taking the base one branch's class derives from",
+            vec![
+                Action::Create("pkg/retry_branches.py", RETRY_BRANCHES.to_owned()),
+                Action::Create("pkg/retry_store.py", RETRY_STORE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/retry_store.py", "EFF124")]),
+        Step::new(
+            "both branches define the class with the same base",
+            vec![save("pkg/retry_branches.py", &one_base)],
+        )
+        .present(&[("pkg/retry_store.py", "EFF124")]),
+        Step::new(
+            "one branch's class derives from the base again",
+            vec![save("pkg/retry_branches.py", RETRY_BRANCHES)],
+        )
+        .absent(&[("pkg/retry_store.py", "EFF124")]),
     ]
 }
 

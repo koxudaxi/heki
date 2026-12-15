@@ -48,7 +48,10 @@ set that a cached function returned:
   - it is decorated with `functools.cache`, or with `functools.lru_cache` whose `maxsize` is left
     out, `None`, or a literal number above `0` (a name holding `0` would keep nothing), known by
     what its name is bound to (`from functools import lru_cache as _lru_cache` counts, a `cache`
-    decorator the module defines itself does not), and otherwise only with `staticmethod`,
+    decorator the module defines itself does not, and neither does a name the module binds to
+    another object on another path: an import and a `def` under an `if`, or an import and its
+    `ImportError` fallback, unless the import is of the standard library, whose fallback Python 3
+    does not run), and otherwise only with `staticmethod`,
     `classmethod`, `typing.override`, or `typing.final` (also of `typing_extensions`). It takes a
     parameter besides a method's `self` / `cls`, so the cache keys its results, and every return
     a run can reach hands out a builtin container of one kind: its return annotation names
