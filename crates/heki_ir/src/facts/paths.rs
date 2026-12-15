@@ -408,9 +408,10 @@ pub struct PathReader<'r> {
     /// The value `obj` has the attribute `attr` whenever the code runs, so looking it up does not
     /// raise: a method or attribute of its class, by the catalog or the project's code.
     pub attribute_found: &'r dyn Fn(VarId, &str) -> bool,
-    /// Whether the `__exit__` (`__aexit__`) of the context manager `mgr` may suppress an
-    /// exception: `Known(false)` when it returns a false value on every path.
-    pub exit_suppresses: &'r dyn Fn(VarId) -> Answer<bool>,
+    /// Whether the exit of the context manager `mgr` may suppress an exception: its
+    /// `__aexit__` for an `async with` (`is_async`), else its `__exit__`. `Known(false)` when it
+    /// returns a false value on every path.
+    pub exit_suppresses: &'r dyn Fn(VarId, bool) -> Answer<bool>,
 }
 
 impl PathReader<'_> {
@@ -422,7 +423,7 @@ impl PathReader<'_> {
         fn no_attribute(_: VarId, _: &str) -> bool {
             false
         }
-        fn may_suppress(_: VarId) -> Answer<bool> {
+        fn may_suppress(_: VarId, _: bool) -> Answer<bool> {
             Answer::Open
         }
         PathReader {
@@ -995,19 +996,19 @@ fn exception_target(
     let mut to = target?;
     // Each step goes out to an enclosing statement, so there are fewer than the blocks.
     for _ in 0..f.blocks.len() {
-        let managers: SmallVec<[VarId; 2]> = f
+        let managers: SmallVec<[(VarId, bool); 2]> = f
             .block(to)
             .insts
             .iter()
             .map_while(|i| match i.kind {
-                InstKind::ExitWith { mgr, .. } => Some(mgr),
+                InstKind::ExitWith { mgr, is_async } => Some((mgr, is_async)),
                 _ => None,
             })
             .collect();
         let goes_on = !managers.is_empty()
-            && managers
-                .iter()
-                .all(|m| (reader.exit_suppresses)(*m) == Answer::Known(false));
+            && (managers.iter()).all(|(m, is_async)| {
+                (reader.exit_suppresses)(*m, *is_async) == Answer::Known(false)
+            });
         if !goes_on {
             break;
         }

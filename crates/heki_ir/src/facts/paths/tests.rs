@@ -25,7 +25,7 @@ fn facts_with(
     src: &str,
     name: &str,
     call: &str,
-    suppresses: &dyn Fn(VarId) -> Answer<bool>,
+    suppresses: &dyn Fn(VarId, bool) -> Answer<bool>,
 ) -> Facts {
     let ir = build(src);
     let f = ir
@@ -76,7 +76,7 @@ fn facts_with(
     found.remove(0)
 }
 
-fn may_suppress(_: VarId) -> Answer<bool> {
+fn may_suppress(_: VarId, _: bool) -> Answer<bool> {
     Answer::Open
 }
 
@@ -243,9 +243,9 @@ def read(open_, p, sub):
 "#;
     let (called, _, _) = facts(src, "read", "sub.run");
     assert_eq!(called, NOT_EVERY);
-    let (called, _, _) = facts_with(src, "read", "sub.run", &|_| Answer::Known(false));
+    let (called, _, _) = facts_with(src, "read", "sub.run", &|_, _| Answer::Known(false));
     assert_eq!(called, EVERY);
-    let (called, _, _) = facts_with(src, "read", "sub.run", &|_| Answer::Known(true));
+    let (called, _, _) = facts_with(src, "read", "sub.run", &|_, _| Answer::Known(true));
     assert_eq!(called, NOT_EVERY);
 }
 

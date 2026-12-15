@@ -24,14 +24,15 @@ pub fn with_paths<R>(
         let fqn = format!("{module}.{attr}");
         cx.kb.lookup(&fqn).is_some() || !matches!(cx.project.symbol(&fqn), Symbol::External)
     };
-    let suppresses = |mgr: VarId| -> Answer<bool> {
+    let suppresses = |mgr: VarId, is_async: bool| -> Answer<bool> {
         let catalogued = |symbol: &str| cx.kb.lookup(symbol).and_then(|e| e.exit_suppresses);
-        // An instance of a project subclass (R2) runs the subclass's exit, whose return value
-        // heki does not read: `return True` there swallows the exception.
+        // An instance of a project subclass (R2) runs the subclass's exit, bound in its body or
+        // after it, whose return value heki does not read: `return True` there swallows the
+        // exception.
+        let exit = if is_async { "__aexit__" } else { "__exit__" };
         let own_exit = |class: &str| {
-            ["__exit__", "__aexit__"].into_iter().any(|exit| {
-                !(cx.project).method_not_overridden_for(class, exit, false, cx.kb, cx.asker())
-            })
+            !(cx.project).method_not_overridden_for(class, exit, false, cx.kb, cx.asker())
+                || cx.project.binds_any(class, &[exit], cx.asker())
         };
         let by_class = match types.get(&mgr) {
             Some(Val::Inst(class, reach)) => {

@@ -1799,11 +1799,12 @@ async def tp_session(s: requests.Session):
 
 #[test]
 fn a_project_subclass_setting_a_clients_state_leaves_its_requests_unestablished() {
-    // A project subclass of `httpx.Client` binding `__init__` may build the client with a
-    // transport heki does not read, and one overriding `get` runs HTTPX's through `super()` on
-    // such a client: their requests support heuristic reports only, through a helper, called on
-    // a new instance, and on a union of such classes (one external callee, or several
-    // overrides). A subclass adding another method keeps the client's exact reports.
+    // A project subclass of `httpx.Client` binding `__init__` (a `def`, an assignment in the
+    // body, a store after it) may build the client with a transport heki does not read, and one
+    // overriding `get` runs HTTPX's through `super()` on such a client: their requests support
+    // heuristic reports only, through a helper, called on a new instance, and on a union of such
+    // classes (one external callee, or several overrides). A subclass adding another method
+    // keeps the client's exact reports.
     assert_eq!(
         check(
             "cat_client_subclass_state",
@@ -1815,9 +1816,25 @@ def handler(request):
     return httpx.Response(200)
 
 
+def offline_init(self):
+    httpx.Client.__init__(self, transport=httpx.MockTransport(handler))
+
+
 class Offline(httpx.Client):
     def __init__(self):
         super().__init__(transport=httpx.MockTransport(handler))
+
+
+class Assigned(httpx.Client):
+    __init__ = offline_init
+
+
+class Patched(httpx.Client):
+    def describe(self):
+        return "patched"
+
+
+Patched.__init__ = offline_init
 
 
 class ApiClient(httpx.Client):
@@ -1857,6 +1874,14 @@ async def tn_offline_new(url):
     return Offline().get(url)
 
 
+async def tn_assigned(url):
+    return Assigned().get(url)
+
+
+async def tn_patched(client: Patched, url):
+    return client.get(url)
+
+
 async def tn_api(url):
     with ApiClient(transport=httpx.MockTransport(handler)) as client:
         return read_api(client, url)
@@ -1881,23 +1906,25 @@ async def tp_extra_parameter(client: Extra, url):
             "EFF101",
         ),
         vec![
-            d(43, "EFF101 [heuristic]", "tn_offline", "httpx.Client.get"),
+            d(59, "EFF101 [heuristic]", "tn_offline", "httpx.Client.get"),
             d(
-                47,
+                63,
                 "EFF101 [heuristic]",
                 "tn_offline_new",
                 "httpx.Client.get"
             ),
-            d(52, "EFF101 [heuristic]", "tn_api", "httpx.Client.get"),
-            d(56, "EFF101 [heuristic]", "tn_overrides", "httpx.Client.get"),
+            d(67, "EFF101 [heuristic]", "tn_assigned", "httpx.Client.get"),
+            d(71, "EFF101 [heuristic]", "tn_patched", "httpx.Client.get"),
+            d(76, "EFF101 [heuristic]", "tn_api", "httpx.Client.get"),
+            d(80, "EFF101 [heuristic]", "tn_overrides", "httpx.Client.get"),
             d(
-                60,
+                84,
                 "EFF101 [heuristic]",
                 "tn_one_external",
                 "httpx.Client.get"
             ),
-            d(65, "EFF101", "tp_extra", "httpx.Client.get"),
-            d(69, "EFF101", "tp_extra_parameter", "httpx.Client.get"),
+            d(89, "EFF101", "tp_extra", "httpx.Client.get"),
+            d(93, "EFF101", "tp_extra_parameter", "httpx.Client.get"),
         ]
     );
 }
@@ -1906,8 +1933,9 @@ async def tp_extra_parameter(client: Extra, url):
 fn a_project_subclass_exit_may_swallow_what_a_library_with_body_raises() {
     // A value annotated `requests.Session` may be a `Lenient` (R2), whose `__exit__` returns
     // True: a `ValueError` raised in the `with` body is swallowed, and `time.sleep` after it is
-    // not run on every path. A subclass of `httpx.Client` adding another method keeps the
-    // client's exit, which never suppresses, and a session the function makes is exactly one.
+    // not run on every path. An `__aexit__` of a subclass of `httpx.Client` runs only for an
+    // `async with`, so the client's own exit, which never suppresses, ends a `with`, and a
+    // session the function makes is exactly one.
     assert_eq!(
         check(
             "cat_subclass_exit",
@@ -1924,9 +1952,9 @@ class Lenient(requests.Session):
         return True
 
 
-class Extra(httpx.Client):
-    def describe(self):
-        return "extra"
+class Dual(httpx.Client):
+    async def __aexit__(self, *exc):
+        self.close()
 
 
 def with_session(session: requests.Session, disabled):
@@ -1961,13 +1989,49 @@ async def tp_client(client, disabled):
 async def tp_new_session(disabled):
     with_new_session(disabled)
 "#,
-            "EFF101",
+            "EFF101"
         ),
         vec![
             d(40, "EFF101 [heuristic]", "tn_session", "time.sleep"),
             d(44, "EFF101", "tp_client", "time.sleep"),
             d(48, "EFF101", "tp_new_session", "time.sleep"),
         ]
+    );
+    // An `__exit__` stored on the subclass after its body swallows the exception too.
+    assert_eq!(
+        check(
+            "cat_subclass_exit_stored",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def swallow(self, *exc):
+    return True
+
+
+class Quiet(requests.Session):
+    def describe(self):
+        return "quiet"
+
+
+Quiet.__exit__ = swallow
+
+
+def with_session(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_session(session, disabled):
+    with_session(session, disabled)
+"#,
+            "EFF101"
+        ),
+        vec![d(26, "EFF101 [heuristic]", "tn_session", "time.sleep")]
     );
 }
 
