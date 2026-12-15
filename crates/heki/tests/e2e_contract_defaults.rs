@@ -932,6 +932,13 @@ fn files_and_groups_that_do_not_fold_are_configuration_errors_at_their_line() {
             "c.toml:2:6: invalid write-owners target `fields`",
             "configuration/#write-owners",
         ),
+        // An included file that is not TOML.
+        (
+            "[tool.heki]\ninclude = [\"c.toml\"]\n",
+            "[groups\n",
+            "c.toml:1:",
+            "configuration/",
+        ),
         // The group of the contract the error names, not that of another contract.
         (
             "[tool.heki.groups]\nok = [\"sleep\"]\nbad = [\"slep\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"a\"\nscopes = [\"pkg.m.napper\"]\nforbid = [\"@ok\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"pkg.m.napper_too\"]\nforbid = [\"@bad\"]\n",

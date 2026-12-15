@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use thiserror::Error;
 use toml_edit::TableLike;
 
@@ -318,9 +319,38 @@ pub(crate) struct File {
     pub(crate) path: PathBuf,
     pub(crate) text: String,
     pub(crate) layout: ConfigLayout,
+    /// The text parsed as the syntax tree, once: by whoever needs it first, or given at
+    /// construction by the loader that parsed it already. `None` for text that is not TOML.
+    doc: OnceLock<Option<toml_edit::Document<String>>>,
 }
 
 impl File {
+    fn new(
+        path: PathBuf,
+        text: String,
+        layout: ConfigLayout,
+        doc: Option<toml_edit::Document<String>>,
+    ) -> Self {
+        let parsed = OnceLock::new();
+        if let Some(doc) = doc {
+            let _ = parsed.set(Some(doc));
+        }
+        Self {
+            path,
+            text,
+            layout,
+            doc: parsed,
+        }
+    }
+
+    /// The syntax tree of the text, parsed on the first call.
+    pub(crate) fn doc(&self) -> Option<&toml_edit::Document<String>> {
+        (self
+            .doc
+            .get_or_init(|| toml_edit::Document::parse(self.text.clone()).ok()))
+        .as_ref()
+    }
+
     /// A value of the key `key` of the table `table` that the key does not take, at `offset`.
     fn value_error(
         &self,
@@ -374,11 +404,11 @@ fn rooted(entry: &str) -> bool {
 
 /// The entries of `include` in the configuration `text` of `layout`, with their offsets; none
 /// when the text is not valid TOML.
-fn include_entries(text: &str, layout: ConfigLayout) -> Vec<(String, Option<usize>)> {
-    let doc = toml_edit::Document::parse(text).ok();
-    let root = doc
-        .as_ref()
-        .and_then(|d| settings_root(d.as_table(), layout));
+fn include_entries(
+    doc: Option<&toml_edit::Document<String>>,
+    layout: ConfigLayout,
+) -> Vec<(String, Option<usize>)> {
+    let root = doc.and_then(|d| settings_root(d.as_table(), layout));
     let listed = root.and_then(|r| r.get(INCLUDE)?.as_array());
     (listed.into_iter().flatten())
         .map(|v| Some((v.as_str()?.to_owned(), v.span().map(|s| s.start))))
@@ -392,7 +422,8 @@ fn include_entries(text: &str, layout: ConfigLayout) -> Vec<(String, Option<usiz
 /// load.
 pub fn included_files(path: &Path) -> Vec<PathBuf> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
-    (include_entries(&text, ConfigLayout::of(path)).into_iter())
+    let doc = toml_edit::Document::parse(text).ok();
+    (include_entries(doc.as_ref(), ConfigLayout::of(path)).into_iter())
         .filter_map(|(entry, _)| included_path(path, &entry).ok())
         .collect()
 }
@@ -403,9 +434,10 @@ pub(crate) fn read_files(
     layout: ConfigLayout,
     path: &Path,
     text: &str,
+    doc: Option<toml_edit::Document<String>>,
     root: &Path,
 ) -> Result<Vec<File>, ConfigError> {
-    read_files_checked(layout, path, text, |file| check_included(file, root))
+    read_files_checked(layout, path, text, doc, |file| check_included(file, root))
 }
 
 /// [`read_files`], each included file checked by `check` once it is read.
@@ -413,17 +445,14 @@ fn read_files_checked(
     layout: ConfigLayout,
     path: &Path,
     text: &str,
+    doc: Option<toml_edit::Document<String>>,
     check: impl Fn(&File) -> Result<(), ConfigError>,
 ) -> Result<Vec<File>, ConfigError> {
-    let main = File {
-        path: path.to_path_buf(),
-        text: text.to_owned(),
-        layout,
-    };
+    let main = File::new(path.to_path_buf(), text.to_owned(), layout, doc);
     let main_identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut included = Vec::new();
-    for (entry, at) in include_entries(text, layout) {
+    for (entry, at) in include_entries(main.doc(), layout) {
         let file = included_path(path, &entry).map_err(|problem| main.error(at, problem))?;
         let read = std::fs::canonicalize(&file)
             .and_then(|identity| Ok((identity, std::fs::read_to_string(&file)?)));
@@ -443,11 +472,7 @@ fn read_files_checked(
             return Err(main.error(at, FoldProblem::IncludedTwice(entry)));
         }
         seen.push(identity);
-        let file = File {
-            path: file,
-            text,
-            layout: ConfigLayout::TopLevel,
-        };
+        let file = File::new(file, text, ConfigLayout::TopLevel, None);
         check(&file)?;
         included.push(file);
     }
@@ -507,7 +532,7 @@ fn removed_lambda_tables(
     root: &Path,
     key: &str,
 ) -> Option<Vec<(String, String, Vec<String>)>> {
-    let files = read_files_checked(layout, path, text, |_| Ok(())).ok()?;
+    let files = read_files_checked(layout, path, text, None, |_| Ok(())).ok()?;
     if (files.iter()).any(|f| toml::from_str::<toml::Table>(&f.text).is_err()) {
         return None;
     }
@@ -552,7 +577,7 @@ fn included_file_key(key: &str) -> bool {
 /// and groups, each of which reads as in the main file. Every other setting belongs to the main
 /// file.
 fn check_included(file: &File, root: &Path) -> Result<(), ConfigError> {
-    if let Ok(doc) = toml_edit::Document::parse(file.text.as_str()) {
+    if let Some(doc) = file.doc() {
         let setting = (doc.as_table().iter())
             .map(|(key, _)| key)
             .find(|key| HekiConfig::KEYS.contains(key) && !included_file_key(key));
@@ -565,7 +590,10 @@ fn check_included(file: &File, root: &Path) -> Result<(), ConfigError> {
             return Err(file.error(at, problem));
         }
     }
-    ConfigLayout::TopLevel.read(&file.path, &file.text, root)?;
+    match file.doc() {
+        Some(doc) => ConfigLayout::TopLevel.read_parsed(&file.path, &file.text, doc, root)?,
+        None => ConfigLayout::TopLevel.read(&file.path, &file.text, root)?,
+    };
     Ok(())
 }
 
@@ -764,8 +792,7 @@ fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> T
 
 fn settings_of(index: usize, file: &File) -> Settings {
     let mut value: toml::Table = toml::from_str(&file.text).expect("a configuration that was read");
-    let doc =
-        toml_edit::Document::parse(file.text.as_str()).expect("a configuration that was read");
+    let doc = file.doc().expect("a configuration that was read");
     let edit = settings_root(doc.as_table(), file.layout);
     let value = settings_mut(file.layout, &mut value).map(|v| &*v);
     let kinds = HekiConfig::CONTRACT_KEYS;
@@ -1404,7 +1431,7 @@ pub(crate) fn group_origin(main: &Path, setting: &Setting) -> Option<(PathBuf, (
     // The project root only gives metadata that the places of entries do not depend on.
     let root = main.parent().unwrap_or(Path::new(""));
     layout.read(main, &text, root).ok()?;
-    let files = read_files(layout, main, &text, root).ok()?;
+    let files = read_files(layout, main, &text, None, root).ok()?;
     let settings: Vec<Settings> = (files.iter().enumerate())
         .map(|(i, f)| settings_of(i, f))
         .collect();
