@@ -18836,7 +18836,8 @@ impl<'a> TypeCtx<'a> {
     /// with no such member adds no target, as in [`Self::resolve_method`]. The targets are every
     /// implementation the call can run as [`Self::method_targets_complete`] judges each object
     /// or class: a protocol's implementations, a project subclass's override of a library
-    /// class's method, or a class heki finds no such method on leave them open.
+    /// class's method, a class heki finds no such method on, or a library class with catalog
+    /// states leave them open.
     pub(crate) fn alternative_method_callees(
         &self,
         recv: &Val,
@@ -18857,7 +18858,13 @@ impl<'a> TypeCtx<'a> {
                 let classes = self.dispatch_classes(Some(recv))?;
                 let callees = (classes.iter().filter(has))
                     .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method));
-                let complete = matches!(recv, Val::Union(members) if self.union_targets_complete(members, method));
+                // A library class whose catalog tells states apart (a client's transport, a
+                // connection's database) runs what the instance's state runs, which a call on one
+                // class reads from the value its callers pass (`MustExec::given`) and a member of
+                // a union does not.
+                let stateless = |c: &String| self.kb.states_of(c).next().is_none();
+                let complete = matches!(recv, Val::Union(members)
+                    if self.union_targets_complete(members, method) && members.iter().all(stateless));
                 (callees.collect(), complete)
             }
         };
