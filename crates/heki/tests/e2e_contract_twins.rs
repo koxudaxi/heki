@@ -42,11 +42,17 @@ import requests
 def wait_and_fetch() -> None:
     time.sleep(1)
     requests.get("https://example.com")
+
+
+def fetch(url: str, *, probe: bool = False) -> None:
+    if probe:
+        requests.head(url)
+    requests.get(url)
 "#;
 
 const HANDLERS: &str = r#"import time
 
-from app.util import wait_and_fetch
+from app.util import fetch, wait_and_fetch
 
 
 async def sleeps() -> None:
@@ -64,18 +70,24 @@ async def reads_file(path: str) -> str:
 
 async def suppressed() -> None:
     time.sleep(1)  # heki: ignore[EFF201]
+
+
+async def probes(url: str) -> None:
+    fetch(url, probe=False)
 "#;
 
 /// An effect boundary's report of a blocking call takes the place of the `EFF101` or `EFF105`
-/// report of the same call: one report, exact and an error where the default rule's is. A
-/// blocking call of another effect at the same call stays the default rule's, and so do the
-/// calls the boundary reports nowhere (`f.read()` after `open`, one report per effect).
+/// report of the same call: one report, exact where the default rule's is, and an error where
+/// either is. A blocking call of another effect, or another call of the same effect (the call
+/// `fetch` always runs, beside the one the boundary's chain shows), stays the default rule's,
+/// and so do the calls the boundary reports nowhere (`f.read()` after `open`, one report per
+/// effect).
 #[test]
 fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
     let p = Project::new("twins_effects");
     let config = |fail: &str| {
         format!(
-            "[project]\nname = \"app\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"app.handlers.*\"]\nforbid = [\"sleep\", \"blocking-fs\"]\n{fail}"
+            "[project]\nname = \"app\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"app.handlers.*\"]\nforbid = [\"sleep\", \"blocking-fs\", \"blocking-net\"]\n{fail}"
         )
     };
     p.write("pyproject.toml", &config(""))
@@ -83,46 +95,72 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
         .write("app/util.py", UTIL)
         .write("app/handlers.py", HANDLERS);
     let h = "app/handlers.py";
-    let taken = vec![
-        r(7, "EFF201", "exact", "error"),
-        r(11, "EFF101", "exact", "error"),
-        r(11, "EFF201", "exact", "error"),
-        r(15, "EFF201", "exact", "error"),
-        r(16, "EFF105", "heuristic", "warning"),
-        // A comment suppressing the boundary's report leaves the default rule's.
-        r(20, "EFF101", "exact", "error"),
-    ];
-    assert_eq!(found(&p, h, &[]), taken);
+    let taken = |line: u64, severity: &str| r(line, "EFF201", "exact", severity);
+    let own = |line: u64, severity: &str| r(line, "EFF201", "heuristic", severity);
+    let blocking = |line: u64| r(line, "EFF101", "exact", "error");
+    let read = r(16, "EFF105", "heuristic", "warning");
+    assert_eq!(
+        found(&p, h, &[]),
+        vec![
+            taken(7, "error"),
+            taken(11, "error"),
+            taken(11, "error"),
+            taken(15, "error"),
+            read.clone(),
+            // A comment suppressing the boundary's report leaves the default rule's.
+            blocking(20),
+            blocking(24),
+            own(24, "error"),
+        ]
+    );
     // Where the boundary's rule does not run, the default rules report as with no contract.
     assert_eq!(
         found(&p, h, &["--ignore", "EFF201"]),
         vec![
-            r(7, "EFF101", "exact", "error"),
-            r(11, "EFF101", "exact", "error"),
-            r(11, "EFF101", "exact", "error"),
+            blocking(7),
+            blocking(11),
+            blocking(11),
             r(15, "EFF105", "exact", "warning"),
-            r(16, "EFF105", "heuristic", "warning"),
-            r(20, "EFF101", "exact", "error"),
+            read.clone(),
+            blocking(20),
+            blocking(24),
         ]
     );
     // Where the default rules do not run, the boundary's reports are its own.
     assert_eq!(
         found(&p, h, &["--ignore", "EFF101,EFF105"]),
         vec![
-            r(7, "EFF201", "heuristic", "error"),
-            r(11, "EFF201", "heuristic", "error"),
-            r(15, "EFF201", "heuristic", "error"),
+            own(7, "error"),
+            own(11, "error"),
+            own(11, "error"),
+            own(15, "error"),
+            own(24, "error"),
         ]
     );
-    // `fail = false` takes nothing away from the default rule's error.
+    // Under `fail = false` the report is an error where the default rule's is, and a warning
+    // where both are.
     p.write("pyproject.toml", &config("fail = false\n"));
-    assert_eq!(found(&p, h, &[]), taken);
+    assert_eq!(
+        found(&p, h, &[]),
+        vec![
+            taken(7, "error"),
+            taken(11, "error"),
+            taken(11, "error"),
+            taken(15, "warning"),
+            read,
+            blocking(20),
+            blocking(24),
+            own(24, "warning"),
+        ]
+    );
 }
 
 const BOX: &str = r#"import functools
 
+from vendor import Model
 
-class Box:
+
+class Box(Model):
     def __init__(self) -> None:
         self.items: list[int] = []
         self.other: list[int] = []
@@ -152,50 +190,69 @@ class Box:
 class Sub(Box):
     def push(self, x: int) -> None:
         self.items.append(x)
+
+
+class Plain:
+    def __init__(self) -> None:
+        self.items: list[int] = []
+
+    @functools.cached_property
+    def total(self) -> int:
+        return sum(self.items)
+
+    def notify(self) -> None:
+        print("changed")
+
+    def add(self, x: int) -> None:
+        self.items.append(x)
 "#;
 
-/// An `invalidation` report of a write takes the place of the `MUT101` reports of the write, one
-/// per cached property the write leaves stale, also in a subclass's method. A write of a member
-/// no contract names stays `MUT101`'s, and a comment suppressing `MUT208` shows every report it
-/// took, as with no contract, and counts as used.
+/// An `invalidation` report of a write takes the place of the heuristic `MUT101` reports of the
+/// write, one per cached property the write may leave stale, also in a subclass's method. An
+/// exact `MUT101` report stays beside it: that the cache stays stale does not establish that no
+/// invalidator of the contract runs (`notify` clears nothing). A write of a member no contract
+/// names stays `MUT101`'s, and a comment suppressing `MUT208` shows every report it took, as
+/// with no contract, and counts as used.
 #[test]
 fn an_invalidation_report_takes_the_stale_cache_reports_of_its_write() {
     let p = Project::new("twins_invalidation");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"app\"\n\n[tool.heki.lint]\nextend-select = [\"MUT101\"]\nreport-unused-suppressions = true\n\n[[tool.heki.invalidation]]\nname = \"items-index\"\ntargets = [\"app.box.Box.items\"]\ninvalidators = [\"app.box.Box.reset\"]\n",
+        "[project]\nname = \"app\"\n\n[tool.heki.lint]\nextend-select = [\"MUT101\"]\nreport-unused-suppressions = true\n\n[[tool.heki.invalidation]]\nname = \"items-index\"\ntargets = [\"app.box.Box.items\", \"app.box.Plain.items\"]\ninvalidators = [\"app.box.Box.reset\", \"app.box.Plain.notify\"]\n",
     )
     .write("app/__init__.py", "")
     .write("app/box.py", BOX);
     let b = "app/box.py";
-    let stale = |line: u64| r(line, "MUT101", "exact", "error");
+    let stale = |line: u64| r(line, "MUT101", "heuristic", "warning");
+    let contract = |line: u64| r(line, "MUT208", "heuristic", "error");
+    let exact_stale = r(50, "MUT101", "exact", "error");
     assert_eq!(
         found(&p, b, &[]),
         vec![
-            r(22, "MUT208", "exact", "error"),
-            stale(25),
-            stale(25),
-            stale(28),
-            r(33, "MUT208", "exact", "error"),
+            contract(24),
+            stale(27),
+            stale(27),
+            stale(30),
+            contract(35),
+            exact_stale.clone(),
+            contract(50),
         ]
     );
     assert_eq!(
         found(&p, b, &["--ignore", "MUT208"]),
         vec![
-            stale(22),
-            stale(22),
-            stale(25),
-            stale(25),
-            stale(28),
-            stale(33),
-            stale(33),
+            stale(24),
+            stale(24),
+            stale(27),
+            stale(27),
+            stale(30),
+            stale(35),
+            stale(35),
+            exact_stale,
         ]
     );
     assert_eq!(
         found(&p, b, &["--ignore", "MUT101"]),
-        vec![
-            r(22, "MUT208", "heuristic", "error"),
-            r(33, "MUT208", "heuristic", "error"),
-        ]
+        vec![contract(24), contract(35), contract(50)]
     );
 }

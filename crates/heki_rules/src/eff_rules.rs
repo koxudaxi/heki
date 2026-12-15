@@ -297,7 +297,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
-                d.finding = Some(effect_name(r.effect).to_owned());
+                d.finding = Some(format!("{}:{}", effect_name(r.effect), d.target.as_str()));
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
@@ -6557,7 +6557,9 @@ impl<'a> Reach<'a> {
             let sites = d.sites.max(1);
             d.reached = vec![Reached { name, sites }];
         };
-        let mut emit = |found: &Found, target: String, message: String, entry| {
+        // A blocking call's report names the effect and the call that has it, as `EFF101` and
+        // `EFF105` name what they report ([`Diagnostic::finding`]).
+        let mut emit = |found: &Found, target: String, message: String, entry, finding| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
             if let Some(d) = cx.emit(
                 out,
@@ -6577,6 +6579,7 @@ impl<'a> Reach<'a> {
                     Some(called) => d.reached = called,
                     None => reaching(d, target),
                 }
+                d.finding = finding;
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
@@ -6593,6 +6596,7 @@ impl<'a> Reach<'a> {
                 name.to_owned(),
                 message,
                 forbid(b.effects.get(effect).copied()),
+                Some(format!("{name}:{sink}")),
             );
         }
         let via_first = |found: &Found| {
@@ -6610,14 +6614,14 @@ impl<'a> Reach<'a> {
                         "`{}` writes `{attr}` ({}{via})",
                         key.qualname, found.kind
                     ));
-                    emit(found, attr.clone(), message, found.entry);
+                    emit(found, attr.clone(), message, found.entry, None);
                 }
                 WriteBucket::UnresolvedKey(container) => {
                     let message = format!(
                         "`{}` writes an entry of `{container}` under a key heki cannot tell ({}{via}), where {} names some of its entries",
                         key.qualname, found.kind, b.label
                     );
-                    emit(found, format!("{container}[?]"), message, found.entry);
+                    emit(found, format!("{container}[?]"), message, found.entry, None);
                 }
             }
         }
@@ -6629,7 +6633,7 @@ impl<'a> Reach<'a> {
                 "`{}` reads `{attr}` ({}{via})",
                 key.qualname, found.kind
             ));
-            emit(found, format!("reads:{attr}"), message, found.entry);
+            emit(found, format!("reads:{attr}"), message, found.entry, None);
         }
         for (group, found) in &self.calls {
             let (target, called) = group_texts(&b.forbid_calls, group, None);
@@ -6640,7 +6644,7 @@ impl<'a> Reach<'a> {
             let message = forbids(format!("`{}` {} {called}{via}", key.qualname, found.kind));
             // The first of the targets the call matches, as the report's target lists them.
             let first = group.first().map(|&t| ("forbid-calls", t));
-            emit(found, format!("calls:{target}"), message, first);
+            emit(found, format!("calls:{target}"), message, first, None);
         }
         for (&token, (found, how, name)) in &self.environment {
             // The verb of `nondeterminism` is the first site's.
@@ -6677,6 +6681,7 @@ impl<'a> Reach<'a> {
                 token.name().to_owned(),
                 message,
                 forbid(b.token_place(token)),
+                None,
             );
         }
         for (kind, found) in &self.unjudged {
@@ -6758,7 +6763,7 @@ impl<'a> Reach<'a> {
                     (target, message)
                 }
             };
-            emit(found, target, message, None);
+            emit(found, target, message, None, None);
         }
         if let Some(position) = b.mutates_params {
             let (bits, sites) = self.mutated_params(cx, f.params.len());

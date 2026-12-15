@@ -510,10 +510,11 @@ pub struct Diagnostic {
     /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
     #[serde(skip)]
     pub baseline_never: bool,
-    /// What a report of a default rule that a contract rule reports too is about, in the names
-    /// a report of the contract rule reaches ([`Self::reached`]) or targets: the effect a call
-    /// reaches (`EFF101`, `EFF105`), the member a write changes (`MUT101`), the cached function
-    /// whose result changes (`MUT114`). Written by no output format.
+    /// What a report is about where a contract rule and a default rule can report one finding
+    /// at one place: the effect and the call that has it (`EFF101`, `EFF105`, and `EFF201` for
+    /// a forbidden effect), the member a write changes (`MUT101`), the cached function whose
+    /// result changes (`MUT114`). A contract report without one names a finding by what it
+    /// reaches ([`Self::reached`]) or targets. Written by no output format.
     #[serde(skip)]
     pub finding: Option<String>,
     /// The reports of a default rule this contract report takes the place of: those of its site
