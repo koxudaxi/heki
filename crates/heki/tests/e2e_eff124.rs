@@ -1370,6 +1370,62 @@ fn checks_through_project_functions_count_the_classes_they_let_on() {
     assert_eq!(reports(&p), expected);
 }
 
+/// Checks through calls the exception may not reach as the helper's parameter says: a
+/// `functools.partial` object holding an argument before it, and a predicate its module binds
+/// again on some path.
+const BY_HELPER_UNSURE: &str = r#"import os
+from functools import partial
+
+
+def retry_after(previous: BaseException | None, current: BaseException) -> bool:
+    return not isinstance(previous, TimeoutError)
+
+
+def retryable(error: BaseException) -> bool:
+    return False
+
+
+if os.getenv("RETRY_TIMEOUTS"):
+    retryable = lambda error: isinstance(error, TimeoutError)
+
+
+def send(payload: str) -> None:
+    print(payload)
+    raise TimeoutError()
+
+
+def submit(payload: str, previous: BaseException | None = None) -> None:
+    should_retry = partial(retry_after, previous)
+    try:
+        send(payload)
+    except TimeoutError as error:
+        if not should_retry(error):
+            raise
+        send(payload)
+
+
+def submit_flagged(payload: str) -> None:
+    try:
+        send(payload)
+    except TimeoutError as error:
+        if not retryable(error):
+            raise
+        send(payload)
+"#;
+
+#[test]
+fn checks_through_calls_that_may_bind_it_elsewhere_keep_the_report() {
+    let p = Project::new("eff124_by_helper_unsure");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/send.py", BY_HELPER_UNSURE);
+    let expected = [
+        "pkg/send.py:29: This second attempt of `send` over the same input may repeat what the call at line 25 changed before it raised `TimeoutError`: the output",
+        "pkg/send.py:38: This second attempt of `send` over the same input may repeat what the call at line 34 changed before it raised `TimeoutError`: the output",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

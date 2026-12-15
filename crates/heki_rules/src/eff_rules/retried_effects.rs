@@ -219,6 +219,7 @@ impl Judge<'_, '_> {
         let helpers = |span: Span| {
             let site = own.get(&span).filter(|s| s.constructs.is_none())?;
             let callees = site.project_callees().iter().map(|bc| Helper {
+                callee: &bc.callee,
                 returns: (index.summary(&bc.callee)).and_then(|s| s.returns_by_class.as_deref()),
                 decl: decls.function_decl(&bc.callee),
                 binds_recv: site.binds_recv,

@@ -32,7 +32,8 @@
 
 use crate::handlers::{Clause, clause_chain, dispatch_blocks, with_exit};
 use crate::infer::Inferred;
-use crate::{FunctionDecl, TypeCtx, Val};
+use crate::types::Ty;
+use crate::{FuncKey, FunctionDecl, TypeCtx, Val};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
@@ -860,6 +861,7 @@ impl Returned {
 /// classes of its parameters, its declaration, and whether the call binds its receiver to the
 /// first parameter ([`crate::CallSite::binds_recv`]), which shifts the positions.
 pub struct Helper<'h> {
+    pub callee: &'h FuncKey,
     pub returns: Option<&'h ReturnsByClass>,
     pub decl: Option<&'h FunctionDecl>,
     pub binds_recv: bool,
@@ -984,7 +986,11 @@ impl<'w, 't> ClassWalk<'w, 't> {
         blocks.sort_by_key(|b| shape.rpo_index(*b));
         let mut held: FxHashSet<VarId> = FxHashSet::from_iter([shape.copy_root(caught)]);
         for inst in blocks.iter().flat_map(|b| &f.block(*b).insts) {
-            let Some(call) = call_args(&inst.kind).filter(|c| !c.unpacks) else {
+            // A `functools.partial` object passes the arguments it holds first, which moves the
+            // positions the call's own arguments bind.
+            let partial = matches!(&inst.kind, InstKind::Call { callee_var: Some(c), .. }
+                if matches!(walk.types.ty(*c), Some(Ty::Partial(..))));
+            let Some(call) = call_args(&inst.kind).filter(|c| !c.unpacks && !partial) else {
                 continue;
             };
             let holds = |v: &VarId| held.contains(&shape.copy_root(*v));
@@ -1095,8 +1101,9 @@ impl Helper<'_> {
     /// What the call `call` gives where the values `holds` holds hold an exception of the class
     /// whose MRO is `mro` ([`ReturnsByClass::returned_for`]): the parameters it binds them to
     /// are the positions past the receiver it binds ([`Self::binds_recv`], not to a static
-    /// method), and those keywords name. `None` when the function has no such fact or the call
-    /// binds no holder.
+    /// method), and those keywords name. `None` when the function has no such fact, when its
+    /// name may hold another function on some path (`retry = lambda error: ...` under an `if`,
+    /// [`crate::ProjectDecls::holds_definition`]), or when the call binds no holder.
     fn call_returns(
         &self,
         tcx: &TypeCtx<'_>,
@@ -1104,7 +1111,11 @@ impl Helper<'_> {
         call: &CallArgs<'_>,
         holds: &dyn Fn(&VarId) -> bool,
     ) -> Option<Gives> {
-        let returns = self.returns?;
+        let holds_it = || {
+            tcx.project
+                .holds_definition(&self.callee.fqn(), tcx.asker())
+        };
+        let returns = self.returns.filter(|_| holds_it())?;
         let offset = usize::from(self.binds_recv && !self.decl.is_some_and(|d| d.is_staticmethod));
         let positions =
             (call.args.iter().enumerate()).filter_map(|(i, a)| holds(a).then_some(i + offset));
