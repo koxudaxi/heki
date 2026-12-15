@@ -1389,6 +1389,115 @@ fn a_comment_suppressing_the_contract_report_shows_the_cached_report() {
     assert_eq!(hidden, [(5, "MUT202")]);
 }
 
+const FLAG_CHOSEN_COPIES: &str = r#"from functools import cache
+
+
+@cache
+def settings(lang: str) -> dict:
+    return {"lang": lang}
+
+
+@cache
+def plain(lang: str) -> dict:
+    return {"lang": lang}
+
+
+class Holder:
+    def __init__(self) -> None:
+        self._t: dict = {}
+
+    def table(self) -> dict:
+        return self._t
+
+
+def change(d: dict) -> None:
+    d["x"] = 1
+
+
+def render(lang, preview: bool = False):
+    data = settings(lang).copy() if preview else settings(lang)
+    if preview:
+        data["title"] = "Preview"
+    return data
+
+
+def render_plain(h: Holder, preview: bool = False):
+    data = h.table().copy() if preview else h.table()
+    if preview:
+        data["title"] = "Preview"
+    return data
+
+
+def statement_form(lang, preview: bool = False):
+    if preview:
+        data = plain(lang).copy()
+    else:
+        data = plain(lang)
+    if preview:
+        data.update(title="Preview")
+    return data
+
+
+def negated(lang, live: bool = True):
+    data = plain(lang) if live else plain(lang).copy()
+    if not live:
+        change(data)
+    return data
+
+
+def other_flag(lang, preview: bool = False, debug: bool = False):
+    data = plain(lang).copy() if preview else plain(lang)
+    if debug:
+        data["title"] = "Preview"
+    return data
+
+
+def wrong_side(lang, preview: bool = False):
+    data = plain(lang).copy() if preview else plain(lang)
+    if not preview:
+        data["title"] = "Live"
+    return data
+
+
+def flag_in_loop(langs):
+    for lang in langs:
+        preview = lang.startswith("x")
+        data = plain(lang).copy() if preview else plain(lang)
+        if preview:
+            data["title"] = "Preview"
+
+
+def rebound_flag(lang, preview: bool = False):
+    data = plain(lang).copy() if preview else plain(lang)
+    preview = not preview
+    if preview:
+        data["title"] = "Preview"
+    return data
+"#;
+
+/// A change under a test of a condition that also chose, by the same outcome, a copy over the
+/// shared value is a change of the copy: no report under `MUT114` or `MUT202`, for a conditional
+/// expression and an `if` statement, a negated test, and a helper changing its argument. The
+/// change is still reported under a test of another condition, on the side that keeps the shared
+/// value, for a condition a loop sets again, and for one rebound between the tests.
+#[test]
+fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
+    let p = Project::new("mut114_flag_chosen_copies");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"m\"\n\n[[tool.heki.readonly-returns]]\nname = \"shared\"\nproducers = [\"m.settings\", \"m.Holder.table\"]\n",
+    )
+    .write("m.py", FLAG_CHOSEN_COPIES);
+    let found: Vec<(u64, String)> = (diagnostics(&p, &["--heuristic"]).iter())
+        .map(|d| {
+            let line = d["line"].as_u64().unwrap();
+            (line, d["rule_code"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    let cached = |line: u64| (line, "MUT114".to_owned());
+    assert_eq!(found, vec![cached(60), cached(67), cached(76), cached(83)]);
+}
+
 const MEMO_OR_DECLARED: &str = r#"_CACHE = {}
 
 

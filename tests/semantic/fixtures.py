@@ -953,6 +953,22 @@ def caller_corrupts_shared_cache() -> None:
     schema["fields"].append("corrupted")
 
 
+def copy_under_flag_tn(preview: bool) -> dict[str, list[str]]:
+    schema = dict(get_shared_schema("user")) if preview else get_shared_schema("user")
+    if preview:
+        # MUST NOT report MUT114: the change runs only where the flag chose the copy
+        schema["title"] = []
+    return schema
+
+
+def shared_under_flag_tp(preview: bool) -> dict[str, list[str]]:
+    schema = dict(get_shared_schema("user")) if preview else get_shared_schema("user")
+    if not preview:
+        # EXPECT: MUT114 (the change runs where the flag chose the cached dictionary)
+        schema["title"] = []
+    return schema
+
+
 class _Schemas:
     @property
     def shared(self) -> dict[str, list[str]]:

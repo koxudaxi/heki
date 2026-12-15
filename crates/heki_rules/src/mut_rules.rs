@@ -31,9 +31,11 @@ use heki_env::modes::{
 };
 use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
-    self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
+    self, Answer, Budget, Def, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
-use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
+use heki_ir::{
+    BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, Terminator, UnaryOpKind, VarId,
+};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -5798,9 +5800,21 @@ struct Mut202Fn<'a> {
     cached: std::cell::OnceCell<FxHashMap<VarId, MustResult<'a>>>,
     /// The function's tables of definitions and block order (built on the first need).
     shape: std::cell::OnceCell<FnShape<'a>>,
+    /// The blocks one outcome of a condition leads to ([`Self::decided`], built on the first
+    /// need).
+    decided: std::cell::OnceCell<Vec<Decided>>,
     /// The project functions the function calls, by their dotted names (built on the first
     /// explanation of a `MUT114` report, [`Self::cached_function`]).
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
+}
+
+/// A block only one outcome of a test leads to: only the edge of that outcome enters it.
+struct Decided {
+    target: BlockId,
+    /// The condition tested.
+    cond: VarId,
+    /// The outcome: the condition is truthy.
+    truthy: bool,
 }
 
 /// A tuple a project function returns, as one a value may be: the function's tuple positions, the
@@ -5997,6 +6011,7 @@ impl<'a> Mut202Fn<'a> {
             facts_by_call: std::cell::OnceCell::new(),
             cached: std::cell::OnceCell::new(),
             shape: std::cell::OnceCell::new(),
+            decided: std::cell::OnceCell::new(),
             callees_by_fqn: std::cell::OnceCell::new(),
         }
     }
@@ -6677,9 +6692,98 @@ impl<'a> Mut202Fn<'a> {
         grew
     }
 
-    /// Read-only origin of `var` when mutating its own top level is a violation.
-    fn guarded(&self, var: VarId) -> Option<&Ro> {
-        self.ro.get(&var).filter(|r| r.shared().object)
+    /// Read-only origin of `var` in the block `at` when mutating its own top level is a
+    /// violation.
+    fn guarded(&self, var: VarId, at: BlockId) -> Option<Cow<'_, Ro>> {
+        self.origin_at(var, at).filter(|r| r.shared().object)
+    }
+
+    /// The read-only origin `var` has in the block `at`: for a value a phi merges, the origins of
+    /// the incoming values whose edge a test of a condition also tested on the way to `at` leaves
+    /// possible. A value chosen where `flag` was false (`settings().copy() if flag else
+    /// settings()`) is not the one a block reached only where `flag` is true (`if flag:`) sees.
+    fn origin_at(&self, var: VarId, at: BlockId) -> Option<Cow<'_, Ro>> {
+        let r = self.ro.get(&var)?;
+        let shape = &self.ix.shape;
+        let Def::Phi(block, index) = shape.def(shape.copy_root(var)) else {
+            return Some(Cow::Borrowed(r));
+        };
+        let decided = self.decided();
+        let dominators = shape.dominators();
+        let outcomes =
+            |b: BlockId| (decided.iter()).filter(move |d| dominators.dominates(d.target, b));
+        let at_site: Vec<&Decided> = outcomes(at).collect();
+        let ruled_out = |pred: BlockId| {
+            outcomes(pred)
+                .any(|d| (at_site.iter()).any(|s| s.cond == d.cond && s.truthy != d.truthy))
+        };
+        let incoming = &self.f.block(block).phis[index as usize].incoming;
+        if !incoming.iter().any(|(pred, _)| ruled_out(*pred)) {
+            return Some(Cow::Borrowed(r));
+        }
+        (incoming.iter())
+            .filter(|(pred, _)| !ruled_out(*pred))
+            .filter_map(|(_, v)| self.ro.get(v))
+            .fold(None::<Ro>, |acc, r| {
+                Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
+            })
+            .map(Cow::Owned)
+    }
+
+    /// The blocks only one outcome of a test leads to, with the condition tested and the
+    /// outcome, for the conditions two tests read that keep one value for the whole call: a
+    /// parameter, or a value defined outside every loop (built on the first need).
+    fn decided(&self) -> &[Decided] {
+        self.decided.get_or_init(|| {
+            let shape = &self.ix.shape;
+            // The condition a test reads, and whether the test's `then` edge means it is truthy.
+            let tested = |cond: VarId| {
+                let root = shape.copy_root(cond);
+                match shape.inst(root).map(|i| &i.kind) {
+                    Some(InstKind::UnaryOp {
+                        op: UnaryOpKind::Not,
+                        operand,
+                        ..
+                    }) => (shape.copy_root(*operand), false),
+                    _ => (root, true),
+                }
+            };
+            let once = |v: VarId| match shape.def(v) {
+                Def::Param => true,
+                Def::Inst(b, _) | Def::Phi(b, _) => shape.innermost_index(b).is_none(),
+                Def::None => false,
+            };
+            let mut decided = Vec::new();
+            for bb in &self.f.blocks {
+                let Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } = &bb.terminator
+                else {
+                    continue;
+                };
+                let (cond, truthy) = tested(*cond);
+                for (target, truthy) in [(*then_bb, truthy), (*else_bb, !truthy)] {
+                    if shape.preds(target) == [bb.id] && bb.exc_target != Some(target) {
+                        decided.push(Decided {
+                            target,
+                            cond,
+                            truthy,
+                        });
+                    }
+                }
+            }
+            let mut tests: FxHashMap<VarId, FxHashSet<BlockId>> = FxHashMap::default();
+            for d in &decided {
+                tests
+                    .entry(d.cond)
+                    .or_default()
+                    .insert(shape.preds(d.target)[0]);
+            }
+            decided.retain(|d| tests[&d.cond].len() > 1 && once(d.cond));
+            decided
+        })
     }
 
     fn run(mut self, out: &mut Vec<Diagnostic>) {
@@ -6712,7 +6816,7 @@ impl<'a> Mut202Fn<'a> {
                 if memo_fills.contains(&at) {
                     continue;
                 }
-                if let Some(change) = self.violation(inst)
+                if let Some(change) = self.violation(bb.id, inst)
                     && reported.insert(inst.span)
                 {
                     self.report(out, inst, &change);
@@ -6852,7 +6956,7 @@ impl<'a> Mut202Fn<'a> {
 
     /// The change `inst` makes to a shared value, itself or through a project function it
     /// hands the value to.
-    fn violation(&self, inst: &'a Inst) -> Option<SharedChange> {
+    fn violation(&self, at: BlockId, inst: &'a Inst) -> Option<SharedChange> {
         let changed = match &inst.kind {
             InstKind::AttrStore { obj, .. }
             | InstKind::AttrDelete { obj, .. }
@@ -6867,7 +6971,7 @@ impl<'a> Mut202Fn<'a> {
             }
             _ => self.container_method_receiver(inst),
         };
-        if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v)?))) {
+        if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v, at)?))) {
             let object = |s: Shared| s.object;
             return Some(SharedChange {
                 origin: r.broken_by(object)?,
@@ -6885,12 +6989,17 @@ impl<'a> Mut202Fn<'a> {
         site_calls(&def, self.sites, inst, false)
             .chain(site_calls(&def, self.sites, inst, true))
             .filter(|call| !call.site.is_some_and(CallSite::passes_copies))
-            .find_map(|call| self.call_violation(inst, &call))
+            .find_map(|call| self.call_violation(at, inst, &call))
     }
 
-    fn call_violation(&self, inst: &Inst, call: &CallParts<'a>) -> Option<SharedChange> {
+    fn call_violation(
+        &self,
+        at: BlockId,
+        inst: &Inst,
+        call: &CallParts<'a>,
+    ) -> Option<SharedChange> {
         for (key, _, pos, var) in call.bound_arguments(self.cx) {
-            let Some(r) = self.ro.get(&var) else {
+            let Some(r) = self.origin_at(var, at) else {
                 continue;
             };
             // Summaries track parameters 0..64 (`mutated_param_paths` keys are `u8`).
