@@ -499,7 +499,7 @@ pub struct Diagnostic {
     /// Written by no output format.
     #[serde(skip)]
     pub folded: Vec<(String, u32)>,
-    /// A contract of the report has `fail = true`, `lint.fail` names its rule, or the report it
+    /// A contract of the report has `fail = true`, `lint.fail` names its rule, or a report it
     /// takes fails the run ([`Self::takes_report_of`]): the report fails the run whatever its
     /// tier and severity ([`Self::fails_run`]). Set once the contracts of a report are known
     /// (`heki_rules::check_project`) and written by no output format.
@@ -510,13 +510,19 @@ pub struct Diagnostic {
     /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
     #[serde(skip)]
     pub baseline_never: bool,
-    /// The report of a default rule this contract report takes the place of (the `MUT114` report
-    /// of a change of what a cached function a contract names returned). The report has its
-    /// tier, which rests on that report's premises, fails the run and is as severe as that
-    /// report, and where a comment suppresses this report but not that one, that one is shown.
-    /// Set by the rule and written by no output format.
+    /// What a report of a default rule that a contract rule reports too is about, in the names
+    /// a report of the contract rule reaches ([`Self::reached`]) or targets: the effect a call
+    /// reaches (`EFF101`, `EFF105`), the member a write changes (`MUT101`), the cached function
+    /// whose result changes (`MUT114`). Written by no output format.
     #[serde(skip)]
-    pub takes_report_of: Option<Box<Diagnostic>>,
+    pub finding: Option<String>,
+    /// The reports of a default rule this contract report takes the place of: those of its site
+    /// whose finding it reaches ([`Self::finding`]). The report has the stronger tier of theirs
+    /// and its own, fails the run and is as severe where one of them does, and where a comment
+    /// suppresses this report but not them, they are shown. Set once every rule has reported
+    /// (`heki_rules::check_project`) and written by no output format.
+    #[serde(skip)]
+    pub takes_report_of: Vec<Diagnostic>,
 }
 
 /// Why a heuristic report of an exact rule is not exact.
@@ -619,9 +625,6 @@ impl Diagnostic {
         }
         for edit in self.fix.iter_mut().flatten() {
             edit.replacement.render(sources);
-        }
-        if let Some(taken) = &mut self.takes_report_of {
-            taken.render(sources);
         }
     }
 
@@ -3302,7 +3305,8 @@ mod tests {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
-            takes_report_of: None,
+            finding: None,
+            takes_report_of: Vec::new(),
         }
     }
 

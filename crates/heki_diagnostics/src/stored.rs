@@ -66,7 +66,9 @@ struct Whole {
     // Read by the last steps of the analysis only (`heki_rules::check_project`), before the
     // cache keeps the reports.
     #[serde(skip)]
-    takes_report_of: Option<Box<Diagnostic>>,
+    finding: Option<String>,
+    #[serde(skip)]
+    takes_report_of: Vec<Diagnostic>,
 }
 
 /// The related locations of a report, their messages as the cache keeps texts.

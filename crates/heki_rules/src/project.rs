@@ -1482,7 +1482,8 @@ impl FileError {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
-            takes_report_of: None,
+            finding: None,
+            takes_report_of: Vec::new(),
         })
     }
 
@@ -2499,35 +2500,42 @@ fn retain_unsuppressed_recording<'f>(
         })
         .collect();
     let judged = run.unused_reported() || run.codes_required() || run.inline_reported();
-    // A contract report that a comment suppresses gives back the default rule's report it took
-    // the place of ([`Diagnostic::takes_report_of`]) where no comment suppresses that one: a
-    // suppression of the contract's rule leaves the default rule's report as with no contract.
+    // A contract report that a comment suppresses gives back the default rule's reports it took
+    // the place of ([`Diagnostic::takes_report_of`]) where no comment suppresses them: a
+    // suppression of the contract's rule leaves the default rule's reports as with no contract.
+    // They are of one rule and line, so one comment suppresses all of them or none.
+    let mut given_back = Vec::new();
     for d in diags.iter_mut() {
-        let (Some(taken), Some((_, ign, suppressed))) = (
-            d.takes_report_of.as_deref(),
-            ignores.get_mut(d.path.as_path()),
-        ) else {
+        let (Some(first), Some((_, ign, suppressed))) =
+            (d.takes_report_of.first(), ignores.get_mut(d.path.as_path()))
+        else {
             continue;
         };
         let by: Vec<usize> = ign
             .suppressing(d.line, &d.rule_code, &d.rule_slug)
             .collect();
-        if by.is_empty() || ign.is_suppressed(taken.line, &taken.rule_code, &taken.rule_slug) {
+        if by.is_empty() || ign.is_suppressed(first.line, &first.rule_code, &first.rule_slug) {
             continue;
         }
         for &i in &by {
             suppressed[i].insert(d.rule_code.clone());
         }
-        let taken = (*taken).clone();
+        let mut taken = d.takes_report_of.clone().into_iter();
+        let first = taken.next().expect("a first report taken");
+        given_back.extend(taken);
         if let Some(hidden) = hidden.as_deref_mut() {
             let by = HiddenBy::Comment(ign.suppressions()[by[0]].clone());
             hidden.push(Hidden {
-                report: std::mem::replace(d, taken),
+                report: std::mem::replace(d, first),
                 by,
             });
         } else {
-            *d = taken;
+            *d = first;
         }
+    }
+    if !given_back.is_empty() {
+        diags.append(&mut given_back);
+        heki_diagnostics::sort_diagnostics(diags);
     }
     diags.retain(|d| {
         let mut kept = true;
@@ -2548,9 +2556,9 @@ fn retain_unsuppressed_recording<'f>(
                 }
                 kept = false;
             }
-            // The report a contract report took the place of is hidden with it: the comments
-            // that suppress it on its line count as used.
-            if let Some(taken) = d.takes_report_of.as_deref().filter(|_| judged && !kept) {
+            // The reports a contract report took the place of are hidden with it: the comments
+            // that suppress them on their line count as used.
+            if let Some(taken) = d.takes_report_of.first().filter(|_| judged && !kept) {
                 for i in ign.suppressing(taken.line, &taken.rule_code, &taken.rule_slug) {
                     suppressed[i].insert(taken.rule_code.clone());
                 }
@@ -2716,7 +2724,8 @@ impl SuppressionReport {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
-            takes_report_of: None,
+            finding: None,
+            takes_report_of: Vec::new(),
         }
     }
 }

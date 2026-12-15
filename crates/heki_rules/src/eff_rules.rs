@@ -297,6 +297,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
+                d.finding = Some(effect_name(r.effect).to_owned());
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }

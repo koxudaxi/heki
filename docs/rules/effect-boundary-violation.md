@@ -301,6 +301,14 @@ getter writes while rendering, or a store operation whose writes depend on its a
 write that constructs the object it writes is not (`fresh-objects = "allow"`). Treat its
 reports as candidates to review, or narrow `forbid-writes`, rather than gating on it.
 
+A blocking call in an `async def` that `EFF101` or `EFF105` reports at the same place, whose
+effect the boundary forbids, is one finding: where this rule runs on the file, its report takes
+the place of theirs, with the stronger tier and severity of theirs and its own, so it is exact
+and an error where the `EFF101` report is, also under `fail = false`. A blocking call of another
+effect at the same place stays theirs. A comment that suppresses this report but not theirs on
+its line leaves their reports as with no contract, and where this rule does not run on the file
+(not selected, ignored, or ignored for the file), they report as with no contract.
+
 ## What a report states
 
 A report states that a function of a declared effect boundary reaches a forbidden effect, directly

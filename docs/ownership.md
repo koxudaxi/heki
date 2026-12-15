@@ -128,6 +128,14 @@ app/cart.py:11:5: MUT208 (write-without-invalidation) [error, heuristic] `remove
 The table sets no `fail`, so the report fails the run (`fail = true` is the default). With
 `fail = false` it is a warning and the run exits with code 0.
 
+A write that leaves a `@cached_property` stale, which `MUT101` (opt-in) reports, is one report
+with `MUT208`'s of the same write: the `MUT208` report takes the place of the `MUT101` reports
+of the write, one per cached property, exact and an error where they are. A comment suppressing
+only `MUT208` there, or a run in which `MUT208` does not run on the file, leaves the `MUT101`
+reports as with no contract. Tier: heuristic, contract
+([`MUT208`](rules/write-without-invalidation.md)), with the tier of the reports it takes the
+place of.
+
 ### Which contract do I need?
 
 | If the rule you have in mind says | Use |

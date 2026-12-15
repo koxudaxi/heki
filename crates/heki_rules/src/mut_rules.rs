@@ -604,6 +604,11 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 ) {
                         d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
                         d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
+                        // The member written, as `MUT208` names it: the attribute of the
+                        // writer's class.
+                        d.finding = (cx.index.summary(&w.writer.key))
+                            .and_then(|s| s.owner_class_qualname.as_deref())
+                            .map(|class| format!("{}.{class}.{}", w.writer.key.module, w.attr));
                     }
                 }
                 if read {
@@ -1921,9 +1926,8 @@ fn target_hits<'t>(
 /// none. The site itself stays for every other rule (`MUT120` judges the property). Rebinding a
 /// property runs its setter, whose own writes are recorded where it runs, and a helper's write
 /// on a property with a setter may be such a rebinding: both stay the property's. The getters
-/// are those the code of `function`
-/// may run ([`kept_values::asker_of`]): a test subclass overriding the property changes no
-/// production write.
+/// are those the code of `function` may run ([`kept_values::asker_of`]): a test subclass
+/// overriding the property changes no production write.
 pub(crate) fn attributed<'s>(
     decls: &ProjectDecls,
     function: &FuncKey,
@@ -6720,10 +6724,8 @@ impl<'a> Mut202Fn<'a> {
     /// Report the change `inst` makes to a shared value: under `MUT202` for a declared
     /// producer, of the contracts under whose sharing it is a change, and under `MUT114` for a
     /// cached function, exact when its narrowed claim holds ([`Self::cached_change_steps`]).
-    /// A contract naming the cached function whose result changes takes the change where `MUT202`
-    /// runs on the file: its report stands in place of `MUT114`'s, with that report's tier, and
-    /// fails the run and is as severe as that report ([`Diagnostic::takes_report_of`]).
-    /// Elsewhere `MUT114` reports the change as with no contract.
+    /// A `MUT202` report of the cached function whose result changes takes the place of the
+    /// `MUT114` report once every rule has reported (`gates::take_twin_reports`).
     fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: &SharedChange) {
         let SharedChange {
             origin,
@@ -6731,15 +6733,10 @@ impl<'a> Mut202Fn<'a> {
             chain,
             contracts,
         } = change;
-        let changed = *changed;
-        // The `MUT114` report of the change, made first: a contract report may take its place.
-        let mut cached = Vec::new();
         if let Some(r) = &origin.cached {
-            self.report_cached(&mut cached, inst, changed, r, chain);
+            self.report_cached(out, inst, *changed, r, chain);
         }
         let declared = (origin.declared.as_ref()).filter(|_| self.cx.enabled("MUT202", self.unit));
-        let taken =
-            (declared.zip(origin.cached.as_ref())).is_some_and(|(d, c)| d.producer == c.producer);
         if let Some(r) = declared {
             let (through, related) = through(r, chain);
             // The message of the first contract of the report that has one.
@@ -6770,14 +6767,7 @@ impl<'a> Mut202Fn<'a> {
             // `declared` is only set where `MUT202` runs on this unit, so `emit` builds the report.
             let d = d.expect("MUT202 is enabled on this unit");
             d.contracts.clone_from(contracts);
-            // `MUT202`'s own claims are heuristic: the report takes the tier of the one it
-            // stands in for.
-            if taken && let Some(taken) = cached.pop() {
-                d.certainty = taken.certainty;
-                d.takes_report_of = Some(Box::new(taken));
-            }
         }
-        out.append(&mut cached);
     }
 
     /// Report under `MUT114` the change `inst` makes to `changed`, the result of the cached
@@ -6830,6 +6820,7 @@ impl<'a> Mut202Fn<'a> {
         };
         let tier = premises::tier("MUT114", exact.is_some());
         d.certainty = tier.at_most(d.certainty);
+        d.finding = Some(r.producer.clone());
         if self.cx.open_premises && tier == Certainty::Heuristic {
             let mut open: Vec<OpenPremise> = Vec::new();
             self.cached_change_steps(inst, changed, r, chain, &mut |(cause, about)| {

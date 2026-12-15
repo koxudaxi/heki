@@ -7,7 +7,9 @@
 use crate::contracts::contract_table_of_rule;
 use crate::find_rule;
 use crate::selection::RuleSelection;
-use heki_diagnostics::{BaselineKey, ContractLocation, Diagnostic, EntryContract, Reached};
+use heki_diagnostics::{
+    BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached,
+};
 use heki_env::{BaselineMode, DefinedAt, HekiConfig, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -242,9 +244,9 @@ pub(crate) fn add_contract_facts(
     };
     for d in diags {
         facts(d);
-        // A contract report taking a default rule's report in its place fails the run, and is
-        // as severe, as that report ([`Diagnostic::takes_report_of`]).
-        if let Some(taken) = &mut d.takes_report_of {
+        // A contract report taking default rules' reports in their place fails the run, and is
+        // as severe, where one of them does ([`Diagnostic::takes_report_of`]).
+        for taken in &mut d.takes_report_of {
             facts(taken);
             d.fails_run_by_config |= taken.fails_run_by_config;
             if taken.severity == Severity::Error {
@@ -252,6 +254,65 @@ pub(crate) fn add_contract_facts(
             }
         }
     }
+}
+
+/// The default rule that reports, by contract rule, a finding a report of the contract rule can
+/// stand for ([`take_twin_reports`]).
+const TWINS: [(&str, &str); 4] = [
+    ("EFF201", "EFF101"),
+    ("EFF201", "EFF105"),
+    ("MUT202", "MUT114"),
+    ("MUT208", "MUT101"),
+];
+
+/// One report per finding of a contract rule and the default rule that reports it too
+/// ([`TWINS`]): a contract report takes the place of the default rule's reports of its site (its
+/// file, span and function) whose finding ([`Diagnostic::finding`]) it reaches or targets
+/// ([`Diagnostic::takes_report_of`]), with the stronger tier of theirs and its own. Where the
+/// contract rule does not run, or reports nothing there, the default rule's reports stay.
+/// `diags` are sorted ([`heki_diagnostics::sort_diagnostics`]): the reports of one place are
+/// next to each other.
+pub(crate) fn take_twin_reports(diags: &mut Vec<Diagnostic>) {
+    let same_place =
+        |a: &Diagnostic, b: &Diagnostic| a.path == b.path && a.span.start == b.span.start;
+    let mut taken = vec![false; diags.len()];
+    let mut start = 0;
+    while start < diags.len() {
+        let end = start
+            + diags[start..]
+                .iter()
+                .take_while(|d| same_place(d, &diags[start]))
+                .count();
+        for c in start..end {
+            for t in start..end {
+                if !taken[t] && stands_for(&diags[c], &diags[t]) {
+                    taken[t] = true;
+                    let report = diags[t].clone();
+                    let contract = &mut diags[c];
+                    if report.certainty == Certainty::Exact {
+                        contract.certainty = Certainty::Exact;
+                    }
+                    contract.takes_report_of.push(report);
+                }
+            }
+        }
+        start = end;
+    }
+    let mut taken = taken.into_iter();
+    diags.retain(|_| !taken.next().expect("a flag per report"));
+}
+
+/// Whether the contract report `contract` stands for the default report `other` of its place
+/// ([`take_twin_reports`]).
+fn stands_for(contract: &Diagnostic, other: &Diagnostic) -> bool {
+    let twins = TWINS.contains(&(contract.rule_code.as_str(), other.rule_code.as_str()));
+    let reaches = |finding: &String| {
+        contract.target == finding.as_str() || contract.reached.iter().any(|r| r.name == *finding)
+    };
+    twins
+        && contract.span == other.span
+        && contract.qualname == other.qualname
+        && other.finding.as_ref().is_some_and(reaches)
 }
 
 /// The facts the contracts of `kind` give the report `d` of a contract rule: whether one fails

@@ -2301,6 +2301,7 @@ pub fn check_project(
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
     gates::fold_reports(&mut out);
+    gates::take_twin_reports(&mut out);
     if let Some(tests) = cx.relax_slowdown_tests() {
         out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
     }
@@ -2319,13 +2320,6 @@ pub fn check_project(
 fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
     let unlocked = &premises::UNLOCKED_LIBRARY_TYPE;
     for d in reports {
-        // A contract report taking a default rule's report claims what that one does, from the
-        // same function.
-        if let Some(taken) = &mut d.takes_report_of {
-            cap_environment_reports(cx, std::slice::from_mut(&mut **taken));
-            d.certainty = taken.certainty;
-            continue;
-        }
         if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx.index, d) {
             continue;
         }
@@ -2775,7 +2769,8 @@ impl<'a> CheckContext<'a> {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
-            takes_report_of: None,
+            finding: None,
+            takes_report_of: Vec::new(),
         });
         out.last_mut()
     }

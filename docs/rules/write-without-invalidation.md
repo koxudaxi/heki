@@ -59,6 +59,13 @@ themselves, by fully qualified name
 and special methods do not count. JSON output gives them with their files as `allowed_examples`
 (`fqn`, `path`).
 
+A write that `MUT101` reports for leaving a `cached_property` stale is one finding with this
+rule's report of the same write: where this rule runs on the file, its report takes the place of
+the `MUT101` reports of the write (one per cached property), with the stronger tier and severity
+of theirs and its own. A comment that suppresses this report but not `MUT101` on its line leaves
+the `MUT101` reports as with no contract, and where this rule does not run on the file, `MUT101`
+reports as with no contract.
+
 ## What a report states
 
 A report states that, after a write to a target of an `invalidation` contract, some path to the
