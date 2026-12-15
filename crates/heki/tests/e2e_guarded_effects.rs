@@ -4008,7 +4008,9 @@ fn constant_arguments_switch_guarded_effects_off() {
 /// and called with its options, and a `contextmanager` function of another module applied with
 /// a call) takes `notify=False` as the call wrote it. A decorator heki does not know, or one
 /// that changes the keywords, may hand it other arguments.
-const DECORATED_FLAGS: &str = r#"import httpx
+const DECORATED_FLAGS: &str = r#"import os
+
+import httpx
 from django.db import transaction
 from django.db.transaction import atomic
 from vendor import audited
@@ -4058,6 +4060,21 @@ class Engine:
         if notify:
             self._notify(url)
 
+    @traced("upsert") if os.getenv("DEBUG") else always_notify
+    def upsert_either(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @transaction.atomic(using="replica") if os.getenv("DEBUG") else atomic
+    def upsert_both_atomic(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
+    @transaction.atomic(using="replica") if os.getenv("DEBUG") else always_notify
+    def upsert_either_atomic(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
 
 def backfill(engine: Engine, urls: list[str]) -> None:
     for url in urls:
@@ -4067,6 +4084,9 @@ def backfill(engine: Engine, urls: list[str]) -> None:
         engine.upsert_traced(url, notify=False)
         engine.upsert_audited(url, notify=False)  # EFF102
         engine.upsert_notified(url, notify=False)  # EFF102
+        engine.upsert_both_atomic(url, notify=False)
+        engine.upsert_either(url, notify=False)  # EFF102
+        engine.upsert_either_atomic(url, notify=False)  # EFF102
 
 
 def notify_all(engine: Engine, urls: list[str]) -> None:

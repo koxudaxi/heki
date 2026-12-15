@@ -3225,16 +3225,15 @@ impl EffectSummary {
     }
 
     /// Whether a call binds the instance it is made on to the function's first parameter: a
-    /// method that is neither a static nor a class method.
+    /// method that is neither a static nor a class method on any branch of a conditional
+    /// decorator.
     pub fn binds_self(&self) -> bool {
         self.owner_class_qualname.is_some()
-            && !self.decorators.iter().any(|d| {
-                let head = d.split('(').next().unwrap_or(d).trim();
-                matches!(
-                    head.rsplit('.').next(),
-                    Some("staticmethod" | "classmethod")
-                )
-            })
+            && !heki_ast::decorated_with(
+                &self.decorators,
+                &["staticmethod", "classmethod"],
+                heki_ast::Branches::Any,
+            )
     }
 
     /// Which of the function's facts its own body is: a generator function's body runs when
@@ -5940,12 +5939,10 @@ fn read_only_as(
         .collect()
 }
 
-/// Whether `decorators` make a function an abstract method (`@abc.abstractmethod`).
+/// Whether `decorators` may make a function an abstract method (`@abc.abstractmethod`), on any
+/// branch of a conditional one: a call may run an override instead.
 pub(crate) fn is_abstract_method(decorators: &[String]) -> bool {
-    decorators.iter().any(|d| {
-        let base = d.split('(').next().unwrap_or(d).trim();
-        base == "abstractmethod" || base.ends_with(".abstractmethod")
-    })
+    heki_ast::decorated_with(decorators, &["abstractmethod"], heki_ast::Branches::Any)
 }
 
 #[cfg(test)]

@@ -102,7 +102,6 @@ struct Indexes {
     changed_paths: BTreeMap<String, PathChange>,
     copy_registered: FxHashSet<String>,
     families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
-    open_instance_tests: FxHashSet<String>,
     setstate_called: bool,
     pytest_modules: FxHashMap<String, Vec<String>>,
     rebound_owners: FxHashSet<String>,
@@ -258,16 +257,6 @@ const MAX_STAR_IMPORT_DEPTH: usize = 128;
 /// statement and its place among the bases (`<unknown pkg.mod.Left 0>`), so two unknown bases
 /// never order each other in an MRO, as two distinct classes do not.
 const UNKNOWN_BASE: &str = "<unknown";
-
-/// The classes along the MRO of a metaclass that decide nothing themselves: `type`, which
-/// `abc.ABCMeta` derives from, and `object`.
-const PLAIN_METACLASS_MRO: [&str; 5] = [
-    "type",
-    "builtins.type",
-    "abc.ABCMeta",
-    "object",
-    "builtins.object",
-];
 
 /// Whether the base `base` of a [`ClassDecl`] is one heki names no class for
 /// ([`UNKNOWN_BASE`]).
@@ -2628,15 +2617,6 @@ pub struct ModuleDecls {
     /// for a class heki cannot name ([`ProjectDecls::implementers`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub abc_registrations: BTreeMap<String, BTreeSet<String>>,
-    /// The classes whose class methods register a class with `cls` (`cls.register(plugin)`),
-    /// by fqn: a call through the class or a subclass registers with that class.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub cls_registrations: BTreeSet<String>,
-    /// The classes whose own `def register`, which a `register` call through them or a
-    /// subclass runs in place of `ABCMeta.register`, calls nothing but builtins, as a plugin
-    /// table filling a dict does: it registers no class with the ABC. By fqn.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub table_registers: BTreeSet<String>,
     /// What the module binds its globals to (in its body, and in functions declaring them
     /// `global`), for the globals one binding of which is a queue: the join of every binding
     /// (`crate::capacity`). Any other global has an unknown capacity.
@@ -3126,13 +3106,15 @@ impl ModuleDecls {
 
     /// Whether the decorator `text` of a function of this module is one of `names`
     /// (`cached_property`, `lru_cache`, ...) by the last name of the symbol its head is bound
-    /// to ([`Self::decorator_symbol`]): an alias counts by that symbol's last name (`from
-    /// functools import cached_property as cached`, `cached = functools.cached_property`); an
-    /// object the module binds itself is none of `names` (an identity `def cache(fn)` caches
-    /// nothing).
-    pub fn decorator_is(&self, text: &str, names: &[&str]) -> bool {
-        self.decorator_symbol(text)
-            .is_some_and(|s| names.contains(&s.rsplit('.').next().unwrap_or(&s)))
+    /// to ([`Self::decorator_symbol`]), on the branches of a conditional one that `branches`
+    /// takes: an alias counts by that symbol's last name (`from functools import
+    /// cached_property as cached`, `cached = functools.cached_property`); an object the module
+    /// binds itself is none of `names` (an identity `def cache(fn)` caches nothing).
+    pub fn decorator_is(&self, text: &str, names: &[&str], branches: heki_ast::Branches) -> bool {
+        branches.hold(text, |_, _, branch| {
+            self.decorator_symbol(branch)
+                .is_some_and(|s| names.contains(&s.rsplit('.').next().unwrap_or(&s)))
+        })
     }
 
     /// The symbol the head of the decorator `text` is bound to at module scope: through this
@@ -3143,6 +3125,9 @@ impl ModuleDecls {
     /// store of the name).
     pub fn decorator_symbol(&self, text: &str) -> Option<String> {
         let (head, _) = decorator_parts(text);
+        if head.is_empty() {
+            return None;
+        }
         let first = head.split('.').next().unwrap_or(head);
         if self.imports.contains_key(first) || self.aliases.contains_key(first) {
             self.resolve_dotted(head, false)
@@ -4123,8 +4108,14 @@ pub(crate) fn string_literal(text: &str) -> Option<&str> {
 }
 
 /// A decorator's head and the arguments of its call (`record` and `frozen=False` of
-/// `record(frozen=False)`; no arguments without a call).
+/// `record(frozen=False)`; no arguments without a call). A decorator of another form has an
+/// empty head, which names nothing, and no arguments: a conditional one decorates with either
+/// branch ([`heki_ast::decorator_uses`]), so with no one object, and the reader of one object
+/// takes it as a decorator heki does not know.
 fn decorator_parts(text: &str) -> (&str, &str) {
+    if !heki_ast::decorator_is_plain(text) {
+        return ("", "");
+    }
     match text.split_once('(') {
         Some((h, rest)) => (h.trim(), rest.trim_end().strip_suffix(')').unwrap_or(rest)),
         None => (text.trim(), ""),
@@ -4912,9 +4903,6 @@ pub struct ProjectDecls {
     /// For each family and level of the container families, the project classes a value may be
     /// in the code of each asker (`Self::family_members`).
     families: FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers>,
-    /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
-    /// a class not deriving from them (`Self::open_instance_tests`).
-    open_instance_tests: FxHashSet<String>,
     recorder: Recorder,
     /// The MROs computed so far, by how the bases are named (`Self::mro`,
     /// `Self::declared_mro`) and class; cleared with the indexes they read
@@ -5040,6 +5028,18 @@ const NO_ATTRIBUTE_BASES: &[&str] = &[
 
 /// The bases that make a class a protocol (PEP 544, [`ProjectDecls::is_protocol`]).
 pub const PROTOCOL_BASES: &[&str] = &["typing.Protocol", "typing_extensions.Protocol"];
+
+/// The modules of the standard library whose classes but `object`, `Generic` and `NamedTuple`
+/// ([`PLAIN_BASES`]) `abc.ABCMeta` or a subclass of it makes: `abc.ABC`, the `collections.abc`
+/// classes and their `typing` names, the protocols, the numeric tower
+/// ([`ProjectDecls::instance_test_open`]).
+const ABC_MODULES: &[&str] = &[
+    "abc",
+    "collections.abc",
+    "numbers",
+    "typing",
+    "typing_extensions",
+];
 
 /// Where an import looks for the modules under a package ([`ProjectDecls::search_under`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -5371,7 +5371,6 @@ impl ProjectDecls {
                     changed_paths,
                     copy_registered,
                     families,
-                    open_instance_tests,
                     setstate_called,
                     pytest_modules,
                     rebound_owners,
@@ -5411,7 +5410,6 @@ impl ProjectDecls {
             changed_paths,
             copy_registered,
             families,
-            open_instance_tests,
             recorder: Default::default(),
             mros: Default::default(),
             lines: Default::default(),
@@ -5543,11 +5541,6 @@ impl ProjectDecls {
             &self.copy_registered,
         );
         differ(
-            KeyKind::ClassFact,
-            &before.open_instance_tests,
-            &self.open_instance_tests,
-        );
-        differ(
             KeyKind::ReboundOwner,
             &before.rebound_owners,
             &self.rebound_owners,
@@ -5628,7 +5621,6 @@ impl ProjectDecls {
             changed_paths: self.changed_paths.clone(),
             copy_registered: self.copy_registered.clone(),
             families: self.families.clone(),
-            open_instance_tests: self.open_instance_tests.clone(),
             setstate_called: self.setstate_called,
             pytest_modules: self.pytest_modules.clone(),
             rebound_owners: self.rebound_owners.clone(),
@@ -5802,7 +5794,6 @@ impl ProjectDecls {
             .flat_map(|m| &m.copy_registrations)
             .map(|c| self.canonical(c))
             .collect();
-        self.open_instance_tests = self.open_instance_tests();
         // Last: what a name of another module is reads every index above.
         let mut aliased: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for m in self.modules.values() {
@@ -8359,46 +8350,67 @@ impl ProjectDecls {
     }
 
     /// Whether a true `isinstance` test of the project class `class` may pass for a value of a
-    /// class that does not derive from it: a metaclass heki does not know may define
-    /// `__instancecheck__` ([`Self::has_custom_metaclass`]), and `abc.ABCMeta` passes the
-    /// classes registered with it or with a subclass and those a `__subclasshook__` accepts
-    /// ([`Self::open_instance_tests`]).
-    pub fn instance_test_open(&self, class: &str) -> bool {
+    /// class that does not derive from it. `abc.ABCMeta` passes the classes registered with the
+    /// class, which code heki does not see may register (a library, a plugin, a test), and those
+    /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class is
+    /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read. A
+    /// class along its MRO is outside the project and no builtin, `object`, `Generic` or
+    /// `NamedTuple` ([`PLAIN_BASES`]), and it, or a class the stubs `kb` bundles list along its
+    /// MRO, is of a module [`ABC_MODULES`] names, or the stubs do not hold it. Or one names a
+    /// metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a
+    /// base it names no class for, unpacked keywords), or one along whose MRO a class is a class
+    /// outside the project but `type` and `object` (`abc.ABCMeta` too), or a project class naming
+    /// a metaclass of its own or defining `__instancecheck__`. A metaclass that only makes
+    /// instances (`__call__` of a singleton) or checks subclasses leaves the test to `type`.
+    pub fn instance_test_open(&self, class: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
-        self.metaclass_checks_instances(&class) || self.open_instance_tests.contains(&class)
-    }
-
-    /// Whether the metaclass of the project class `class` may decide its `isinstance` tests in
-    /// code heki does not read: a class along its MRO names a metaclass heki cannot read
-    /// ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no class for,
-    /// unpacked keywords), or one along whose MRO a class other than [`PLAIN_METACLASS_MRO`]'s
-    /// is no project class, names a metaclass of its own, or defines `__instancecheck__` or
-    /// `__subclasscheck__`. A metaclass that only makes instances (`__call__` of a singleton)
-    /// leaves the test to `type`.
-    fn metaclass_checks_instances(&self, class: &str) -> bool {
-        let checks = |m: &String| match self.class(m) {
-            Some(d) => {
-                let hooks = ["__instancecheck__", "__subclasscheck__"];
-                d.custom_metaclass || hooks.iter().any(|h| d.members.contains(*h))
-            }
-            None => !PLAIN_METACLASS_MRO.contains(&m.as_str()),
+        let decides = |m: &String| {
+            self.read(|k| k.note(KeyKind::ClassFact, m));
+            let plain = matches!(
+                m.as_str(),
+                "type" | "builtins.type" | "object" | "builtins.object"
+            );
+            self.class(m).map_or(!plain, |d| {
+                d.custom_metaclass || d.members.contains("__instancecheck__")
+            })
         };
-        self.mro(class).iter().any(|c| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            let Some(decl) = self.class(c).filter(|d| d.custom_metaclass) else {
-                return false;
-            };
-            let Some(meta) = decl.metaclass.as_deref() else {
-                return true;
-            };
-            decl.unpacks_keywords
-                || decl.bases.iter().any(|b| is_unknown_base(b))
-                || self.mro(&self.canonical(meta)).iter().any(|m| {
-                    self.read(|k| k.note(KeyKind::ClassFact, m));
-                    checks(m)
-                })
-        })
+        let stubs = kb.stubs();
+        let ordinary =
+            |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+        let abc_made = |b: &str| {
+            let module = b.rsplit_once('.').map_or("", |(m, _)| m);
+            !ordinary(b) && ABC_MODULES.contains(&module)
+        };
+        // The stubs list a class's bases up to `object`, with no metaclass or protocol base, and
+        // a builtin's bases as the classes it is registered with.
+        let outside = |c: &str| {
+            let along = stubs.class_mro(c).unwrap_or_default();
+            let along = along
+                .into_iter()
+                .take_while(|b| !b.starts_with("builtins."));
+            !ordinary(c)
+                && (!stubs.holds_class(c)
+                    || [c, stubs.canonical(c)]
+                        .into_iter()
+                        .chain(along)
+                        .any(abc_made))
+        };
+        self.is_project_class(&class)
+            && self.mro(&class).iter().any(|c| {
+                self.read(|k| k.note(KeyKind::ClassFact, c));
+                let Some(decl) = self.class(c) else {
+                    return outside(c);
+                };
+                match decl.metaclass.as_deref() {
+                    None => decl.custom_metaclass,
+                    Some(meta) => {
+                        decl.unpacks_keywords
+                            || decl.bases.iter().any(|b| is_unknown_base(b))
+                            || self.mro(&self.canonical(meta)).iter().any(decides)
+                    }
+                }
+            })
     }
 
     /// Whether the metaclass the class statement of `decl` names may run code heki does not
@@ -8425,7 +8437,14 @@ impl ProjectDecls {
         for c in mro.iter() {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let Some(d) = self.class(c) else {
-                if PLAIN_METACLASS_MRO.contains(&c.as_str()) {
+                let plain = [
+                    "type",
+                    "builtins.type",
+                    "abc.ABCMeta",
+                    "object",
+                    "builtins.object",
+                ];
+                if plain.contains(&c.as_str()) {
                     continue;
                 }
                 return true;
@@ -9005,64 +9024,6 @@ impl ProjectDecls {
         ContainerFamily::nominal_abc(class).is_some_and(|(kind, level)| {
             self.implementers(kind, level, Asker::Tests).open.is_none()
         })
-    }
-
-    /// The project classes an `isinstance` test of which `abc.ABCMeta` may pass for a value of
-    /// a class not deriving from them. It passes the classes registered with the class or with
-    /// a subclass (`ModuleDecls::abc_registrations`, and through `cls` with the class of the
-    /// method or any subclass, an ABC below a plain mixin too, `ModuleDecls::cls_registrations`,
-    /// where the class may be an ABC: one
-    /// [`Self::nominal_classes`] leaves to `type`, or one along whose MRO a project class defines
-    /// a `register` calling nothing but builtins, runs its own `register`), and those a
-    /// `__subclasshook__` the class or a subclass defines or inherits accepts. So each class
-    /// registered with or taking a hook is one, with the project classes along its MRO.
-    fn open_instance_tests(&self) -> FxHashSet<String> {
-        let tables: FxHashSet<String> = (self.modules.values())
-            .flat_map(|m| &m.table_registers)
-            .map(|c| self.canonical(c))
-            .collect();
-        // A `register` call through the class may run `ABCMeta.register`: the first project
-        // class along its MRO that defines `register`, if any, is no plugin table.
-        let abc = |r: &String| {
-            let along = self.mro(r);
-            let defines = |c: &&String| {
-                self.class(c)
-                    .is_some_and(|d| d.members.contains("register"))
-            };
-            self.is_project_class(r)
-                && !self.nominal_classes(std::slice::from_ref(r))
-                && along
-                    .iter()
-                    .find(defines)
-                    .is_none_or(|d| !tables.contains(d))
-        };
-        let with_subclasses = |class: String| {
-            let below = self.subclasses_of(&class, Asker::Tests);
-            std::iter::once(class).chain(below)
-        };
-        let registered = (self.modules.values())
-            .flat_map(|m| m.abc_registrations.keys())
-            .map(|r| self.canonical(r))
-            .filter(abc);
-        let through_cls = (self.modules.values())
-            .flat_map(|m| &m.cls_registrations)
-            .map(|r| self.canonical(r))
-            .flat_map(with_subclasses)
-            .filter(abc);
-        let hooked = (self.modules.values()).flat_map(|m| {
-            (m.classes.iter())
-                .filter(|(_, d)| d.members.contains("__subclasshook__"))
-                .map(|(qualname, _)| format!("{}.{qualname}", m.module_name))
-        });
-        let seeds: Vec<String> = (registered.chain(through_cls))
-            .chain(hooked.flat_map(with_subclasses))
-            .collect();
-        let mut out = FxHashSet::default();
-        for class in seeds {
-            let along = self.mro(&class);
-            out.extend(along.iter().filter(|c| self.is_project_class(c)).cloned());
-        }
-        out
     }
 
     /// [`Self::implementers`] of every family and level.
@@ -12846,7 +12807,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let (Some(owner), Some(first)) = (&f.owner_class_qualname, f.params.first()) else {
             continue;
         };
-        if f.has_decorator(&["staticmethod", "classmethod"]) {
+        if f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any) {
             continue;
         }
         let Some(c) = decls.classes.get_mut(owner) else {
@@ -12996,12 +12957,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         if !is_summarized_function(f) {
             continue;
         }
-        let is_staticmethod = f.has_decorator(&["staticmethod"]);
+        let is_staticmethod = f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
         let (readonly_params, mutable_params) = param_accesses(f, &decls);
         let decl = FunctionDecl {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_staticmethod,
-            is_classmethod: f.has_decorator(&["classmethod"]),
+            is_classmethod: f.has_decorator(&["classmethod"], heki_ast::Branches::Any),
             is_method: f.owner_class_qualname.is_some(),
             return_type: f
                 .return_annotation
@@ -13195,11 +13156,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     sentinels::named_attrs(input, &mut decls);
     fields::init_fields(input, &mut decls);
     decls.copy_registrations = sentinels::copy_registrations(input, &decls);
-    (
-        decls.abc_registrations,
-        decls.cls_registrations,
-        decls.table_registers,
-    ) = sentinels::abc_registrations(input, &decls);
+    decls.abc_registrations = sentinels::abc_registrations(input, &decls);
     returns::record_return_facts(input, &mut decls, kb);
     getattr_exports::record(input, &mut decls, kb);
     decls
@@ -13530,7 +13487,10 @@ fn attr_displays(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             match (&f.owner_class_qualname, f.params.first()) {
                 (Some(owner), Some(p))
                     if is_summarized_function(f)
-                        && !f.has_decorator(&["staticmethod", "classmethod"]) =>
+                        && !f.has_decorator(
+                            &["staticmethod", "classmethod"],
+                            heki_ast::Branches::Any,
+                        ) =>
                 {
                     (owner.as_str(), self_aliases(f, p.var))
                 }
@@ -13651,7 +13611,9 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let (Some(owner), Some(receiver)) = (&f.owner_class_qualname, f.params.first()) else {
             continue;
         };
-        if f.name != "__post_init__" || f.has_decorator(&["staticmethod", "classmethod"]) {
+        if f.name != "__post_init__"
+            || f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
+        {
             continue;
         }
         let caps = FnIndex::new(f, &input.ir.constants).attr_len_caps_at_returns(receiver.var);
@@ -15503,7 +15465,8 @@ fn class_attrs_rebound(
         let shape = &ix.shape;
         let receiver = match (&f.owner_class_qualname, f.params.first()) {
             (Some(owner), Some(p))
-                if is_summarized_function(f) && !f.has_decorator(&["staticmethod"]) =>
+                if is_summarized_function(f)
+                    && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any) =>
             {
                 Some((owner.as_str(), self_aliases(f, p.var)))
             }
@@ -15935,7 +15898,9 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             .filter_map(|d| {
                 let (head, args) = decorator_parts(d);
                 Some(ClassDecorator {
-                    head: resolve(head)?,
+                    // A conditional decorator, of either branch, stays as one heki does not
+                    // know: its empty head names nothing.
+                    head: resolve(head).or_else(|| head.is_empty().then(String::new))?,
                     frozen: keyword_bool(args, "frozen"),
                     kw_only: PassedFlag::of_args(args, "kw_only"),
                     hash: (dataclass_decorator(d, &resolve).is_some())
@@ -15967,7 +15932,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if let (Some(owner), Some(self_param)) = (&f.owner_class_qualname, f.params.first())
             && f.name == "__init__"
             && is_summarized_function(f)
-            && !f.has_decorator(&["staticmethod", "classmethod"])
+            && !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
         {
             let prefix = format!("{}.", self_param.name);
             let readonly = f
@@ -16071,10 +16036,13 @@ fn class_properties(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         let Some((owner, name)) = method else {
             continue;
         };
-        let getter = f
-            .decorators
-            .iter()
-            .any(|d| decls.decorator_is(d, &["property", "abstractproperty"]));
+        let getter = f.decorators.iter().any(|d| {
+            decls.decorator_is(
+                d,
+                &["property", "abstractproperty"],
+                heki_ast::Branches::Every,
+            )
+        });
         let accessor = f.decorators.iter().any(|d| {
             decorator_parts(d)
                 .0
@@ -16215,8 +16183,8 @@ fn differing_definitions<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHashSet
     };
     let receiver = |f: &IrFunction| {
         (
-            f.has_decorator(&["staticmethod"]),
-            f.has_decorator(&["classmethod"]),
+            f.has_decorator(&["staticmethod"], heki_ast::Branches::Any),
+            f.has_decorator(&["classmethod"], heki_ast::Branches::Any),
         )
     };
     let alike = |a: &IrFunction, b: &IrFunction| {
@@ -16317,7 +16285,7 @@ fn complete_decls(
         ) else {
             continue;
         };
-        if f.has_decorator(&["staticmethod", "classmethod"]) {
+        if f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any) {
             continue;
         }
         let prefix = format!("{}.", self_param.name);
@@ -16391,7 +16359,7 @@ pub(crate) fn is_summarized_function(f: &IrFunction) -> bool {
 
 /// A `@typing.overload` signature.
 pub(crate) fn is_overload(f: &IrFunction) -> bool {
-    f.has_decorator(&["overload"])
+    f.has_decorator(&["overload"], heki_ast::Branches::Every)
 }
 
 /// `FuncKey` qualname of an IR function (`<module>` for the module body).
@@ -17716,8 +17684,6 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     object_sentinels: BTreeSet::new(),
     copy_registrations: BTreeSet::new(),
     abc_registrations: BTreeMap::new(),
-    cls_registrations: BTreeSet::new(),
-    table_registers: BTreeSet::new(),
     global_capacities: BTreeMap::new(),
     unread: false,
     sparse: None,

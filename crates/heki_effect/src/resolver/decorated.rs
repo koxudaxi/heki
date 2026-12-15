@@ -5,10 +5,7 @@
 //! arguments on as a decorator ([`HandsCallOn`]). [`ProjectDecls::binds_call_arguments`] reads
 //! the two through the project, wherever the decorator is defined.
 
-use super::{
-    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, decorator_parts,
-    is_called_as_defined,
-};
+use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, is_called_as_defined};
 use crate::decorators;
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{
@@ -68,17 +65,28 @@ impl CallArguments {
         let replacing = (f.decorators.iter().enumerate())
             .filter(|(_, d)| !decorators::keeps_arguments(d, decls));
         for (at, d) in replacing {
-            let (head, _) = decorator_parts(d);
-            let first = head.split('.').next().unwrap_or(head);
-            let named = (decls.resolve_dotted(head, false))
-                .filter(|_| scopes.reads_global(f, ir, at, first));
-            let Some(object) = named else {
-                return Self::Unknown;
-            };
-            uses.push(DecoratorUse {
-                object: object.into(),
-                called: d.contains('('),
-            });
+            // The expression's own structure: only a call binds arguments through the called
+            // factory, and a conditional expression decorates with either branch, one of
+            // another kind with what heki does not know.
+            for branch in heki_ast::decorator_uses(d) {
+                let Some((head, called, branch)) = branch else {
+                    return Self::Unknown;
+                };
+                // A branch the table keeps the arguments of binds them itself.
+                if decorators::keeps_arguments(&branch, decls) {
+                    continue;
+                }
+                let first = head.split('.').next().unwrap_or(&head);
+                let named = (decls.resolve_dotted(&head, false))
+                    .filter(|_| scopes.reads_global(f, ir, at, first));
+                let Some(object) = named else {
+                    return Self::Unknown;
+                };
+                uses.push(DecoratorUse {
+                    object: object.into(),
+                    called,
+                });
+            }
         }
         if uses.is_empty() {
             Self::AsWritten
