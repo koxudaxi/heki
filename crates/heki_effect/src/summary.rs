@@ -8127,17 +8127,23 @@ impl<'a> Extractor<'a> {
         // A nested function may change the items of the values it keeps (`candidates[at].x = v`
         // in `def select(at)`), where no call ties the change to a parameter. Those of an
         // enclosing function's parameter are the call's ([`Self::bind_captured`]).
-        if let InstKind::MakeClosure {
-            func_id: Some(_),
-            captured,
-            ..
-        } = kind
+        // A module body has no parameter to set a bit of, and what its `def`s keep (annotation
+        // names among them) is no change.
+        if !self.f.is_module_body
+            && let InstKind::MakeClosure {
+                func_id: Some(_),
+                captured,
+                ..
+            } = kind
         {
-            let kept = (captured.iter())
-                .filter(|v| self.exact_param(**v) == 0)
-                .fold(0, |mask, v| {
-                    mask | self.indexed_params(*v, ItemStep::Items(None))
-                });
+            // One walk per captured variable, until every parameter is counted.
+            let mut kept = 0;
+            for v in captured.iter().filter(|v| self.exact_param(**v) == 0) {
+                kept |= self.indexed_params(*v, ItemStep::Items(None));
+                if kept == u64::MAX {
+                    break;
+                }
+            }
             self.summary.indexed_element_params |= kept;
         }
         if self.opt_in.locks {
