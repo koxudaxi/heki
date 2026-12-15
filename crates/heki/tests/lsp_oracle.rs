@@ -6080,7 +6080,8 @@ const PW_TYPED_USE: &str =
 /// A property's body in another module decides what a change in place through it is charged
 /// to: the attribute the getter returns while it returns one, which a target names, and a
 /// write heki cannot place once the getter computes its value. An entry of the container an
-/// attribute holds, returned by the getter, is a write of that attribute inside an item.
+/// attribute holds, returned by the getter, is a write of that attribute inside an item, also
+/// where a helper that never sees the class changes it.
 fn steps_property_writes() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node\"]\n"
@@ -6129,6 +6130,21 @@ fn steps_property_writes() -> Vec<Step> {
         .absent(&[("pkg/pw_use.py", "MUT201")]),
         Step::new(
             "the getter returns the entry again",
+            vec![save("pkg/pw_node.py", PW_ENTRY_NODE)],
+        )
+        .present(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "an untyped helper changes the entry the getter returns",
+            vec![save("pkg/pw_use.py", PW_USE)],
+        )
+        .present(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter returns a copy of the entry to the helper",
+            vec![save("pkg/pw_node.py", &entry_copied)],
+        )
+        .absent(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter returns the entry to the helper again",
             vec![save("pkg/pw_node.py", PW_ENTRY_NODE)],
         )
         .present(&[("pkg/pw_use.py", "MUT201")]),

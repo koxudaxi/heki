@@ -1916,8 +1916,8 @@ fn target_hits<'t>(
 /// the property is a write heki cannot tie to an attribute (an abstract getter, a computed
 /// value, a generator, a read some class answers otherwise), which no target and no inventory
 /// takes (`None`). A helper that never sees the class records the attribute path alone, and its
-/// caller ties it to the class it hands over: there the attribute the getter hands out
-/// ([`ProjectDecls::property_hands_out`]) is the one written, or none. The site itself stays for
+/// caller ties it to the class it hands over: there the attribute the getter hands out, or
+/// whose entry it hands out ([`ProjectDecls::property_hands_out`]), is the one written, or none. The site itself stays for
 /// every other rule (`MUT120` judges the property). Rebinding a property runs its setter, whose
 /// own writes are recorded where it runs, and a helper's write on a property with a setter may
 /// be such a rebinding: both stay the property's. The getters are those the code of `function`
