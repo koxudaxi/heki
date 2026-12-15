@@ -629,6 +629,31 @@ fn a_read_through_a_helper_is_keyed_as_the_same_read_in_its_caller() {
     assert_eq!(record_in(&p, "direct.toml"), through_helper);
 }
 
+/// Each call of a helper counts its read under the key of the same read made at the call.
+#[test]
+fn a_helper_called_twice_is_keyed_as_its_read_made_twice() {
+    let p = union_project(
+        "reached_helper_twice",
+        "MUT203",
+        "[[tool.heki.read-owners]]\nname = \"guard\"\ntargets = [\"pkg.store.Store._items\"]\nallowed-readers = [\"pkg.store.*\"]\n",
+        SUBCLASSES,
+        "from pkg.store import Local, Remote\n\n\ndef _items(s: Local | Remote) -> list[str]:\n    return s._items\n\n\n\
+         def show(s: Local | Remote) -> tuple[list[str], list[str]]:\n    return _items(s), _items(s)\n",
+    );
+    let through_helper = record_in(&p, "helper.toml");
+    assert!(
+        through_helper.contains(
+            "qualname = \"show\", target = \"pkg.store.Local._items|pkg.store.Remote._items\", count = 2, heuristic = 2,"
+        ),
+        "{through_helper}"
+    );
+    p.write(
+        "pkg/api.py",
+        "from pkg.store import Local, Remote\n\n\ndef show(s: Local | Remote) -> tuple[list[str], list[str]]:\n    return s._items, s._items\n",
+    );
+    assert_eq!(record_in(&p, "direct.toml"), through_helper);
+}
+
 /// Constructions in a private helper are keyed as the same constructions made in its caller: by
 /// the class each constructs, so a helper constructing another subclass of a target is new.
 #[test]
