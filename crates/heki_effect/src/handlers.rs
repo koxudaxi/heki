@@ -166,8 +166,9 @@ pub fn clause_takes(
 
 /// The fqn of the object the value `v` of a clause's class expression (computed in block
 /// `test`) names, through re-exports and module aliases: a module-level name, or an attribute of
-/// one naming a module (`builtins.RuntimeError`, `errors.Base` for `Base = Exception`); `None`
-/// for anything else (a local variable, a call).
+/// one naming a module or a class (`builtins.RuntimeError`, `errors.Base` for `Base =
+/// Exception`); `None` for anything else (a local variable, a call) and for a name bound to
+/// different objects on different paths ([`ProjectDecls::named_on_paths`]).
 pub fn class_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -182,7 +183,8 @@ pub fn class_named(
 }
 
 /// The fqn `obj.attr` names when the value `obj` (computed in block `at`) names a module
-/// ([`class_named`]).
+/// ([`class_named`]), `None` when the name is bound to different objects on different paths
+/// ([`ProjectDecls::named_on_paths`]).
 fn member_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -191,8 +193,9 @@ fn member_named(
     obj: VarId,
     attr: &str,
 ) -> Option<String> {
-    let module = global_named(tcx, defined_in(shape, at, obj)?)?;
-    Some(decls.object_named(&format!("{module}.{attr}"), tcx.asker()))
+    let name = format!("{}.{attr}", global_named(tcx, defined_in(shape, at, obj)?)?);
+    (decls.named_on_paths(&name, tcx.asker()).is_none())
+        .then(|| decls.object_named(&name, tcx.asker()))
 }
 
 /// The instruction computing `v` in block `at`.

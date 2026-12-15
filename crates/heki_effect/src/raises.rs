@@ -31,6 +31,7 @@
 //! The fact is computed only while a reader asks for it (`OptInFacts::raises`, and
 //! `OptInFacts::raise_effects` for [`Around`]).
 
+use crate::exc_classes::mro_takes;
 use crate::handlers::{
     Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst, with_exit,
 };
@@ -56,9 +57,6 @@ pub const MAX_SELF_ATTRS: usize = 8;
 /// The most project calls a function's [`EffectOrder`] places apart: past them every side
 /// counts every call.
 pub const MAX_ORDERED_CALLS: usize = 64;
-
-/// The class every exception derives from: its clause takes any exception.
-const BASE_EXCEPTION: &str = "builtins.BaseException";
 
 /// What a function may raise, and the local facts it is joined from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,12 +389,9 @@ impl CatchClause {
         };
         let mut takes = Takes::No;
         for class in classes {
-            let answer = match (class.as_deref(), mro) {
-                (Some(BASE_EXCEPTION), _) => Takes::Yes,
-                (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
-                (Some(_), Some(_)) => Takes::No,
-                _ => Takes::Unknown,
-            };
+            let answer = class
+                .as_deref()
+                .map_or(Takes::Unknown, |c| mro_takes(c, mro));
             match answer {
                 Takes::Yes => return Takes::Yes,
                 Takes::No => {}

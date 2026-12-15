@@ -171,6 +171,7 @@ pub struct StarImport {
 pub enum GuardKind {
     TypeChecking,
     MainGuard,
+    ImportFallback,
 }
 
 /// A clause of an `if` statement that a guard decides, by where its code stands.
@@ -193,9 +194,11 @@ pub struct SemanticModel {
     /// the body of `if TYPE_CHECKING:`, and the clauses after `if not TYPE_CHECKING:`, as
     /// [`ModuleImport::in_type_checking`] decides them for the imports there) and the outermost
     /// bodies of `if __name__ == "__main__":` clauses ([`GuardKind::MainGuard`]): code that runs
-    /// only when the module runs as a script (`python -m`), never when it is imported. Sorted by
-    /// kind, then by position ([`Self::in_type_checking`], [`Self::in_main_guard`]); one list, so
-    /// that a module without a guard keeps no second one.
+    /// only when the module runs as a script (`python -m`), never when it is imported, and the
+    /// outermost `except` clauses of `try` statements whose body only imports from the standard
+    /// library ([`GuardKind::ImportFallback`]). Sorted by kind, then by position
+    /// ([`Self::in_type_checking`], [`Self::in_main_guard`], [`Self::in_import_fallback`]); one
+    /// list, so that a module without a guard keeps no second one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards: Vec<Guard>,
 }
@@ -236,6 +239,14 @@ impl SemanticModel {
     /// ([`GuardKind::MainGuard`]).
     pub fn in_main_guard(&self, at: u32) -> bool {
         self.in_guard(GuardKind::MainGuard, at)
+    }
+
+    /// Whether the code at offset `at` stands in an `except` clause of a `try` whose body only
+    /// imports from the standard library ([`GuardKind::ImportFallback`]). Python 3 has those
+    /// modules, so the clause stands in for a name only an older Python lacks (a backport from
+    /// `typing_extensions`), which the name of the standard library is taken for.
+    pub fn in_import_fallback(&self, at: u32) -> bool {
+        self.in_guard(GuardKind::ImportFallback, at)
     }
 
     fn in_guard(&self, kind: GuardKind, at: u32) -> bool {
@@ -840,6 +851,17 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Record the clause at `span` as a guard of `kind`, unless one of that kind holds it: a
+    /// guard inside another adds nothing.
+    fn push_outermost(&mut self, kind: GuardKind, span: Span) {
+        let inside = (self.guards.iter().rev())
+            .find(|g| g.kind == kind)
+            .is_some_and(|g| g.span.end > span.start);
+        if !inside {
+            self.guards.push(Guard { kind, span });
+        }
+    }
+
     /// Record what a module-scope statement binds `name` to, for the `TYPE_CHECKING` guards
     /// later statements test.
     fn note_guard_binding(&mut self, name: &str, binding: GuardBinding) {
@@ -1041,27 +1063,9 @@ impl<'a> Analyzer<'a> {
                         self.runtime_guard_value(t)
                     });
                     self.in_type_checking = prev_tc || !reached_at_runtime || value == Some(false);
-                    // A suite is never empty.
-                    let range = body.first().zip(body.last()).map_or_else(
-                        heki_ast::TextRange::default,
-                        |(first, last)| {
-                            heki_ast::TextRange::new(first.range().start(), last.range().end())
-                        },
-                    );
-                    let span = Span::from(range);
-                    // A main guard inside another adds nothing.
-                    if test.is_some_and(is_main_guard)
-                        && !self
-                            .guards
-                            .iter()
-                            .rev()
-                            .find(|g| g.kind == GuardKind::MainGuard)
-                            .is_some_and(|g| g.span.end > span.start)
-                    {
-                        self.guards.push(Guard {
-                            kind: GuardKind::MainGuard,
-                            span,
-                        });
+                    let span = suite_span(body);
+                    if test.is_some_and(is_main_guard) {
+                        self.push_outermost(GuardKind::MainGuard, span);
                     }
                     if self.in_type_checking && !prev_tc {
                         self.guards.push(Guard {
@@ -1106,8 +1110,12 @@ impl<'a> Analyzer<'a> {
             Stmt::Try(t) => {
                 self.try_parts.push(TryPart::BodyOrHandler);
                 self.visit_suite(&t.body);
+                let fallback = imports_only_stdlib(&t.body);
                 for h in &t.handlers {
                     let ast::ExceptHandler::ExceptHandler(eh) = h;
+                    if fallback {
+                        self.push_outermost(GuardKind::ImportFallback, suite_span(&eh.body));
+                    }
                     if let Some(ty) = &eh.type_ {
                         self.visit_expr(ty);
                     }
@@ -1805,6 +1813,30 @@ impl<'a> Analyzer<'a> {
 }
 
 /// `guards` ordered by kind, then by position ([`SemanticModel::guards`]).
+/// The span of a suite, from its first statement to its last.
+fn suite_span(body: &[Stmt]) -> Span {
+    // A suite is never empty.
+    let range = body
+        .first()
+        .zip(body.last())
+        .map_or_else(heki_ast::TextRange::default, |(first, last)| {
+            heki_ast::TextRange::new(first.range().start(), last.range().end())
+        });
+    Span::from(range)
+}
+
+/// Whether the body of a `try` statement only imports from modules of the standard library by
+/// their absolute names (`import json`, `from typing import Self`).
+fn imports_only_stdlib(body: &[Stmt]) -> bool {
+    body.iter().all(|stmt| match stmt {
+        Stmt::Import(i) => (i.names.iter()).all(|a| heki_env::is_stdlib_module(&a.name)),
+        Stmt::ImportFrom(i) => {
+            i.level == 0 && (i.module.as_ref()).is_some_and(|m| heki_env::is_stdlib_module(m))
+        }
+        _ => false,
+    })
+}
+
 fn sorted_guards(mut guards: Vec<Guard>) -> Vec<Guard> {
     guards.sort_by_key(|g| (g.kind, g.span.start));
     guards
