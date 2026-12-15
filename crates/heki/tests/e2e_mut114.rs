@@ -2967,6 +2967,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
 }
 
 const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
+import enum
 from abc import ABC, ABCMeta
 from collections import OrderedDict
 from contextlib import AbstractContextManager
@@ -3025,6 +3026,16 @@ class RecordMeta(ModelBase):
 
 
 class Record(metaclass=RecordMeta):
+    @cache
+    def fields(self, sep: str) -> list[str]:
+        return sep.split(",")
+
+
+class ChoiceMeta(enum.EnumMeta):
+    pass
+
+
+class Choices(enum.Enum, metaclass=ChoiceMeta):
     @cache
     def fields(self, sep: str) -> list[str]:
         return sep.split(",")
@@ -3190,6 +3201,11 @@ def generic(value):
 
 def singleton(value):
     if isinstance(value, Settings):
+        value.fields(",").append("x")
+
+
+def enum_meta(value):
+    if isinstance(value, Choices):
         value.fields(",").append("x")
 
 
@@ -3434,6 +3450,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("plain", "exact"),
             ("generic", "exact"),
             ("singleton", "exact"),
+            ("enum_meta", "heuristic"),
             ("library_meta", "heuristic"),
             ("library_base", "heuristic"),
             ("made", "heuristic"),

@@ -14194,10 +14194,10 @@ impl<'a> Extractor<'a> {
             self.summary.add_way(e, Vec::new(), false, chain, true);
         }
         if let Some(k) = entry.offloads_blocking_arg {
-            let bound_first = self.f.owner_class_qualname.is_some()
-                && !self
-                    .f
-                    .has_decorator(&["staticmethod"], heki_ast::Branches::Any);
+            let static_method = self
+                .f
+                .has_decorator(&["staticmethod"], heki_ast::Branches::Any);
+            let bound_first = self.f.owner_class_qualname.is_some() && !static_method;
             let p = u32::from(k) + u32::from(bound_first);
             if p < 64 {
                 self.summary.offloads_blocking_params |= 1u64 << p;
