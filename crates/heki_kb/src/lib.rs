@@ -4300,6 +4300,10 @@ mod tests {
                 s(&["structlog.contextvars.bind_contextvars"]),
                 reset("structlog.contextvars.reset_contextvars"),
             ),
+            (
+                s(&["opentelemetry.trace.get_tracer"]),
+                returning("opentelemetry.trace.Tracer", entry(&[])),
+            ),
         ]
     }
 

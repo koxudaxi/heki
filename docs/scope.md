@@ -632,7 +632,9 @@ A generator's body runs where it is iterated:
 - **Decided by:** constants, displays and comprehensions, `io.StringIO` / `io.BytesIO` objects
   the caller constructs, and the literal defaults of omitted parameters (`hasattr` only for the
   methods of the file protocol: `read`, `write`, `close`, ...); not by an f-string, the result of
-  another call, or an instance of a subclass.
+  another call, or an instance of a subclass. An empty list, dict or set display decides no
+  truthiness test of a function that changes it in place, also through a helper
+  (`validate(row, errors)` appending to `errors`).
 - **Not followed:** `a or b` (no guard on either value), and `isinstance` with project classes or
   annotated types.
 - A lazy initialization needs a direct test and the store in the function itself: a test in a
