@@ -447,3 +447,52 @@ fn a_namespace_read_alone_takes_another_namespace_from_its_skeleton() {
         "{out}"
     );
 }
+
+/// A class's `M` row names the metaclass a definition of it names (one in any version branch),
+/// or the metaclass of a protocol for a class with `Protocol` among its bases. A metaclass the
+/// reader cannot resolve, and a class made by its bases' metaclass, give none.
+#[test]
+fn a_metaclass_row_names_the_metaclass_a_definition_names() {
+    let p = stdlib_tree(
+        "reader_metaclasses",
+        "\
+import sys
+from typing import Protocol
+class Meta(type): ...
+class Made(metaclass=Meta):
+    def size(self) -> int: ...
+class Sized(Protocol):
+    def size(self) -> int: ...
+if sys.version_info >= (3, 99):
+    class Later:
+        def size(self) -> int: ...
+else:
+    class Later(metaclass=Meta):
+        def size(self) -> int: ...
+class Unknown(metaclass=Missing):
+    def size(self) -> int: ...
+class Derived(Made): ...
+",
+    );
+    p.write(
+        "stdlib/typing.pyi",
+        &TYPING.replace(
+            "Generic: _SpecialForm\n",
+            "Generic: _SpecialForm\nProtocol: _SpecialForm\n",
+        ),
+    );
+    let (rows, err) = dump_stdlib(&p);
+    assert_eq!(err, "");
+    let metaclasses: Vec<&str> = (rows.iter())
+        .filter(|r| r.starts_with("M\t"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        metaclasses,
+        [
+            "M\tm.Later\tm.Meta",
+            "M\tm.Made\tm.Meta",
+            "M\tm.Sized\ttyping._ProtocolMeta"
+        ]
+    );
+}

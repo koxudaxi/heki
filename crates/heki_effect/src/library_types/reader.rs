@@ -1,12 +1,13 @@
 //! The declaration reader: the `.pyi` stubs under a directory, each module's AST read through
 //! `heki_ast`, as rows of the grammar `scripts/build_typeshed_kb.py` defines in its
-//! docstring (`C`, `A`, `F`, `R`, `P`, `V`). The reader gives the script's rows for the same
+//! docstring (`C`, `M`, `A`, `F`, `R`, `P`, `V`). The reader gives the script's rows for the same
 //! files; `tests/library_types/differential.py` holds it to the script on typeshed.
 //!
 //! Every `sys.version_info` and `sys.platform` branch is read and joined, as the script does.
 //! Nothing is run: a declaration the rules cannot read (a computed base, a decorator outside the
 //! few the rules name, a module that does not parse) gives no row, never a guess.
 
+use crate::resolver::PROTOCOL_BASES;
 use heki_ast::raw_ast::{
     Expr, Number, Operator, ParameterWithDefault, Stmt, StmtClassDef, StmtFunctionDef,
 };
@@ -71,6 +72,8 @@ const TYPING_ALIASES: &[(&str, &str)] = &[
     ("Text", "builtins.str"),
 ];
 const TYPEVAR_FACTORIES: &[&str] = &["TypeVar", "ParamSpec", "TypeVarTuple"];
+/// The metaclass of a protocol (PEP 544), which derives from `abc.ABCMeta`.
+const PROTOCOL_METACLASS: &str = "typing._ProtocolMeta";
 const PARAMETRIZERS: &[&str] = &[
     "typing.Generic",
     "typing.Protocol",
@@ -494,6 +497,7 @@ impl Skeleton {
                         module: self.name.clone(),
                         name: name.clone(),
                         bases: bases.iter().collect(),
+                        metaclass: None,
                         methods: HashMap::new(),
                         attributes: HashMap::new(),
                     };
@@ -571,6 +575,7 @@ struct ClassInfo<'a> {
     module: String,
     name: String,
     bases: Vec<&'a Expr>,
+    metaclass: Option<&'a Expr>,
     methods: HashMap<String, Vec<FuncDef<'a>>>,
     attributes: HashMap<String, Vec<&'a Expr>>,
 }
@@ -792,19 +797,29 @@ fn collect<'a>(module: &mut Module<'a>, body: &'a [Stmt], class: Option<&str>) {
 }
 
 /// A class's first definition keeps its bases; the bodies of every definition (version
-/// branches) are joined into it.
+/// branches) are joined into it, and so is the first metaclass one names, which makes the class
+/// on some Python.
 fn add_class<'a>(module: &mut Module<'a>, node: &'a StmtClassDef) {
     let name = node.name.to_string();
-    if !module.classes.contains_key(&name) {
-        let info = ClassInfo {
+    let named = (node.keywords().iter())
+        .find(|k| {
+            k.arg
+                .as_ref()
+                .is_some_and(|arg| arg.as_str() == "metaclass")
+        })
+        .map(|k| &k.value);
+    let info = module
+        .classes
+        .entry(name.clone())
+        .or_insert_with(|| ClassInfo {
             module: module.name.clone(),
             name: name.clone(),
             bases: node.bases().iter().collect(),
+            metaclass: None,
             methods: HashMap::new(),
             attributes: HashMap::new(),
-        };
-        module.classes.insert(name.clone(), info);
-    }
+        });
+    info.metaclass = info.metaclass.or(named);
     collect(module, &node.body, Some(&name));
 }
 
@@ -1415,6 +1430,24 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         self.stubs.module(&info.module).expect("module of a class")
     }
 
+    /// The metaclass of the class's `M` row: the one a definition names, or the metaclass of a
+    /// protocol for a class with `Protocol` among its bases.
+    fn metaclass(&self, info: &ClassInfo<'_>) -> Option<String> {
+        let module = self.class_module(info);
+        if let Some(named) = info.metaclass {
+            let fqn = self.stubs.dotted(module, named);
+            return fqn.map(|fqn| self.canonical.get(&fqn).cloned().unwrap_or(fqn));
+        }
+        let protocol = |base: &Expr| {
+            let head = match base {
+                Expr::Subscript(sub) => &*sub.value,
+                other => other,
+            };
+            (self.stubs.dotted(module, head)).is_some_and(|b| PROTOCOL_BASES.contains(&&*b))
+        };
+        (info.bases.iter().any(|b| protocol(b))).then(|| PROTOCOL_METACLASS.to_owned())
+    }
+
     fn bases(&self, info: &ClassInfo<'_>) -> Vec<Base> {
         let fqn = info.fqn();
         if let Some(found) = self.bases.borrow().get(&fqn) {
@@ -1560,6 +1593,9 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
             {
                 let entries: Vec<String> = mro.iter().map(serialize).collect();
                 out.insert(format!("C\t{name}\t{}", entries.join("\t")));
+            }
+            if let Some(metaclass) = self.metaclass(info) {
+                out.insert(format!("M\t{name}\t{metaclass}"));
             }
             let scope = self.scope(Some(info), self.class_module(info));
             for (method, defs) in &info.methods {

@@ -8596,7 +8596,8 @@ impl ProjectDecls {
     /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read. A
     /// class along its MRO is outside the project and no builtin, `object`, `Generic` or
     /// `NamedTuple` ([`PLAIN_BASES`]), and it, or a class the stubs `kb` bundles list along its
-    /// MRO, is of a module [`ABC_MODULES`] names, or the stubs do not hold it. Or one names a
+    /// MRO, is of a module [`ABC_MODULES`] names or names `abc.ABCMeta` or a metaclass deriving
+    /// from it in its stub definition (a protocol too), or the stubs do not hold it. Or one names a
     /// metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a
     /// base it names no class for, unpacked keywords), or one along whose MRO a class is a class
     /// outside the project but `type` and `object` (`abc.ABCMeta` too), or a project class naming
@@ -8621,12 +8622,18 @@ impl ProjectDecls {
         let stubs = kb.stubs();
         let ordinary =
             |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+        let abc_meta = |m: &str| {
+            m == "abc.ABCMeta"
+                || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
+        };
         let abc_made = |b: &str| {
             let module = b.rsplit_once('.').map_or("", |(m, _)| m);
-            !ordinary(b) && ABC_MODULES.contains(&module)
+            (!ordinary(b) && ABC_MODULES.contains(&module))
+                || stubs.metaclass(b).is_some_and(abc_meta)
         };
-        // The stubs list a class's bases up to `object`, with no metaclass or protocol base, and
-        // a builtin's bases as the classes it is registered with.
+        // The stubs list a class's bases up to `object`, with no protocol base, and a builtin's
+        // bases as the classes it is registered with. A class's metaclass row names the metaclass
+        // its definition names, or the one of a protocol.
         let outside = |c: &str| {
             let along = stubs.class_mro(c).unwrap_or_default();
             let along = along

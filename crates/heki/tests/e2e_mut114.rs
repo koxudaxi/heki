@@ -3757,6 +3757,117 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
     );
 }
 
+const STANDARD_LIBRARY_ABC_BASES: &str = r#"import io
+from contextlib import ExitStack
+from enum import Enum
+from functools import cache
+from importlib.abc import MetaPathFinder
+from importlib.resources.abc import Traversable
+from threading import Thread
+
+
+class Stream(io.RawIOBase):
+    @cache
+    def names(self, key: str) -> list[str]:
+        return [key]
+
+
+class Stack(ExitStack):
+    @cache
+    def names(self, key: str) -> list[str]:
+        return [key]
+
+
+class Finder(MetaPathFinder):
+    @cache
+    def names(self, key: str) -> list[str]:
+        return [key]
+
+
+class Resource(Traversable):
+    @cache
+    def names(self, key: str) -> list[str]:
+        return [key]
+
+
+class Worker(Thread):
+    @cache
+    def names(self, key: str) -> list[str]:
+        return [key]
+
+
+class Color(Enum):
+    RED = 1
+
+    @cache
+    def names(self, key: str) -> list[str]:
+        return [key]
+
+
+def stream(source):
+    if isinstance(source, Stream):
+        source.names("k").append("v")
+
+
+def stack(source):
+    if isinstance(source, Stack):
+        source.names("k").append("v")
+
+
+def finder(source):
+    if isinstance(source, Finder):
+        source.names("k").append("v")
+
+
+def resource(source):
+    if isinstance(source, Resource):
+        source.names("k").append("v")
+
+
+def worker(source):
+    if isinstance(source, Worker):
+        source.names("k").append("v")
+
+
+def color(source):
+    if isinstance(source, Color):
+        source.names("k").append("v")
+"#;
+
+/// A class deriving from a standard library class the bundled stubs define with
+/// `metaclass=ABCMeta` (`io.RawIOBase`, `importlib.abc.MetaPathFinder`, `contextlib.ExitStack`
+/// through a private base) or as a protocol (`importlib.resources.abc.Traversable`) is made by
+/// `abc.ABCMeta`, so a true `isinstance` test of it leaves the value open. A class deriving from
+/// `threading.Thread` or from `enum.Enum`, whose metaclass does not derive from `abc.ABCMeta`,
+/// keeps the claim exact.
+#[test]
+fn mut114_reads_the_metaclass_the_stubs_name_for_a_standard_library_base() {
+    let p = Project::new("mut114_standard_library_abc_bases");
+    p.write("streams.py", STANDARD_LIBRARY_ABC_BASES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("stream", "heuristic"),
+            ("stack", "heuristic"),
+            ("finder", "heuristic"),
+            ("resource", "heuristic"),
+            ("worker", "exact"),
+            ("color", "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 const OPEN_INSTANCE_TESTS: &str = r#"import collections.abc
 import enum
 from abc import ABC, ABCMeta

@@ -27,6 +27,9 @@ Rows, one per line, tab separated:
 - `R <fqn> <type>`: what reading an attribute or a property gives.
 - `V <fqn> <type>`: what a module variable holds, by its annotation (`sys.stdout`,
   `os.environ`); a read of the variable is followed once, to the members of that type.
+- `M <class> <metaclass>`: the metaclass a definition of the class names (`metaclass=...`), or
+  `typing._ProtocolMeta` for a protocol (a class with `Protocol` among its bases), whose instance
+  tests may pass classes that do not derive from it.
 - `P <fqn> <kind> <name>...`: the positional parameters of a function or method, the receiver of
   an instance or class method left out, in order, with `/` after the positional-only ones; kind as
   for `F`. Definitions (overloads, version branches) taking fewer positions than another take the
@@ -152,6 +155,9 @@ PARAMETRIZERS = {
     "typing_extensions.Protocol",
 }
 SKIPPED_BASES = PARAMETRIZERS | {"builtins.object"}
+PROTOCOLS = {"typing.Protocol", "typing_extensions.Protocol"}
+# The metaclass of a protocol (PEP 544), which derives from `abc.ABCMeta`.
+PROTOCOL_METACLASS = "typing._ProtocolMeta"
 # Methods whose result says nothing about the value a call gives: constructors and hooks.
 SKIPPED_METHODS = {"__init__", "__new__", "__init_subclass__", "__class_getitem__"}
 MAX_ALIAS_DEPTH = 8
@@ -168,6 +174,7 @@ class ClassInfo:
     module: str
     name: str
     bases: list[ast.expr]
+    metaclass: ast.expr | None = None
     methods: dict[str, list[FuncDef]] = field(default_factory=dict)
     attributes: dict[str, list[ast.expr]] = field(default_factory=dict)
 
@@ -297,6 +304,10 @@ def collect(module: Module, body: list[ast.stmt], cls: ClassInfo | None) -> None
             if cls is None:
                 info = module.classes.setdefault(
                     stmt.name, ClassInfo(module.name, stmt.name, list(stmt.bases))
+                )
+                # A metaclass any definition names may make the class on some Python.
+                info.metaclass = info.metaclass or next(
+                    (k.value for k in stmt.keywords if k.arg == "metaclass"), None
                 )
                 collect(module, stmt.body, info)
         elif cls is not None:
@@ -671,6 +682,17 @@ class Table:
             self._bases[info.fqn] = found
         return self._bases[info.fqn]
 
+    def metaclass(self, info: ClassInfo) -> str | None:
+        """The metaclass of the class's `M` row."""
+        module = self.stubs.modules[info.module]
+        if info.metaclass is not None:
+            fqn = self.stubs.dotted(module, info.metaclass)
+            return self.canonical.get(fqn, fqn) if fqn else None
+        heads = (base.value if isinstance(base, ast.Subscript) else base for base in info.bases)
+        if any(self.stubs.dotted(module, head) in PROTOCOLS for head in heads):
+            return PROTOCOL_METACLASS
+        return None
+
     def mro(self, fqn: str, seen: frozenset[str] = frozenset()) -> list[tuple]:
         """The bases past `fqn` in method resolution order, in `fqn`'s type parameters."""
         if fqn in self._mro:
@@ -724,6 +746,9 @@ class Table:
             mro = [serialize(e) for e in self.mro(fqn)]
             if mro:
                 out.add("\t".join(["C", name, *mro]))
+            metaclass = self.metaclass(info)
+            if metaclass:
+                out.add(f"M\t{name}\t{metaclass}")
             scope = self.scope(info, self.stubs.modules[info.module])
             for method, defs in info.methods.items():
                 if method in SKIPPED_METHODS:
