@@ -58,11 +58,25 @@ def work(*, retry: bool = False) -> None:
     if retry:
         time.sleep(5)
     throttle()
+
+
+def pause() -> None:
+    time.sleep(1)
+
+
+def paced() -> None:
+    pause()
+
+
+def step(*, retry: bool = False) -> None:
+    if retry:
+        pause()
+    paced()
 "#;
 
 const HANDLERS: &str = r#"import time
 
-from app.util import fetch, wait_and_fetch, work
+from app.util import fetch, step, wait_and_fetch, work
 
 
 async def sleeps() -> None:
@@ -88,20 +102,25 @@ async def probes(url: str) -> None:
 
 async def retries() -> None:
     work(retry=False)
+
+
+async def steps() -> None:
+    step(retry=False)
 "#;
 
 /// An effect boundary's report of a blocking call takes the place of the `EFF101` or `EFF105`
 /// report of the same call: one report, exact where the default rule's is, and an error where
 /// either is. A blocking call of another effect, or another call of the same effect (the call
 /// `fetch` always runs beside the one the boundary's chain shows, the allowed `throttle`'s
-/// `time.sleep` beside the one `work` makes only on a retry), stays the default rule's, and so do
-/// the calls the boundary reports nowhere (`f.read()` after `open`, one report per effect).
+/// `time.sleep` beside the one `work` makes only on a retry), or the same call through another
+/// path (the allowed `paced` beside `step`'s retry), stays the default rule's, and so do the
+/// calls the boundary reports nowhere (`f.read()` after `open`, one report per effect).
 #[test]
 fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
     let p = Project::new("twins_effects");
     let config = |fail: &str| {
         format!(
-            "[project]\nname = \"app\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"app.handlers.*\"]\nforbid = [\"sleep\", \"blocking-fs\", \"blocking-net\"]\nallow-calls = [\"app.util.throttle\"]\n{fail}"
+            "[project]\nname = \"app\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"app.handlers.*\"]\nforbid = [\"sleep\", \"blocking-fs\", \"blocking-net\"]\nallow-calls = [\"app.util.throttle\", \"app.util.paced\"]\n{fail}"
         )
     };
     p.write("pyproject.toml", &config(""))
@@ -127,6 +146,8 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
             own(24, "error"),
             blocking(28),
             own(28, "error"),
+            blocking(32),
+            own(32, "error"),
         ]
     );
     // Where the boundary's rule does not run, the default rules report as with no contract.
@@ -141,6 +162,7 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
             blocking(20),
             blocking(24),
             blocking(28),
+            blocking(32),
         ]
     );
     // Where the default rules do not run, the boundary's reports are its own.
@@ -153,6 +175,7 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
             own(15, "error"),
             own(24, "error"),
             own(28, "error"),
+            own(32, "error"),
         ]
     );
     // Under `fail = false` the report is an error where the default rule's is, and a warning
@@ -171,6 +194,8 @@ fn an_effect_boundary_report_takes_the_blocking_call_report_of_its_effect() {
             own(24, "warning"),
             blocking(28),
             own(28, "warning"),
+            blocking(32),
+            own(32, "warning"),
         ]
     );
 }

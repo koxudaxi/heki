@@ -297,32 +297,42 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
-                d.finding = Some(blocking_finding(r.effect, &claimed_calls(r, tier)));
+                d.finding = Some(claimed_finding(r, tier));
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
     }
 }
 
-/// The calls an `EFF101` or `EFF105` report claims the reported call reaches: the calls with the
-/// effect that its exact claim names, one per implementation, or the end of its chain.
-fn claimed_calls(r: &BoundaryReport, tier: Certainty) -> Vec<&CallHop> {
+/// What an `EFF101` or `EFF105` report claims ([`blocking_finding`]): the chain its exact claim
+/// establishes and the calls with the effect it names, one per implementation, or else the
+/// chain it shows and the call ending it.
+fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> String {
     match &r.must {
         Some(must) if tier == Certainty::Exact && !must.witnesses.is_empty() => {
-            must.witnesses.iter().map(|h| &**h).collect()
+            let chain: Vec<&CallHop> = must.chain.iter().map(|h| &**h).collect();
+            let sinks: Vec<&CallHop> = must.witnesses.iter().map(|h| &**h).collect();
+            blocking_finding(r.effect, &chain, &sinks)
         }
-        _ => r.chain.last().into_iter().collect(),
+        _ => {
+            let chain: Vec<&CallHop> = r.chain.iter().collect();
+            blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..])
+        }
     }
 }
 
-/// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect and each call
-/// with its place, so that a report of one call never stands for another call of the same
-/// function, which may not run.
-fn blocking_finding(effect: ExecEffectKind, calls: &[&CallHop]) -> String {
-    let calls: Vec<String> = (calls.iter())
-        .map(|h| format!("{}@{}:{}", h.callee, h.path.display(), h.span.start))
-        .collect();
-    format!("{}:{}", effect_name(effect), calls.join(", "))
+/// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect, each call of
+/// the chain to it and each call with the effect, with their places. A report of one path never
+/// stands for another path to the same call, nor for another call of the same function, either
+/// of which may not run.
+fn blocking_finding(effect: ExecEffectKind, chain: &[&CallHop], sinks: &[&CallHop]) -> String {
+    let calls = |hops: &[&CallHop]| {
+        (hops.iter())
+            .map(|h| format!("{}@{}:{}", h.callee, h.path.display(), h.span.start))
+            .collect::<Vec<_>>()
+            .join(" > ")
+    };
+    format!("{}:{}|{}", effect_name(effect), calls(chain), calls(sinks))
 }
 
 /// Async boundaries reaching one blocking root cause are folded into the first beyond this many.
@@ -6612,6 +6622,7 @@ impl<'a> Reach<'a> {
             };
             let name = effect_name(*effect);
             let message = forbids(format!("`{}` reaches {name} (`{sink}`{via})", key.qualname));
+            let chain: Vec<&CallHop> = found.chain.iter().collect();
             emit(
                 found,
                 name.to_owned(),
@@ -6619,7 +6630,8 @@ impl<'a> Reach<'a> {
                 forbid(b.effects.get(effect).copied()),
                 Some(blocking_finding(
                     *effect,
-                    &found.chain.last().into_iter().collect::<Vec<_>>(),
+                    &chain,
+                    &chain[chain.len().saturating_sub(1)..],
                 )),
             );
         }

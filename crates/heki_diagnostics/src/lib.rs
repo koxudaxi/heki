@@ -511,9 +511,9 @@ pub struct Diagnostic {
     #[serde(skip)]
     pub baseline_never: bool,
     /// What a report is about where a contract rule and a default rule can report one finding
-    /// at one place: the effect and the calls that have it, with their places (`EFF101`,
-    /// `EFF105`, and `EFF201` for a forbidden effect), the member a write changes (`MUT101`), the
-    /// cached function whose result changes (`MUT114`). A contract report without one names a
+    /// at one place: the effect, the calls to it and the calls that have it, with their places
+    /// (`EFF101`, `EFF105`, and `EFF201` for a forbidden effect), the member a write changes
+    /// (`MUT101`), the cached function whose result changes (`MUT114`). A contract report without one names a
     /// finding by what it reaches ([`Self::reached`]) or targets. Written by no output format.
     #[serde(skip)]
     pub finding: Option<String>,
