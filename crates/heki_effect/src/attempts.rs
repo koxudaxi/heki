@@ -1155,18 +1155,23 @@ fn instance_outcome(tcx: &TypeCtx<'_>, mro: &[String], classes: &[String]) -> Op
 /// (by fqn). It surely is not when the MRO alone decides an `isinstance` test of `class` (a
 /// project class with no metaclass, ABC or protocol on its MRO,
 /// [`crate::ProjectDecls::nominal_classes`], whose name holds no other class on some path,
-/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, and `class` does not
-/// derive from the exception's class, whose raise may make an instance of a subclass
-/// (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`). A library class decides nothing:
-/// on some Python versions it is another class's alias (`asyncio.TimeoutError`).
+/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, and neither `class`
+/// nor a project subclass of it derives from the exception's class, whose raise may make an
+/// instance of a subclass (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`, and a raise
+/// of a parameter declared `Problem` may raise a `TimedOut(Problem, Retryable)`). A library
+/// class decides nothing: on some Python versions it is another class's alias
+/// (`asyncio.TimeoutError`).
 fn may_be_instance(tcx: &TypeCtx<'_>, mro: &[String], class: &str) -> bool {
     let project = tcx.project;
+    let derives = |raised: &String| {
+        let subclasses = project.subclasses_of(class, tcx.asker());
+        (std::iter::once(class).chain(subclasses.iter().map(String::as_str)))
+            .any(|c| project.derives_from(c, raised))
+    };
     mro.iter().any(|c| c == class)
         || !project.nominal_classes(&[class.to_owned()])
         || !project.holds_class_alone(class, tcx.asker())
-        || mro
-            .first()
-            .is_some_and(|raised| project.derives_from(class, raised))
+        || mro.first().is_some_and(derives)
 }
 
 /// The second attempts in the function of `shape`, whose values are `flow`. `callee` gives what
