@@ -526,6 +526,44 @@ fn narrowing_through_a_loop_with_many_continues_takes_linear_time() {
     });
 }
 
+/// A loop whose value an `isinstance` test of an ABC lets through, then `steps` branches each
+/// rebinding it to a method's result on it: a chain of results and phis, which a loop's back edge
+/// joins again.
+fn open_value_chain(steps: usize) -> String {
+    let mut lines = vec![
+        "from abc import ABC".to_owned(),
+        String::new(),
+        String::new(),
+        "class Node(ABC):".to_owned(),
+        "    def child(self) -> \"Node\":".to_owned(),
+        "        return self".to_owned(),
+        String::new(),
+        String::new(),
+        "def walk(source, flags):".to_owned(),
+        "    node = Node()".to_owned(),
+        "    for flag in flags:".to_owned(),
+        "        if isinstance(source, Node):".to_owned(),
+        "            node = source".to_owned(),
+    ];
+    for i in 0..steps {
+        lines.push(format!("        if flag == {i}:"));
+        lines.push("            node = node.child()".to_owned());
+    }
+    lines.push("    return node".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// The values an open value flows into are each found once, however many phis and results
+/// chain them.
+#[test]
+fn values_an_open_value_flows_into_take_linear_time() {
+    check_linear(64, |steps| {
+        let p = Project::new(&format!("bounds_open_values_{steps}"));
+        p.write("m.py", &open_value_chain(steps));
+        p
+    });
+}
+
 /// A class declaring a `TypeIs` method that `n` subclasses override, and `n` methods of the
 /// base class each testing a value with it on `self`: every definition the call may run is read
 /// for each test.
