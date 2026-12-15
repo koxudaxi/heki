@@ -8513,8 +8513,9 @@ impl ProjectDecls {
     /// metaclass heki cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a
     /// base it names no class for, unpacked keywords), or one along whose MRO a class is a class
     /// outside the project but `type` and `object` (`abc.ABCMeta` too), or a project class naming
-    /// a metaclass of its own or defining `__instancecheck__`. A metaclass that only makes
-    /// instances (`__call__` of a singleton) or checks subclasses leaves the test to `type`.
+    /// a metaclass of its own or binding `__instancecheck__` (also after its body). A metaclass
+    /// that only makes instances (`__call__` of a singleton) or checks subclasses leaves the
+    /// test to `type`.
     pub fn instance_test_open(&self, class: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
@@ -8525,7 +8526,9 @@ impl ProjectDecls {
                 "type" | "builtins.type" | "object" | "builtins.object"
             );
             self.class(m).map_or(!plain, |d| {
-                d.custom_metaclass || d.members.contains("__instancecheck__")
+                d.custom_metaclass
+                    || d.members.contains("__instancecheck__")
+                    || d.rebound_attrs.contains("__instancecheck__")
             })
         };
         let stubs = kb.stubs();
