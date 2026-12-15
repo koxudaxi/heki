@@ -62,6 +62,7 @@ use heki_ir::{
 };
 use heki_kb::{ArgFact, EffectiveEcosystemKb, ExecEffectKind, LiteralValue};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
@@ -847,6 +848,38 @@ pub(crate) struct ResetLoops {
     pub(crate) own: u64,
     /// What the callee's lazy initialization of the effect keeps.
     pub(crate) callee: u64,
+}
+
+/// `bc` as the tests of the callee `facts` describes read it: an empty list, dict or set display
+/// bound to a parameter the callee changes in place, itself or through its calls (`save(row, [])`
+/// with `validate(row, errors)` filling `errors` in `save`), may hold items at a test there, so it
+/// decides no truthiness test. A test made before the change is not told apart.
+pub(crate) fn tested_binding<'b>(
+    bc: &'b BoundCallee,
+    facts: &EffectSummary,
+) -> Cow<'b, BoundCallee> {
+    // The callee's own changes leave its tests open already ([`GuardInputs::changed_inputs`]).
+    let opened = |p: usize, o: &ArgOrigin| {
+        let changed = u8::try_from(p).is_ok_and(|p| {
+            (facts.mutated_param_paths.get(&p)).is_some_and(|paths| paths.contains(""))
+        });
+        changed
+            && (o.binding.as_ref().and_then(ArgBinding::constant)).is_some_and(|c| {
+                use ConstClass::{Dict, List, Set};
+                c.truthy == Some(false) && matches!(c.class, List | Dict | Set)
+            })
+    };
+    if !(bc.params.iter().enumerate()).any(|(p, o)| opened(p, o)) {
+        return Cow::Borrowed(bc);
+    }
+    let mut out = bc.clone();
+    for (p, o) in out.params.iter_mut().enumerate() {
+        if opened(p, o) {
+            let fact = o.binding.as_mut().and_then(|b| b.fact.as_deref_mut());
+            fact.into_iter().for_each(|f| f.truthy = None);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Map the guards `callee` of one effect of `bc` across `site`: `None` when an argument or a
