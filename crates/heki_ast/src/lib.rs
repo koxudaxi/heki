@@ -714,9 +714,10 @@ pub enum Applied {
 /// How the expression `text`, a dotted name or a call of one, applies what it names, with what
 /// the call passes for each of `params`, the callee's parameters in their order, matched by
 /// position and keyword in the parsed call (a comment or a line break inside it passes nothing).
-/// `None` for any other expression, and for a call heki cannot match to `params`: one that
-/// unpacks (`*args`, `**options` may pass any parameter), passes more positional arguments than
-/// `params` holds, a keyword not among them, or one parameter twice.
+/// An unpacked argument (`*args`, `**options`) may pass any parameter the call does not pass by
+/// name or by position before it: [`Argument::Other`]. `None` for any other expression, and for
+/// a call that passes more positional arguments than `params` holds, a keyword not among them,
+/// or one parameter twice.
 pub fn call_arguments(text: &str, params: &[&str]) -> Option<Applied> {
     use ruff_python_ast::Expr;
     let call = match parse_expression(text)? {
@@ -731,14 +732,25 @@ pub fn call_arguments(text: &str, params: &[&str]) -> Option<Applied> {
         }),
         _ => Argument::Other,
     };
+    let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
+    let starred = args
+        .iter()
+        .position(Expr::is_starred_expr)
+        .unwrap_or(args.len());
     let mut passed = vec![Argument::Absent; params.len()];
-    for (at, arg) in call.arguments.args.iter().enumerate() {
-        *passed.get_mut(at).filter(|_| !arg.is_starred_expr())? = value(arg);
+    for (at, arg) in args[..starred].iter().enumerate() {
+        *passed.get_mut(at)? = value(arg);
     }
-    for keyword in &call.arguments.keywords {
-        let name = keyword.arg.as_ref()?;
+    for (name, arg) in keywords
+        .iter()
+        .filter_map(|k| Some((k.arg.as_ref()?, &k.value)))
+    {
         let at = params.iter().position(|p| *p == name.as_str())?;
-        *passed.get_mut(at).filter(|a| **a == Argument::Absent)? = value(&keyword.value);
+        *passed.get_mut(at).filter(|a| **a == Argument::Absent)? = value(arg);
+    }
+    if starred < args.len() || keywords.iter().any(|k| k.arg.is_none()) {
+        let open = passed.iter_mut().filter(|a| **a == Argument::Absent);
+        open.for_each(|a| *a = Argument::Other);
     }
     Some(Applied::Called(passed))
 }

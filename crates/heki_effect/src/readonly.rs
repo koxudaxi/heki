@@ -1273,7 +1273,7 @@ pub(crate) fn untyped_cache(decorators: &[String], module: &ModuleDecls) -> bool
 /// The one `functools` cache among the decorators of a function of `module`, when every other
 /// decorator keeps the cache's results, with what it passes for `maxsize` and `typed`, read from
 /// its parsed call ([`heki_ast::call_arguments`]): neither when it is applied as it is (`@cache`,
-/// `@lru_cache`). `None` too for a call that may pass either unseen (`**options`).
+/// `@lru_cache`), and an unknown value where an unpacked `**options` may pass it.
 fn functools_cache(decorators: &[String], module: &ModuleDecls) -> Option<(Keeper, [Argument; 2])> {
     let mut found = None;
     for d in decorators {

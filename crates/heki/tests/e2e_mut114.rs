@@ -468,6 +468,7 @@ from functools import cache, lru_cache
 
 maxsize = int(os.environ.get("CACHE_SIZE", "0"))
 OPTIONS = {"maxsize": 0}
+TYPED = {"typed": True}
 
 
 @lru_cache(maxsize)
@@ -490,6 +491,11 @@ def unpacked(key: str) -> list[str]:
 
 @lru_cache(maxsize=128)
 def bounded(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=128, **TYPED)
+def bounded_unpacked(key: str) -> list[str]:
     return key.split(",")
 
 
@@ -520,6 +526,7 @@ def update():
     commented_zero("a").append("b")
     unpacked("a").append("b")
     bounded("a").append("b")
+    bounded_unpacked("a").append("b")
     positional_none("a").append("b")
     commented_size("a").append("b")
     bare("a").append("b")
@@ -527,7 +534,7 @@ def update():
 "#;
 
 /// The size of an `lru_cache` is read from its parsed call: by position or keyword, past a
-/// comment, and not at all through an unpacked argument.
+/// comment, and as unknown where an unpacked argument may pass it.
 #[test]
 fn mut114_reads_the_size_of_a_cache_from_its_parsed_call() {
     let p = Project::new("mut114_sizes");
@@ -538,16 +545,17 @@ fn mut114_reads_the_size_of_a_cache_from_its_parsed_call() {
         vec![
             // A size from configuration given by position, a `maxsize=0` after a comment, and
             // an unpacked dict may each keep nothing.
-            (54, false),
-            (55, false),
-            (56, false),
-            // `maxsize=128`, `None` by position, `1_000` before a comment, the bare
-            // `lru_cache`, and `cache` keep results.
-            (57, true),
-            (58, true),
-            (59, true),
-            (60, true),
-            (61, true),
+            (60, false),
+            (61, false),
+            (62, false),
+            // `maxsize=128`, also beside an unpacked dict that cannot pass it again, `None` by
+            // position, `1_000` before a comment, the bare `lru_cache`, and `cache` keep results.
+            (63, true),
+            (64, true),
+            (65, true),
+            (66, true),
+            (67, true),
+            (68, true),
         ],
         "{diags:#?}"
     );
