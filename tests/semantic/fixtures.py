@@ -1137,6 +1137,23 @@ def unpacked_own_iter_item_tn(cells: _FreshCells) -> None:
     first.append("x")
 
 
+_NO_HEADER = object()
+
+
+def sentinel_default_tp(rows: dict[str, _Header]) -> None:
+    # EXPECT: MUT114 (past `is not` the value is the stored header, not the sentinel)
+    row = rows.get("id", _NO_HEADER)
+    if row is not _NO_HEADER:
+        row.split(",").append("x")
+
+
+def sentinel_default_held_tn(rows: dict[str, _Header]) -> None:
+    # MUST NOT report MUT114: where `is` holds, the value is the sentinel
+    row = rows.get("id", _NO_HEADER)
+    if row is _NO_HEADER:
+        row.split(",").append("x")
+
+
 # ==============================================================================
 # EFF101: async blocking + OffloadsBlocking wrapper propagation + Popen TN
 # ==============================================================================

@@ -2755,19 +2755,9 @@ impl<'a> Extractor<'a> {
         self.val_in(self.pos.0, var)
     }
 
-    /// [`Self::val`] in block `bb`.
-    ///
-    /// A check narrows the value, so a variable whose own class is already within the narrowed
-    /// ones keeps it (a copy of the value typed `a: A = x`), and one the checks leave of unknown
-    /// class has none, as `Engine::need` does.
+    /// [`Self::val`] in block `bb` ([`crate::infer::NarrowedVals::val_at`]).
     fn val_in(&self, bb: BlockId, var: VarId) -> Option<&Val> {
-        let own = self.types.get(&var);
-        match (self.narrowed.get(bb, var), own) {
-            (Some(None), _) => None,
-            (Some(Some(narrowed)), Some(own)) if own.within(narrowed) => Some(own),
-            (Some(Some(narrowed)), _) => Some(narrowed),
-            (None, own) => own,
-        }
+        self.narrowed.val_at(bb, var, self.types.get(&var))
     }
 
     /// The class of `var` when it is an instance of one class.

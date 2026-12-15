@@ -78,7 +78,9 @@ set that a cached function returned:
   class with its own `get`, or a `dict` subclass, read the item without that call.
 - that function is every implementation the call can run: the receiver is not typed by a
   protocol, no base class heki knows nothing of may define the method, every member of a union
-  resolves, and the project binds no name the call goes through to another object. A receiver
+  resolves, and the project binds no name the call goes through to another object. The receiver
+  is what the checks before the call leave of it (a failed `isinstance` test, an identity test
+  with a sentinel). A receiver
   that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
   iterating the subject yields: a stored item of a builtin container, also of a subclass that
   defines `__getitem__`, what `__getitem__` gives where the class takes `__iter__` from
@@ -92,6 +94,10 @@ set that a cached function returned:
   the class its `dict` base declares (also an `OrderedDict`, `defaultdict` or `Counter` base),
   joined with the class of the default the call passes: none or `None` adds nothing, a default of
   another class makes the report heuristic, and one of no known class leaves the value unknown.
+  A default annotated `Any`, `object` or a type variable, which names no class, counts as an
+  unannotated one. A value of a `get` or `pop` given an `object()` sentinel as its default
+  (`rows.get(key, MISSING)`) is the stored value once an identity test with the sentinel fails,
+  as after `if value is MISSING: return`.
 - the line is an in-place change of a container of that kind: an item store or delete on a list
   or dict, a method that changes it (`append`, `update`, `pop`, `add`, ...), or an augmented
   assignment that changes it in place (`+=` on a list, `|=` on a dict or set), and no project

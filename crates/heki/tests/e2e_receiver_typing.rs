@@ -1,7 +1,8 @@
 //! Receiver typing end to end through the real binary: which writes and reads of guarded
 //! attributes (`MUT201` / `MUT203`) heki sees through receivers whose class comes from
 //! annotations, the items of containers, return types, what calling a `Callable[..., T]` gives,
-//! flow, structural typing, the closure cells of enclosing functions, and `type(obj)`.
+//! flow, structural typing, the closure cells of enclosing functions, and `type(obj)`, and the
+//! blocking call (`EFF101`) on a value an identity test with an `object()` sentinel narrows.
 
 mod common;
 
@@ -1106,6 +1107,75 @@ fn flow_rebinding_walrus_unions_and_isinstance() {
             assert!(!found.contains(name), "{name} reported for {version}");
         }
     }
+}
+
+const SENTINEL_JOBS: &str = r#"from collections import ChainMap
+from time import sleep
+
+MISSING = object()
+
+
+class Job:
+    def run(self):
+        sleep(1)
+
+
+async def keyword(jobs: ChainMap[str, Job], key: str):
+    job = jobs.get(key, default=MISSING)
+    if job is not MISSING:
+        job.run()
+
+
+async def positional(jobs: ChainMap[str, Job], key: str):
+    job = jobs.get(key, MISSING)
+    if job is not MISSING:
+        job.run()
+
+
+async def keyword_returned(jobs: ChainMap[str, Job], key: str):
+    job = jobs.get(key, default=MISSING)
+    if job is MISSING:
+        return
+    job.run()
+
+
+async def positional_returned(jobs: ChainMap[str, Job], key: str):
+    job = jobs.get(key, MISSING)
+    if job is MISSING:
+        return
+    job.run()
+
+
+async def held(jobs: ChainMap[str, Job], key: str):
+    job = jobs.get(key, default=MISSING)
+    if job is MISSING:
+        job.run()
+"#;
+
+/// A `ChainMap.get` given an `object()` sentinel, by keyword or by position, gives the stored
+/// job or the sentinel. Where `is not MISSING` holds, or past `if job is MISSING: return`, the
+/// value is the job, so `job.run()` runs its blocking call, exact. Where the test holds the
+/// value is the sentinel, which has no `run`.
+#[test]
+fn a_failed_sentinel_test_leaves_the_stored_job() {
+    let p = Project::new("sentinel_jobs");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/jobs.py", SENTINEL_JOBS);
+    let found = reported(&p, &[], "pkg/jobs.py");
+    let expected: BTreeSet<(String, String)> = [
+        "keyword",
+        "positional",
+        "keyword_returned",
+        "positional_returned",
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), "EFF101".to_owned()))
+    .collect();
+    assert_eq!(found, expected);
 }
 
 const PROTOCOL_CONFIG: &str = r#"[project]

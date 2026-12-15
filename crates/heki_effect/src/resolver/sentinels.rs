@@ -704,21 +704,97 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
     out
 }
 
+/// [`ModuleDecls::table_registers`]: the classes whose own `def register`, each decorator of
+/// which keeps the call ([`super::FunctionDecl::called_as_defined`]: `classmethod`,
+/// `typing.final`), with the functions nested in it, makes no call but of builtins
+/// (`raise KeyError(name)`), as one filling a dict does.
+fn table_registers(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
+    let (mut own, mut calling) = (BTreeSet::new(), BTreeSet::new());
+    for f in &input.ir.functions {
+        let mut around = std::iter::successors(Some(f), |g| Some(input.ir.function(g.enclosing?)));
+        let Some((def, class)) = around.find_map(|g| {
+            let class = g.owner_class_qualname.as_ref()?;
+            (g.qualname.strip_prefix(class.as_str()) == Some(".register")).then_some((g, class))
+        }) else {
+            continue;
+        };
+        // A decorator may replace the method (a wrapper that registers the class too).
+        let replaced = !super::is_called_as_defined(def, decls);
+        let shape = FnShape::new(f);
+        let calls = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => !matches!(
+                shape.inst(shape.copy_root(*callee)).map(|i| &i.kind),
+                Some(InstKind::LoadGlobal { name, is_lazy_import: false, .. })
+                    if decls.reads_builtin(name)
+            ),
+            InstKind::Call { .. } | InstKind::MethodCall { .. } => true,
+            _ => false,
+        });
+        let class = format!("{}.{class}", decls.module_name);
+        if replaced || calls {
+            calling.insert(class.clone());
+        }
+        own.insert(class);
+    }
+    own.difference(&calling).cloned().collect()
+}
+
 /// [`ModuleDecls::abc_registrations`]: by the fqn of the class registered with, the classes a
 /// `register` call names in any function of the module (`Mapping.register(C)`) and those a
 /// class decorator registers (`@Mapping.register`), `*` for an argument heki cannot name. A
-/// receiver heki names no global or attribute chain for (a local, `self`) is not read.
+/// receiver heki names no global or attribute chain for (a local, `self`) is not read, but for
+/// the `cls` of a class method (`cls.register(C)`, `@cls.register`), also as a function nested
+/// in it reads it (a decorator the method returns), whose class comes second
+/// ([`ModuleDecls::cls_registrations`]). Third come the classes whose own `register` calls
+/// nothing but builtins ([`ModuleDecls::table_registers`]).
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+) {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut through_cls = BTreeSet::new();
+    let cells = std::cell::OnceCell::new();
+    let cells = || cells.get_or_init(|| crate::infer::ParamCells::of(input.ir));
+    // The class of the class method whose first parameter (`cls`) `owner`'s parameter
+    // `position` is.
+    let classmethod_class = |owner: &IrFunction, position: usize| {
+        let class = owner.owner_class_qualname.as_ref()?;
+        (position == 0 && owner.has_decorator(&["classmethod"]))
+            .then(|| format!("{}.{class}", decls.module_name))
+    };
     for (qualname, class) in &decls.classes {
         for dec in &class.decorators {
             if let Some(receiver) = dec.head.strip_suffix(".register") {
                 (out.entry(receiver.to_owned()).or_default())
                     .insert(format!("{}.{qualname}", decls.module_name));
             }
+        }
+    }
+    // `@cls.register` on a class a class method defines, or a function nested in it, registers
+    // with the method's class: the function holding the class statement reads `cls`.
+    // A class body is always lowered inside the scope holding its statement, the module body
+    // included, so it has an `enclosing` function.
+    for (g, holder) in (input.ir.functions.iter())
+        .filter(|g| g.is_class_body)
+        .filter_map(|g| Some((g, input.ir.function(g.enclosing?))))
+    {
+        for name in g
+            .decorators
+            .iter()
+            .filter_map(|d| d.strip_suffix(".register"))
+        {
+            let at = match holder.params.iter().position(|p| p.name == name) {
+                Some(position) => Some((holder, position)),
+                None => (cells().param(input.ir, holder, name)).map(|(o, p)| (o, usize::from(p))),
+            };
+            through_cls.extend(at.and_then(|(owner, position)| classmethod_class(owner, position)));
         }
     }
     let bound = register_bindings(input, decls);
@@ -742,6 +818,19 @@ pub(super) fn abc_registrations(
             })
             .collect();
         let dotted = |var: VarId| dotted_name(&shape, &stored_as, var, decls);
+        // The class of the class method whose `cls` `var` holds: the function's own first
+        // parameter, or one an enclosing class method binds (`crate::infer::ParamCells`).
+        let cls_class = |var: VarId| {
+            let root = shape.copy_root(var);
+            let (owner, position) = match shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::LoadDeref { name, .. }) => {
+                    let (owner, position) = cells().param(input.ir, f, name)?;
+                    (owner, usize::from(position))
+                }
+                _ => (f, f.params.iter().position(|p| p.var == root)?),
+            };
+            classmethod_class(owner, position)
+        };
         let called: FxHashSet<VarId> = (f.blocks.iter().flat_map(|b| &b.insts))
             .filter_map(|i| match &i.kind {
                 InstKind::Call {
@@ -768,7 +857,13 @@ pub(super) fn abc_registrations(
             let (receiver, args) = match &inst.kind {
                 InstKind::MethodCall {
                     recv, method, args, ..
-                } if method == "register" => (dotted(*recv), args),
+                } if method == "register" => {
+                    if let Some(class) = cls_class(*recv) {
+                        through_cls.insert(class);
+                        continue;
+                    }
+                    (dotted(*recv), args)
+                }
                 InstKind::Call {
                     callee_var: Some(callee),
                     args,
@@ -787,7 +882,7 @@ pub(super) fn abc_registrations(
             out.entry(receiver).or_default().insert(class);
         }
     }
-    out
+    (out, through_cls, table_registers(input, decls))
 }
 
 /// The receivers (`collections.abc.Mapping`) of the `register` methods the module-level `name`

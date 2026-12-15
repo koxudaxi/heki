@@ -5719,6 +5719,68 @@ fn steps_class_attribute_getters() -> Vec<Step> {
     ]
 }
 
+/// A `get` given an `object()` sentinel another module binds is the stored header past a failed
+/// identity test with it: nothing once that module binds the name twice, which is then no
+/// sentinel, and the header again once it binds it once.
+fn steps_sentinel_identity() -> Vec<Step> {
+    const MARKS: &str = "MISSING = object()\n";
+    const TWICE: &str = "MISSING = object()\nMISSING = object()\n";
+    const USE: &str = "from functools import cache\n\nfrom pkg.sentinel_marks import MISSING\n\n\nclass Header:\n    @cache\n    def split(self, sep: str) -> list[str]:\n        return [sep]\n\n\ndef edit(headers: dict[str, Header]):\n    value = headers.get(\"accept\", MISSING)\n    if value is MISSING:\n        return\n    value.split(\",\").append(\"x\")\n";
+    const REPORTED: Reported = &[(16, "MUT114")];
+    vec![
+        Step::new(
+            "a failed identity test with a sentinel of another module leaves the stored header",
+            vec![
+                Action::Create("pkg/sentinel_marks.py", MARKS.to_owned()),
+                Action::Create("pkg/sentinel_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/sentinel_use.py", REPORTED),
+        Step::new(
+            "the module binds the name twice",
+            vec![save("pkg/sentinel_marks.py", TWICE)],
+        )
+        .absent(&[("pkg/sentinel_use.py", "MUT114")]),
+        Step::new(
+            "the module binds it once again",
+            vec![save("pkg/sentinel_marks.py", MARKS)],
+        )
+        .reported("pkg/sentinel_use.py", REPORTED),
+    ]
+}
+
+/// A call on a value a true `isinstance` test of an ABC narrows runs the ABC's method only while
+/// no module registers another class with it: the report turns heuristic once another module
+/// calls `register`, and exact again once that call goes. The server and the CLI are compared on
+/// certainty and message at each step.
+fn steps_registered_instance_test() -> Vec<Step> {
+    const BASE: &str = "from abc import ABC\nfrom functools import cache\n\n\nclass Catalog(ABC):\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
+    const LIVE: &str =
+        "class LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
+    const REGISTERED: &str = "from pkg.catalog_base import Catalog\n\n\nclass LiveCatalog:\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nCatalog.register(LiveCatalog)\n";
+    const REPORTED: Reported = &[(13, "MUT114")];
+    vec![
+        Step::new(
+            "a true isinstance test of an ABC nothing registers with leaves its instances",
+            vec![
+                Action::Create("pkg/catalog_base.py", BASE.to_owned()),
+                Action::Create("pkg/catalog_live.py", LIVE.to_owned()),
+            ],
+        )
+        .reported("pkg/catalog_base.py", REPORTED),
+        Step::new(
+            "another module registers a class with the ABC",
+            vec![save("pkg/catalog_live.py", REGISTERED)],
+        )
+        .reported("pkg/catalog_base.py", REPORTED),
+        Step::new(
+            "the registration goes",
+            vec![save("pkg/catalog_live.py", LIVE)],
+        )
+        .reported("pkg/catalog_base.py", REPORTED),
+    ]
+}
+
 /// An item of a `TypedDict` at a constant key has the class its annotation declares, in the
 /// module declaring the `TypedDict`: the annotation changing, the key going away and coming back
 /// changes what a caller in another module reaches.
@@ -16949,6 +17011,8 @@ sessions!(editing, Session::start, {
     pattern_stored_values: steps_pattern_stored_values,
     own_get_forwarding: steps_own_get_forwarding,
     class_attribute_getters: steps_class_attribute_getters,
+    sentinel_identity: steps_sentinel_identity,
+    registered_instance_test: steps_registered_instance_test,
     private_names: steps_private_names,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
