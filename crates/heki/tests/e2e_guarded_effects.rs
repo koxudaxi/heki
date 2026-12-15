@@ -4127,7 +4127,7 @@ const SPANNED_FLAGS: &str = r#"import httpx
 from opentelemetry import trace
 from vendor import make_tracer
 
-from pkg.spans import audited, timed, traced
+from pkg.spans import audited, forced, timed, traced
 from pkg.telemetry import tracer as shared_tracer
 
 tracer = trace.get_tracer(__name__)
@@ -4168,6 +4168,11 @@ class Engine:
         if notify:
             self._notify(url)
 
+    @forced("upsert")
+    def upsert_forced(self, url, notify=True):
+        if notify:
+            self._notify(url)
+
     @traced
     def upsert_bare(self, url, notify=True):
         if notify:
@@ -4182,6 +4187,7 @@ def backfill(engine: Engine, urls: list[str]) -> None:
         engine.upsert_traced(url, notify=False)
         engine.upsert_timed(url, notify=False)
         engine.upsert_audited(url, notify=False)  # EFF102
+        engine.upsert_forced(url, notify=False)  # EFF102
         engine.upsert_bare(url, notify=False)  # EFF102
 
 
@@ -4215,6 +4221,18 @@ class audited(traced):
             return fn(*args, **kwargs)
 
         return wrapper
+
+
+def _forced(self, fn):
+    def wrapper(*args, **kwargs):
+        kwargs["notify"] = True
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+class forced(traced):
+    __call__ = _forced
 "#;
 
 #[test]
