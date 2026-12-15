@@ -428,8 +428,11 @@ impl Inferred {
         let (value_of, tested, opened) = if by_value.is_empty() {
             Default::default()
         } else {
-            let named = (self.value_of.clone(), self.tested.clone());
-            (named.0, named.1, self.opened.clone())
+            (
+                self.value_of.clone(),
+                self.tested.clone(),
+                self.opened.clone(),
+            )
         };
         let mut by_block: FxHashMap<BlockId, Vec<(VarId, Option<Val>)>> = FxHashMap::default();
         for (&(bb, value), val) in &by_value {
