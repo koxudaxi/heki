@@ -398,6 +398,34 @@ fn eff101_resolves_pipe_and_optional_annotations_super_returns_and_overrides() {
     );
 }
 
+/// A command decorator relaxes `EFF101` in a conditional decorator only when every branch is a
+/// command: a branch of another kind may run the function on the event loop.
+#[test]
+fn eff101_relaxes_a_conditional_command_decorator_on_every_branch() {
+    let p = Project::new("effects_conditional_command");
+    p.write(
+        "pkg/bot.py",
+        r#"import time
+
+
+def install(bot, use_slash):
+    @bot.hybrid_command() if use_slash else bot.command()
+    async def refresh(ctx):
+        time.sleep(1)
+
+    @bot.command(name="r") if use_slash else bot.command()
+    async def reload(ctx):
+        time.sleep(1)
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "EFF101"]);
+    assert_eq!(
+        found(&diags),
+        [d("pkg/bot.py", 7, "EFF101", "time.sleep")],
+        "{diags:#?}"
+    );
+}
+
 #[test]
 fn eff101_merges_conditional_definitions_and_follows_python_311_comprehensions() {
     let p = Project::new("effects_local");
