@@ -11914,9 +11914,9 @@ impl ProjectDecls {
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
-    /// name the catalog says the method looks up on the instance
-    /// (`heki_kb::EcosystemEntry::delegates_to`: Django's `Manager.get_queryset`,
-    /// `QuerySet._fetch_all`), in its body or methods or by a store elsewhere, or a project
+    /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
+    /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
+    /// elsewhere, or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -11935,7 +11935,7 @@ impl ProjectDecls {
         {
             return true;
         }
-        let names: Vec<&String> = kb.delegates_of(symbol).collect();
+        let names = replaceable_names(kb, symbol);
         if names.is_empty() {
             return false;
         }
@@ -14031,6 +14031,23 @@ fn library_base_may_bind(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> b
         || SKIPPED_METHODS.contains(&name)
         || stubs.declares(base, name)
         || stubs.declares("builtins.object", name)
+}
+
+/// The names a project class deriving from a library class replaces what the library method
+/// `symbol` runs by binding ([`ProjectDecls::replaces_delegate`]): those the catalog says the
+/// method looks up on the instance (`heki_kb::EcosystemEntry::delegates_to`), and, where the
+/// catalog tells states of the class apart (a client's transport,
+/// `heki_kb::EffectiveEcosystemKb::states_of`), the constructor, which sets the state with
+/// arguments heki does not read, and the method itself, whose override runs the library's
+/// through `super()` on such an instance.
+fn replaceable_names<'k>(kb: &'k EffectiveEcosystemKb, symbol: &'k str) -> Vec<&'k str> {
+    let mut names: Vec<&str> = kb.delegates_of(symbol).map(String::as_str).collect();
+    if let Some((library, method)) = symbol.rsplit_once('.')
+        && kb.states_of(library).next().is_some()
+    {
+        names.extend(["__init__", "__new__", method]);
+    }
+    names
 }
 
 /// The classes a member of a type names: the class of the instance, and those of a generic
@@ -18868,9 +18885,9 @@ impl<'a> TypeCtx<'a> {
                 let mro = self.project.mro(&owner);
                 let after = mro.iter().position(|c| *c == owner).map_or(0, |i| i + 1);
                 let replaced = |symbol: &str| {
-                    let delegates = self.kb.delegates_of(symbol).next().is_some();
+                    let names = !replaceable_names(self.kb, symbol).is_empty();
                     let effect_through = self.kb.effect_through(symbol).is_some();
-                    (delegates || effect_through)
+                    (names || effect_through)
                         && (self.project.value_classes(&owner).iter()).any(|c| {
                             let mro = self.project.mro(c);
                             self.project

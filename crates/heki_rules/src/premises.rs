@@ -136,7 +136,7 @@ pub const EVERY_RETURN: Premise = Premise {
 pub const NOT_MADE_ON_EVERY_RETURN: OpenCause = OpenCause {
     id: "not-made-on-every-return",
     premise: &EVERY_RETURN,
-    states: "a function on the chain returns normally on a path on which it has not made the next call: a branch, an early return, a loop that may run no time, a handler that returns or goes on, or a `with` whose manager may suppress the exception",
+    states: "a function on the chain returns normally on a path on which it has not made the next call: a branch, an early return, a loop that may run no time, a handler that returns or goes on, or a `with` whose manager may suppress the exception (a library class's too, when a project subclass it may be gives an exit of its own)",
     closer: Closer::Code,
 };
 
@@ -165,7 +165,7 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
 pub const INCOMPLETE_TARGETS: OpenCause = OpenCause {
     id: "incomplete-targets",
     premise: &EVERY_IMPLEMENTATION,
-    states: "the call's targets may not be every implementation it can run: a receiver typed by a protocol (R5), a base class heki knows nothing of that may define the method, a project subclass of a library class binding a name the ecosystem catalog says the library's method looks up on the instance (R3: a Django manager's `get_queryset` or `_queryset_class`, a queryset's `_fetch_all` or `get`), a project model whose `save` may return without calling `super().save(...)` behind a Django `create`, a base another module binds only under `if TYPE_CHECKING:`, more than 64 classes to dispatch over, a member of a union that does not resolve, or a name the project binds to another object (R1: a store or `del` of the function, the class, or the method in its module or another, also through `setattr`, its `__code__`, or a class's `__bases__`), or a patch the function making the call applies, in force at the call (`@mock.patch(...)`, `with mock.patch(...)`, `monkeypatch.setattr(...)` before it), which may bind any name the call rests on to a double while it lasts",
+    states: "the call's targets may not be every implementation it can run: a receiver typed by a protocol (R5), a base class heki knows nothing of that may define the method, a project subclass of a library class binding a name the ecosystem catalog says the library's method looks up on the instance (R3: a Django manager's `get_queryset` or `_queryset_class`, a queryset's `_fetch_all` or `get`) or, where the catalog tells states of the class apart (an `httpx.Client`'s transport), its constructor or the method, a project model whose `save` may return without calling `super().save(...)` behind a Django `create`, a base another module binds only under `if TYPE_CHECKING:`, more than 64 classes to dispatch over, a member of a union that does not resolve, or a name the project binds to another object (R1: a store or `del` of the function, the class, or the method in its module or another, also through `setattr`, its `__code__`, or a class's `__bases__`), or a patch the function making the call applies, in force at the call (`@mock.patch(...)`, `with mock.patch(...)`, `monkeypatch.setattr(...)` before it), which may bind any name the call rests on to a double while it lasts",
     closer: Closer::None,
 };
 

@@ -9,9 +9,9 @@ use rustc_hash::FxHashMap;
 /// Run `read` on the path facts of `f`, charged to `owner`'s budget. The reader knows the
 /// module's bindings, which members modules have (a catalog entry, or a project declaration),
 /// which methods a value's class has (likewise), and which context managers never suppress an
-/// exception: an instance of a class, or the
-/// result of a call, whose catalog entry says `exit_suppresses = false` (`types` are the
-/// inferred values of `f`).
+/// exception: an instance of a class whose catalog entry says `exit_suppresses = false` and that
+/// no project subclass it may be gives an exit of its own, or the result of a call whose entry
+/// says so (`types` are the inferred values of `f`).
 pub fn with_paths<R>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -26,8 +26,17 @@ pub fn with_paths<R>(
     };
     let suppresses = |mgr: VarId| -> Answer<bool> {
         let catalogued = |symbol: &str| cx.kb.lookup(symbol).and_then(|e| e.exit_suppresses);
+        // An instance of a project subclass (R2) runs the subclass's exit, whose return value
+        // heki does not read: `return True` there swallows the exception.
+        let own_exit = |class: &str| {
+            ["__exit__", "__aexit__"].into_iter().any(|exit| {
+                !(cx.project).method_not_overridden_for(class, exit, false, cx.kb, cx.asker())
+            })
+        };
         let by_class = match types.get(&mgr) {
-            Some(Val::Inst(class, _)) => catalogued(class),
+            Some(Val::Inst(class, reach)) => {
+                catalogued(class).filter(|_| reach.is_exact() || !own_exit(class))
+            }
             _ => None,
         };
         let by_factory = || {

@@ -5335,6 +5335,55 @@ fn steps_stdlib_inherited_members() -> Vec<Step> {
     ]
 }
 
+/// Project subclasses of library classes in another module (`ProjectDecls::replaces_delegate`,
+/// `paths::with_paths`): a subclass of `httpx.Client` binding `__init__` may give the client a
+/// transport heki does not read, and a subclass of `requests.Session` with an `__exit__` of its
+/// own may swallow what a `with` body raises. Either leaves the caller's claim open, and the
+/// claim holds again once the subclass only adds another method.
+fn steps_library_subclass_state() -> Vec<Step> {
+    const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
+    const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
+    let init = SUBS.replace(
+        "    def describe(self):\n        return \"offline\"",
+        "    def __init__(self):\n        super().__init__(transport=httpx.MockTransport(print))",
+    );
+    let exit = SUBS.replace(
+        "    def describe(self):\n        return \"lenient\"",
+        "    def __exit__(self, *exc):\n        return True",
+    );
+    vec![
+        Step::new(
+            "the subclasses add a method each",
+            vec![
+                Action::Create("pkg/libsub_classes.py", SUBS.to_owned()),
+                Action::Create("pkg/libsub_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/libsub_use.py", &[(20, "EFF101"), (24, "EFF101")]),
+        Step::new(
+            "the client subclass binds `__init__`",
+            vec![save("pkg/libsub_classes.py", &init)],
+        )
+        .reported(
+            "pkg/libsub_use.py",
+            &[(20, "EFF101 [heuristic]"), (24, "EFF101")],
+        ),
+        Step::new(
+            "the session subclass gives an exit of its own instead",
+            vec![save("pkg/libsub_classes.py", &exit)],
+        )
+        .reported(
+            "pkg/libsub_use.py",
+            &[(20, "EFF101"), (24, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "both add a method again",
+            vec![save("pkg/libsub_classes.py", SUBS)],
+        )
+        .reported("pkg/libsub_use.py", &[(20, "EFF101"), (24, "EFF101")]),
+    ]
+}
+
 /// A getter object a module constant holds (`KEY = attrgetter("flag")`) reads, where another
 /// module calls it, the attributes its constant names: the names changing in the module holding
 /// it changes what the caller reads, and a name heki cannot read leaves the call unresolved.
@@ -17410,6 +17459,7 @@ sessions!(editing, Session::start, {
     injected_receivers: steps_injected_receivers,
     typed_dict_items: steps_typed_dict_items,
     stdlib_inherited_members: steps_stdlib_inherited_members,
+    library_subclass_state: steps_library_subclass_state,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
