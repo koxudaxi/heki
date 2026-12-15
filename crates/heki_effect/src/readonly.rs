@@ -9,6 +9,7 @@
 //! graph, so a wrapper needs no configuration of its own.
 
 use crate::{Callee, MayGiven, ModuleDecls, SharedChain};
+use heki_ast::{Applied, Argument};
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{ConstLiteral, DictEntry, Inst, InstKind, IrFunction, PhiNode, Terminator, VarId};
 use heki_kb::{CopyDepth, EffectiveEcosystemKb};
@@ -1237,98 +1238,63 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
 
 /// The one `functools` cache among the decorators of a function of `module`, when every other
 /// one keeps the cache's results ([`crate::decorators::Decorator::beside_cache`]) and the cache
-/// keeps results (no `maxsize` of the literal `0`). `@lru_cache` and `@lru_cache()` keep 128.
+/// keeps results ([`keeps`]). `@lru_cache` and `@lru_cache()` keep 128.
 pub(crate) fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
-    let (keeper, args) = functools_cache(decorators, module)?;
-    // The cache keeps results when `maxsize` is left out (128), `None`, or a literal number
-    // above 0; any other expression may be 0.
-    let keeps = cache_arguments(args)
-        .filter_map(|(i, part)| {
-            part.strip_prefix("maxsize")
-                .map_or((i == 0 && !part.contains('=')).then_some(part), |rest| {
-                    rest.trim_start().strip_prefix('=').map(str::trim)
-                })
-        })
-        .all(|v| v == "None" || v.parse::<u64>().is_ok_and(|n| n > 0));
-    keeps.then_some(keeper)
+    let (keeper, [size, _]) = functools_cache(decorators, module)?;
+    keeps(size).then_some(keeper)
+}
+
+/// Whether a cache given `size` as its `maxsize` keeps results: left out (128), `None`, or an
+/// integer literal above 0. Any other expression may be 0, which keeps nothing.
+fn keeps(size: Argument) -> bool {
+    matches!(size, Argument::Absent | Argument::None | Argument::Int(1..))
 }
 
 /// Whether the `functools` cache of a function of `module` ([`cache_decorator`]) never evicts
 /// what it keeps: `functools.cache`, or `functools.lru_cache` with `maxsize=None` and at most
-/// `typed`. A bounded cache (`@lru_cache` keeps 128) may evict an entry before its key comes
-/// again, and an unpacked argument may set any size.
+/// a literal `typed`. A bounded cache (`@lru_cache` keeps 128) may evict an entry before its key
+/// comes again.
 pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    let Some((keeper, args)) = functools_cache(decorators, module) else {
-        return false;
-    };
-    let mut unbounded = keeper == Keeper::Cache;
-    for (i, part) in cache_arguments(args) {
-        let value = |name: &str| {
-            let rest = part.strip_prefix(name)?.trim_start().strip_prefix('=')?;
-            Some(rest.trim())
-        };
-        if value("maxsize") == Some("None") || i == 0 && part == "None" {
-            unbounded = true;
-        } else if !matches!(value("typed"), Some("True" | "False")) {
-            return false;
-        }
-    }
-    unbounded
+    functools_cache(decorators, module).is_some_and(|(keeper, [size, typed])| {
+        (keeper == Keeper::Cache || size == Argument::None)
+            && matches!(typed, Argument::Absent | Argument::Bool(_))
+    })
 }
 
-/// Whether a function of `module` has a `functools` cache that keys its entries by value only:
-/// `@cache`, or `@lru_cache` without `typed=True` (`f(1)` then returns what `f(True)` cached). A
-/// `typed` argument that is no literal `False` may key by type, and so does an unpacked one.
+/// Whether a function of `module` has a `functools` cache that keeps results and keys its
+/// entries by value only: `@cache`, or `@lru_cache` without `typed=True` (`f(1)` then returns
+/// what `f(True)` cached). A `typed` argument that is no literal `False` may key by type.
 pub(crate) fn untyped_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    let Some((_, args)) = functools_cache(decorators, module) else {
-        return false;
-    };
-    // `maxsize=0` keeps nothing.
-    cache_decorator(decorators, module).is_some()
-        && cache_arguments(args).all(|(i, part)| {
-            let typed = part
-                .strip_prefix("typed")
-                .and_then(|rest| rest.trim_start().strip_prefix('='))
-                .map(str::trim);
-            match typed {
-                Some(value) => value == "False",
-                None => !part.starts_with('*') && (i != 1 || part == "False"),
-            }
-        })
+    functools_cache(decorators, module).is_some_and(|(_, [size, typed])| {
+        keeps(size) && matches!(typed, Argument::Absent | Argument::Bool(false))
+    })
 }
 
-/// The one `functools` cache among the decorators of a function of `module`, with the text of
-/// its arguments, when every other decorator keeps the cache's results.
-fn functools_cache<'d>(
-    decorators: &'d [String],
-    module: &ModuleDecls,
-) -> Option<(Keeper, Option<&'d str>)> {
+/// The one `functools` cache among the decorators of a function of `module`, when every other
+/// decorator keeps the cache's results, with what it passes for `maxsize` and `typed`, read from
+/// its parsed call ([`heki_ast::call_arguments`]): neither when it is applied as it is (`@cache`,
+/// `@lru_cache`). `None` too for a call that may pass either unseen (`**options`).
+fn functools_cache(decorators: &[String], module: &ModuleDecls) -> Option<(Keeper, [Argument; 2])> {
     let mut found = None;
     for d in decorators {
-        let args = match d.split_once('(') {
-            Some((_, rest)) => Some(rest.trim_end().strip_suffix(')')?),
-            None => None,
-        };
-        let decorator = match module.decorator_symbol(d).as_deref() {
+        let keeper = match module.decorator_symbol(d).as_deref() {
             Some("functools.lru_cache") => Keeper::LruCache,
-            Some("functools.cache") if args.is_none() => Keeper::Cache,
+            Some("functools.cache") => Keeper::Cache,
             _ if crate::decorators::is(d, module, |k| k.beside_cache) => continue,
             _ => return None,
         };
-        if found.replace((decorator, args)).is_some() {
+        let passed = match heki_ast::call_arguments(d, &["maxsize", "typed"])? {
+            Applied::Directly => [Argument::Absent; 2],
+            // `functools.cache` takes the function only.
+            Applied::Called(passed) => (keeper == Keeper::LruCache)
+                .then_some(passed)
+                .and_then(|p| p.try_into().ok())?,
+        };
+        if found.replace((keeper, passed)).is_some() {
             return None;
         }
     }
     found
-}
-
-/// The arguments of a cache decorator, by position, from the text inside its parentheses.
-fn cache_arguments(args: Option<&str>) -> impl Iterator<Item = (usize, &str)> {
-    args.into_iter()
-        .flat_map(|a| a.split(','))
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .enumerate()
 }
 
 /// The container kind every value in `returned` is built as, through copies and phis (along

@@ -463,6 +463,96 @@ fn mut114_knows_each_container_kind_by_annotation_or_construction() {
     );
 }
 
+const SIZES: &str = r#"import os
+from functools import cache, lru_cache
+
+maxsize = int(os.environ.get("CACHE_SIZE", "0"))
+OPTIONS = {"maxsize": 0}
+
+
+@lru_cache(maxsize)
+def positional_name(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(
+    typed=True,  # a cache of zero entries keeps nothing
+    maxsize=0,
+)
+def commented_zero(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(typed=True, **OPTIONS)
+def unpacked(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(maxsize=128)
+def bounded(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(None)
+def positional_none(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache(
+    maxsize=1_000,  # one entry per key
+)
+def commented_size(key: str) -> list[str]:
+    return key.split(",")
+
+
+@lru_cache
+def bare(key: str) -> list[str]:
+    return key.split(",")
+
+
+@cache
+def kept(key: str) -> list[str]:
+    return key.split(",")
+
+
+def update():
+    positional_name("a").append("b")
+    commented_zero("a").append("b")
+    unpacked("a").append("b")
+    bounded("a").append("b")
+    positional_none("a").append("b")
+    commented_size("a").append("b")
+    bare("a").append("b")
+    kept("a").append("b")
+"#;
+
+/// The size of an `lru_cache` is read from its parsed call: by position or keyword, past a
+/// comment, and not at all through an unpacked argument.
+#[test]
+fn mut114_reads_the_size_of_a_cache_from_its_parsed_call() {
+    let p = Project::new("mut114_sizes");
+    p.write("sizes.py", SIZES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(
+        claims(&diags),
+        vec![
+            // A size from configuration given by position, a `maxsize=0` after a comment, and
+            // an unpacked dict may each keep nothing.
+            (54, false),
+            (55, false),
+            (56, false),
+            // `maxsize=128`, `None` by position, `1_000` before a comment, the bare
+            // `lru_cache`, and `cache` keep results.
+            (57, true),
+            (58, true),
+            (59, true),
+            (60, true),
+            (61, true),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// Under R2 a cached function annotated `-> list` may hand out an instance of a project subclass
 /// of `list`; when a project subclass overrides the changing method or operator (`sort`,
 /// `setdefault`, `__ior__`), the change may change nothing, so the report states no exact claim.
