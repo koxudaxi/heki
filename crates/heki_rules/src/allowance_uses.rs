@@ -751,15 +751,15 @@ unused-allowances = "warning"
         assert_eq!(marked, plain_uses.marked());
         let by = uses.marked_by().unwrap();
         let files: BTreeSet<&Path> = by.files.keys().map(PathBuf::as_path).collect();
-        // `pkg.store.Store.bump` is used by the check of the file writing, `pkg.helpers` of
-        // `allow-calls` and `pkg.helpers` of `allowed-imports` by the check of the file in
-        // the scope and importing.
-        let (scope, store) = (dir.join("pkg/scope.py"), dir.join("pkg/store.py"));
-        assert_eq!(
-            files,
-            BTreeSet::from([scope.as_path(), store.as_path()]),
-            "{by:?}"
-        );
+        // `pkg.store.Store.bump` is used by the judgments every check shares (`MUT201` is
+        // judged over the whole index), `pkg.helpers` of `allow-calls` and `pkg.helpers` of
+        // `allowed-imports` by the check of the file in the scope and importing.
+        let scope = dir.join("pkg/scope.py");
+        assert_eq!(files, BTreeSet::from([scope.as_path()]), "{by:?}");
+        let writers = (uses.keys.iter())
+            .find(|k| k.kind == "write-owners" && k.key == "allowed-writers")
+            .unwrap();
+        assert!(by.shared.contains(&writers.first), "{by:?}");
         let union: BTreeSet<u32> = (by.shared.iter().chain(by.files.values().flatten()))
             .copied()
             .collect();
@@ -835,7 +835,7 @@ unused-allowances = "warning"
     fn the_marks_of_each_file_are_its_own_on_any_thread() {
         let dir = project_dir("parallel_marks", 16);
         let alone = marked_by(&dir, 1);
-        assert_eq!(alone.files.len(), 18, "{alone:?}");
+        assert_eq!(alone.files.len(), 17, "{alone:?}");
         for _ in 0..4 {
             assert_eq!(marked_by(&dir, 4), alone);
         }
