@@ -8340,15 +8340,17 @@ impl ProjectDecls {
     /// Whether a true `isinstance` test of the project class `class` may pass for a value of a
     /// class that does not derive from it. `abc.ABCMeta` passes the classes registered with the
     /// class, which code heki does not see may register (a library, a plugin, a test), and those
-    /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class may be
-    /// `abc.ABCMeta` or derive from it, or decide the test in code heki does not read: a class
-    /// along its MRO is `abc.ABC`, or another class outside the project but a builtin or a plain
-    /// base ([`PLAIN_BASES`]), whose metaclass heki does not know, or it names a metaclass heki
-    /// cannot read ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no
-    /// class for, unpacked keywords), or one along whose MRO a class is `abc.ABCMeta`, a class
-    /// outside the project but `type` and `object`, or a project class naming a metaclass of its
-    /// own or defining `__instancecheck__` or `__subclasscheck__`. A metaclass that only makes
-    /// instances (`__call__` of a singleton) leaves the test to `type`.
+    /// a `__subclasshook__` accepts. So the test is open when the metaclass of the class is
+    /// `abc.ABCMeta` or derives from it, or may decide the test in code heki does not read: a
+    /// class along its MRO is `abc.ABC`, a `collections.abc` class (also by its `typing` name) or
+    /// a protocol base ([`PROTOCOL_BASES`]), which `abc.ABCMeta` or a subclass of it makes (heki
+    /// takes another class outside the project as made by `type`, as
+    /// [`Self::has_custom_metaclass`] does), or names a metaclass heki cannot read
+    /// ([`ClassDecl::custom_metaclass`]: one it cannot resolve, a base it names no class for,
+    /// unpacked keywords), or one along whose MRO a class is `abc.ABCMeta`, a class outside the
+    /// project but `type` and `object`, or a project class naming a metaclass of its own or
+    /// defining `__instancecheck__` or `__subclasscheck__`. A metaclass that only makes instances
+    /// (`__call__` of a singleton) leaves the test to `type`.
     pub fn instance_test_open(&self, class: &str) -> bool {
         let class = self.canonical(class);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
@@ -8370,7 +8372,9 @@ impl ProjectDecls {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 let Some(decl) = self.class(c) else {
                     return c == "abc.ABC"
-                        || !(c.starts_with("builtins.") || PLAIN_BASES.contains(&c.as_str()));
+                        || c.starts_with("collections.abc.")
+                        || heki_kb::CONTAINER_ABCS.contains(&c.as_str())
+                        || PROTOCOL_BASES.contains(&c.as_str());
                 };
                 match decl.metaclass.as_deref() {
                     None => decl.custom_metaclass,

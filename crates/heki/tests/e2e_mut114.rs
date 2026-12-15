@@ -3347,9 +3347,9 @@ def change_stacked():
 /// may run another class's method and the claim is heuristic: for an ABC (also of
 /// `metaclass=ABCMeta`, a metaclass deriving from it, a `collections.abc` base, a project base),
 /// past a failed identity test with a sentinel and under a class pattern, for a class whose
-/// base heki cannot name or is a library class whose metaclass heki does not know, whose
-/// metaclass is unknown, and for one whose metaclass derives from a library metaclass heki does
-/// not read. An ordinary class, a generic one, a plain mixin of an ABC, a class whose metaclass
+/// base heki cannot name, whose metaclass is unknown, and for one whose metaclass derives from a
+/// library metaclass heki does not read. An ordinary class, a generic one, one deriving from a
+/// library class heki takes as made by `type`, a plain mixin of an ABC, a class whose metaclass
 /// only makes its instances (a singleton), and a class with its own `register` method keep the
 /// claim exact, and so do a function declared `-> TypeIs[C]`, whose declaration heki takes as
 /// an annotation, a failed test leaving an ABC, and a test of an ordinary class beside a test
@@ -3378,7 +3378,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("generic", "exact"),
             ("singleton", "exact"),
             ("library_meta", "heuristic"),
-            ("library_base", "heuristic"),
+            ("library_base", "exact"),
             ("made", "heuristic"),
             ("abstract", "heuristic"),
             ("abstract_known", "heuristic"),
