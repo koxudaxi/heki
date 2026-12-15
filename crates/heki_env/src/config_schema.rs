@@ -35,6 +35,7 @@ pub fn config_schema(name: &str, title: &str) -> Value {
     schema.insert("title".to_owned(), title.into());
     let mut value = schema.to_value();
     describe_defaults_tables(&mut value);
+    drop_call_target_key(&mut value);
     drop_items_default(&mut value);
     value
 }
@@ -120,6 +121,18 @@ fn describe_defaults_tables(schema: &mut Value) {
              locate one contract, so a defaults table does not take them."
         )
         .into();
+    }
+}
+
+/// An attribute table in the `targets` of `call-owners` names methods, so it does not take
+/// `key`, which names an entry an attribute holds (the check refuses it).
+fn drop_call_target_key(schema: &mut Value) {
+    let branches =
+        schema.pointer_mut("/properties/call-owners/items/properties/targets/items/anyOf");
+    for branch in branches.and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(keys) = branch.get_mut("properties").and_then(Value::as_object_mut) {
+            keys.remove("key");
+        }
     }
 }
 

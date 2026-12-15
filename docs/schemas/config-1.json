@@ -849,10 +849,6 @@
                       },
                       "minItems": 1,
                       "type": "array"
-                    },
-                    "key": {
-                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
-                      "type": "string"
                     }
                   },
                   "required": [
