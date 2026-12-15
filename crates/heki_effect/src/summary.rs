@@ -96,6 +96,15 @@ const MIN_ORIGIN_STEPS: usize = 4096;
 /// The values an origin walk starts from ([`ownership::origins_of`]).
 type OriginRoots = Vec<ownership::Root>;
 
+/// The containers a function puts objects in or takes them out of ([`Extractor::filled`]).
+#[derive(Default)]
+struct Filled {
+    /// Their copy roots, with those of the containers they are items of.
+    roots: FxHashSet<VarId>,
+    /// The parameter attributes among them (`self.seen`).
+    attrs: FxHashSet<(u8, Option<String>)>,
+}
+
 /// The most groups of returned values by the tests of parameters holding where they are
 /// returned that a function keeps ([`ReturnOrigins::ways`]).
 const MAX_RETURN_WAYS: usize = 8;
@@ -1632,6 +1641,9 @@ struct Extractor<'a> {
     /// The parameter and copy aliases of the values whose items the function stores, deletes,
     /// or adds ([`Self::keeps_items`]).
     items_changed: OnceCell<FxHashSet<(u8, Option<String>)>>,
+    /// The containers the function puts objects in or takes them out of ([`Self::builds_items`]):
+    /// their copy roots, and the parameter attributes they are.
+    filled: OnceCell<Filled>,
     /// The parameters whose items or elements each value may be, or be below
     /// ([`Self::element_paths`]), on the function's tables and budget.
     elements: ElementWalks<KeySet<(u8, String)>>,
@@ -2195,6 +2207,7 @@ impl<'a> Extractor<'a> {
             getter_items: FxHashMap::default(),
             rebound: OnceCell::new(),
             items_changed: OnceCell::new(),
+            filled: OnceCell::new(),
             elements: ElementWalks::new(scopes),
             entries: ElementWalks::new(scopes),
             indexed: ElementWalks::new(scopes),
@@ -3088,6 +3101,11 @@ impl<'a> Extractor<'a> {
                 (Some((i, None)), ItemStep::Items(_)) => {
                     1u64.checked_shl(u32::from(*i)).unwrap_or(0)
                 }
+                (Some(attr @ (_, Some(_))), ItemStep::Items(_) | ItemStep::Iterated)
+                    if self.filled().attrs.contains(attr) =>
+                {
+                    u64::MAX
+                }
                 (Some(_), _) => 0,
                 (None, ItemStep::Below) if self.accounts_for(v) => 0,
                 (None, ItemStep::Items(_) | ItemStep::Iterated) if !self.builds_items(v) => {
@@ -3116,13 +3134,15 @@ impl<'a> Extractor<'a> {
             .open_means(u64::MAX)
     }
 
-    /// Whether `var` is a container or a generator the function builds, through copies: a
-    /// display or a comprehension, a slice, an iterator (`iter(x)`), a generator expression.
-    /// Its items are whatever the function puts in, which [`Self::indexed_params`] does not
-    /// follow.
+    /// Whether `var` is a container or a generator the function builds or fills, through
+    /// copies: a display or a comprehension, a slice, an iterator (`iter(x)`), a generator
+    /// expression, a container it stores an item in or calls a method changing it on
+    /// (`c = list(); c.append(v)`), or one holding such a container as an item
+    /// (`groups[k].append(v)`). Its items are whatever the function puts in, which
+    /// [`Self::indexed_params`] does not follow.
     fn builds_items(&self, var: VarId) -> bool {
         let root = self.shape.copy_root(var);
-        matches!(
+        let built = matches!(
             self.shape.inst(root).map(|i| &i.kind),
             Some(
                 InstKind::AllocBuiltin { .. }
@@ -3131,7 +3151,42 @@ impl<'a> Extractor<'a> {
                     | InstKind::MakeIter { .. }
                     | InstKind::SubscriptLoad { is_slice: true, .. }
             )
-        )
+        );
+        built || self.filled().roots.contains(&root)
+    }
+
+    /// The copy roots of the containers the function stores an item in
+    /// (`c[k] = v`) or calls a method changing it on ([`iterations::method_change`]), with the
+    /// containers they are items of, and the parameter attributes among them.
+    fn filled(&self) -> &Filled {
+        self.filled.get_or_init(|| {
+            let mut filled = Filled::default();
+            for kind in self.f.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.kind) {
+                let container = match kind {
+                    InstKind::SubscriptStore { obj, .. } => *obj,
+                    InstKind::MethodCall { recv, method, .. }
+                        if iterations::method_change(method).is_some() =>
+                    {
+                        *recv
+                    }
+                    _ => continue,
+                };
+                let mut at = self.shape.copy_root(container);
+                if let Some(alias @ (_, Some(_))) = self.param_alias.get(&at) {
+                    filled.attrs.insert(alias.clone());
+                }
+                while filled.roots.insert(at)
+                    && let Some(InstKind::SubscriptLoad {
+                        obj,
+                        is_slice: false,
+                        ..
+                    }) = self.shape.inst(at).map(|i| &i.kind)
+                {
+                    at = self.shape.copy_root(*obj);
+                }
+            }
+            filled
+        })
     }
 
     /// Whether the walk of [`Self::indexed_params`] accounts for the object `var` holds, taken
