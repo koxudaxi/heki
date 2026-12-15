@@ -2000,6 +2000,11 @@ pub struct EffectSummary {
     /// A generator function (`FunctionDecl::is_generator`): calling it only creates the
     /// generator; its body runs where the generator is iterated.
     pub is_generator: bool,
+    /// A generator function `contextmanager` makes a context manager of
+    /// (`decorators::makes_context_manager`): calling it only creates the manager, whose body
+    /// runs where a `with` enters it ([`CallSite::enters_result`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub makes_context_manager: bool,
     pub is_cached_property: bool,
     /// A `functools` cache that never evicts runs the body at most once per distinct
     /// arguments: every parameter, a method's receiver too, in this mask
@@ -3668,6 +3673,12 @@ pub struct CallSite {
     pub recv_is_super: bool,
     /// The returned coroutine is driven by hand (`.send(None)` or a `run_sync` driver).
     pub drives_coroutine_manually: bool,
+    /// A `with` enters the object the call returns: right where the call makes it
+    /// (`with transaction():`), or, on a site of that object ([`Self::made_by`]), where a `with`
+    /// over a name bound to it or `ExitStack.enter_context` enters it. A
+    /// [`EffectSummary::makes_context_manager`] callee runs its body only there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enters_result: bool,
     /// Fqn of the project class the call constructs (`Model(...)`, `cls(...)` in a class
     /// method). A class without a project `__init__` still gets a site, with no callees: the
     /// call ownership rules (`MUT204`) see every construction.

@@ -109,3 +109,91 @@ async def via_with():
         .collect();
     assert_eq!(found, ["via_with"], "{stdout}");
 }
+
+/// Calling a `contextmanager` generator only makes the manager: its body runs where a `with`
+/// enters it, at the call (`with transaction():`), at a `with` over a name bound to it, or where
+/// `ExitStack.enter_context` enters it. A manager the caller returns, stores or hands on runs
+/// nothing there. An `asynccontextmanager` body runs on the event loop and is reported in its own
+/// function, entered or not.
+#[test]
+fn a_context_manager_generator_blocks_where_a_with_enters_it() {
+    let p = Project::new("eff101_contextmanager");
+    let source = r#"import sqlite3
+import time
+from contextlib import ExitStack, asynccontextmanager, contextmanager
+
+KEPT = []
+
+
+@contextmanager
+def transaction(db: sqlite3.Connection):
+    db.execute("BEGIN")
+    with db:
+        yield db
+
+
+@asynccontextmanager
+async def atransaction():
+    time.sleep(1)
+    yield
+
+
+async def returned(db):
+    return transaction(db)
+
+
+async def entered(db):
+    with transaction(db):
+        pass
+
+
+async def entered_as_name(db):
+    with transaction(db) as tx:
+        print(tx)
+
+
+async def entered_later(db):
+    tx = transaction(db)
+    with tx:
+        pass
+
+
+async def stacked(db):
+    with ExitStack() as stack:
+        stack.enter_context(transaction(db))
+
+
+class Holder:
+    async def store(self, db):
+        self.tx = transaction(db)
+
+
+async def kept(db):
+    KEPT.append(transaction(db))
+
+
+async def areturned():
+    return atransaction()
+
+
+async def aentered():
+    async with atransaction():
+        pass
+"#;
+    p.write("m.py", source);
+    let at = |needle: &str| (source.lines().position(|l| l.contains(needle)).unwrap() + 1) as u64;
+    let sleep_in_atransaction = at("async def atransaction") + 1;
+    assert_eq!(
+        eff101(&p),
+        [
+            (sleep_in_atransaction, "atransaction".to_owned()),
+            (at("    with transaction(db):"), "entered".to_owned()),
+            (
+                at("with transaction(db) as tx:"),
+                "entered_as_name".to_owned()
+            ),
+            (at("    with tx:"), "entered_later".to_owned()),
+            (at("stack.enter_context"), "stacked".to_owned()),
+        ]
+    );
+}

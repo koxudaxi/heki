@@ -2105,6 +2105,7 @@ impl<'a> Extractor<'a> {
         let summary = EffectSummary {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_generator: is_generator_function(f, cx.module),
+            makes_context_manager: crate::decorators::makes_context_manager(f, cx.module),
             is_cached_property: decorated_as(cx.module, f, &["cached_property"]),
             cached_per_arguments: readonly::unbounded_cache(&f.decorators, cx.module)
                 .then(|| (0..f.params.len().min(64)).fold(0, |m, i| m | 1u64 << i)),
@@ -6503,20 +6504,41 @@ impl<'a> Extractor<'a> {
             }
         }
         // Coroutines awaited after they are made (`pending = work(); ...; await pending`): the
-        // body runs at the `await`, as for `await work()`.
+        // body runs at the `await`, as for `await work()`. A context manager entered where the
+        // call makes it (`with transaction():`) runs a `contextmanager` body at the call, one
+        // entered later (`tx = transaction(); with tx:`) where it is entered.
         for bb in &f.blocks {
+            let depth = self.shape.loop_depth(bb.id);
             for (index, inst) in bb.insts.iter().enumerate() {
-                let InstKind::Await { value, .. } = &inst.kind else {
-                    continue;
-                };
-                for c in calls_in(&flow.expand_steps(&[*value])) {
-                    let site = &self.sites[self.project_calls[c].site];
-                    if !site.is_awaited {
-                        let depth = self.shape.loop_depth(bb.id);
-                        extra.push((
-                            role_site(site, SiteRole::Call, inst.span, depth, Some((true, false))),
-                            Some((bb.id, index)),
-                        ));
+                if let InstKind::Await { value, .. } = &inst.kind {
+                    for c in calls_in(&flow.expand_steps(&[*value])) {
+                        let site = &self.sites[self.project_calls[c].site];
+                        if !site.is_awaited {
+                            extra.push((
+                                role_site(
+                                    site,
+                                    SiteRole::Call,
+                                    inst.span,
+                                    depth,
+                                    Some((true, false)),
+                                ),
+                                Some((bb.id, index)),
+                            ));
+                        }
+                    }
+                }
+                let entering = flow.callees.get(&(bb.id, index));
+                if let Some(mgr) = entered_manager(&inst.kind, entering) {
+                    for c in calls_in(&flow.expand_steps(&[mgr])) {
+                        let site = &mut self.sites[self.project_calls[c].site];
+                        if site.span == inst.span {
+                            site.enters_result = true;
+                        } else {
+                            let mut entered =
+                                role_site(site, SiteRole::Call, inst.span, depth, None);
+                            entered.enters_result = true;
+                            extra.push((entered, Some((bb.id, index))));
+                        }
                     }
                 }
             }
@@ -11327,6 +11349,7 @@ impl<'a> Extractor<'a> {
                         recv_is_self: call.recv_is_self,
                         recv_is_super: false,
                         drives_coroutine_manually: false,
+                        enters_result: false,
                         constructs: Some(class),
                         role: SiteRole::Call,
                         returned: None,
@@ -13145,6 +13168,7 @@ impl<'a> Extractor<'a> {
             recv_is_self: false,
             recv_is_super: false,
             drives_coroutine_manually: false,
+            enters_result: false,
             constructs: None,
             role: SiteRole::Call,
             returned: None,
@@ -15413,6 +15437,27 @@ impl PassedItems {
     }
 }
 
+/// The methods that enter the context manager they are handed and exit it when their stack
+/// closes.
+const ENTERS_CONTEXT: &[&str] = &[
+    "contextlib.ExitStack.enter_context",
+    "contextlib.AsyncExitStack.enter_context",
+];
+
+/// The context manager the instruction `kind` (calling `callee`) enters: the one a `with` enters,
+/// or the one handed to `ExitStack.enter_context`.
+fn entered_manager(kind: &InstKind, callee: Option<&Callee>) -> Option<VarId> {
+    match (kind, callee) {
+        (InstKind::EnterWith { mgr, .. }, _) => Some(*mgr),
+        (InstKind::MethodCall { args, .. }, Some(Callee::External(symbol)))
+            if ENTERS_CONTEXT.contains(&symbol.as_str()) =>
+        {
+            args.first().copied()
+        }
+        _ => None,
+    }
+}
+
 /// Another site of the callees of the call site `site`, for a use of the object the call
 /// returns (`SiteRole`): at `span` and loop depth `depth`, awaited and driven as `flags` says
 /// (the use is no call of the callees themselves).
@@ -15434,6 +15479,7 @@ fn role_site(
         recv_is_self: site.recv_is_self,
         recv_is_super: site.recv_is_super,
         drives_coroutine_manually: drives,
+        enters_result: false,
         constructs: None,
         role,
         returned: None,
@@ -16146,6 +16192,7 @@ impl CallSite {
             recv_is_self: false,
             recv_is_super: false,
             drives_coroutine_manually: false,
+            enters_result: false,
             constructs,
             role: SiteRole::Call,
             returned: None,

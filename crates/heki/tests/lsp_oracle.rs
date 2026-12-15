@@ -6410,6 +6410,57 @@ fn steps_witness_ways() -> Vec<Step> {
     ]
 }
 
+const CM_CALLS: &str = "import sqlite3\nfrom contextlib import contextmanager\n\n\n@contextmanager\ndef transaction(db: sqlite3.Connection):\n    db.execute(\"BEGIN\")\n    yield db\n\n\nasync def prepare(db):\n    return transaction(db)\n";
+
+/// Calling a `contextmanager` generator only makes the manager: its body runs where a `with`
+/// enters it (`EffectSummary::makes_context_manager`, `CallSite::enters_result`).
+fn steps_context_manager_calls() -> Vec<Step> {
+    const EITHER: &[(&str, &str)] = &[
+        ("pkg/cm_calls.py", "EFF101"),
+        ("pkg/cm_calls.py", "EFF101 [heuristic]"),
+    ];
+    const USE: &[(&str, &str)] = &[("pkg/cm_calls.py", "EFF101 [heuristic]")];
+    let entered = |with: &str| CM_CALLS.replace("    return transaction(db)\n", with);
+    vec![
+        Step::new(
+            "an async function returns the manager a contextmanager generator makes",
+            vec![Action::Create("pkg/cm_calls.py", CM_CALLS.to_owned())],
+        )
+        .absent(EITHER),
+        Step::new(
+            "it enters the manager where the call makes it",
+            vec![save(
+                "pkg/cm_calls.py",
+                &entered("    with transaction(db):\n        pass\n"),
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "it binds the manager to a name and enters it later",
+            vec![save(
+                "pkg/cm_calls.py",
+                &entered("    tx = transaction(db)\n    with tx:\n        pass\n"),
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "the function returning the manager blocks in its own body",
+            vec![save(
+                "pkg/cm_calls.py",
+                &CM_CALLS
+                    .replace("@contextmanager\n", "")
+                    .replace("    yield db\n", "    return db\n"),
+            )],
+        )
+        .present(USE),
+        Step::new(
+            "it makes a context manager again",
+            vec![save("pkg/cm_calls.py", CM_CALLS)],
+        )
+        .absent(EITHER),
+    ]
+}
+
 fn save(rel: &'static str, text: &str) -> Action {
     Action::Save(rel, text.to_owned())
 }
@@ -17339,6 +17390,7 @@ sessions!(editing, Session::start, {
     held_functions_stores: steps_held_functions_stores,
     held_functions_transforms: steps_held_functions_transforms,
     handed_callables: steps_handed_callables,
+    context_manager_calls: steps_context_manager_calls,
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
     handed_items: steps_handed_items,
