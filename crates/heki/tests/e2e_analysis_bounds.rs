@@ -230,6 +230,12 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
         "per relay and object, `construction_at_call` follows the object through the parameters of every relay below it and reads each relay's summary (`passed_object`)",
     ),
     (
+        "loops_over_a_base_of_many_subclasses_scan_them_once",
+        400,
+        &["index ProjectDecls::subclasses"],
+        "per loop over the base, whether the `__getitem__` its next item runs is every implementation (`subscript_targets_complete`) reaches every subclass of the base (`instance_targets_complete`)",
+    ),
+    (
         "members_inherited_from_a_stdlib_container_through_a_deep_hierarchy",
         200,
         &[
@@ -12131,7 +12137,7 @@ fn an_upgrade_pairs_thousands_of_entries_with_their_reports_in_linear_steps() {
         pairing >= MIN_BOUNDED_STEPS,
         "{pairing} steps of the pairing at size {functions}"
     );
-    assert_eq!(step_growth(&small, &large), Vec::<String>::new());
+    assert_eq!(step_growth(&small, &large), Vec::<(String, String)>::new());
 }
 
 /// The modules of package `f` in a ring, each importing a name from the next before it binds
