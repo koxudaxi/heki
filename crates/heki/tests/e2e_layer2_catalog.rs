@@ -2556,6 +2556,64 @@ async def tp_direct_pooled(url):
             d(99, "EFF101", "tp_direct_pooled", "requests.Session.get"),
         ]
     );
+    // A mixin mounting an adapter through `self` gives the session it is mixed into the adapter.
+    // A mixin binding its own `mount` runs it instead, which leaves the session's adapters.
+    assert_eq!(
+        check(
+            "cat_client_mixin_self_mount",
+            "app.py",
+            r#"import requests
+
+
+class Offline(requests.adapters.BaseAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+    def close(self):
+        pass
+
+
+class OfflineSetup:
+    def __init__(self):
+        super().__init__()
+        self.mount("https://", Offline())
+
+
+class Routes:
+    def mount(self, prefix, handler):
+        self.routes = {prefix: handler}
+
+    def setup(self):
+        self.mount("/static", Offline())
+
+
+class SelfMounted(OfflineSetup, requests.Session):
+    pass
+
+
+class Routed(Routes, requests.Session):
+    pass
+
+
+async def tn_self_mixin(url):
+    return SelfMounted().get(url)
+
+
+async def tp_own_mount(url):
+    return Routed().get(url)
+"#,
+            "EFF101"
+        ),
+        vec![
+            d(
+                35,
+                "EFF101 [heuristic]",
+                "tn_self_mixin",
+                "requests.Session.get"
+            ),
+            d(39, "EFF101", "tp_own_mount", "requests.Session.get"),
+        ]
+    );
     // A class decorator handing its class on to a helper that stores `__exit__` may swallow
     // what the `with` body raises: the sleep after the raise is no longer on every path. A
     // helper storing `__repr__` keeps the claim.
