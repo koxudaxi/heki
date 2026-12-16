@@ -957,3 +957,42 @@ fn writes_of_one_call_on_an_unknown_object_keep_an_entry_each() {
         "{written}"
     );
 }
+
+/// The writes of one call through a typed object are an access each: `vars(f).update(_raw=None,
+/// _cache=None)` has an entry for each member it writes, whether one contract names both or two
+/// contracts name one each.
+#[test]
+fn writes_of_one_call_on_a_typed_object_keep_an_entry_each() {
+    let store = "class Field:\n    def __init__(self) -> None:\n        self._raw = None\n        self._cache = None\n";
+    let api = "from pkg.store import Field\n\n\ndef reset(f: Field) -> None:\n    vars(f).update(_raw=None, _cache=None)\n";
+    let contract = |name: &str, targets: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = [{targets}]\nallowed-writers = [\"pkg.store.*\"]\n\n"
+        )
+    };
+    let merged = contract(
+        "fields",
+        "\"pkg.store.Field._raw\", \"pkg.store.Field._cache\"",
+    );
+    let split = format!(
+        "{}{}",
+        contract("raw", "\"pkg.store.Field._raw\""),
+        contract("cache", "\"pkg.store.Field._cache\"")
+    );
+    let expected = ["_cache", "_raw"].map(|attr| {
+        format!(
+            "  {{ rule_code = \"MUT201\", path = \"pkg/api.py\", qualname = \"reset\", target = \"pkg.store.Field.{attr}\", heuristic = 1"
+        )
+    });
+    for (i, contracts) in [merged, split].iter().enumerate() {
+        let p = union_project(
+            &format!("reached_typed_two_names_{i}"),
+            "MUT201",
+            contracts,
+            store,
+            api,
+        );
+        let written = record(&p);
+        assert_eq!(keys_of(&written), expected, "{written}");
+    }
+}

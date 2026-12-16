@@ -358,4 +358,17 @@ fn the_constant_keys_a_helper_stores_are_the_entries_the_caller_writes() {
             r(26, "hand_computed", all),
         ]
     );
+    // The two entries `fill_two` changes are two accesses at its call: an entry each, whichever
+    // contracts report them.
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "base.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    let entries: Vec<&str> = (written.lines())
+        .filter(|line| line.contains("qualname = \"hand_two\""))
+        .collect();
+    assert_eq!(entries.len(), 2, "{written}");
+    for (entry, key) in entries.iter().zip(["os", "typing"]) {
+        let target = format!("target = \"pkg.kinds.Imports[\\\"{key}\\\"]\", heuristic = 1,");
+        assert!(entry.contains(&target), "{written}");
+    }
 }
