@@ -2744,6 +2744,10 @@ def _prepare(target: PlainCollection) -> None:
     target.with_options()
 
 
+def _prepare_any(target: AnyClient | PlainCollection) -> None:
+    target.with_options()
+
+
 def _close(target: PlainCollection) -> None:
     target.close()
 "#;
@@ -2755,7 +2759,7 @@ def _close(target: PlainCollection) -> None:
 /// callers heki does not see. A method both classes inherit runs on either.
 const UNION_AIO: &str = r#"from typing import Any, Generic
 
-from pkg.shared import _close, _prepare, _Stream
+from pkg.shared import _close, _prepare, _prepare_any, _Stream
 from pkg.sync import Base, Collection, Slow
 from pkg.typings import T, PlainCollection
 
@@ -2776,6 +2780,9 @@ class AsyncCollection(Base[T]):
 
     async def close_all(self) -> None:
         _close(self)  # EFF101
+
+    async def prepare_any(self) -> None:
+        _prepare_any(self)
 
 
 class Fast(AsyncCollection[T]):
