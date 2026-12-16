@@ -2042,6 +2042,7 @@ else:
 class Impl(Base):
     def __init__(self):
         self.conn = sqlite3.connect("x.db")
+        self.cur = self.conn.cursor()
 
     @property
     def value(self):
@@ -2057,6 +2058,9 @@ class Impl(Base):
 
     async def load(self):
         self.conn.execute("select 1")  # EFF101
+
+    async def fetch_rows(self):
+        self.cur.execute("select 1")  # EFF101
 
     def refresh(self):
         time.sleep(1)
