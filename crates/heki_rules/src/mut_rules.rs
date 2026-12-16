@@ -31,9 +31,12 @@ use heki_env::modes::{
 };
 use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
-    self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
+    self, Answer, Budget, Def, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
-use heki_ir::{BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
+use heki_ir::{
+    BlockId, DominatorTree, FnIndex, Inst, InstKind, IrFunction, PhiNode, Terminator, UnaryOpKind,
+    VarId,
+};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -604,6 +607,11 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 ) {
                         d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
                         d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
+                        // The member written, as `MUT208` names it: the attribute of the
+                        // writer's class.
+                        d.finding = (cx.index.summary(&w.writer.key))
+                            .and_then(|s| s.owner_class_qualname.as_deref())
+                            .map(|class| format!("{}.{class}.{}", w.writer.key.module, w.attr));
                     }
                 }
                 if read {
@@ -1916,13 +1924,13 @@ fn target_hits<'t>(
 /// the property is a write heki cannot tie to an attribute (an abstract getter, a computed
 /// value, a generator, a read some class answers otherwise), which no target and no inventory
 /// takes (`None`). A helper that never sees the class records the attribute path alone, and its
-/// caller ties it to the class it hands over: there the attribute the getter hands out
-/// ([`ProjectDecls::property_hands_out`]) is the one written, or none. The site itself stays for
-/// every other rule (`MUT120` judges the property). Rebinding a property runs its setter, whose
-/// own writes are recorded where it runs, and a helper's write on a property with a setter may
-/// be such a rebinding: both stay the property's. The getters are those the code of `function`
-/// may run ([`kept_values::asker_of`]): a test subclass overriding the property changes no
-/// production write.
+/// caller ties it to the class it hands over: there the attribute the getter hands out, or
+/// whose entry it hands out ([`ProjectDecls::property_hands_out`]), is the one written, or
+/// none. The site itself stays for every other rule (`MUT120` judges the property). Rebinding a
+/// property runs its setter, whose own writes are recorded where it runs, and a helper's write
+/// on a property with a setter may be such a rebinding: both stay the property's. The getters
+/// are those the code of `function` may run ([`kept_values::asker_of`]): a test subclass
+/// overriding the property changes no production write.
 pub(crate) fn attributed<'s>(
     decls: &ProjectDecls,
     function: &FuncKey,
@@ -5793,9 +5801,187 @@ struct Mut202Fn<'a> {
     cached: std::cell::OnceCell<FxHashMap<VarId, MustResult<'a>>>,
     /// The function's tables of definitions and block order (built on the first need).
     shape: std::cell::OnceCell<FnShape<'a>>,
+    /// The blocks one outcome of a condition leads to ([`Self::decided`], built on the first
+    /// need).
+    decided: std::cell::OnceCell<Outcomes>,
     /// The project functions the function calls, by their dotted names (built on the first
     /// explanation of a `MUT114` report, [`Self::cached_function`]).
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
+}
+
+/// The builtin classes whose instances keep their truth: no change of an instance turns it.
+const FIXED_TRUTH_CLASSES: &[&str] = &[
+    "builtins.bool",
+    "builtins.bytes",
+    "builtins.complex",
+    "builtins.float",
+    "builtins.int",
+    "builtins.str",
+    "builtins.tuple",
+];
+
+/// A block only one outcome of a test leads to: only the edge of that outcome enters it.
+struct Decided {
+    target: BlockId,
+    /// The condition tested.
+    cond: VarId,
+    /// The outcome: the condition is truthy.
+    truthy: bool,
+}
+
+/// The outcomes of [`Mut202Fn::decided`] laid on the dominator tree: the outcomes on the way to
+/// a block are read up its dominators, and whether one is on the way is looked up, so a question
+/// reads only the outcomes between the edge and the change instead of comparing every pair.
+struct Outcomes {
+    /// The outcomes, a condition and whether it is truthy, that only enter each block.
+    of: FxHashMap<BlockId, Vec<(VarId, bool)>>,
+    /// Per block, the nearest block dominating it (itself included) that an outcome enters.
+    nearest: Vec<Option<BlockId>>,
+    /// Per block, the outermost block on the way to it that an outcome enters whose other
+    /// outcome is also on the way.
+    contradicted: Vec<Option<BlockId>>,
+    /// The blocks each outcome enters that no other block it enters dominates, by number.
+    outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>>,
+    /// Per edge into a phi's block, from the block before it, [`Self::up_to`] the phi's block:
+    /// each change of the phi's value asks for the same edges (built on the first question).
+    edges: std::cell::RefCell<FxHashMap<(BlockId, BlockId), UpTo>>,
+    steps: Budget,
+}
+
+/// The outcomes on the way to a block that are not on the way to another: each once, with the
+/// innermost block it enters, and the first block above them on the way to both.
+type UpTo = (Vec<((VarId, bool), BlockId)>, Option<BlockId>);
+
+impl Outcomes {
+    fn new(decided: Vec<Decided>, dominators: &DominatorTree, blocks: usize) -> Self {
+        let steps = Budget::unmetered("heki_rules::mut_rules::Mut202Fn::origin_at");
+        let mut of: FxHashMap<BlockId, Vec<(VarId, bool)>> = FxHashMap::default();
+        let mut outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>> = FxHashMap::default();
+        // A block the entry does not reach is on the way to no block.
+        for d in decided {
+            if let Some(number) = dominators.number(d.target) {
+                steps.take(1);
+                of.entry(d.target).or_default().push((d.cond, d.truthy));
+                (outermost.entry((d.cond, d.truthy)).or_default()).push((number, d.target));
+            }
+        }
+        for entered in outermost.values_mut() {
+            entered.sort_unstable();
+            // Two subtrees are disjoint or one holds the other.
+            let mut outer: Vec<(u32, BlockId)> = Vec::with_capacity(entered.len());
+            for &(number, b) in entered.iter() {
+                if outer.last().is_none_or(|o| !dominators.dominates(o.1, b)) {
+                    outer.push((number, b));
+                }
+            }
+            *entered = outer;
+        }
+        let mut order: Vec<(u32, BlockId)> = (0..blocks)
+            .filter_map(|b| {
+                let b = BlockId(u32::try_from(b).ok()?);
+                Some((dominators.number(b)?, b))
+            })
+            .collect();
+        order.sort_unstable();
+        let mut out = Self {
+            of,
+            nearest: vec![None; blocks],
+            contradicted: vec![None; blocks],
+            outermost,
+            edges: std::cell::RefCell::default(),
+            steps,
+        };
+        // In preorder, each block after the block above it.
+        for (_, b) in order {
+            out.steps.take(1);
+            let up = dominators.strict_dominator(b).map(|d| d.0 as usize);
+            let mut contradicted = up.and_then(|d| out.contradicted[d]);
+            let outcomes = out.of.get(&b);
+            for &(cond, truthy) in outcomes.into_iter().flatten() {
+                // The outermost of two blocks on the way to `b` is the one dominating the other.
+                let other = out.entered_on_the_way((cond, !truthy), b, dominators);
+                if let Some(o) =
+                    other.filter(|o| contradicted.is_none_or(|c| dominators.dominates(*o, c)))
+                {
+                    contradicted = Some(o);
+                }
+            }
+            out.nearest[b.0 as usize] =
+                outcomes.map_or_else(|| up.and_then(|d| out.nearest[d]), |_| Some(b));
+            out.contradicted[b.0 as usize] = contradicted;
+        }
+        out
+    }
+
+    /// The outermost block on the way to `b` (`b` included) that `outcome` enters.
+    fn entered_on_the_way(
+        &self,
+        outcome: (VarId, bool),
+        b: BlockId,
+        dominators: &DominatorTree,
+    ) -> Option<BlockId> {
+        let number = dominators.number(b)?;
+        let outer = self.outermost.get(&outcome)?;
+        let i = outer.partition_point(|(n, _)| *n <= number);
+        let (_, o) = *outer.get(i.checked_sub(1)?)?;
+        dominators.dominates(o, b).then_some(o)
+    }
+
+    /// The outcomes from `from` (a block an outcome enters) up to the first such block that
+    /// dominates `stop` ([`UpTo`]).
+    fn up_to(&self, from: Option<BlockId>, stop: BlockId, dominators: &DominatorTree) -> UpTo {
+        let next = |b: &BlockId| {
+            let up = dominators.strict_dominator(*b)?;
+            self.nearest[up.0 as usize]
+        };
+        let mut seen: FxHashSet<(VarId, bool)> = FxHashSet::default();
+        let mut below = Vec::new();
+        let above = std::iter::successors(from, next).find(|b| {
+            self.steps.take(1);
+            let on_the_way = dominators.dominates(*b, stop);
+            if !on_the_way {
+                below.extend(
+                    self.of[b]
+                        .iter()
+                        .filter(|o| seen.insert(**o))
+                        .map(|o| (*o, *b)),
+                );
+            }
+            on_the_way
+        });
+        (below, above)
+    }
+
+    /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
+    /// one condition, for the edge from `pred` into `block`, a phi's block. An outcome on the way
+    /// to both has its other outcome on the way to `at` when the outermost block entered by such
+    /// a pair dominates `pred`. The outcomes on the way to `pred` alone are those of the edge up
+    /// to `block` whose innermost block does not dominate `at`, and, where `block` does not
+    /// dominate `at`, those above up to `at`.
+    fn contradict(
+        &self,
+        block: BlockId,
+        pred: BlockId,
+        at: BlockId,
+        dominators: &DominatorTree,
+    ) -> bool {
+        self.steps.take(1);
+        let shared = self.contradicted[at.0 as usize];
+        let other_on_the_way = |&((cond, truthy), b): &((VarId, bool), BlockId)| {
+            self.steps.take(1);
+            !dominators.dominates(b, at)
+                && (self.entered_on_the_way((cond, !truthy), at, dominators)).is_some()
+        };
+        shared.is_some_and(|b| dominators.dominates(b, pred)) || {
+            let mut edges = self.edges.borrow_mut();
+            let (below, above) = &*(edges.entry((pred, block)))
+                .or_insert_with(|| self.up_to(self.nearest[pred.0 as usize], block, dominators));
+            // Where `block` dominates `at`, as it does a use of the phi, so does every block above.
+            let above = above.filter(|b| !dominators.dominates(*b, at));
+            let (rest, _) = self.up_to(above, at, dominators);
+            below.iter().chain(&rest).any(other_on_the_way)
+        }
+    }
 }
 
 /// A tuple a project function returns, as one a value may be: the function's tuple positions, the
@@ -5992,6 +6178,7 @@ impl<'a> Mut202Fn<'a> {
             facts_by_call: std::cell::OnceCell::new(),
             cached: std::cell::OnceCell::new(),
             shape: std::cell::OnceCell::new(),
+            decided: std::cell::OnceCell::new(),
             callees_by_fqn: std::cell::OnceCell::new(),
         }
     }
@@ -6672,9 +6859,97 @@ impl<'a> Mut202Fn<'a> {
         grew
     }
 
-    /// Read-only origin of `var` when mutating its own top level is a violation.
-    fn guarded(&self, var: VarId) -> Option<&Ro> {
-        self.ro.get(&var).filter(|r| r.shared().object)
+    /// Read-only origin of `var` in the block `at` when mutating its own top level is a
+    /// violation.
+    fn guarded(&self, var: VarId, at: BlockId) -> Option<Cow<'_, Ro>> {
+        self.origin_at(var, at).filter(|r| r.shared().object)
+    }
+
+    /// The read-only origin `var` has in the block `at`: for a value a phi merges, the origins of
+    /// the incoming values whose edge a test of a condition also tested on the way to `at` leaves
+    /// possible. A value chosen where `flag` was false (`settings().copy() if flag else
+    /// settings()`) is not the one a block reached only where `flag` is true (`if flag:`) sees.
+    fn origin_at(&self, var: VarId, at: BlockId) -> Option<Cow<'_, Ro>> {
+        let r = self.ro.get(&var)?;
+        let shape = &self.ix.shape;
+        let Def::Phi(block, index) = shape.def(shape.copy_root(var)) else {
+            return Some(Cow::Borrowed(r));
+        };
+        let decided = self.decided();
+        let ruled_out = |pred: BlockId| decided.contradict(block, pred, at, shape.dominators());
+        let incoming = &self.f.block(block).phis[index as usize].incoming;
+        if !incoming.iter().any(|(pred, _)| ruled_out(*pred)) {
+            return Some(Cow::Borrowed(r));
+        }
+        (incoming.iter())
+            .filter(|(pred, _)| !ruled_out(*pred))
+            .filter_map(|(_, v)| self.ro.get(v))
+            .fold(None::<Ro>, |acc, r| {
+                Some(acc.map_or_else(|| r.clone(), |a| a.join(r)))
+            })
+            .map(Cow::Owned)
+    }
+
+    /// The blocks only one outcome of a test leads to, with the condition tested and the
+    /// outcome, for the conditions two tests read that keep one value for the whole call (a
+    /// parameter, or a value defined outside every loop) whose truth no change can turn: a
+    /// `bool`, a number, a string, or a tuple. A list or a dict can be filled between the tests
+    /// (built on the first need).
+    fn decided(&self) -> &Outcomes {
+        self.decided.get_or_init(|| {
+            let shape = &self.ix.shape;
+            // The condition a test reads, and whether the test's `then` edge means it is truthy.
+            let tested = |cond: VarId| {
+                let root = shape.copy_root(cond);
+                match shape.inst(root).map(|i| &i.kind) {
+                    Some(InstKind::UnaryOp {
+                        op: UnaryOpKind::Not,
+                        operand,
+                        ..
+                    }) => (shape.copy_root(*operand), false),
+                    _ => (root, true),
+                }
+            };
+            let fixed = |v: VarId| {
+                let def = shape.def(v);
+                let outside_loops = |b: BlockId| shape.innermost_index(b).is_none();
+                let immutable = matches!(self.types.get(&v), Some(Val::Inst(class, _))
+                    if FIXED_TRUTH_CLASSES.contains(&class.as_str()));
+                immutable
+                    && (def == Def::Param
+                        || matches!(def, Def::Inst(b, _) | Def::Phi(b, _) if outside_loops(b)))
+            };
+            let mut decided = Vec::new();
+            for bb in &self.f.blocks {
+                let Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } = &bb.terminator
+                else {
+                    continue;
+                };
+                let (cond, truthy) = tested(*cond);
+                for (target, truthy) in [(*then_bb, truthy), (*else_bb, !truthy)] {
+                    if shape.preds(target) == [bb.id] && bb.exc_target != Some(target) {
+                        decided.push(Decided {
+                            target,
+                            cond,
+                            truthy,
+                        });
+                    }
+                }
+            }
+            let mut tests: FxHashMap<VarId, FxHashSet<BlockId>> = FxHashMap::default();
+            for d in &decided {
+                tests
+                    .entry(d.cond)
+                    .or_default()
+                    .insert(shape.preds(d.target)[0]);
+            }
+            decided.retain(|d| tests[&d.cond].len() > 1 && fixed(d.cond));
+            Outcomes::new(decided, shape.dominators(), self.f.blocks.len())
+        })
     }
 
     fn run(mut self, out: &mut Vec<Diagnostic>) {
@@ -6707,7 +6982,7 @@ impl<'a> Mut202Fn<'a> {
                 if memo_fills.contains(&at) {
                     continue;
                 }
-                if let Some(change) = self.violation(inst)
+                if let Some(change) = self.violation(bb.id, inst)
                     && reported.insert(inst.span)
                 {
                     self.report(out, inst, &change);
@@ -6719,10 +6994,8 @@ impl<'a> Mut202Fn<'a> {
     /// Report the change `inst` makes to a shared value: under `MUT202` for a declared
     /// producer, of the contracts under whose sharing it is a change, and under `MUT114` for a
     /// cached function, exact when its narrowed claim holds ([`Self::cached_change_steps`]).
-    /// A contract naming the cached function whose result changes takes the change where `MUT202`
-    /// runs on the file: its report stands in place of `MUT114`'s, with that report's tier, and
-    /// fails the run and is as severe as that report ([`Diagnostic::takes_report_of`]).
-    /// Elsewhere `MUT114` reports the change as with no contract.
+    /// A `MUT202` report of the cached function whose result changes takes the place of the
+    /// `MUT114` report once every rule has reported (`gates::take_twin_reports`).
     fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: &SharedChange) {
         let SharedChange {
             origin,
@@ -6730,15 +7003,10 @@ impl<'a> Mut202Fn<'a> {
             chain,
             contracts,
         } = change;
-        let changed = *changed;
-        // The `MUT114` report of the change, made first: a contract report may take its place.
-        let mut cached = Vec::new();
         if let Some(r) = &origin.cached {
-            self.report_cached(&mut cached, inst, changed, r, chain);
+            self.report_cached(out, inst, *changed, r, chain);
         }
         let declared = (origin.declared.as_ref()).filter(|_| self.cx.enabled("MUT202", self.unit));
-        let taken =
-            (declared.zip(origin.cached.as_ref())).is_some_and(|(d, c)| d.producer == c.producer);
         if let Some(r) = declared {
             let (through, related) = through(r, chain);
             // The message of the first contract of the report that has one.
@@ -6769,14 +7037,7 @@ impl<'a> Mut202Fn<'a> {
             // `declared` is only set where `MUT202` runs on this unit, so `emit` builds the report.
             let d = d.expect("MUT202 is enabled on this unit");
             d.contracts.clone_from(contracts);
-            // `MUT202`'s own claims are heuristic: the report takes the tier of the one it
-            // stands in for.
-            if taken && let Some(taken) = cached.pop() {
-                d.certainty = taken.certainty;
-                d.takes_report_of = Some(Box::new(taken));
-            }
         }
-        out.append(&mut cached);
     }
 
     /// Report under `MUT114` the change `inst` makes to `changed`, the result of the cached
@@ -6829,6 +7090,7 @@ impl<'a> Mut202Fn<'a> {
         };
         let tier = premises::tier("MUT114", exact.is_some());
         d.certainty = tier.at_most(d.certainty);
+        d.finding = Some(r.producer.clone());
         if self.cx.open_premises && tier == Certainty::Heuristic {
             let mut open: Vec<OpenPremise> = Vec::new();
             self.cached_change_steps(inst, changed, r, chain, &mut |(cause, about)| {
@@ -6860,7 +7122,7 @@ impl<'a> Mut202Fn<'a> {
 
     /// The change `inst` makes to a shared value, itself or through a project function it
     /// hands the value to.
-    fn violation(&self, inst: &'a Inst) -> Option<SharedChange> {
+    fn violation(&self, at: BlockId, inst: &'a Inst) -> Option<SharedChange> {
         let changed = match &inst.kind {
             InstKind::AttrStore { obj, .. }
             | InstKind::AttrDelete { obj, .. }
@@ -6875,7 +7137,7 @@ impl<'a> Mut202Fn<'a> {
             }
             _ => self.container_method_receiver(inst),
         };
-        if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v)?))) {
+        if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v, at)?))) {
             let object = |s: Shared| s.object;
             return Some(SharedChange {
                 origin: r.broken_by(object)?,
@@ -6893,12 +7155,17 @@ impl<'a> Mut202Fn<'a> {
         site_calls(&def, self.sites, inst, false)
             .chain(site_calls(&def, self.sites, inst, true))
             .filter(|call| !call.site.is_some_and(CallSite::passes_copies))
-            .find_map(|call| self.call_violation(inst, &call))
+            .find_map(|call| self.call_violation(at, inst, &call))
     }
 
-    fn call_violation(&self, inst: &Inst, call: &CallParts<'a>) -> Option<SharedChange> {
+    fn call_violation(
+        &self,
+        at: BlockId,
+        inst: &Inst,
+        call: &CallParts<'a>,
+    ) -> Option<SharedChange> {
         for (key, _, pos, var) in call.bound_arguments(self.cx) {
-            let Some(r) = self.ro.get(&var) else {
+            let Some(r) = self.origin_at(var, at) else {
                 continue;
             };
             // Summaries track parameters 0..64 (`mutated_param_paths` keys are `u8`).

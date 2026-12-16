@@ -920,6 +920,83 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     );
 }
 
+const ENTRY_GETTER_HELPERS: &str = r#"from pkg.model import Order
+
+
+def grow(model) -> None:
+    model.opts.append(1)
+
+
+def via_helper(o: Order) -> None:
+    grow(o)
+
+
+def grow_direct(model) -> None:
+    model.data["options"].append(1)
+
+
+def via_direct_helper(o: Order) -> None:
+    grow_direct(o)
+
+
+def store(model) -> None:
+    model.opts[0] = 1
+
+
+def via_store_helper(o: Order) -> None:
+    store(o)
+
+
+def grow_copy(model) -> None:
+    model.copied.append(1)
+
+
+def via_copy_helper(o: Order) -> None:
+    grow_copy(o)
+
+
+def grow_kept(model) -> None:
+    model.kept.append(1)
+
+
+def via_cached_helper(o: Order) -> None:
+    grow_kept(o)
+
+
+def grow_swapped(model) -> None:
+    model.swapped.append(1)
+
+
+def via_swapped_helper(o: Order) -> None:
+    grow_swapped(o)
+"#;
+
+/// A helper that never sees the class changing what a getter returns, when the getter returns
+/// an entry of an attribute's container, writes that attribute at the call handing it an
+/// instance of the class, as one changing the entry directly does (`model.data["options"]`).
+/// Not through a getter returning a copy, a `cached_property`, or one storing an entry before
+/// it returns what it read.
+#[test]
+fn a_helper_changing_an_entry_a_getter_hands_out_writes_the_attribute() {
+    let p = Project::new("getters_entry_helpers");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = [\"pkg.model.Order.data\"]\nallowed-writers = [\"pkg.model\"]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", ENTRY_GETTERS)
+    .write("pkg/views.py", ENTRY_GETTER_HELPERS);
+    let v = "pkg/views.py";
+    let item = |line: u64| d(v, line, "MUT201", "pkg.model.Order.data");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(found(&diags), vec![item(9), item(17), item(25)]);
+    for d in &diags {
+        assert_eq!(d["certainty"], diags[1]["certainty"], "{d:#?}");
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains("(through a helper)"), "{message}");
+    }
+}
+
 const BASES: &str = r#"import requests
 from vendor import CacheMixin
 

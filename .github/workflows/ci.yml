@@ -802,7 +802,8 @@ jobs:
             echo "the hook passed on an included configuration file with an exact EFF101 error in the project" >&2
             exit 1
           fi
-          grep -qF "app/handler.py:5:5: EFF101 (async-blocking-call) [error]" ../output.txt
+          # The boundary's report takes the place of the EFF101 report of the same call.
+          grep -qF "app/handler.py:5:5: EFF201 (effect-boundary-violation) [error]" ../output.txt
           # A commit that stages only a broken `heki.toml` runs the hook (it is not skipped) and
           # fails on the configuration.
           printf 'not valid = [toml\n' > heki.toml

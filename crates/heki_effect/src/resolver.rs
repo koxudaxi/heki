@@ -12097,11 +12097,13 @@ impl ProjectDecls {
     }
 
     /// The getter an instance of `class` runs reading `attr`, when the function it takes `attr`
-    /// from ([`Self::function_taken`]) is a property's getter, with what the read hands out: the
-    /// attribute of `self` that getter and every overriding project subclass's getter return
-    /// ([`FunctionDecl::returns_param`], [`Self::property_targets`]), or `None` when they return
-    /// anything else or differ. `None` overall when the read runs no getter (a plain attribute
-    /// first along the MRO, one stored on a class outside its body, a method).
+    /// from ([`Self::function_taken`]) is a property's getter, with the attribute of `self` whose
+    /// value a change in place of what the read hands out changes: the attribute that getter and
+    /// every overriding project subclass's getter return, or whose container's entry under a
+    /// constant key they return ([`FunctionDecl::hands_back`], [`Self::property_targets`]), or
+    /// `None` when they return anything else or differ. `None` overall when the read runs no
+    /// getter (a plain attribute first along the MRO, one stored on a class outside its body, a
+    /// method).
     pub fn property_hands_out(
         &self,
         class: &str,
@@ -12118,8 +12120,10 @@ impl ProjectDecls {
         let handed = match self.property_targets(class, attr, false, false, asker) {
             Some(Callee::Project(keys, _)) if keys.contains(&taken) => {
                 let mut returned = keys.iter().map(|k| {
-                    match self.function_decl(k).and_then(|d| d.returns_param.as_ref()) {
-                        Some((0, Some(a))) => Some(a.as_str()),
+                    match self.function_decl(k).and_then(FunctionDecl::hands_back) {
+                        Some((0, HandedPart::Attr(a) | HandedPart::Entry { attr: a, .. })) => {
+                            Some(a)
+                        }
                         _ => None,
                     }
                 });

@@ -41,6 +41,12 @@ A decorator is known by what its name is bound to in the module: an import alias
 (`from functools import cached_property as cached`), a decorator the module defines itself does
 not (a `def cache(fn)` of its own), and a name bound by neither counts by its spelling.
 
+Where an `invalidation` contract names the attribute written and its rule (`MUT208`) reports
+the same write, that report takes the place of this rule's heuristic reports of the write, one
+per cached property. An exact report stays beside it: that the cache stays stale does not
+establish the contract's claim that no invalidator runs, since an invalidator need not clear
+the property.
+
 ## What a report states
 
 An exact report states that whenever the method runs on an instance of any class that runs it,

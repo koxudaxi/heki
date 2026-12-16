@@ -12,7 +12,7 @@
 //! contract entries that match nothing, the mappings a call unpacks, the walk to the uses handing a
 //! reference to a call target on, the locks `EFF109` follows, the thread locks and guarded writes
 //! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the copies a
-//! type test narrows, the rows of a function table naming thousands of classes, the values class statements pass as bases, the bindings the deque rewrite's
+//! type test narrows, the tests of flags on the way to the changes of copies chosen under them, the rows of a function table naming thousands of classes, the values class statements pass as bases, the bindings the deque rewrite's
 //! candidates check, the star imports a name is bound through, many or nested deep, the names a
 //! long `__all__` lists, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
@@ -899,6 +899,58 @@ fn own_gets_handing_on_their_default_take_steps_linear_in_the_classes() {
     let found = check_linear(400, shape);
     let changes = found.iter().filter(|d| d["rule_code"] == "MUT114").count();
     assert_eq!(changes, 400);
+}
+
+/// A function of four `bool` flags with `sections` sections, each raising unless one of the
+/// first two flags holds, choosing a copy of a cached result or the result itself by a third
+/// flag, and changing it under a test of the third and a nested test of the fourth, and again on
+/// the side that keeps the result.
+fn copies_chosen_under_flags(sections: usize) -> String {
+    let mut out: Vec<String> = [
+        "from functools import cache",
+        "",
+        "@cache",
+        "def settings(lang: str) -> dict:",
+        "    return {\"lang\": lang}",
+        "",
+        "def render(lang, a: bool, b: bool, c: bool, d: bool):",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for s in 0..sections {
+        let guard = ["a", "b"][s % 2];
+        let (chosen, nested) = if s % 4 < 2 { ("c", "d") } else { ("d", "c") };
+        out.extend([
+            format!("    if not {guard}:"),
+            format!("        raise ValueError({s})"),
+            format!("    v = settings(lang).copy() if {chosen} else settings(lang)"),
+            format!("    if {chosen}:"),
+            format!("        if {nested}:"),
+            format!("            v[\"title\"] = {s}"),
+            format!("    if not {chosen}:"),
+            format!("        v[\"seen\"] = {s}"),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// Whether the copy a test chose is what a change under a test of the same flag changes reads
+/// the outcomes between the edge into the merge and the change, up the dominator tree, not every
+/// pair of outcomes on the way to both: hundreds of sections, each after the tests of the ones
+/// before, take steps linear in them, and the change on the side that keeps the cached result
+/// is reported in each.
+#[test]
+fn changes_of_copies_chosen_under_flags_read_the_outcomes_on_the_way_once() {
+    let shape = |sections: usize| {
+        let p = Project::new(&format!("bounds_flag_chosen_copies_{sections}"));
+        p.write("m.py", &copies_chosen_under_flags(sections));
+        p
+    };
+    let found = check_linear(240, shape);
+    let changes = found.iter().filter(|d| d["rule_code"] == "MUT114");
+    let lines: Vec<u64> = changes.map(|d| d["line"].as_u64().unwrap()).collect();
+    let shared_side: Vec<u64> = (0..240).map(|s| 15 + 8 * s).collect();
+    assert_eq!(lines, shared_side);
 }
 
 /// [`classes_storing_what_they_read`], each class with a function reading what its methods

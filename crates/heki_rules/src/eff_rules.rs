@@ -297,10 +297,37 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
+                d.finding = claimed_finding(r, tier);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
     }
+}
+
+/// What an `EFF101` or `EFF105` report claims ([`blocking_finding`]): the chain it shows and the
+/// call ending it, for an exact report only a blocking call the reported call is itself. An
+/// exact claim through helpers establishes that the blocking call runs, not that it runs through
+/// the calls a boundary's chain shows: another implementation of a method, or a helper the
+/// boundary allows, may make it.
+fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> Option<String> {
+    let chain: Vec<&CallHop> = r.chain.iter().collect();
+    let direct = r.must.as_ref().is_some_and(|must| must.chain.len() == 1);
+    (tier == Certainty::Heuristic || direct)
+        .then(|| blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..]))
+}
+
+/// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect, each call of
+/// the chain to it and each call with the effect, with their places. A report of one path never
+/// stands for another path to the same call, nor for another call of the same function, either
+/// of which may not run.
+fn blocking_finding(effect: ExecEffectKind, chain: &[&CallHop], sinks: &[&CallHop]) -> String {
+    let calls = |hops: &[&CallHop]| {
+        (hops.iter())
+            .map(|h| format!("{}@{}:{}", h.callee, h.path.display(), h.span.start))
+            .collect::<Vec<_>>()
+            .join(" > ")
+    };
+    format!("{}:{}|{}", effect_name(effect), calls(chain), calls(sinks))
 }
 
 /// Async boundaries reaching one blocking root cause are folded into the first beyond this many.
@@ -6556,7 +6583,9 @@ impl<'a> Reach<'a> {
             let sites = d.sites.max(1);
             d.reached = vec![Reached { name, sites }];
         };
-        let mut emit = |found: &Found, target: String, message: String, entry| {
+        // A blocking call's report names the effect and the call that has it, as `EFF101` and
+        // `EFF105` name what they report ([`Diagnostic::finding`]).
+        let mut emit = |found: &Found, target: String, message: String, entry, finding| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
             if let Some(d) = cx.emit(
                 out,
@@ -6572,10 +6601,14 @@ impl<'a> Reach<'a> {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
                 d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
-                match found.called_reached() {
-                    Some(called) => d.reached = called,
-                    None => reaching(d, target),
-                }
+                let sites = d.sites.max(1);
+                d.reached = (found.called_reached()).unwrap_or_else(|| {
+                    vec![Reached {
+                        name: target,
+                        sites,
+                    }]
+                });
+                d.finding = finding;
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
@@ -6587,11 +6620,17 @@ impl<'a> Reach<'a> {
             };
             let name = effect_name(*effect);
             let message = forbids(format!("`{}` reaches {name} (`{sink}`{via})", key.qualname));
+            let chain: Vec<&CallHop> = found.chain.iter().collect();
             emit(
                 found,
                 name.to_owned(),
                 message,
                 forbid(b.effects.get(effect).copied()),
+                Some(blocking_finding(
+                    *effect,
+                    &chain,
+                    &chain[chain.len().saturating_sub(1)..],
+                )),
             );
         }
         let via_first = |found: &Found| {
@@ -6609,14 +6648,14 @@ impl<'a> Reach<'a> {
                         "`{}` writes `{attr}` ({}{via})",
                         key.qualname, found.kind
                     ));
-                    emit(found, attr.clone(), message, found.entry);
+                    emit(found, attr.clone(), message, found.entry, None);
                 }
                 WriteBucket::UnresolvedKey(container) => {
                     let message = format!(
                         "`{}` writes an entry of `{container}` under a key heki cannot tell ({}{via}), where {} names some of its entries",
                         key.qualname, found.kind, b.label
                     );
-                    emit(found, format!("{container}[?]"), message, found.entry);
+                    emit(found, format!("{container}[?]"), message, found.entry, None);
                 }
             }
         }
@@ -6628,7 +6667,7 @@ impl<'a> Reach<'a> {
                 "`{}` reads `{attr}` ({}{via})",
                 key.qualname, found.kind
             ));
-            emit(found, format!("reads:{attr}"), message, found.entry);
+            emit(found, format!("reads:{attr}"), message, found.entry, None);
         }
         for (group, found) in &self.calls {
             let (target, called) = group_texts(&b.forbid_calls, group, None);
@@ -6639,7 +6678,7 @@ impl<'a> Reach<'a> {
             let message = forbids(format!("`{}` {} {called}{via}", key.qualname, found.kind));
             // The first of the targets the call matches, as the report's target lists them.
             let first = group.first().map(|&t| ("forbid-calls", t));
-            emit(found, format!("calls:{target}"), message, first);
+            emit(found, format!("calls:{target}"), message, first, None);
         }
         for (&token, (found, how, name)) in &self.environment {
             // The verb of `nondeterminism` is the first site's.
@@ -6676,6 +6715,7 @@ impl<'a> Reach<'a> {
                 token.name().to_owned(),
                 message,
                 forbid(b.token_place(token)),
+                None,
             );
         }
         for (kind, found) in &self.unjudged {
@@ -6757,7 +6797,7 @@ impl<'a> Reach<'a> {
                     (target, message)
                 }
             };
-            emit(found, target, message, None);
+            emit(found, target, message, None, None);
         }
         if let Some(position) = b.mutates_params {
             let (bits, sites) = self.mutated_params(cx, f.params.len());
