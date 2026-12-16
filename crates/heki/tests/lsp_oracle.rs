@@ -1044,6 +1044,9 @@ const OWN_PICK_USE: &str = "from pkg.own_pick import pick\n\n\ndef add(items):\n
 const OWN_BASE: &str =
     "class Box:\n    def __init__(self, items=None):\n        self.items = items or []\n";
 const OWN_SUB: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        return sorted(self.items)\n";
+// A cache in an item of a global (`MUT112`): the caller takes what the function returns out of it
+// before changing it, until the function keeps it under another key.
+const OWN_CACHE: &str = "_cache = {}\n\n\ndef rows(path):\n    try:\n        return _cache[\"rows\"]\n    except KeyError:\n        made = []\n        if not path:\n            return made\n        _cache[\"rows\"] = made\n        return made\n\n\ndef add(path):\n    found = rows(path)\n    _cache.pop(\"rows\", None)\n    found.append(1)\n";
 const OWN_SUB_SORTING: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        self.items.sort()\n";
 // `raise X from None` (`MUT112`): a handler raising what a helper in another module makes of the
 // caught exception, a new one on every path, then the exception itself for the helper's own class.
@@ -1793,6 +1796,7 @@ const COPY_HANDED: &str = "from pkg.copy_helper import grow\n\n\ndef handed(opti
 // loop over the slice would, or changes the first one.
 const SPLIT_MARK: &str = "def mark(leaves):\n    for leaf in leaves:\n        leaf.done = True\n";
 const SPLIT_MARK_FIRST: &str = "def mark(leaves):\n    leaves[0].done = True\n";
+const SPLIT_MARK_INNER: &str = "def mark(leaves):\n    for leaf in leaves:\n        leaf.clear()\n";
 const SPLIT_USER: &str = "from pkg.split_mark import mark\n\n\nclass Leaf:\n    def __init__(self) -> None:\n        self.done = False\n\n\ndef split(leaves: list[Leaf], at: int) -> None:\n    mark(leaves[at:])\n";
 // A copy hook bound on the copied class after its body, from another module, and a decorator of
 // another module that reads the class or binds a copy hook on it.
@@ -1908,6 +1912,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/own_prepare.py", OWN_PREPARE),
         ("pkg/own_wrap.py", OWN_WRAP),
         ("pkg/own_use.py", OWN_USE),
+        ("pkg/own_cache.py", OWN_CACHE),
         ("pkg/own_base.py", OWN_BASE),
         ("pkg/own_sub.py", OWN_SUB),
         ("pkg/own_pick.py", OWN_PICK),
@@ -10744,6 +10749,16 @@ fn steps_mut115() -> Vec<Step> {
         )
         .absent(&[("pkg/split_user.py", "MUT115")]),
         Step::new(
+            "the helper empties each element it iterates, a container the slice shares",
+            vec![save("pkg/split_mark.py", SPLIT_MARK_INNER)],
+        )
+        .present(&[("pkg/split_user.py", "MUT115")]),
+        Step::new(
+            "the helper sets an attribute of each element again",
+            vec![save("pkg/split_mark.py", SPLIT_MARK)],
+        )
+        .absent(&[("pkg/split_user.py", "MUT115")]),
+        Step::new(
             "a new module binds a `__copy__` on the copied class after its body: the claim is open",
             vec![Action::Create("pkg/copy_patch.py", COPY_PATCH.to_owned())],
         )
@@ -11781,6 +11796,19 @@ fn steps_hash_writers() -> Vec<Step> {
 /// `raise ... from None` follows a helper returning the caught exception.
 fn steps_mut112() -> Vec<Step> {
     vec![
+        Step::new(
+            "the cache keeps what it makes under another key than the one the caller removes",
+            vec![save(
+                "pkg/own_cache.py",
+                &OWN_CACHE.replace("_cache[\"rows\"] = made", "_cache[\"other\"] = made"),
+            )],
+        )
+        .present(&[("pkg/own_cache.py", "MUT112")]),
+        Step::new(
+            "the cache keeps it under the key the caller removes again",
+            vec![save("pkg/own_cache.py", OWN_CACHE)],
+        )
+        .absent(&[("pkg/own_cache.py", "MUT112")]),
         // The summaries carry the facts of `MUT112` and `MUT113` only while a rule reads them
         // (`OptInFacts`): a configuration selecting them again re-indexes with the facts.
         Step::new(

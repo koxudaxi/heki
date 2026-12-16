@@ -1143,6 +1143,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if let Some(other) = other.return_origins {
         let facts = into.return_origins.get_or_insert_with(Box::default);
         facts.returned.known.join(other.returned.known);
+        // Another definition may keep what it returns elsewhere.
+        facts.returned.held_in = None;
         facts.returned.results.extend(other.returned.results);
         facts.returned.nodes.extend(other.returned.nodes);
         facts.nodes.extend(other.nodes);
@@ -3159,6 +3161,24 @@ impl<'a> Extractor<'a> {
             .ask(&self.walk_budget, (var, step), own, next)
             .map(|mask| mask.0)
             .open_means(u64::MAX)
+    }
+
+    /// The parameters (bit `i`) whose elements a loop of the function over the parameter, or
+    /// over a shallow copy of it, yields as `var` (`for group in groups:` binds `group`): a
+    /// change of `var`'s own items (`group.remove(x)`, `group[0] = v`) changes a container the
+    /// caller's argument holds, which a shallow copy of the argument shares
+    /// ([`crate::EffectSummary::indexed_element_params`]).
+    fn iterated_containers(&self, var: VarId) -> u64 {
+        let kind = |v: VarId| self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
+        if let Some(InstKind::IterNext { iter, .. }) = kind(var)
+            && let Some(InstKind::MakeIter { iterable, .. }) = kind(*iter)
+            && let root = self.shape.copy_root(*iterable)
+            && let Some((i, None)) =
+                (self.param_alias.get(&root)).or_else(|| self.param_copy_alias.get(&root))
+        {
+            return 1u64.checked_shl(u32::from(*i)).unwrap_or(0);
+        }
+        0
     }
 
     /// Whether `var` is a container or a generator the function builds or fills, through
@@ -7287,30 +7307,39 @@ impl<'a> Extractor<'a> {
         let budget = KEPT_PAIRS_PER_SOURCE_BYTE * f.span.end.saturating_sub(f.span.start) as usize
             + MIN_KEPT_PAIRS;
         let mut kept: ownership::Kept<'_> = FxHashMap::default();
-        let mut seen: FxHashSet<(VarId, ownership::Place<'_>, BlockId)> = FxHashSet::default();
-        let mut work: Vec<(VarId, ownership::Place<'_>, BlockId)> = f
+        type Store<'k> = (VarId, ownership::Place<'k>, BlockId, Option<&'k str>);
+        let mut seen: FxHashSet<Store<'_>> = FxHashSet::default();
+        let mut work: Vec<Store<'_>> = f
             .blocks
             .iter()
             .filter(|b| live.block(b.id))
             .flat_map(|b| b.insts.iter().map(move |inst| (b.id, inst)))
             .flat_map(|(at, inst)| {
+                // `G.setdefault("k", v)` stores `v` in the item `G["k"]`, as `G["k"] = v` does.
+                let key = match &inst.kind {
+                    InstKind::SubscriptStore { key_const, .. } => key_const.as_deref(),
+                    InstKind::MethodCall { method, args, .. } if method == "setdefault" => {
+                        (args.first()).and_then(|k| ownership::str_const(&self.defs, *k))
+                    }
+                    _ => None,
+                };
                 ownership::stores(&inst.kind)
                     .into_iter()
-                    .map(move |(v, place)| (v, place, at))
+                    .map(move |(v, place)| (v, place, at, key))
             })
             .collect();
-        while let Some((v, place, at)) = work.pop() {
-            if !seen.insert((v, place, at)) {
+        while let Some((v, place, at, key)) = work.pop() {
+            if !seen.insert((v, place, at, key)) {
                 continue;
             }
             if seen.len() > budget {
                 return;
             }
-            kept.entry(v).or_default().push((place, at));
+            kept.entry(v).or_default().push((place, at, key));
             match (self.defs.get(&v).map(|i| &i.kind), phis.get(&v)) {
-                (Some(InstKind::Copy { src, .. }), _) => work.push((*src, place, at)),
+                (Some(InstKind::Copy { src, .. }), _) => work.push((*src, place, at, key)),
                 (None, Some((_, phi))) => {
-                    work.extend(phi.incoming.iter().map(|(_, x)| (*x, place, at)));
+                    work.extend(phi.incoming.iter().map(|(_, x)| (*x, place, at, key)));
                 }
                 _ => {}
             }
@@ -10512,7 +10541,14 @@ impl<'a> Extractor<'a> {
                 self.mutate_param_keyed(i, String::new(), item_key.0.as_deref(), span);
             }
             Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
-            None => self.change_param_element(Some(var), true, span),
+            None => {
+                // A store under a constant string key sets a field of a record (`row["done"] =
+                // True`), as an attribute store does.
+                if const_key.is_none() {
+                    self.summary.indexed_element_params |= self.iterated_containers(var);
+                }
+                self.change_param_element(Some(var), true, span);
+            }
         }
         if let Some((i, slot)) = self.param_slot_alias.get(&var).cloned() {
             self.summary

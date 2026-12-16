@@ -3002,3 +3002,379 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
         "{diags:#?}"
     );
 }
+
+/// A cache a module keeps in an item of a global: what the callee returns is that item, or a new
+/// object where it does not fill the cache (and a callee storing its parameter's item in a dict it
+/// makes stays new, as before). A caller that removes the item (`pop`, `del`) after
+/// the call and before the change, on every path, changes an object nothing else holds. A removal
+/// before the call, of another key, on one branch, after the change, or of another module's
+/// global leaves the report, and so does a callee that may also return state kept elsewhere (an
+/// item of its `*args`, an attribute, a global it rebinds, an object another global holds that
+/// it stores in the item or hands `setdefault`) or what another call returns. So does a removal
+/// from a global the function rebinds first, one whose result the function keeps, a `pop` a
+/// `dict` subclass replaces, in its body or after it, a cache the callee fills with an object
+/// another global holds before reading it back, or with a new object it stores in another global
+/// as well (also through `setdefault`), and a result the caller stores elsewhere before the
+/// removal.
+const REMOVED_FROM_THE_CACHE: &str = r#"from typing import cast
+
+_context = {}
+
+
+def _list_hosts(path):
+    try:
+        return _context["hosts"]
+    except KeyError:
+        ret = {}
+        try:
+            with open(path) as handle:
+                for line in handle:
+                    ip, *names = line.split()
+                    ret.setdefault(ip, []).extend(names)
+        except OSError:
+            return ret
+        _context["hosts"] = ret
+        return ret
+
+
+def _rows(path):
+    cached = _context.get("rows")
+    if cached is not None:
+        return cached
+    rows = []
+    try:
+        with open(path) as handle:
+            rows.extend(handle)
+    except OSError:
+        return rows
+    _context["rows"] = rows
+    return rows
+
+
+def add_host(path, ip, alias):
+    hosts = _list_hosts(path)
+    # the next read goes back to the file
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, []).append(alias)
+    return hosts
+
+
+def add_host_del(path, ip, alias):
+    hosts = _list_hosts(path)
+    del _context["hosts"]
+    for known in hosts.values():
+        if alias in known:
+            return hosts
+    hosts.setdefault(ip, []).append(alias)
+    return hosts
+
+
+def add_row(path, row):
+    rows = _rows(path)
+    _context.pop("rows")
+    rows.append(row)
+
+
+def _aliased(path):
+    try:
+        return _context["rows"]
+    except KeyError:
+        pass
+    made = []
+    if not path:
+        return made
+    kept = cast(list, made)
+    _context["rows"] = kept
+    return kept
+
+
+def add_aliased(path, row):
+    rows = _aliased(path)
+    del _context["rows"]
+    rows.append(row)
+
+
+def _remember(rows):
+    if not rows:
+        return []
+    found = rows.get("x")
+    seen = {}
+    seen["x"] = found
+    return found
+
+
+def use_remember(rows):
+    got = _remember(rows)
+    got.append(1)
+
+
+class Table:
+    def __init__(self, path):
+        hosts = _list_hosts(path)
+        _context.pop("hosts", None)
+        self.hosts = hosts
+
+    def add(self, ip):
+        self.hosts.setdefault(ip, [])
+
+
+def popped_first(path, ip, alias):
+    _context.pop("hosts", None)
+    hosts = _list_hosts(path)
+    hosts.setdefault(ip, []).append(alias)
+
+
+def other_key(path, ip, alias):
+    hosts = _list_hosts(path)
+    _context.pop("rows", None)
+    hosts.setdefault(ip, []).append(alias)
+
+
+def one_branch(path, ip, alias, fresh):
+    hosts = _list_hosts(path)
+    if fresh:
+        _context.pop("hosts", None)
+    hosts.setdefault(ip, []).append(alias)
+
+
+def popped_after(path, ip, alias):
+    hosts = _list_hosts(path)
+    hosts.setdefault(ip, []).append(alias)
+    _context.pop("hosts", None)
+
+
+_state = object()
+_last = None
+
+
+def _mixed(path, *extra):
+    try:
+        return _context["hosts"]
+    except KeyError:
+        pass
+    if extra:
+        return extra[0]
+    if path is None:
+        return getattr(_state, "hosts", {})
+    global _last
+    made = {}
+    _last = made
+    return made
+
+
+def add_mixed(path, ip):
+    hosts = _mixed(path)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _wrapped(path):
+    return _list_hosts(path)
+
+
+def add_wrapped(path, ip):
+    hosts = _wrapped(path)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+_defaults = {"hosts": {}}
+
+
+def rotate(path, ip):
+    global _context
+    hosts = _list_hosts(path)
+    old = _context
+    _context = old.copy()
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+    return old
+
+
+def archive(path, ip):
+    hosts = _list_hosts(path)
+    _context["previous"] = _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _load(fresh):
+    if fresh:
+        return {}
+    hosts = _defaults["hosts"]
+    _context["hosts"] = hosts
+    return hosts
+
+
+def build(fresh, ip):
+    hosts = _load(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _lookup(fresh):
+    if fresh:
+        return {}
+    return _context.setdefault("hosts", _defaults["hosts"])
+
+
+def render(fresh, ip):
+    hosts = _lookup(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+class Guarded(dict):
+    locked = True
+
+    def pop(self, key, default=None):
+        if self.locked:
+            return default
+        return super().pop(key, default)
+
+
+_pending = Guarded(hosts={})
+
+
+def _pending_hosts():
+    return _pending.get("hosts", {})
+
+
+def flush(ip):
+    hosts = _pending_hosts()
+    _pending.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+class Bound(dict):
+    pass
+
+
+Bound.pop = Guarded.pop
+_bound = Bound(hosts={})
+
+
+def _bound_hosts():
+    return _bound.get("hosts", {})
+
+
+def flush_bound(ip):
+    hosts = _bound_hosts()
+    _bound.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _filled(fresh):
+    if fresh:
+        return {}
+    if "hosts" not in _context:
+        _context["hosts"] = _defaults["hosts"]
+    return _context["hosts"]
+
+
+def refill(fresh, ip):
+    hosts = _filled(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def rollover(path, ip):
+    hosts = _list_hosts(path)
+    _context["previous"] = hosts
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+_archive = {}
+
+
+def _kept_twice(fresh):
+    if fresh:
+        return {}
+    if "hosts" not in _context:
+        hosts = {}
+        kept = hosts
+        _context["hosts"] = kept
+        _archive["hosts"] = hosts
+    return _context["hosts"]
+
+
+def refill_kept(fresh, ip):
+    hosts = _kept_twice(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+_all = []
+
+
+def _batched(fresh):
+    if fresh:
+        return {}
+    batch = {}
+    _all.append(batch)
+    return _context.setdefault("hosts", batch)
+
+
+def add_batched(fresh, ip):
+    hosts = _batched(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _defaulted(fresh):
+    if fresh:
+        return {}
+    _context.setdefault("hosts", _defaults["hosts"])
+    return _context["hosts"]
+
+
+def add_defaulted(fresh, ip):
+    hosts = _defaulted(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+"#;
+
+const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
+
+_context = {}
+
+
+def add_host_elsewhere(path, ip, alias):
+    hosts = _list_hosts(path)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, []).append(alias)
+"#;
+
+#[test]
+fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_change() {
+    let p = Project::new("mut112_removed_from_the_cache");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/hosts.py", REMOVED_FROM_THE_CACHE)
+        .write("pkg/elsewhere.py", REMOVED_ELSEWHERE);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let (s, o) = ("pkg/hosts.py", "pkg/elsewhere.py");
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(o, 9, "add_host_elsewhere", "hosts"),
+            d(s, 106, "popped_first", "hosts"),
+            d(s, 112, "other_key", "hosts"),
+            d(s, 119, "one_branch", "hosts"),
+            d(s, 124, "popped_after", "hosts"),
+            d(s, 150, "add_mixed", "hosts"),
+            d(s, 160, "add_wrapped", "hosts"),
+            d(s, 172, "rotate", "hosts"),
+            d(s, 179, "archive", "hosts"),
+            d(s, 193, "build", "hosts"),
+            d(s, 205, "render", "hosts"),
+            d(s, 227, "flush", "hosts"),
+            d(s, 245, "flush_bound", "hosts"),
+            d(s, 259, "refill", "hosts"),
+            d(s, 266, "rollover", "hosts"),
+            d(s, 286, "refill_kept", "hosts"),
+            d(s, 303, "add_batched", "hosts"),
+            d(s, 316, "add_defaulted", "hosts"),
+        ],
+        "{diags:#?}"
+    );
+}

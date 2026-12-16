@@ -2879,6 +2879,10 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
     };
     let returned = resolved(&facts.returned);
     facts.returned.known.join(returned);
+    // Held state a call or phi brings is kept where heki does not see.
+    if returned.held {
+        facts.returned.held_in = None;
+    }
     for way in &mut facts.ways {
         let returned = resolved(&way.origins);
         way.origins.known.join(returned);
