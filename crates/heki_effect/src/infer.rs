@@ -2049,58 +2049,29 @@ impl TypedCalls<'_, '_, '_> {
 
 impl open_values::Calls for TypedCalls<'_, '_, '_> {
     /// A call of a function or class outside the project's modules, also through its module
-    /// (`itertools.chain(...)`), or of a method of an instance of classes outside them, gives
-    /// back what it reads of what it is handed: `getattr` an attribute of its first argument,
-    /// read through that argument's class, and any other call objects of the classes an
-    /// argument is or holds, where its result is or holds objects of them.
+    /// (`itertools.chain(...)`), gives back what it reads of the object it is first handed
+    /// (`iter(xs)`, `next(it)`, `enumerate(xs)`, `getattr(obj, name)`, `copy.copy(x)`), as the
+    /// builtins heki types do. `zip` gives back its arguments' items by position only
+    /// ([`Self::zips`]), and a method of an instance what it reads of the instance.
     fn gives_back(&self, call: &open_values::Call<'_>, arg: VarId) -> bool {
-        let project = &self.engine.cx.project;
+        let outside = |fqn: &str| !self.engine.cx.project.in_project_module(fqn) && fqn != ZIP;
         let callee = self.ty(call.callee);
-        let called: Vec<String> = match call.method {
-            None => callee.map_or(Vec::new(), |t| t.named().to_vec()),
-            Some(method) => match self.engine.module_member(callee, method) {
-                Some(fqn) => vec![fqn],
-                None => callee.map_or(Vec::new(), |t| {
-                    t.members().iter().map(|o| o.class.clone()).collect()
-                }),
-            },
+        let reaches_outside = match call.method {
+            None => matches!(callee.map(Ty::named), Some([fqn]) if outside(fqn)),
+            Some(method) => {
+                (self.engine.module_member(callee, method)).is_some_and(|f| outside(&f))
+            }
         };
-        if called.is_empty() || called.iter().any(|fqn| project.in_project_module(fqn)) {
-            return false;
-        }
-        if called == ["builtins.getattr"] && call.args.first() == Some(&arg) {
-            return true;
-        }
-        let result = held_classes(self.ty(call.dst));
-        held_classes(self.ty(arg))
-            .iter()
-            .any(|c| result.contains(c))
+        reaches_outside && call.args.first() == Some(&arg)
     }
 
     fn zips(&self, callee: VarId) -> bool {
-        matches!(self.ty(callee), Some(Ty::Ref(fqn)) if fqn == "builtins.zip")
+        matches!(self.ty(callee), Some(Ty::Ref(fqn)) if fqn == ZIP)
     }
 }
 
-/// The classes of the instances a value of type `t` is, and of those it holds through the
-/// arguments its type tracks (items, keys and values, positions, a held value, fields).
-fn held_classes(t: Option<&Ty>) -> Vec<String> {
-    let held = RefCell::new(t.into_iter().cloned().collect::<Vec<Ty>>());
-    let mut classes = Vec::new();
-    loop {
-        let next = held.borrow_mut().pop();
-        let Some(t) = next else {
-            break classes;
-        };
-        for o in t.through_open().members() {
-            classes.push(o.class.clone());
-            let _ = o.args.map_elems(|t| {
-                held.borrow_mut().push(t.clone());
-                None
-            });
-        }
-    }
-}
+/// The builtin pairing the items of iterables by position.
+const ZIP: &str = "builtins.zip";
 
 /// The catalog APIs handing back what a callable returns (`asyncio.to_thread(f, x)`) that one
 /// call is followed through, each running the next (`to_thread(run_in_threadpool, f)`).

@@ -12,8 +12,6 @@ const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 
 /// A call an instruction makes ([`Calls::gives_back`]).
 pub(super) struct Call<'i> {
-    /// The value the call gives.
-    pub(super) dst: VarId,
     /// The value called, or the receiver of the method called.
     pub(super) callee: VarId,
     /// The method called on `callee`.
@@ -188,7 +186,6 @@ fn made_from(kind: &InstKind) -> Option<(VarId, MadeOf<'_>)> {
         _ => return read_through_class(kind).map(|(dst, from)| (dst, MadeOf::One(from))),
     };
     let call = Call {
-        dst,
         callee,
         method,
         args,
@@ -250,7 +247,7 @@ fn position(
             kind: BuiltinKind::Tuple,
             elems,
             ..
-        } if !shape.f.starred.iter().any(|(d, _)| *d == read) => (read, &elems[..]),
+        } if shape.first_starred(read).is_none() => (read, &elems[..]),
         _ => *zipped.get(&read)?,
     };
     let len = i64::try_from(items.len()).ok()?;
