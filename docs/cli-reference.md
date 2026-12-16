@@ -203,6 +203,7 @@ Options:
           - baseline-summary-2:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
+          - inspect-contracts-1: The output of `heki inspect --contracts --output-format json`
           - rule-3:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
@@ -462,7 +463,7 @@ Usage: heki inspect [OPTIONS] [SYMBOL] [PATHS]...
 
 Arguments:
   [SYMBOL]
-          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function. With `--project` there is no symbol: every argument is a path
+          A dotted name (`pkg.mod.Class.method`, a dotted suffix such as `Class.method`, or a glob), `module:Class.method`, `path.py:LINE`, or `path.py::NAME`. `-` reads such symbols from standard input, one per line, and reports on every function they name, a glob on each function it matches, from one analysis: a JSON array, or one text section per function. With `--project` or `--contracts` there is no symbol: every argument is a path
 
   [PATHS]...
           The project to analyze, as for `heki check` (default: `.`)
@@ -489,6 +490,9 @@ Options:
 
       --imports
           Show the imports of the project modules SYMBOL names (a module name or a glob over module names): each import with when it runs and what it loads, and what loading the module loads while it loads
+
+      --contracts
+          Summarize the contracts of the configuration: for each, the entries of its allowing keys by what they name (a module, one function, method, class, or attribute, or a pattern), the entries that allowed nothing in this run, that name nothing, and that another entry of their list covers, each at its place, and the violations the baseline records of it. Changes no file
 
       --color <WHEN>
           When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored

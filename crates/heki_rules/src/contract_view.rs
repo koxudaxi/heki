@@ -1,0 +1,979 @@
+//! `heki inspect --contracts`: every contract of the configuration with the entries of its
+//! allowing keys, counted by what they name, and the entries that allowed no access in a run
+//! over the whole project, that name nothing, or whose code another entry of their list names
+//! too, and the old violations of each contract a Ratchet baseline records.
+
+use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
+use crate::mut_rules::{FunctionMatcher, Overrides};
+use crate::project::ProjectEnv;
+use crate::selection::RuleSelection;
+use crate::unmatched::{UnmatchedEntry, judges_entries_of};
+use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_syntax};
+use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
+use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
+use heki_env::{ClassEntry, EntryPlace, FunctionEntry, ImportExclusion, NameEntry};
+use rustc_hash::{FxHashMap, FxHashSet};
+use schemars::JsonSchema;
+use serde::Serialize;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// The version of [`ContractsReport`], which changes when a field is removed or changes meaning.
+pub const CONTRACTS_VERSION: u32 = 1;
+
+/// The contracts the text table shows, those with the most allowing entries first.
+const MAX_TABLE_ROWS: usize = 20;
+
+/// The entries the text lists under one contract.
+const MAX_LISTED_ENTRIES: usize = 10;
+
+/// The rows of "Modules named one function at a time", and the functions of one module a list
+/// must name one at a time to be among them.
+const MAX_MODULE_ROWS: usize = 5;
+const MIN_NAMED_OF_MODULE: u64 = 3;
+
+/// What `heki inspect --contracts --output-format json` prints.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ContractsReport {
+    /// The version of this object: 1.
+    #[schemars(extend("const" = 1))]
+    pub version: u32,
+    /// The main configuration file, relative to the project root when it is below it. None when
+    /// the project has none.
+    pub config: Option<String>,
+    /// Whether the run analyzed every Python file of the project. Only such a run judges which
+    /// entries allow nothing and which another entry covers, and which name nothing unless
+    /// `unmatched-contract-entries` is set.
+    pub whole_project: bool,
+    /// The Ratchet baseline the run reads (`--baseline`, or `baseline` of the configuration);
+    /// none without one.
+    pub baseline: Option<BaselineFile>,
+    /// The counts of every contract.
+    pub total: Total,
+    /// Every contract table, by kind (`write-owners`, `read-owners`, `call-owners`,
+    /// `import-boundaries`, `invalidation`, `effect-boundaries`, `readonly-returns`), then in
+    /// configuration order.
+    pub contracts: Vec<ContractReport>,
+}
+
+/// The Ratchet baseline a run reads.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct BaselineFile {
+    /// The file, as reports print paths.
+    pub path: String,
+    /// Its `version`. Only version 7 and later name the contracts of entries, which
+    /// `baseline_sites` counts.
+    pub version: u32,
+}
+
+/// The counts of every contract.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Total {
+    /// The contract tables.
+    pub tables: u64,
+    #[serde(flatten)]
+    pub counts: Counts,
+}
+
+/// The entries of the allowing keys of contracts, counted. A count of judged entries is none
+/// when no contract it sums is judged. A total sums the contracts judged.
+#[derive(Debug, Default, Clone, Copy, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Counts {
+    /// The entries of the allowing keys (`allowed-writers`, `allowed-readers`,
+    /// `allowed-callers`, `allowed-protocols`, `allowed-imports`, the `exclude` of an import
+    /// boundary, `allow-calls`, `allow-writes`, `allow-reads`), with groups, included files, and
+    /// defaults tables written out.
+    pub allowing: u64,
+    /// The entries naming a module or a package (`pkg.*`).
+    pub modules: u64,
+    /// The entries naming one function, method, class, or attribute.
+    pub named: u64,
+    /// The other entries: globs (`Store.*`) and tables.
+    pub patterns: u64,
+    /// The entries that allowed no access in the run, as `unused-allowances` judges them. None
+    /// in a run over part of the project, and for a contract whose rule does not run.
+    pub allow_nothing: Option<u64>,
+    /// The entries that name nothing in the analyzed files, as `unmatched-contract-entries`
+    /// judges them. None in a run over part of the project without that key, and for a contract
+    /// whose rules do not run.
+    pub name_nothing: Option<u64>,
+    /// The entries of a list of the code an access is judged in (`allowed-writers`,
+    /// `allowed-readers`, `allowed-callers`) whose every function, class body, and module body
+    /// another entry of the same list names. None in a run over part of the project, and for a
+    /// contract without such a list (`allow-calls` also names functions outside the project).
+    pub covered: Option<u64>,
+    /// The violation sites of the contract that the baseline records. None without a baseline,
+    /// or with one before version 7.
+    pub baseline_sites: Option<u64>,
+}
+
+/// One contract table.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ContractReport {
+    /// The contract's kind, the table it is written in (`write-owners`).
+    pub kind: &'static str,
+    /// Its `name`, or the name heki gives a contract without one.
+    pub name: String,
+    /// Where its table is defined.
+    pub at: Option<EntryPlace>,
+    #[serde(flatten)]
+    pub counts: Counts,
+    /// Each entry of its allowing keys, by key, each key's entries in list order.
+    pub entries: Vec<EntryReport>,
+    /// The modules whose functions and methods its list of code names one at a time (`named`
+    /// entries), the most first.
+    pub named_by_module: Vec<ModuleNamed>,
+}
+
+/// One entry of an allowing key.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct EntryReport {
+    /// The key holding it (`allowed-writers`).
+    pub key: &'static str,
+    /// The entry as written out of its group: a pattern, or a table in its inline form.
+    pub entry: String,
+    /// Where the entry is written: its table, or the group it comes from, with the group's
+    /// reason.
+    pub at: Option<EntryPlace>,
+    /// What it is counted as: `module`, `named`, or `pattern`.
+    pub granularity: Granularity,
+    /// Whether it allowed an access in the run, as `unused-allowances` judges it. None when the
+    /// run does not judge its contract.
+    pub used: Option<bool>,
+    /// False when it names nothing in the analyzed files, as `unmatched-contract-entries` judges
+    /// it (an entry naming code outside the project by its full name is not judged, and is
+    /// true). None when the run does not judge its contract.
+    pub matches: Option<bool>,
+    /// The entry of the same list that names everything it names. Left out when none does,
+    /// and when the run does not judge it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<String>,
+}
+
+/// What an allowing entry names, as the counts `modules`, `named`, and `patterns` count it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Granularity {
+    /// A module or a package (`pkg.*`).
+    Module,
+    /// One function, method, class, or attribute.
+    Named,
+    /// Another glob, or a table.
+    Pattern,
+}
+
+impl Granularity {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Module => "module",
+            Self::Named => "named",
+            Self::Pattern => "pattern",
+        }
+    }
+}
+
+/// The functions and methods of one module a list of code names one at a time.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ModuleNamed {
+    /// The module, by its dotted name.
+    pub module: String,
+    /// The functions and methods of the module that `named` entries of the list name.
+    pub named: u64,
+    /// The functions and methods the module defines (not those nested in a function).
+    pub functions: u64,
+}
+
+/// What a run found about the entries of the contracts, besides what the configuration and
+/// the analysis say.
+pub struct Judged<'r> {
+    /// The marks the rules made, in a run over the whole project that judges them
+    /// ([`AllowanceUses::of_every_contract`]).
+    pub uses: Option<&'r AllowanceUses>,
+    /// The entries that name nothing, in a run that judges them.
+    pub unmatched: Option<&'r [UnmatchedEntry]>,
+    /// Whether the run analyzed every Python file of the project.
+    pub whole_project: bool,
+    /// The baseline, with its path as reports print paths.
+    pub baseline: Option<(String, &'r RatchetBaseline)>,
+    /// The main configuration file, as reports print paths.
+    pub config_file: Option<String>,
+}
+
+/// The report of the contracts of `env`'s configuration over `index` (whose declarations are
+/// `decls`), with what `judged` found.
+pub fn contracts_report(
+    env: &ProjectEnv,
+    (index, decls): (&ProjectIndex, &ProjectDecls),
+    selection: &RuleSelection,
+    judged: &Judged<'_>,
+) -> Result<ContractsReport, RuleConfigError> {
+    let config = &env.cfg;
+    let (kb, soundness) = (&env.kb, &env.soundness_kb);
+    let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
+    let code = ProjectCode::new(&cx);
+    let unmatched = judged.unmatched.map(unmatched_names);
+    let all = contracts(config);
+    let sites = judged
+        .baseline
+        .as_ref()
+        .and_then(|(_, b)| baseline_sites(b, &all));
+    let mut report = Vec::with_capacity(all.len());
+    let mut enclosed = Enclosed::default();
+    for contract in &all {
+        let place = contract.place(config);
+        // A kind without allowing keys (`readonly-returns`) has nothing to judge.
+        let has_keys = !contract.kind.keys.is_empty();
+        let names_judged = has_keys && judges_entries_of(contract.kind.kind, selection);
+        let unmatched = unmatched.as_ref().filter(|_| names_judged);
+        // A run over the whole project judges every contract whose rule runs, as
+        // [`AllowanceUses::of_every_contract`] does.
+        let mut columns = Columns {
+            allow_nothing: has_keys
+                && judged.whole_project
+                && selection.is_enabled(contract.kind.rule),
+            name_nothing: unmatched.is_some(),
+            covered: false,
+        };
+        let mut lists = Vec::new();
+        for (&key, &list) in contract.kind.keys.iter().zip(&contract.lists) {
+            let uses = judged
+                .uses
+                .and_then(|u| u.uses_of(contract.kind.kind, contract.index, key));
+            let names = |text: &str| {
+                let found = unmatched?;
+                Some(!found.contains(&(contract.kind.kind, key, text, contract.name)))
+            };
+            let code_list = match list {
+                Allowing::Code(entries, context) => {
+                    // An `allow-calls` entry also names functions outside the project, which
+                    // heki does not list: whether another entry covers it is not known.
+                    let callees = contract.kind.kind == "effect-boundaries";
+                    columns.covered = judged.whole_project && !callees;
+                    Some(enclosed.of(&cx, &code, (entries, context), contract.kind.kind)?)
+                }
+                _ => None,
+            };
+            let texts = list.texts();
+            let entries: Vec<EntryReport> = (texts.iter().enumerate())
+                .map(|(position, &text)| EntryReport {
+                    key,
+                    entry: text.to_owned(),
+                    at: place.entry(contract, key, position),
+                    granularity: granularity(&code, list, position, code_list.as_deref()),
+                    used: uses.as_ref().and_then(|u| u.get(position).copied()),
+                    matches: names(text),
+                    covered_by: None,
+                })
+                .collect();
+            lists.push((entries, code_list));
+        }
+        report.push(contract_report(
+            contract,
+            (place, lists),
+            &code,
+            (columns, sites.as_ref()),
+        ));
+    }
+    // An entry of the baseline naming several contracts counts once in all.
+    let total = Total {
+        tables: report.len() as u64,
+        counts: Counts {
+            baseline_sites: sites.as_ref().map(|s| s.total),
+            ..sum(report.iter().map(|c| c.counts))
+        },
+    };
+    Ok(ContractsReport {
+        version: CONTRACTS_VERSION,
+        config: judged.config_file.clone(),
+        whole_project: judged.whole_project,
+        baseline: (judged.baseline.as_ref()).map(|(path, b)| BaselineFile {
+            path: path.clone(),
+            version: b.version.number(),
+        }),
+        total,
+        contracts: report,
+    })
+}
+
+/// Where a contract and its entries are defined.
+struct Places<'c> {
+    sources: &'c heki_env::ConfigSources,
+    table: Option<EntryPlace>,
+}
+
+impl Contract<'_> {
+    fn place<'c>(&self, config: &'c heki_env::HekiConfig) -> Places<'c> {
+        let sources = &config.sources;
+        let table = sources.contract(self.kind.kind, self.index);
+        Places {
+            sources,
+            table: table.map(|t| t.place.clone()),
+        }
+    }
+}
+
+impl Places<'_> {
+    fn entry(&self, contract: &Contract<'_>, key: &str, position: usize) -> Option<EntryPlace> {
+        let at = (self.sources).entry_at(contract.kind.kind, contract.index, key, position);
+        at.map(|(_, at)| at.place.clone())
+    }
+}
+
+/// The entries of one allowing key, and for a list of code what each names
+/// ([`Enclosed::of`]).
+type KeyEntries = (Vec<EntryReport>, Option<Vec<Vec<u32>>>);
+
+/// Which counts of judged entries a run gives for a contract.
+#[derive(Clone, Copy)]
+struct Columns {
+    allow_nothing: bool,
+    name_nothing: bool,
+    covered: bool,
+}
+
+/// The report of `contract`, from the entries of each of its allowing keys with what each
+/// entry of a list of code names (`lists`).
+fn contract_report(
+    contract: &Contract<'_>,
+    (place, lists): (Places<'_>, Vec<KeyEntries>),
+    code: &ProjectCode<'_>,
+    (columns, sites): (Columns, Option<&BaselineSites>),
+) -> ContractReport {
+    let mut entries = Vec::new();
+    let mut named_by_module: BTreeMap<&str, FxHashSet<u32>> = BTreeMap::new();
+    for (mut list, code_list) in lists {
+        if let Some(named) = &code_list {
+            if columns.covered {
+                for (covered, by) in covered(named) {
+                    list[covered].covered_by = Some(list[by].entry.clone());
+                }
+            }
+            let one_at_a_time = (list.iter().zip(named))
+                .filter(|(e, _)| e.granularity == Granularity::Named)
+                .filter_map(|(_, named)| code.single_function(named));
+            for function in one_at_a_time {
+                let module = code.keys[function as usize].module.as_str();
+                named_by_module.entry(module).or_default().insert(function);
+            }
+        }
+        entries.extend(list);
+    }
+    let mut named_by_module: Vec<ModuleNamed> = (named_by_module.into_iter())
+        .map(|(module, named)| ModuleNamed {
+            module: module.to_owned(),
+            named: named.len() as u64,
+            functions: code.functions_of(module),
+        })
+        .collect();
+    named_by_module.sort_by_key(|m| Reverse(m.named));
+    let count = |flagged: &dyn Fn(&EntryReport) -> bool| {
+        entries.iter().filter(|e| flagged(e)).count() as u64
+    };
+    let judged = |judged: bool, flagged: fn(&EntryReport) -> bool| judged.then(|| count(&flagged));
+    let counts = Counts {
+        allowing: entries.len() as u64,
+        modules: count(&|e| e.granularity == Granularity::Module),
+        named: count(&|e| e.granularity == Granularity::Named),
+        patterns: count(&|e| e.granularity == Granularity::Pattern),
+        allow_nothing: judged(columns.allow_nothing, |e| e.used == Some(false)),
+        name_nothing: judged(columns.name_nothing, |e| e.matches == Some(false)),
+        covered: judged(columns.covered, |e| e.covered_by.is_some()),
+        baseline_sites: sites.map(|s| {
+            let key = (contract.kind.kind, contract.index);
+            s.by_contract.get(&key).copied().unwrap_or_default()
+        }),
+    };
+    ContractReport {
+        kind: contract.kind.kind,
+        name: contract.name.to_owned(),
+        at: place.table,
+        counts,
+        entries,
+        named_by_module,
+    }
+}
+
+/// The counts of `contracts` added up: a count of judged entries over the contracts that judge
+/// it, none when none does. The baseline sites are left out.
+fn sum(contracts: impl Iterator<Item = Counts>) -> Counts {
+    let add = |a: Option<u64>, b: Option<u64>| match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    };
+    contracts.fold(Counts::default(), |a, b| Counts {
+        allowing: a.allowing + b.allowing,
+        modules: a.modules + b.modules,
+        named: a.named + b.named,
+        patterns: a.patterns + b.patterns,
+        allow_nothing: add(a.allow_nothing, b.allow_nothing),
+        name_nothing: add(a.name_nothing, b.name_nothing),
+        covered: add(a.covered, b.covered),
+        baseline_sites: None,
+    })
+}
+
+/// The entries that name nothing, by kind, key, entry, and contract name. An entry with a
+/// `{...}` group of names of which only some name nothing still names something.
+fn unmatched_names(unmatched: &[UnmatchedEntry]) -> FxHashSet<(&str, &str, &str, &str)> {
+    let mut out = FxHashSet::default();
+    for u in unmatched.iter().filter(|u| u.alternatives.is_empty()) {
+        for contract in &u.contracts {
+            out.insert((
+                u.kind.as_str(),
+                u.key.as_str(),
+                u.entry.as_str(),
+                contract.as_str(),
+            ));
+        }
+    }
+    out
+}
+
+/// The violation sites a baseline records, by contract (kind and position among those of its
+/// kind), and in all: an entry naming several contracts counts in each, and once in all.
+struct BaselineSites {
+    by_contract: FxHashMap<(&'static str, usize), u64>,
+    total: u64,
+}
+
+/// The sites of `baseline` by contract of `contracts`. None for a baseline before version 7,
+/// whose entries name no contract.
+fn baseline_sites(baseline: &RatchetBaseline, contracts: &[Contract<'_>]) -> Option<BaselineSites> {
+    if baseline.version < BaselineVersion::V7 {
+        return None;
+    }
+    let mut by_contract: FxHashMap<(&'static str, usize), u64> = FxHashMap::default();
+    let mut total = 0;
+    for (key, allowed) in &baseline.counts {
+        let named = baseline.contracts.get(key).into_iter().flatten();
+        let Some(kind) = contract_table_of_rule(&key.rule_code) else {
+            continue;
+        };
+        let tables: FxHashSet<(&'static str, usize)> = named
+            .flat_map(|named| {
+                (contracts.iter())
+                    .filter(move |c| c.kind.kind == kind && c.is_named(named))
+                    .map(|c| (c.kind.kind, c.index))
+            })
+            .collect();
+        let sites = u64::from(allowed.count);
+        if !tables.is_empty() {
+            total += sites;
+        }
+        for table in tables {
+            *by_contract.entry(table).or_default() += sites;
+        }
+    }
+    Some(BaselineSites { by_contract, total })
+}
+
+impl Contract<'_> {
+    /// Whether a baseline entry naming `named` is of this contract: by its name, or, as an older
+    /// heki named a contract without one, by its position among those of its kind.
+    fn is_named(&self, named: &EntryContract) -> bool {
+        match named {
+            EntryContract::Name(name) => name == self.name,
+            EntryContract::Position(position) => position.get() as usize == self.index + 1,
+        }
+    }
+}
+
+/// The entries of a list each of whose functions, class bodies, and module bodies another entry
+/// of the list names (`named` holds the code of each entry, ascending), each with that entry
+/// (by positions in the list): the first in the list that no other entry covers. Of entries
+/// naming the same code, all but the first are covered. An entry naming no code of the project
+/// is not covered.
+fn covered(named: &[Vec<u32>]) -> Vec<(usize, usize)> {
+    // Only the entries naming the first piece of an entry's code may name all of it.
+    let mut naming: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+    for (position, code) in named.iter().enumerate() {
+        for &piece in code {
+            naming.entry(piece).or_default().push(position);
+        }
+    }
+    let holds = |outer: &[u32], inner: &[u32]| inner.iter().all(|c| outer.binary_search(c).is_ok());
+    let by: Vec<Vec<usize>> = (named.iter().enumerate())
+        .map(|(at, code)| {
+            let others = code.first().and_then(|first| naming.get(first));
+            (others.into_iter().flatten().copied())
+                .filter(|&other| other != at && holds(&named[other], code))
+                .collect()
+        })
+        .collect();
+    let is_covered: Vec<bool> = (by.iter().enumerate())
+        .map(|(at, by)| {
+            (by.iter()).any(|&other| other < at || named[other].len() > named[at].len())
+        })
+        .collect();
+    (0..named.len())
+        .filter(|&at| is_covered[at])
+        .filter_map(|at| Some((at, by[at].iter().copied().find(|&o| !is_covered[o])?)))
+        .collect()
+}
+
+/// What an entry is counted as. A table and a glob other than a trailing `.*` are patterns. A
+/// name of a module or package, with or without `.*`, is a module. So is an import entry naming
+/// no project module, unless what holds its last name is a project module, whose name it then
+/// is. Another name is named, and with a trailing `.*` it is named only when it names a
+/// function or method of a list of code (`f.*` names what `f` names).
+fn granularity(
+    code: &ProjectCode<'_>,
+    list: Allowing<'_>,
+    position: usize,
+    named: Option<&[Vec<u32>]>,
+) -> Granularity {
+    let text = match list {
+        Allowing::Code(entries, _) => match &entries[position] {
+            FunctionEntry::Pattern(text) => text.as_str(),
+            FunctionEntry::Table(_) => return Granularity::Pattern,
+        },
+        Allowing::Classes(entries) => match &entries[position] {
+            ClassEntry::Pattern(text) => text.as_str(),
+            ClassEntry::Table(_) => return Granularity::Pattern,
+        },
+        Allowing::Imports(entries) => return code.import_granularity(&entries[position]),
+        Allowing::Exclusions(entries) => match &entries[position] {
+            ImportExclusion::Importers(text) => return code.import_granularity(text),
+            ImportExclusion::Pair(_) => return Granularity::Pattern,
+        },
+        // An item key names one item of an attribute: `Class.attr["key"]`.
+        Allowing::Names(entries) => match &entries[position] {
+            NameEntry::Pattern(text) => text.split_once("[\"").map_or(text.as_str(), |(n, _)| n),
+            NameEntry::Names(_) => return Granularity::Pattern,
+        },
+    };
+    let (base, star) = text.strip_suffix(".*").map_or((text, false), |b| (b, true));
+    if has_glob_syntax(base) {
+        return Granularity::Pattern;
+    }
+    if code.modules.contains(base) {
+        return Granularity::Module;
+    }
+    let names_one_function = || {
+        let named = named.map(|n| n[position].as_slice()).unwrap_or_default();
+        let function = code.single_function(named);
+        function.is_some_and(|f| code.is_named_by(f, base))
+    };
+    if !star || names_one_function() {
+        Granularity::Named
+    } else {
+        Granularity::Pattern
+    }
+}
+
+/// The project's code a list of code names: its functions, lambdas, class bodies, and module
+/// bodies, numbered, with the modules and packages.
+struct ProjectCode<'a> {
+    keys: Vec<&'a FuncKey>,
+    class_bodies: FxHashSet<u32>,
+    /// The code by each name among the dotted names of its module and of its qualname, spelled
+    /// either way ([`crate::qualname_spellings`]).
+    by_name: FxHashMap<String, Vec<u32>>,
+    /// Every module, and every package along their names.
+    modules: FxHashSet<&'a str>,
+    /// The functions and methods of each module ([`Self::is_function`]).
+    functions: FxHashMap<&'a str, u64>,
+}
+
+impl<'a> ProjectCode<'a> {
+    fn new(cx: &CheckContext<'a>) -> Self {
+        let mut keys = cx.code_keys();
+        keys.sort_unstable();
+        keys.dedup();
+        let class_bodies: FxHashSet<&FuncKey> = (cx.index.files.values())
+            .flat_map(|f| f.class_owners().iter().map(|c| &c.class))
+            .collect();
+        let mut by_name: FxHashMap<String, Vec<u32>> = FxHashMap::default();
+        let mut bodies = FxHashSet::default();
+        for (at, key) in keys.iter().enumerate() {
+            let at = at as u32;
+            if class_bodies.contains(key) {
+                bodies.insert(at);
+            }
+            let mut names: Vec<&str> = key.module.split('.').collect();
+            let spellings: Vec<_> = crate::qualname_spellings(&key.qualname).collect();
+            names.extend(spellings.iter().flat_map(|q| q.split('.')));
+            names.sort_unstable();
+            names.dedup();
+            for name in names {
+                by_name.entry(name.to_owned()).or_default().push(at);
+            }
+        }
+        let mut modules = FxHashSet::default();
+        for module in cx.index.files.values().map(|f| f.module_name.as_str()) {
+            modules.insert(module);
+            modules.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
+        }
+        let mut code = Self {
+            keys,
+            class_bodies: bodies,
+            by_name,
+            modules,
+            functions: FxHashMap::default(),
+        };
+        for at in 0..code.keys.len() as u32 {
+            if code.is_function(at) {
+                *code
+                    .functions
+                    .entry(&code.keys[at as usize].module)
+                    .or_default() += 1;
+            }
+        }
+        code
+    }
+
+    /// Whether the code at `at` is a function or method a module defines: no class body, module
+    /// body, lambda, or function nested in a function.
+    fn is_function(&self, at: u32) -> bool {
+        let key = self.keys[at as usize];
+        !self.class_bodies.contains(&at) && !key.qualname.contains('<')
+    }
+
+    fn functions_of(&self, module: &str) -> u64 {
+        self.functions.get(module).copied().unwrap_or_default()
+    }
+
+    /// The one function or method of `named` (code by number, ascending) that holds the rest of
+    /// it, when there is one.
+    fn single_function(&self, named: &[u32]) -> Option<u32> {
+        let mut outer = named.iter().copied().filter(|&at| {
+            let key = self.keys[at as usize];
+            !named.iter().any(|&other| {
+                let holder = self.keys[other as usize];
+                holder.module == key.module && nested_in(&holder.qualname, &key.qualname)
+            })
+        });
+        let function = outer.next()?;
+        (outer.next().is_none() && self.is_function(function)).then_some(function)
+    }
+
+    /// Whether the function at `at` is the one `name` names by its fqn or a dotted suffix of it.
+    fn is_named_by(&self, at: u32, name: &str) -> bool {
+        let fqn = self.keys[at as usize].fqn();
+        fqn == name
+            || fqn
+                .strip_suffix(name)
+                .is_some_and(|head| head.ends_with('.'))
+    }
+
+    /// What an import entry is counted as ([`granularity`]).
+    fn import_granularity(&self, text: &str) -> Granularity {
+        let (base, star) = text.strip_suffix(".*").map_or((text, false), |b| (b, true));
+        if has_glob_syntax(base) {
+            return Granularity::Pattern;
+        }
+        let holder = base.rsplit_once('.').map(|(holder, _)| holder);
+        let names_a_name = !star
+            && !self.modules.contains(base)
+            && holder.is_some_and(|h| self.modules.contains(h));
+        if names_a_name {
+            Granularity::Named
+        } else {
+            Granularity::Module
+        }
+    }
+
+    /// The code an entry names (by number, ascending), as `names` reads it. Every piece of code
+    /// the entry names holds each of `literal` among the dotted names of its module and
+    /// qualname, so only the code holding the rarest of them is tried.
+    fn named_by(&self, literal: &[&str], names: impl Fn(&FuncKey) -> bool) -> Vec<u32> {
+        let all: Vec<u32>;
+        let rarest = (literal.iter())
+            .map(|name| self.by_name.get(*name).map_or(&[][..], Vec::as_slice))
+            .min_by_key(|code| code.len());
+        let candidates = match rarest {
+            Some(code) => code,
+            None => {
+                all = (0..self.keys.len() as u32).collect();
+                &all
+            }
+        };
+        (candidates.iter().copied())
+            .filter(|&at| names(self.keys[at as usize]))
+            .collect()
+    }
+}
+
+/// Whether `inner` is a qualname nested in `outer`: a method of the class `outer`, or code in
+/// the function `outer` (`outer.<locals>.inner`).
+fn nested_in(outer: &str, inner: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// What each entry of a list of code names, by list and entry text: a list repeated in many
+/// contracts (a group, a defaults table) is matched once.
+#[derive(Default)]
+struct Enclosed {
+    by_entry: FxHashMap<(&'static str, String), Vec<u32>>,
+}
+
+impl Enclosed {
+    /// The code each of `entries` (a list of a contract of `kind`, read under `context`) names,
+    /// as the contract's rule reads the list: an owner contract's allowed functions as its allowance names the code an
+    /// access is judged in ([`FunctionMatcher::names_code`]), an effect boundary's `allow-calls`
+    /// as it names a callee ([`FunctionMatcher::encloses`]).
+    fn of(
+        &mut self,
+        cx: &CheckContext<'_>,
+        code: &ProjectCode<'_>,
+        (entries, context): (&[FunctionEntry], &'static str),
+        kind: &str,
+    ) -> Result<Vec<Vec<u32>>, RuleConfigError> {
+        let callees = kind == "effect-boundaries";
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let cache_key = (context, entry.text().to_owned());
+            if let Some(named) = self.by_entry.get(&cache_key) {
+                out.push(named.clone());
+                continue;
+            }
+            let matcher = FunctionMatcher::entry(entry, context, Overrides::Project(cx), true)?;
+            let literal = literal_names(entry);
+            let named = if callees {
+                code.named_by(&literal, |k| matcher.encloses(k))
+            } else {
+                code.named_by(&literal, |k| matcher.names_code(k))
+            };
+            self.by_entry.insert(cache_key, named.clone());
+            out.push(named);
+        }
+        Ok(out)
+    }
+}
+
+/// The names every piece of code `entry` names holds among the dotted names of its module and
+/// qualname: the names of a pattern without glob syntax (`pkg`, `store`, and `Store` of
+/// `pkg.store.Store.*`), each of which the pattern matches as a whole name. No name for a
+/// table, nor for a pattern with an escape or a group of characters or names.
+fn literal_names(entry: &FunctionEntry) -> Vec<&str> {
+    let FunctionEntry::Pattern(text) = entry else {
+        return Vec::new();
+    };
+    if text.contains(['\\', '[', '{']) {
+        return Vec::new();
+    }
+    (text.split(['.', ':']))
+        .filter(|name| !name.is_empty() && !has_glob_syntax(name))
+        .collect()
+}
+
+/// The text of `report`: its totals, a table of the contracts with the most allowing entries,
+/// what the columns count, the entries of each that allow nothing, name nothing, or are covered,
+/// and the modules lists name one function at a time.
+pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> String {
+    let mut out = String::new();
+    let Counts {
+        allowing,
+        modules,
+        named,
+        patterns,
+        ..
+    } = report.total.counts;
+    let config = report.config.as_deref().unwrap_or("the configuration");
+    let over = if report.whole_project {
+        "the whole project"
+    } else {
+        "part of the project"
+    };
+    let _ = writeln!(
+        out,
+        "{}",
+        styles.heading(format_args!(
+            "Contracts of {config}: {} table(s), {allowing} allowing entry(ies) ({modules} module(s), {named} named, {patterns} pattern(s)), judged over {over}",
+            report.total.tables
+        ))
+    );
+    let mut shown: Vec<&ContractReport> = report.contracts.iter().collect();
+    shown.sort_by_key(|c| Reverse(c.counts.allowing));
+    let hidden = shown.len().saturating_sub(MAX_TABLE_ROWS);
+    shown.truncate(MAX_TABLE_ROWS);
+    if !shown.is_empty() {
+        out.push('\n');
+        contracts_table(&mut out, styles, &shown);
+        if hidden > 0 {
+            let _ = writeln!(
+                out,
+                "... and {hidden} more contract(s): `--output-format json` lists every contract"
+            );
+        }
+        out.push('\n');
+        for line in LEGEND {
+            let _ = writeln!(out, "{}", styles.dim(line));
+        }
+    }
+    for contract in shown {
+        listed_entries(&mut out, styles, contract);
+    }
+    modules_named(&mut out, styles, &report.contracts);
+    out
+}
+
+/// What the columns of the table count.
+const LEGEND: [&str; 8] = [
+    "Allowing: the entries of the allowing keys, groups, included files, and defaults written out.",
+    "Modules: a module or package (`pkg.*`). Named: one function, method, class, or attribute.",
+    "Patterns: other globs (`Store.*`) and tables.",
+    "Allow nothing: allowed no access in this run, as `unused-allowances` judges.",
+    "Name nothing: names nothing in the analyzed files, as `unmatched-contract-entries` judges.",
+    "Covered: another entry of the same list of code names everything it names, so heki reports the same without it.",
+    "Baseline sites: the old violations of the contract that the baseline records.",
+    "Allow nothing, Name nothing, and Covered overlap (a covered entry may allow nothing too): they do not add up.",
+];
+
+/// The contract a row or a listed entry is of: its kind and name.
+fn label(contract: &ContractReport) -> (String, String) {
+    (
+        contract.kind.to_owned(),
+        heki_env::contract_label(&contract.name),
+    )
+}
+
+/// The table of `contracts`, with a title row.
+fn contracts_table(out: &mut String, styles: &Stylesheet, contracts: &[&ContractReport]) {
+    let titles = [
+        "Contract",
+        "",
+        "Allowing",
+        "Modules",
+        "Named",
+        "Patterns",
+        "Allow nothing",
+        "Name nothing",
+        "Covered",
+        "Baseline sites",
+    ];
+    let mut rows: Vec<Vec<(Cell, String)>> =
+        vec![titles.map(|t| (Cell::Heading, t.to_owned())).to_vec()];
+    let judged = |n: Option<u64>| n.map_or_else(|| "-".to_owned(), |n| n.to_string());
+    for contract in contracts {
+        let (kind, name) = label(contract);
+        let c = &contract.counts;
+        let counts = [
+            c.allowing.to_string(),
+            c.modules.to_string(),
+            c.named.to_string(),
+            c.patterns.to_string(),
+            judged(c.allow_nothing),
+            judged(c.name_nothing),
+            judged(c.covered),
+            judged(c.baseline_sites),
+        ];
+        let mut row = vec![(Cell::Plain, kind), (Cell::Plain, name)];
+        row.extend(counts.map(|n| (Cell::Count, n)));
+        rows.push(row);
+    }
+    for line in styles.rows(&rows) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+}
+
+/// The entries of `contract` that allow nothing, name nothing, or are covered, under its title,
+/// each at its place, with what it is counted as.
+fn listed_entries(out: &mut String, styles: &Stylesheet, contract: &ContractReport) {
+    let flagged: Vec<(&EntryReport, Vec<String>)> = (contract.entries.iter())
+        .map(|e| (e, flags(e)))
+        .filter(|(_, flags)| !flags.is_empty())
+        .collect();
+    if flagged.is_empty() {
+        return;
+    }
+    let (kind, name) = label(contract);
+    let at =
+        (contract.at.as_ref()).map_or_else(String::new, |at| format!(" ({}:{})", at.file, at.line));
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.heading(format_args!("{kind} {name}{at}:"))
+    );
+    let rows: Vec<Vec<(Cell, String)>> = (flagged.iter().take(MAX_LISTED_ENTRIES))
+        .map(|(entry, flags)| {
+            let place = (entry.at.as_ref())
+                .map_or_else(String::new, |at| format!("{}:{}", at.file, at.line));
+            let group = (entry.at.as_ref())
+                .and_then(|at| {
+                    Some(format!(
+                        ", group `{}`{}",
+                        at.group.as_ref()?,
+                        at.reason_suffix()
+                    ))
+                })
+                .unwrap_or_default();
+            let text = format!(
+                "`{}` ({}{group}): {}",
+                entry.entry,
+                entry.granularity.word(),
+                flags.join(", ")
+            );
+            vec![(Cell::Location, place), (Cell::Plain, text)]
+        })
+        .collect();
+    for line in styles.rows(&rows) {
+        let _ = writeln!(out, "  {line}");
+    }
+    let more = flagged.len().saturating_sub(MAX_LISTED_ENTRIES);
+    if more > 0 {
+        let _ = writeln!(
+            out,
+            "  ... and {more} more: `--output-format json` lists every entry"
+        );
+    }
+}
+
+/// What the text says of `entry`: that it names nothing, allows nothing, or which entry covers it.
+fn flags(entry: &EntryReport) -> Vec<String> {
+    let mut out = Vec::new();
+    if entry.matches == Some(false) {
+        out.push("names nothing".to_owned());
+    }
+    if entry.used == Some(false) {
+        out.push("allows nothing".to_owned());
+    }
+    if let Some(by) = &entry.covered_by {
+        out.push(format!("covered by `{by}`"));
+    }
+    out
+}
+
+/// The lists that name the most functions and methods of one module one at a time, at least
+/// [`MIN_NAMED_OF_MODULE`] of them.
+fn modules_named(out: &mut String, styles: &Stylesheet, contracts: &[ContractReport]) {
+    let mut rows: Vec<(&ContractReport, &ModuleNamed)> = (contracts.iter())
+        .flat_map(|c| c.named_by_module.iter().map(move |m| (c, m)))
+        .filter(|(_, m)| m.named >= MIN_NAMED_OF_MODULE)
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    rows.sort_by_key(|(_, m)| Reverse(m.named));
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.heading("Modules named one function at a time:")
+    );
+    for (contract, m) in rows.iter().take(MAX_MODULE_ROWS) {
+        let (kind, name) = label(contract);
+        let _ = writeln!(
+            out,
+            "  {kind} {name}: {} of the {} functions of `{}`",
+            m.named, m.functions, m.module
+        );
+    }
+    let more = rows.len().saturating_sub(MAX_MODULE_ROWS);
+    if more > 0 {
+        let _ = writeln!(
+            out,
+            "  ... and {more} more: `--output-format json` lists them in `named_by_module`"
+        );
+    }
+}

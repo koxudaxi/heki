@@ -24,6 +24,7 @@ and coding agents can check what they read. The schemas are in
 | Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-2](schemas/baseline-summary-2.json), and [version 1](schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](schemas/inspect-imports-1.json) |
+| Contract summary | `heki inspect --contracts --output-format json` | [inspect-contracts-1](schemas/inspect-contracts-1.json) |
 | Rule metadata | `heki rule [CODE] --output-format json`, and the codes heki no longer has with `--removed` | [rule-3](schemas/rule-3.json), and [version 1](schemas/rule-1.json) and [2](schemas/rule-2.json) |
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](schemas/error-1.json) |

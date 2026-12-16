@@ -2347,6 +2347,22 @@ fn note_allowances_unjudged<T, C>(
     );
 }
 
+/// Whether a run over `project` judges allowances: it analyzes every Python file of the project
+/// ([`analyzes_whole_project`]). A run that does not says so in a note
+/// ([`note_allowances_unjudged`]).
+pub(crate) fn judges_allowances<T, C>(
+    project: &Project<T, C>,
+    format: OutputFormat,
+) -> Result<bool> {
+    let max = recommend::MAX_CENSUS_ENTRIES;
+    let (left_out, complete) = paths_leave_out(project, recommend::MAX_EXAMPLES + 1, max)?;
+    let whole = left_out.is_empty() && complete;
+    if !whole {
+        note_allowances_unjudged(project, &left_out, format);
+    }
+    Ok(whole)
+}
+
 /// Whether the run analyzes every Python file of the project: its paths leave none out, and
 /// the census of the files saw every entry below the root (one that stops at its cap or at an
 /// entry it cannot read may have missed a file the paths leave out).

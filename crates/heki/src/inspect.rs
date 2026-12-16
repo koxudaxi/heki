@@ -7,7 +7,8 @@
 //! does not parse among them) or a file could not be read (the reports are still printed).
 
 use crate::check::{
-    baseline_path, load_and_index, selectors, shown_errors, warn_files_not_analyzed,
+    baseline_path, judges_allowances, load_and_index, selectors, shown_errors, shown_text,
+    warn_files_not_analyzed,
 };
 use crate::color::stdout_styles;
 use crate::{InspectArgs, OutputFormat, ReportFormat};
@@ -15,6 +16,8 @@ use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
+use heki_rules::allowance_uses::AllowanceUses;
+use heki_rules::contract_view::{Judged, contracts_report, render_contracts_text};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
 use heki_rules::inspect::facts::file_facts;
 use heki_rules::inspect::{
@@ -22,7 +25,8 @@ use heki_rules::inspect::{
     MAX_CANDIDATES, Resolution, Symbol, render_text, resolve_line,
 };
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, Indexed, ParsedFile, canonical, regressed, unread_module,
+    CommandPaths, Facts, FileError, Indexed, ParsedFile, canonical, regressed, rel_posix,
+    unread_module,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -93,12 +97,12 @@ impl InspectArgs {
             .expect("clap requires a symbol without --project")
     }
 
-    /// The paths to analyze: with `--project`, the symbol is the first.
+    /// The paths to analyze: with `--project` or `--contracts`, the symbol is the first.
     pub(crate) fn analyzed(&self) -> CommandPaths {
         let symbol = self
             .symbol
             .iter()
-            .filter(|_| self.project)
+            .filter(|_| self.project || self.contracts)
             .map(PathBuf::from);
         let mut paths: Vec<PathBuf> = symbol.chain(self.paths.iter().cloned()).collect();
         if paths.is_empty() {
@@ -116,6 +120,8 @@ pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
     crate::check::recording_steps(args.walk_steps.as_deref(), || {
         if args.project {
             run_project(args)
+        } else if args.contracts {
+            run_contracts(args)
         } else if args.imports {
             run_imports(args)
         } else {
@@ -169,6 +175,85 @@ fn run_project(args: &InspectArgs) -> Result<ExitCode> {
     }
     out.flush()?;
     crate::check::finish(format, &problems, code)
+}
+
+/// `--contracts`: the contracts of the configuration, from one analysis as `heki check` runs it,
+/// which judges the allowances of every contract whose rule runs when it covers the whole
+/// project ([`heki_rules::contract_view`]). Exit codes as for a function: 2 when a file could not
+/// be read (the report is still printed).
+fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
+    let format = OutputFormat::Full;
+    let paths = args.analyzed();
+    let mut indexed = load_and_index(
+        &paths.analyzed,
+        &args.analysis,
+        &selectors(&args.analysis),
+        format,
+        None,
+        Facts::Check,
+    )?;
+    warn_files_not_analyzed(&paths, &indexed.project, format);
+    let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
+    let project = &indexed.project;
+    let env = &project.env;
+    let whole_project = judges_allowances(project, format)?;
+    // Only a run over the whole project judges which entries allowed an access, as `heki check`
+    // judges `unused-allowances`, and it judges them all.
+    indexed.allowance_uses = whole_project
+        .then(|| AllowanceUses::of_every_contract(&env.cfg, &indexed.selection))
+        .flatten();
+    if indexed.allowance_uses.is_some() {
+        indexed.diagnose()?;
+    }
+    let env = &indexed.project.env;
+    let judges_unmatched = whole_project || env.cfg.lint.unmatched_contract_entries.is_some();
+    let unmatched = judges_unmatched
+        .then(|| {
+            let (index, decls) = (&indexed.index, &indexed.decls);
+            heki_rules::unmatched_entries(env, index, decls, &indexed.selection)
+        })
+        .transpose()?;
+    let baseline = match baseline_path(&args.analysis, env) {
+        Some(path) => Some((shown_text(&path), heki_rules::load_baseline(&path)?)),
+        None => None,
+    };
+    let judged = Judged {
+        uses: indexed.allowance_uses.as_ref(),
+        unmatched: unmatched.as_deref(),
+        whole_project,
+        baseline: baseline.as_ref().map(|(path, b)| (path.clone(), b)),
+        config_file: (env.config_file.as_deref()).map(|f| rel_posix(f, &env.root)),
+    };
+    let decls = (&indexed.index, &*indexed.decls);
+    let report = contracts_report(env, decls, &indexed.selection, &judged)?;
+    if args.json() {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!(
+            "{}",
+            render_contracts_text(&report, &stdout_styles(args.color.color))
+        );
+    }
+    let unjudged = (report.contracts.iter())
+        .filter(|c| whole_project && c.counts.allowing > 0 && c.counts.allow_nothing.is_none())
+        .count();
+    if unjudged > 0 {
+        log!(
+            format,
+            "note: `unused-allowances` judged no entry of {unjudged} contract(s), whose rule does not run (`select`, `ignore`, `--select`, `--ignore`)"
+        );
+    }
+    if let Some((path, b)) = &baseline
+        && report.total.counts.baseline_sites.is_none()
+    {
+        log!(
+            format,
+            "note: `{path}` has version {}, whose entries name no contract: `heki baseline upgrade` rewrites it as version {}, which counts the baseline sites of each contract",
+            b.version.number(),
+            heki_diagnostics::BaselineVersion::default().number()
+        );
+    }
+    crate::check::finish(format, &problems, ExitCode::SUCCESS)
 }
 
 /// `--imports`: the import facts of the modules the symbol names, the module of a file that does

@@ -1220,6 +1220,81 @@ fn the_inspect_imports_output_meets_its_schema() {
     }
 }
 
+const CONTRACTS_CONFIG: &str = r#"[tool.heki.groups]
+store = { reason = "The store saves orders.", entries = ["pkg.store.Store.save"] }
+
+[[tool.heki.write-owners]]
+name = "status"
+targets = ["pkg.model.Order.status"]
+allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.gone.*"]
+
+[[tool.heki.import-boundaries]]
+importers = ["pkg.store"]
+allowed-imports = ["pkg.model"]
+
+[[tool.heki.readonly-returns]]
+producers = ["pkg.store.Store.save"]
+"#;
+
+const CONTRACTS_STORE: &str = "\
+from pkg.model import Order
+
+
+class Store:
+    def save(self, order: Order) -> None:
+        order.status = \"saved\"
+
+    def pay(self, order: Order) -> None:
+        order.status = \"paid\"
+
+    def ship(self, order: Order) -> None:
+        order.status = \"shipped\"
+
+
+def cancel(order: Order) -> None:
+    order.status = \"cancelled\"
+";
+
+#[test]
+fn the_inspect_contracts_output_meets_its_schema() {
+    let schema = schema("inspect-contracts-1");
+    assert_closed_and_described("inspect-contracts-1", &schema);
+    let p = project(
+        "schema_contracts",
+        CONTRACTS_CONFIG,
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/model.py",
+                "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+            ),
+            ("pkg/store.py", CONTRACTS_STORE),
+        ],
+    );
+    let (code, out, err) = p.heki(&["check", "--update-baseline", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let mut all = Vec::new();
+    for args in [&["--baseline", "b.toml"][..], &[]] {
+        let mut command = vec!["inspect", "--contracts", "--output-format", "json"];
+        command.extend(args);
+        let (code, out, err) = p.heki(&command);
+        assert_eq!(code, 0, "{out}{err}");
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_valid(&schema, &report);
+        all.push(report);
+    }
+    for name in [
+        "BaselineFile",
+        "Total",
+        "ContractReport",
+        "EntryReport",
+        "ModuleNamed",
+        "EntryPlace",
+    ] {
+        assert_all_used(&schema, &all, name, &[]);
+    }
+}
+
 // ------------------------------------------------------------------------------ rule, assumptions
 
 #[test]
