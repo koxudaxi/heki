@@ -521,7 +521,9 @@ impl TypeCtx<'_> {
     /// What calling `method` on an instance of the project class `class` gives by the return
     /// facts of the definitions the call may run: `found`, the one the MRO finds, and the
     /// override of every project subclass ([`ProjectDecls::method_targets`]), when they are every
-    /// definition an instance may run ([`ProjectDecls::instance_targets_complete`]). Each gives
+    /// definition an instance may run ([`ProjectDecls::instance_targets_complete`]), or the
+    /// class may find another one through another `class` statement, which leaves the result
+    /// one candidate ([`ProjectDecls::found_alike_on_paths`]). Each gives
     /// its fact ([`FunctionDecl::inferred_return`], or the class of the attribute it returns,
     /// [`ProjectDecls::held_attr`]) or else its annotation, `Self` bound to `self_ty`; the call
     /// gives what they agree on. A type checker holds every override to the annotation of the
@@ -550,15 +552,19 @@ impl TypeCtx<'_> {
         let decls: Vec<&FunctionDecl> = (keys.iter())
             .map(|k| project.function_decl(k))
             .collect::<Option<_>>()?;
-        // Built once for every reader of the declarations: asks as production code.
-        if !project.instance_targets_complete(
-            (class, LookupOn::Instance),
-            method,
-            Excluded::NONE,
-            &callee,
-            self.kb,
-            Asker::Production,
-        ) {
+        // Built once for every reader of the declarations: asks as production code. Where
+        // another `class` statement's class may run another definition, the call's result is
+        // one candidate whatever they agree on (`infer::Engine::member_result` opens it).
+        if project.found_alike_on_paths(class, method, None)
+            && !project.instance_targets_complete(
+                (class, LookupOn::Instance),
+                method,
+                Excluded::NONE,
+                &callee,
+                self.kb,
+                Asker::Production,
+            )
+        {
             return None;
         }
         let mut each: Vec<Ty> = Vec::with_capacity(decls.len());
