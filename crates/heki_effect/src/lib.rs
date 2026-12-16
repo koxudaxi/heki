@@ -926,9 +926,9 @@ pub enum KeptBy {
     /// A link into an object a call of a project function returned (`Escape::Into`): the value
     /// is as public as its holder, kept unless that call returns a new object there.
     Holder(NewFrom),
-    /// A value read out of the object's attribute `.0` (the attribute's value or an item of it)
-    /// is stored: the object is still new, but what the attribute holds may be held elsewhere,
-    /// so a change of it in place constructs nothing.
+    /// The value of the object's attribute `.0` is stored: the object is still new, but what
+    /// the attribute holds may be held elsewhere, so a change of it in place constructs nothing.
+    /// Only the questions of such changes carry it.
     Part(String),
 }
 

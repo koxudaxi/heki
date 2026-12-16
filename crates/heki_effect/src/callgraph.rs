@@ -2561,8 +2561,9 @@ impl Resolver<'_> {
                     MayGiven::given(Vec::new())
                 }
                 KeptBy::Holder(_) => MayGiven::given(Vec::new()),
-                // Only a change in place reaches what the stored part holds.
-                KeptBy::Part(_) => own.then(|| MayGiven::given(Vec::new())).unwrap_or_default(),
+                // Only a change in place of that attribute's value carries it
+                // (`Recorder::answer`).
+                KeptBy::Part(_) => MayGiven::given(Vec::new()),
             };
             kept.join(&given_at_call(&given, &keep.at));
         }
