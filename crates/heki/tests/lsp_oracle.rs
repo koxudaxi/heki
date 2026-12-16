@@ -1278,6 +1278,12 @@ const EXACT_FALLBACK: &str = "try:\n    from requests import post\nexcept Import
 const EXACT_FALLBACK_WAITING: &str = "import urllib.request\n\ntry:\n    from requests import post\nexcept ImportError:\n\n    def post(url):\n        return urllib.request.urlopen(urllib.request.Request(url))\n";
 const EXACT_FALLBACK_USE: &str =
     "from pkg.exact_fallback import post\n\n\nasync def send():\n    post(\"u\")\n";
+// A base whose method waits, a subclass of it in the same module, and a call on the base from
+// another module; then the subclass defined in two statements, the one deriving from the base
+// (an `ImportError` fallback) binding the method to a quiet function.
+const EXACT_TRANSPORT: &str = "import time\n\n\nclass Transport:\n    def get(self):\n        time.sleep(1)\n\n\nclass Client(Transport):\n    pass\n";
+const EXACT_TRANSPORT_FALLBACK: &str = "import time\n\n\nclass Transport:\n    def get(self):\n        time.sleep(1)\n\n\ndef cached(self):\n    return 0\n\n\ntry:\n    import fastcache\nexcept ImportError:\n\n    class Client(Transport):\n        get = cached\n\nelse:\n\n    class Client:\n        pass\n";
+const EXACT_TRANSPORT_USE: &str = "from pkg.exact_transport import Transport\n\n\nasync def run(client: Transport):\n    client.get()\n";
 // A table of a blocking function, called through by a test, which another test changes in place.
 const EXACT_TABLE: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n\n\nHANDLERS = {\"run\": fetch}\n";
 const EXACT_TABLE_TEST_USE: &str = "from pkg import exact_table\n\n\nasync def test_serve():\n    exact_table.HANDLERS[\"run\"](\"u\")\n";
@@ -2826,7 +2832,8 @@ fn steps_kept_values() -> Vec<Step> {
 /// (`ProjectDecls::name_holds`), also for the class of an instance made through the name and
 /// for a class object joined with a read of the class's name (`TypeCtx::join`). A call of a name
 /// another module binds to a library function or, when the import fails, to a function of its
-/// own has the fact when both have it (`CallSite::one_of`).
+/// own has the fact when both have it (`CallSite::one_of`). A class defined in two statements is
+/// a subclass of the bases of each (`ProjectDecls::subclasses_of`).
 fn steps_exact_effects() -> Vec<Step> {
     vec![
         Step::new(
@@ -3334,6 +3341,29 @@ fn steps_exact_effects() -> Vec<Step> {
             ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
             ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
         ]),
+        // The subclass index takes the bases of every `class` statement of a class: an instance
+        // of the base may be the class an earlier statement made.
+        Step::new(
+            "another module calls a method of a base whose subclass does not override it",
+            vec![
+                Action::Create("pkg/exact_transport.py", EXACT_TRANSPORT.to_owned()),
+                Action::Create("pkg/exact_transport_use.py", EXACT_TRANSPORT_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/exact_transport_use.py", "EFF101")])
+        .absent(&[("pkg/exact_transport_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "only an earlier statement of the subclass derives from the base, binding the method",
+            vec![save("pkg/exact_transport.py", EXACT_TRANSPORT_FALLBACK)],
+        )
+        .present(&[("pkg/exact_transport_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_transport_use.py", "EFF101")]),
+        Step::new(
+            "the subclass is defined once again",
+            vec![save("pkg/exact_transport.py", EXACT_TRANSPORT)],
+        )
+        .present(&[("pkg/exact_transport_use.py", "EFF101")])
+        .absent(&[("pkg/exact_transport_use.py", "EFF101 [heuristic]")]),
     ]
 }
 

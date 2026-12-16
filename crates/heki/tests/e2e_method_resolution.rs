@@ -1631,6 +1631,290 @@ async def run():
     ),
 ];
 
+/// Every `class` statement of a name the module runs makes the class, with its own body, also
+/// where it names the bases of the last one: a call, a property getter, a property's value and
+/// a method's result on such a class is a heuristic claim, as is a call of the class that runs an
+/// `__init__` only one statement's body may define, and a call on a base whose subclass only an
+/// earlier statement derives from it. A statement under `if TYPE_CHECKING:` never runs: the class
+/// is the one the module makes. A class defined once keeps its claims where the members it reads
+/// are its own, whatever statement made its base.
+const CLASS_STATEMENTS: &[(&str, &str)] = &[
+    (
+        "pkg/same_bases.py",
+        r#"import sys
+import time
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+def cached(self):
+    return 0
+
+
+if sys.platform == "win32":
+
+    class Box(Remote):
+        get = cached
+
+else:
+
+    class Box(Remote):
+        pass
+
+
+async def run(box: Box):
+    box.get()  # EFF101 [heuristic]
+
+
+async def built():
+    Box().get()  # EFF101 [heuristic]
+
+
+async def through_class(box: Box):
+    Box.get(box)  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/fallback.py",
+        r#"import time
+
+
+class Transport:
+    def get(self):
+        time.sleep(1)
+
+
+def cached(self):
+    return 0
+
+
+try:
+    import fastcache
+except ImportError:
+
+    class Client(Transport):
+        get = cached
+
+else:
+
+    class Client:
+        pass
+
+
+async def run(client: Transport):
+    client.get()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/type_checking.py",
+        r#"import time
+from typing import TYPE_CHECKING
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+class Local:
+    def get(self):
+        return 0
+
+
+class Service(Local):
+    pass
+
+
+class Session(Remote):
+    pass
+
+
+if TYPE_CHECKING:
+
+    class Service(Remote):
+        pass
+
+    class Session(Local):
+        pass
+
+
+async def run(service: Service):
+    service.get()
+
+
+async def open_session(session: Session):
+    session.get()  # EFF101
+"#,
+    ),
+    (
+        "pkg/members.py",
+        r#"import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+class Fast:
+    def __call__(self):
+        return 0
+
+
+class Network:
+    @property
+    def value(self):
+        time.sleep(1)
+        return 1
+
+    @property
+    def fetch(self) -> Slow:
+        return Slow()
+
+    def client(self) -> Slow:
+        return Slow()
+
+
+class Memory:
+    value = 0
+    fetch = Fast()
+
+    def client(self) -> Fast:
+        return Fast()
+
+
+if sys.platform == "win32":
+
+    class Backend(Memory):
+        pass
+
+else:
+
+    class Backend(Network):
+        pass
+
+
+class Cached(Backend):
+    @property
+    def value(self):
+        return super().value
+
+
+async def run(box: Backend):
+    print(box.value)  # EFF101 [heuristic]
+    box.fetch()  # EFF101 [heuristic]
+    box.client()()  # EFF101 [heuristic]
+
+
+async def through_super(box: Cached):
+    print(box.value)  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/body.py",
+        r#"import sys
+import time
+
+
+class Local:
+    def get(self):
+        return None
+
+
+class Base:
+    pass
+
+
+if sys.platform == "win32":
+
+    class Box:
+        def get(self):
+            time.sleep(1)
+
+    class Device(Base):
+        def __init__(self):
+            time.sleep(1)
+
+        def __call__(self):
+            time.sleep(1)
+
+else:
+
+    class Box(Local):
+        pass
+
+    class Device(Base):
+        pass
+
+
+async def run(x: Box):
+    x.get()  # EFF101 [heuristic]
+
+
+async def make():
+    Device()  # EFF101 [heuristic]
+
+
+async def call(device: Device):
+    device()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/agreed.py",
+        r#"import sqlite3
+import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+if sys.platform == "win32":
+
+    class Base:
+        pass
+
+else:
+
+    class Base:
+        def other(self):
+            return 1
+
+
+class Impl(Base):
+    def __init__(self):
+        self.conn = sqlite3.connect("x.db")
+
+    @property
+    def value(self):
+        time.sleep(1)
+        return 1
+
+    @property
+    def fetch(self) -> Slow:
+        return Slow()
+
+    def client(self) -> Slow:
+        return Slow()
+
+    async def load(self):
+        self.conn.execute("select 1")  # EFF101
+
+
+async def run(box: Impl):
+    print(box.value)  # EFF101
+    box.fetch()  # EFF101
+    box.client()()  # EFF101
+"#,
+    ),
+];
+
 #[test]
 fn a_class_defined_in_both_branches_of_an_if_runs_the_method_of_each() {
     check_marks(
@@ -1659,6 +1943,11 @@ fn a_class_defined_in_both_branches_of_an_if_runs_the_method_of_each() {
         &[("pkg/fallback.py", BRANCH_FALLBACK)],
         &["EFF101"],
     );
+}
+
+#[test]
+fn a_class_defined_in_several_statements_gives_no_exact_claim_through_another_statement() {
+    check_marks("class_statements", CLASS_STATEMENTS, &["EFF101"]);
 }
 
 /// A class deriving from 64 classes each defined in both branches of an `if` has more MROs than

@@ -4967,9 +4967,10 @@ impl TypeCtx<'_> {
     /// have through another `class` statement ([`ProjectDecls::found_alike_on_paths`]): the
     /// facts heki keeps of a class defined in more than one statement are its last one's.
     fn alike_on_paths(&self, recv: &Ty, name: &str) -> bool {
-        self.static_receiver(recv).is_none_or(|(class, skip_self, _)| {
-            (self.project).found_alike_on_paths(class, name, skip_self.then_some(class))
-        })
+        self.static_receiver(recv)
+            .is_none_or(|(class, skip_self, _)| {
+                (self.project).found_alike_on_paths(class, name, skip_self.then_some(class))
+            })
     }
 
     /// [`Self::member_on_one`] as the last `class` statements' classes give it.
