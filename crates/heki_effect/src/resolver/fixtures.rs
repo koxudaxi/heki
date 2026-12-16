@@ -884,12 +884,13 @@ impl TypeCtx<'_> {
             return Some(nearest);
         };
         // Any other fixture of the name may be the one a test requesting this fixture sees, and
-        // so may what the lookup finds from a module registering it by binding it. A fixture
-        // requesting the name it defines is given the one before it, which the lookup from its
-        // own place finds whichever test requests it.
+        // so may what the lookup finds from a module registering it by binding it. A fixture of
+        // a module requesting the name it defines is given the one before it, which the lookup
+        // from its own place finds whichever test requests it; a class's may be collected on a
+        // subclass's node beside others of the name.
         let named = match requester.overriding {
-            Some(_) => None,
-            None => self.fixtures_named(name)?,
+            Some(fixture) if fixture.owner.is_none() => None,
+            _ => self.fixtures_named(name)?,
         };
         let others = [named, self.binders_lookup(own, name)?];
         (others.into_iter().flatten()).try_fold(nearest, |joined, ty| joined.join(&ty))
@@ -1209,34 +1210,7 @@ impl TypeCtx<'_> {
     /// The type of the fixture `name` the lookup from `requester` finds.
     fn fixture_lookup(&self, name: &str, requester: &Requester<'_>) -> Option<Ty> {
         let skip = requester.overriding;
-        // An overriding fixture of a class starts past its class's node. A base of the class
-        // defining a fixture of the name under another attribute registers it on the same node,
-        // before or after the overriding one as pytest lists the class's attributes, and a base
-        // outside the project may: which one it is given is open. One under the overriding
-        // fixture's own attribute is hidden by it.
-        if let Some(over) = skip
-            && let Some(class) = requester.class
-            && let Some(own) = enclosing_classes(requester.module, class).next()
-        {
-            let method = |f: &str| f.rsplit('.').next().unwrap_or(f).to_owned();
-            let defines = |base: &String| {
-                self.project_module_of(base).is_some_and(|(module, decls)| {
-                    let owner = base[module.len()..].strip_prefix('.');
-                    (owner.zip(decls.pytest.as_ref())).is_some_and(|(owner, d)| {
-                        d.fixture(Some(owner), name)
-                            .is_some_and(|f| method(&f.function) != method(&over.function))
-                    })
-                })
-            };
-            let plain = |c: &String| matches!(c.as_str(), "object" | "builtins.object");
-            let mut bases = self.project.mro_of(&own).into_iter().skip(1);
-            if bases.any(|c| match self.project.is_project_class(&c) {
-                true => defines(&c),
-                false => !plain(&c),
-            }) {
-                return None;
-            }
-        }
+        // An overriding fixture of a class starts past its class's node.
         let classes = (requester.class).map_or_else(Vec::new, |class| {
             self.node_classes(requester.module, class, usize::from(skip.is_some()))
         });

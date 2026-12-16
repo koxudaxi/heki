@@ -1234,8 +1234,8 @@ fn a_plugin_fixture_overriding_a_builtin_gets_the_original() {
     );
 }
 
-/// A class fixture overriding a module fixture of its name gets the module's, whichever test
-/// requests it: another class's fixture of the name is no value of its parameter.
+/// A class fixture overriding a module fixture of its name is given no other class's fixture of
+/// the name to call a guarded method on.
 const CLASS_OVERRIDES: &str = r#"import pytest
 
 from pkg.db import Db
@@ -1281,7 +1281,7 @@ fn a_class_fixture_overriding_a_module_one_gets_the_module_one() {
 }
 
 /// A fixture of a base registers on the class's node beside the class's own fixture of the name
-/// (`name="db"`): which one the overriding fixture is given is open, never the module's.
+/// (`name="db"`): the overriding fixture is not given the module's alone.
 const INHERITED_OVERRIDES: &str = r#"import pytest
 
 from pkg.db import Db
@@ -1323,8 +1323,8 @@ fn a_class_fixture_overriding_one_its_base_defines_gets_no_module_one() {
     assert_eq!(reports(&p), []);
 }
 
-/// A base's fixture under the overriding fixture's own attribute is hidden by it: the module's
-/// fixture is the one it is given. A base outside the project may define one: open.
+/// A base's fixture under the overriding fixture's own attribute is hidden by it, and every
+/// fixture of the name gives the guarded class; a base outside the project may define one.
 const SHADOWED_OVERRIDES: &str = r#"import pytest
 from dbtools import Mixin as OutsideMixin
 
