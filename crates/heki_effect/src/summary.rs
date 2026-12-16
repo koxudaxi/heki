@@ -69,7 +69,7 @@ use heki_kb::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
-use std::cell::{LazyCell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -1693,8 +1693,8 @@ struct Extractor<'a> {
     /// project.
     added: FxHashMap<crate::construction::Pos, AddedBy>,
     /// What a construction of each project class keeps of its instance, decided once per class
-    /// for the function ([`Self::constructor`]).
-    constructors: RefCell<FxHashMap<Box<str>, Constructor<'a>>>,
+    /// and form of call for the function ([`Self::constructor`]).
+    constructors: RefCell<FxHashMap<(Box<str>, bool), Constructor<'a>>>,
     /// [`Contracts::ownership`]: the facts only ownership contracts read are computed.
     ownership: bool,
     /// Methods run by a builtin or a getter at this instruction. Resolve the reads during
@@ -7627,8 +7627,8 @@ impl<'a> Extractor<'a> {
                 self.specials_run_project_code(&specials)
             }
         });
-        let made = |class: &str, attr: &str| {
-            let Constructor::KeepsNothing { containers } = self.constructor(class) else {
+        let made = |class: &str, exact: bool, attr: &str| {
+            let Constructor::KeepsNothing { containers } = self.constructor(class, exact) else {
                 return None;
             };
             let kind = containers
@@ -7828,114 +7828,7 @@ impl<'a> Extractor<'a> {
         let synthetic = name.rsplit('.').next().is_some_and(|n| n.starts_with('<'));
         let private = crate::callgraph::is_private_name(name) || synthetic && name != "<module>";
         self.maybe_new = seeds;
-        private
-            || handed && !self.f.params.is_empty()
-            || !self.maybe_new.is_empty() && self.constructs_something(handed)
-    }
-
-    /// Whether a public function can construct what its contracts see: an object that may be
-    /// new is written (an attribute, `setattr`, a container one of its attributes holds, also
-    /// an entry of one a getter gives back, `o.options().append(x)` with
-    /// `return self.data["options"]`),
-    /// handed to a helper whose writes are reported here, or returned (a factory). When a
-    /// boundary follows public helpers, even a function with no parameters can hand a new
-    /// object to one of them.
-    fn constructs_something(&self, handed: bool) -> bool {
-        let helper = |name: &str| handed || crate::callgraph::is_private_name(name);
-        let new_argument = |args: &[VarId], kwargs: &[(Option<String>, VarId)]| {
-            args.iter()
-                .chain(kwargs.iter().map(|(_, v)| v))
-                .any(|a| self.may_be_new(*a))
-        };
-        let mutated = |var: &VarId| {
-            (self.uses.get(var).into_iter().flatten())
-                .any(|u| self.changed_container(u) == Some(*var))
-        };
-        let returned = self.f.blocks.iter().any(
-            |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
-        );
-        // A call or property read giving back an entry of a container of an object that may be
-        // new ([`Self::part_handed_back`]), changed here under any name it is bound to: the
-        // change a read of the entry makes, as below. The values a change may reach back to,
-        // through copies and the joins of branches (`a if c else b`), are found in one walk;
-        // past the budget every value may be one, and the construction query decides.
-        let changed: LazyCell<Option<FxHashSet<VarId>>, _> = LazyCell::new(|| {
-            let starts = (self.f.blocks.iter().flat_map(|b| &b.insts))
-                .filter_map(|i| self.changed_container(&i.kind));
-            let mut reached = FxHashSet::default();
-            let inputs = |v: VarId, next: &mut Vec<VarId>| {
-                if let Def::Phi(b, i) = self.shape.def(v) {
-                    let phi = &self.f.block(b).phis[i as usize];
-                    next.extend(phi.incoming.iter().map(|&(_, x)| x));
-                }
-                if let Some(InstKind::Copy { src, .. }) = self.shape.inst(v).map(|i| &i.kind) {
-                    next.push(*src);
-                }
-            };
-            let walked = reach(&self.walk_budget, starts, inputs, |v| {
-                reached.insert(v);
-                Visit::<()>::Expand
-            });
-            walked.map(|_| Some(reached)).open_means(None)
-        });
-        let changes_part_handed_back = |kind: &InstKind| {
-            kind.dst()
-                .is_some_and(|dst| changed.as_ref().is_none_or(|set| set.contains(&dst)))
-                && matches!(
-                    self.part_handed_back(kind),
-                    Some((_, holder, HandedPart::Entry { .. })) if self.may_be_new(holder)
-                )
-        };
-        returned
-            || self
-                .f
-                .blocks
-                .iter()
-                .flat_map(|b| &b.insts)
-                .any(|i| match &i.kind {
-                    _ if changes_part_handed_back(&i.kind) => true,
-                    InstKind::AttrStore { obj, .. } | InstKind::AttrDelete { obj, .. } => {
-                        self.may_be_new(*obj)
-                    }
-                    InstKind::AttrLoad { dst, obj, .. } => self.may_be_new(*obj) && mutated(dst),
-                    InstKind::MethodCall {
-                        recv,
-                        method,
-                        args,
-                        kwargs,
-                        ..
-                    } => helper(method) && (self.may_be_new(*recv) || new_argument(args, kwargs)),
-                    InstKind::Call {
-                        callee,
-                        args,
-                        kwargs,
-                        ..
-                    } => {
-                        let last = callee.rsplit('.').next().unwrap_or(callee);
-                        (helper(last) || last == "setattr") && new_argument(args, kwargs)
-                    }
-                    _ => false,
-                })
-    }
-
-    /// The container `kind` changes in place (`x.append(v)`, `x[k] = v`, `del x[k]`, `x += y` of
-    /// a container whose operator changes it) or reads an item of to change it
-    /// (`x[k].append(v)`), as [`Self::constructs_something`] counts a change of an object that
-    /// may be new.
-    fn changed_container(&self, kind: &InstKind) -> Option<VarId> {
-        match kind {
-            InstKind::MethodCall { recv, method, .. } if container_mutator(method) => Some(*recv),
-            InstKind::BinOp {
-                op,
-                lhs,
-                in_place: true,
-                ..
-            } if self.has_in_place_operator(*lhs, *op) => Some(*lhs),
-            InstKind::SubscriptStore { obj, .. }
-            | InstKind::SubscriptDelete { obj, .. }
-            | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
-            _ => None,
-        }
+        private || handed && !self.f.params.is_empty() || !self.maybe_new.is_empty()
     }
 
     /// Whether `var` may hold what a call in [`Self::maybe_new`] returned: through copies; a
@@ -8016,16 +7909,30 @@ impl<'a> Extractor<'a> {
         true
     }
 
-    /// What a construction of the project class `class` keeps of its instance
+    /// What a construction of the project class `class` keeps of its instance, by a call of the
+    /// class by name (`exact`) or of a class object that may be a subclass
     /// ([`resolver::ProjectDecls::constructor`]).
-    fn constructor(&self, class: &str) -> Constructor<'a> {
-        if let Some(known) = self.constructors.borrow().get(class) {
+    fn constructor(&self, class: &str, exact: bool) -> Constructor<'a> {
+        let key = (class.into(), exact);
+        if let Some(known) = self.constructors.borrow().get(&key) {
             return *known;
         }
-        let found =
-            (self.cx.project).constructor(class, |base| self.catalog_stores(base), self.cx.asker());
-        self.constructors.borrow_mut().insert(class.into(), found);
+        let catalog_stores = |base: &str| self.catalog_stores(base);
+        let found = (self.cx.project).constructor(class, exact, catalog_stores, self.cx.asker());
+        self.constructors.borrow_mut().insert(key, found);
         found
+    }
+
+    /// Whether the call `call` constructs exactly the class it names: the value called is the
+    /// class named by its name (`Model(...)`), or a member of a module or class named by its name
+    /// (`models.Model(...)`), not a class object that may be a subclass (`cls(...)`, a
+    /// `type[Model]`).
+    fn constructs_exactly(&self, call: &Call<'_>) -> bool {
+        let named = |v: VarId| matches!(self.val(v), Some(Val::Ref(_)));
+        match call.value {
+            Some(v) => named(v),
+            None => call.recv_var.is_some_and(named),
+        }
     }
 
     /// Whether the catalog says storing an attribute on an instance of the library class `base`
@@ -13966,8 +13873,9 @@ impl<'a> Extractor<'a> {
             Callee::External(symbol) => {
                 // A bare allocation runs no `__init__`: it stays new whatever one keeps.
                 let bare = symbol.ends_with(".__new__");
+                let exact = self.constructs_exactly(call);
                 let new_instance = (call.constructs.as_deref()).is_some_and(|c| {
-                    bare || matches!(self.constructor(c), Constructor::KeepsNothing { .. })
+                    bare || matches!(self.constructor(c, exact), Constructor::KeepsNothing { .. })
                 });
                 self.external_escapes(
                     symbol,
@@ -14034,7 +13942,8 @@ impl<'a> Extractor<'a> {
             return;
         };
         if let Some(class) = &call.constructs {
-            let hands = match self.constructor(class) {
+            let exact = self.constructs_exactly(call);
+            let hands = match self.constructor(class, exact) {
                 Constructor::KeepsNothing { .. } => false,
                 Constructor::HandsToInit if !inits.is_empty() => true,
                 Constructor::HandsToInit | Constructor::Unknown => return,
@@ -14045,7 +13954,7 @@ impl<'a> Extractor<'a> {
                 .map(|&init| Some(Escape::Initialized(site?, u16::try_from(init).ok()?)))
                 .collect();
             let Some(handed) = handed else { return };
-            let made = (NewKind::Own, Some(class.as_str()));
+            let made = (NewKind::Own, Some((class.as_str(), exact)));
             self.rec.alloc(self.at(), dst, made, Vec::new());
             for how in handed {
                 self.escape(dst, how);

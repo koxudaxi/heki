@@ -920,6 +920,164 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     );
 }
 
+const RECEIVED_GETTERS: &str = r#"from collections.abc import Sequence
+
+
+class Order:
+    def __init__(self) -> None:
+        self.data: dict[str, list[int]] = {"options": []}
+
+    def options(self) -> list[int]:
+        return self.data["options"]
+
+
+def options_of(order: Order) -> list[int]:
+    return order.data["options"]
+
+
+def options_seq(order: Order) -> Sequence[int]:
+    return order.data["options"]
+
+
+def same_list(items: list[int]) -> list[int]:
+    return items
+"#;
+
+const RECEIVED_HELPER: &str = r#"from pkg.model import Order
+
+DEFAULT_OPTIONS = (1, 2)
+
+
+def reset(order: Order, key: str) -> None:
+    order.data[key] = list(DEFAULT_OPTIONS)
+"#;
+
+const RECEIVED_USES: &str = r#"from pkg.model import Order, options_of, options_seq, same_list
+from pkg.store import reset
+
+QUEUE: list[Order] = []
+
+
+def handed_back() -> None:
+    o = Order()
+    options = same_list(options_of(o))
+    options.append(1)
+    QUEUE.append(o)
+
+
+def unbound() -> None:
+    o = Order()
+    list.append(options_of(o), 1)
+    QUEUE.append(o)
+
+
+def narrowed() -> None:
+    o = Order()
+    options = options_seq(o)
+    if isinstance(options, list):
+        options += [1]
+    QUEUE.append(o)
+
+
+def handed_back_by_method() -> None:
+    o = Order()
+    same_list(o.options()).append(1)
+    QUEUE.append(o)
+
+
+def handed_back_param(o: Order) -> None:
+    options = same_list(options_of(o))
+    options.append(1)
+
+
+def unbound_param(o: Order) -> None:
+    list.append(options_of(o), 1)
+
+
+def narrowed_param(o: Order) -> None:
+    options = options_seq(o)
+    if isinstance(options, list):
+        options += [1]
+
+
+def handed_back_kept_first() -> None:
+    o = Order()
+    QUEUE.append(o)
+    list.append(same_list(options_of(o)), 1)
+
+
+def unbound_directly() -> None:
+    o = Order()
+    list.append(o.data["options"], 1)
+    QUEUE.append(o)
+
+
+def bound_twice_param(o: Order) -> None:
+    options = o.options()
+    read_alias = options
+    n = len(read_alias)
+    write_alias = options
+    write_alias.append(n)
+
+
+def handed_to_a_helper() -> None:
+    o = Order()
+    reset(o, "options")
+    QUEUE.append(o)
+
+
+def read_and_handed_to_a_helper() -> None:
+    o = Order()
+    if not o.data["options"]:
+        reset(o, "options")
+    QUEUE.append(o)
+
+
+def handed_to_a_helper_kept_first() -> None:
+    o = Order()
+    QUEUE.append(o)
+    reset(o, "options")
+
+
+def handed_to_a_helper_param(o: Order) -> None:
+    reset(o, "options")
+"#;
+
+/// A change of an entry a getter hands out of an object the function makes, in any form the
+/// function's visit reads as a change of that entry: through a call handing its argument back,
+/// as the first argument of a builtin container's method looked up on the class (also of the
+/// entry read directly), or by an in-place operator a type test narrows the receiver for. It
+/// constructs the object (`fresh-objects = "allow"`) while nothing else holds it, as a helper
+/// writing the entry the call names does, whether or not the function reads the entry first.
+/// It is reported on an object the function is handed (also under a second name for the
+/// getter's result) or one it kept before the change.
+#[test]
+fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
+    let p = Project::new("getters_entry_new_object_forms");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = ['pkg.model.Order.data[\"options\"]']\nallowed-writers = [\"pkg.model\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", RECEIVED_GETTERS)
+    .write("pkg/store.py", RECEIVED_HELPER)
+    .write("pkg/views.py", RECEIVED_USES);
+    let v = "pkg/views.py";
+    let entry = |line: u64| d(v, line, "MUT201", r#"pkg.model.Order.data["options"]"#);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            entry(36),
+            entry(40),
+            entry(46),
+            entry(52),
+            entry(66),
+            entry(85),
+            entry(89)
+        ]
+    );
+}
+
 const ENTRY_GETTER_HELPERS: &str = r#"from pkg.model import Order
 
 

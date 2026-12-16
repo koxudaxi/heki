@@ -29,7 +29,8 @@
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
 //! to them, the facts of thousands of class statements a module body runs, each class a scope, the
-//! subclasses of a base that a loop in each of them iterates, the own `get` of hundreds of `dict`
+//! subclasses of a base that a loop in each of them iterates or a method of each constructs, or that
+//! many modules define beside a construction of the base, the own `get` of hundreds of `dict`
 //! subclasses handing back what `super().get` reads with the default they are passed, the
 //! attributes bound on both sides of hundreds of branches in a class body, the receivers
 //! constructors inject, handed down a long chain of helpers, and the
@@ -2233,6 +2234,99 @@ fn entries_down_a_long_chain_of_items_and_attributes_are_one_closure() {
         .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
         .collect();
     assert_eq!(reported, vec![("use", 2 * links as u64 + 11)], "{found:#?}");
+}
+
+/// `n` subclasses of a class whose `__init__` stores an attribute, each with a method that
+/// constructs the base by its name under a `write-owners` contract: whether the stores of the
+/// constructor keep their values is judged on the base's MRO, not on every subclass once per
+/// method constructing it.
+#[test]
+fn constructions_of_a_class_with_many_subclasses_read_them_once() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+                  [[tool.heki.write-owners]]\nname = \"rack\"\ntargets = [\"m.Rack.items\"]\n\
+                  allowed-writers = [\"m.Rack.*\"]\n";
+    let classes = 800;
+    let found = check_linear(classes, |classes| {
+        let mut lines = vec![
+            "class Rack:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.items: list[int] = []".to_owned(),
+            String::new(),
+            String::new(),
+            "OUTBOX: list[Rack] = []".to_owned(),
+        ];
+        for i in 0..classes {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Device{i}(Rack):"),
+                "    def enqueue(self) -> None:".to_owned(),
+                "        OUTBOX.append(Rack())".to_owned(),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def use(rack: Rack) -> None:".to_owned(),
+            "    rack.items.append(1)".to_owned(),
+        ]);
+        let p = Project::new(&format!("bounds_constructions_of_a_wide_base_{classes}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        reported,
+        vec![("use", 5 * classes as u64 + 10)],
+        "{found:#?}"
+    );
+}
+
+/// `n` modules each deriving a class from one base whose `__init__` stores an attribute, and
+/// constructing the base by its name, also through its module (`node.Node()`), under a
+/// `write-owners` contract: the call makes an instance of exactly the base, so the stores of its
+/// constructor are judged on the classes along the base's MRO, not on the subclasses the other
+/// modules define.
+#[test]
+fn constructions_of_a_base_subclassed_in_many_modules_read_its_own_line() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+                  [[tool.heki.write-owners]]\nname = \"node\"\ntargets = [\"node.Node.items\"]\n\
+                  allowed-writers = [\"node.Node.*\"]\n";
+    let base = "class Node:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\n\
+                def use(node: Node) -> None:\n    node.items.append(1)\n";
+    let found = check_linear(400, |modules| {
+        let p = Project::new(&format!("bounds_constructions_across_modules_{modules}"));
+        p.write("pyproject.toml", config).write("node.py", base);
+        for i in 0..modules {
+            p.write(
+                &format!("child{i}.py"),
+                &format!(
+                    "import node\nfrom node import Node\n\nNODES: list[Node] = []\n\n\nclass \
+                     Child{i}(Node):\n    pass\n\n\ndef make() -> None:\n    NODES.append(Node())\n\n\n\
+                     def make_qualified() -> None:\n    NODES.append(node.Node())\n"
+                ),
+            );
+        }
+        p
+    });
+    let reported: Vec<(&str, &str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            let path = d["path"].as_str().unwrap();
+            (
+                path,
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(reported, vec![("node.py", "use", 7)], "{found:#?}");
 }
 
 /// The chain of [`entries_down_a_long_chain_of_items_and_attributes_are_one_closure`] with the
