@@ -1279,3 +1279,46 @@ fn a_class_fixture_overriding_a_module_one_gets_the_module_one() {
     p.write("tests/test_local.py", CLASS_OVERRIDES);
     assert_eq!(reports(&p), []);
 }
+
+/// A fixture of a base registers on the class's node beside the class's own fixture of the name
+/// (`name="db"`): which one the overriding fixture is given is open, never the module's.
+const INHERITED_OVERRIDES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+class Local:
+    def save(self) -> None:
+        pass
+
+
+@pytest.fixture
+def db() -> Db:
+    return Db()
+
+
+class LocalMixin:
+    @pytest.fixture
+    def db(self):
+        yield Local()
+
+
+class TestSeeded(LocalMixin):
+    @pytest.fixture(name="db")
+    def seeded_db(self, db):
+        db.save()
+        return db
+
+    def test_saved(self, db):
+        assert db
+"#;
+
+#[test]
+fn a_class_fixture_overriding_one_its_base_defines_gets_no_module_one() {
+    let p = project(
+        "pytest_fixtures_inherited_override",
+        "[project]\nname = \"t\"\n",
+    );
+    p.write("tests/test_seeded.py", INHERITED_OVERRIDES);
+    assert_eq!(reports(&p), []);
+}

@@ -1209,7 +1209,23 @@ impl TypeCtx<'_> {
     /// The type of the fixture `name` the lookup from `requester` finds.
     fn fixture_lookup(&self, name: &str, requester: &Requester<'_>) -> Option<Ty> {
         let skip = requester.overriding;
-        // An overriding fixture of a class starts past its class's node.
+        // An overriding fixture of a class starts past its class's node. A base of the class
+        // defining a fixture of the name registers it on the same node, before or after the
+        // overriding one as pytest lists the class's attributes: which one it is given is open.
+        if skip.is_some()
+            && let Some(class) = requester.class
+            && let Some(own) = enclosing_classes(requester.module, class).next()
+        {
+            let bases = (self.project.mro_of(&own).into_iter().skip(1))
+                .filter(|c| self.project.is_project_class(c));
+            for base in bases {
+                let (module, decls) = self.project_module_of(&base)?;
+                let owner = base[module.len()..].strip_prefix('.')?;
+                if (decls.pytest.as_ref()).is_some_and(|d| d.fixture(Some(owner), name).is_some()) {
+                    return None;
+                }
+            }
+        }
         let classes = (requester.class).map_or_else(Vec::new, |class| {
             self.node_classes(requester.module, class, usize::from(skip.is_some()))
         });
