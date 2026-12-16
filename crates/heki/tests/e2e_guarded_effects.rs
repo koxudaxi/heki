@@ -4792,7 +4792,8 @@ fn correlated_isinstance_guards() {
 /// The same holds for a project class's method beside a buffer's.
 /// Where the test holds, where the caller made none, where another method binds `_input` again,
 /// where another store opens a file under no test (also on another instance), where the
-/// constructor binds the tested attribute twice or a copy's namespace takes another value of it,
+/// constructor binds the tested attribute twice or a copy's namespace (also through a local
+/// holding it) takes another value of it,
 /// and where a dataclass field declares the file's class, the call on the opened file stays.
 const BOUND: &str = r#"import asyncio
 import io
@@ -4977,6 +4978,12 @@ class Cloned:
     def clone(self, path: str | None = None):
         result = copy(self)
         result.__dict__.update(path=path)
+        return result
+
+    def renamed(self, path: str | None = None):
+        result = copy(self)
+        state = vars(result)
+        state["path"] = path
         return result
 
     def rewind(self):

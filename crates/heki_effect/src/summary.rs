@@ -1538,14 +1538,34 @@ fn function_stores(
         (Some(_), Some(p)) => self_aliases(f, p.var),
         _ => FxHashSet::default(),
     };
+    let mut uses: FxHashMap<VarId, Vec<&InstKind>> = FxHashMap::default();
+    for (_, i) in insts() {
+        for v in i.kind.operands() {
+            uses.entry(v).or_default().push(&i.kind);
+        }
+    }
+    // The namespace a load gives, through the copies holding it (`state = vars(obj)`).
+    let namespace = |dst: VarId| {
+        let mut ns = FxHashSet::default();
+        let mut next = vec![dst];
+        while let Some(v) = next.pop() {
+            if ns.insert(v) {
+                let copies = uses.get(&v).into_iter().flatten().filter_map(|k| match k {
+                    InstKind::Copy { dst, .. } => Some(*dst),
+                    _ => None,
+                });
+                next.extend(copies);
+            }
+        }
+        ns
+    };
     let writes_through = |dst: VarId| {
-        let ns = FxHashSet::from_iter([dst]);
-        insts().any(|(_, i)| {
-            i.kind.operands().contains(&dst)
-                && !matches!(
-                    stores::namespace_op(&i.kind, &ns, key),
-                    stores::NamespaceOp::Reads
-                )
+        let ns = namespace(dst);
+        (ns.iter().filter_map(|v| uses.get(v)).flatten()).any(|kind| {
+            !matches!(
+                stores::namespace_op(kind, &ns, key),
+                stores::NamespaceOp::Reads
+            )
         })
     };
     let value_classes = |v: VarId| match inferred.stored(v) {
