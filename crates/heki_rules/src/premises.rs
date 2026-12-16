@@ -966,7 +966,7 @@ pub const SHARES_NO_DELETE: Premise = Premise {
 
 pub const SAME_PATH: Premise = Premise {
     name: "Same path",
-    states: "the change names the held path, or a directory above it, by the same value or the same derivation (`/`, `joinpath` and `os.path.join` with literal parts, `str()`, `os.fspath()`, `pathlib.Path()`, a handle's `name` and `fileno()`) through the arguments of each call; two literals spelling one name are two paths",
+    states: "the change names the held path, or a directory above it, by the same value or the same derivation (`/`, `joinpath` and `os.path.join` with literal parts, `str()`, `os.fspath()`, `pathlib.Path()`, a handle's `name` and `fileno()`) through the arguments of each call. Two literals spelling one name are two paths",
     decided_in: &[
         "heki_effect::fs_paths::PathCx::term",
         "heki_effect::fs_paths::PathCx::site_change_term",

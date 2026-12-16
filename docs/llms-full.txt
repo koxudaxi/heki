@@ -3465,6 +3465,7 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF114`](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
 | [`EFF124`](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | a second attempt of a call over the same input that repeats what the first attempt did to the output, module globals, or an object both attempts share: a retry in an `except` clause, in a retry loop, or after a raise into an enclosing `try` whose handler retries, for the classes the clause's `isinstance` and type-guard checks let on, also through the project functions it passes the exception to | heuristic, opt-in |
+| [`EFF125`](https://heki.koxudaxi.dev/rules/path-changed-while-open/) | a path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through calls that make the change whenever they return, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`, a `NamedTemporaryFile` kept on disk): Windows refuses the change with `PermissionError`. A change gated off Windows or retried on `PermissionError` is no report | heuristic, opt-in |
 | [`DATA104`](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | the `pattern` of a pydantic model's field that the Rust `regex` engine the model's configuration chooses refuses (look-around, backreferences), so building the model raises `SchemaError` | heuristic, opt-in |
 
 `EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, the places of a tuple (`text, count = parse(source)` takes the order only in the item holding it), and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does.
@@ -8636,7 +8637,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 37 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 29 heuristic one(s)
+  No reports here: 38 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 30 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -9172,7 +9173,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   output that leaves heuristic reports out says how many. `heki recommend` counts them on any
   project.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
-  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
+  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`, `IMP102`,
   `IMP104`, `IMP105`, `IMP106`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
   `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
@@ -9750,7 +9751,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 63 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 64 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
@@ -9817,6 +9818,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF119 | [yield-in-cancel-scope](https://heki.koxudaxi.dev/rules/yield-in-cancel-scope/) | A `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
 | EFF121 | [input-error-escapes-entry](https://heki.koxudaxi.dev/rules/input-error-escapes-entry/) | A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message. | ≈ 🔌 |
 | EFF124 | [retry-repeats-effects](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed. | ≈ 🔌 |
+| EFF125 | [path-changed-while-open](https://heki.koxudaxi.dev/rules/path-changed-while-open/) | A path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through a call, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`): Windows refuses the change with `PermissionError`, which POSIX allows. | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](https://heki.koxudaxi.dev/rules/effect-boundary-violation/) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 
 ## Data Pipelines (DATA)
