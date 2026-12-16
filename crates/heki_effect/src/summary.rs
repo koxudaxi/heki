@@ -7922,11 +7922,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether the call `call` constructs exactly the class it names: the value called is the
-    /// class named by its name (`Model(...)`), not a class object that may be a subclass
-    /// (`cls(...)`, a `type[Model]`).
+    /// class named by its name (`Model(...)`), or a member of a module or class named by its name
+    /// (`models.Model(...)`), not a class object that may be a subclass (`cls(...)`, a
+    /// `type[Model]`).
     fn constructs_exactly(&self, call: &Call<'_>) -> bool {
-        call.value
-            .is_some_and(|v| matches!(self.val(v), Some(Val::Ref(_))))
+        let named = |v: VarId| matches!(self.val(v), Some(Val::Ref(_)));
+        match call.value {
+            Some(v) => named(v),
+            None => call.recv_var.is_some_and(named),
+        }
     }
 
     /// Whether the catalog says storing an attribute on an instance of the library class `base`

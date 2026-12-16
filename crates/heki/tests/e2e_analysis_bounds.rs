@@ -2288,9 +2288,10 @@ fn constructions_of_a_class_with_many_subclasses_read_them_once() {
 }
 
 /// `n` modules each deriving a class from one base whose `__init__` stores an attribute, and
-/// constructing the base by its name under a `write-owners` contract: the call makes an instance
-/// of exactly the base, so the stores of its constructor are judged on the classes along the
-/// base's MRO, not on the subclasses the other modules define.
+/// constructing the base by its name, also through its module (`node.Node()`), under a
+/// `write-owners` contract: the call makes an instance of exactly the base, so the stores of its
+/// constructor are judged on the classes along the base's MRO, not on the subclasses the other
+/// modules define.
 #[test]
 fn constructions_of_a_base_subclassed_in_many_modules_read_its_own_line() {
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
@@ -2305,8 +2306,9 @@ fn constructions_of_a_base_subclassed_in_many_modules_read_its_own_line() {
             p.write(
                 &format!("child{i}.py"),
                 &format!(
-                    "from node import Node\n\nNODES: list[Node] = []\n\n\nclass Child{i}(Node):\n    \
-                     pass\n\n\ndef make() -> None:\n    NODES.append(Node())\n"
+                    "import node\nfrom node import Node\n\nNODES: list[Node] = []\n\n\nclass \
+                     Child{i}(Node):\n    pass\n\n\ndef make() -> None:\n    NODES.append(Node())\n\n\n\
+                     def make_qualified() -> None:\n    NODES.append(node.Node())\n"
                 ),
             );
         }
