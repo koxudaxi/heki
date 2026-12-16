@@ -521,8 +521,9 @@ fn mut112_more_sources_and_returns() {
         (100, "the global `LAST`"),
         (111, "the enclosing function's `acc`"),
         (121, "the enclosing function's `data`"),
-        // A callee returning an attribute or its default.
-        (152, "what `defaulted_tags` returns"),
+        // A callee returning an attribute of its parameter or a default: part of the caller's
+        // parameter.
+        (152, "an element of the parameter `obj`"),
         // A callee returning what its `*args` holds: the caller's global.
         (168, "what `head_default` returns"),
         // An `is` test of two other values leaves the borrowed path.
