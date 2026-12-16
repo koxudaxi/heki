@@ -1797,6 +1797,273 @@ async def tp_session(s: requests.Session):
     );
 }
 
+#[test]
+fn a_project_subclass_setting_a_clients_state_leaves_its_requests_unestablished() {
+    // A project subclass of `httpx.Client` binding `__init__` (a `def`, an assignment in the
+    // body, a store after it) may build the client with a transport heki does not read, and one
+    // overriding `get` runs HTTPX's through `super()` on such a client: their requests support
+    // heuristic reports only, through a helper, called on a new instance, and on a union of such
+    // classes (one external callee, or several overrides). A subclass adding another method
+    // keeps the client's exact reports.
+    assert_eq!(
+        check(
+            "cat_client_subclass_state",
+            "app.py",
+            r#"import httpx
+
+
+def handler(request):
+    return httpx.Response(200)
+
+
+def offline_init(self):
+    httpx.Client.__init__(self, transport=httpx.MockTransport(handler))
+
+
+class Offline(httpx.Client):
+    def __init__(self):
+        super().__init__(transport=httpx.MockTransport(handler))
+
+
+class Assigned(httpx.Client):
+    __init__ = offline_init
+
+
+class Patched(httpx.Client):
+    def describe(self):
+        return "patched"
+
+
+Patched.__init__ = offline_init
+
+
+class ApiClient(httpx.Client):
+    def get(self, url, **kwargs):
+        kwargs.setdefault("timeout", 10)
+        return super().get(url, **kwargs)
+
+
+class LegacyClient(httpx.Client):
+    def get(self, url, **kwargs):
+        return super().get(url, follow_redirects=True, **kwargs)
+
+
+class Extra(httpx.Client):
+    def describe(self):
+        return "extra"
+
+
+def read_offline(client: Offline, url):
+    return client.get(url)
+
+
+def read_api(client: ApiClient, url):
+    return client.get(url)
+
+
+def read_extra(client: Extra, url):
+    return client.get(url)
+
+
+async def tn_offline(url):
+    with Offline() as client:
+        return read_offline(client, url)
+
+
+async def tn_offline_new(url):
+    return Offline().get(url)
+
+
+async def tn_assigned(url):
+    return Assigned().get(url)
+
+
+async def tn_patched(client: Patched, url):
+    return client.get(url)
+
+
+async def tn_api(url):
+    with ApiClient(transport=httpx.MockTransport(handler)) as client:
+        return read_api(client, url)
+
+
+async def tn_overrides(client: ApiClient | LegacyClient, url):
+    return client.get(url)
+
+
+async def tn_one_external(client: Offline | Extra, url):
+    return client.get(url)
+
+
+async def tp_extra(url):
+    with Extra() as client:
+        return read_extra(client, url)
+
+
+async def tp_extra_parameter(client: Extra, url):
+    return client.get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(59, "EFF101 [heuristic]", "tn_offline", "httpx.Client.get"),
+            d(
+                63,
+                "EFF101 [heuristic]",
+                "tn_offline_new",
+                "httpx.Client.get"
+            ),
+            d(67, "EFF101 [heuristic]", "tn_assigned", "httpx.Client.get"),
+            d(71, "EFF101 [heuristic]", "tn_patched", "httpx.Client.get"),
+            d(76, "EFF101 [heuristic]", "tn_api", "httpx.Client.get"),
+            d(80, "EFF101 [heuristic]", "tn_overrides", "httpx.Client.get"),
+            d(
+                84,
+                "EFF101 [heuristic]",
+                "tn_one_external",
+                "httpx.Client.get"
+            ),
+            d(89, "EFF101", "tp_extra", "httpx.Client.get"),
+            d(93, "EFF101", "tp_extra_parameter", "httpx.Client.get"),
+        ]
+    );
+}
+
+#[test]
+fn a_project_subclass_exit_may_swallow_what_a_library_with_body_raises() {
+    // A value annotated `requests.Session` may be a `Lenient` (R2), whose `__exit__` returns
+    // True: a `ValueError` raised in the `with` body is swallowed, and `time.sleep` after it is
+    // not run on every path. An `__aexit__` of a subclass of `httpx.Client` runs only for an
+    // `async with`, so the client's own exit, which never suppresses, ends a `with`, and a
+    // session the function makes is exactly one.
+    assert_eq!(
+        check(
+            "cat_subclass_exit",
+            "app.py",
+            r#"import time
+
+import httpx
+import requests
+
+
+class Lenient(requests.Session):
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        return True
+
+
+class Dual(httpx.Client):
+    async def __aexit__(self, *exc):
+        self.close()
+
+
+def with_session(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+def with_client(client: httpx.Client, disabled):
+    with client:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+def with_new_session(disabled):
+    with requests.Session():
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_session(session, disabled):
+    with_session(session, disabled)
+
+
+async def tp_client(client, disabled):
+    with_client(client, disabled)
+
+
+async def tp_new_session(disabled):
+    with_new_session(disabled)
+"#,
+            "EFF101"
+        ),
+        vec![
+            d(40, "EFF101 [heuristic]", "tn_session", "time.sleep"),
+            d(44, "EFF101", "tp_client", "time.sleep"),
+            d(48, "EFF101", "tp_new_session", "time.sleep"),
+        ]
+    );
+    // A subclass in a test module is none a value of production code may be (R2), and an exit
+    // stored on a class that is no session's subclass leaves the session's exit as it is.
+    assert_eq!(
+        check_files(
+            "cat_subclass_exit_elsewhere",
+            &[
+                (
+                    "app/wait.py",
+                    "import time\n\nimport requests\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def run(session, disabled):\n    wait(session, disabled)\n",
+                ),
+                (
+                    "app/buffers.py",
+                    "from io import BytesIO\n\n\nclass ReusableBuffer(BytesIO):\n    pass\n\n\nReusableBuffer.__exit__ = lambda self, *exc: None\n",
+                ),
+                (
+                    "tests/test_wait.py",
+                    "import requests\n\n\nclass FakeSession(requests.Session):\n    def __exit__(self, *exc):\n        return True\n",
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![(
+            "app/wait.py".to_owned(),
+            14,
+            "EFF101".to_owned(),
+            "run".to_owned(),
+            "time.sleep".to_owned(),
+        )]
+    );
+    // An `__exit__` stored on the subclass after its body swallows the exception too.
+    assert_eq!(
+        check(
+            "cat_subclass_exit_stored",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def swallow(self, *exc):
+    return True
+
+
+class Quiet(requests.Session):
+    def describe(self):
+        return "quiet"
+
+
+Quiet.__exit__ = swallow
+
+
+def with_session(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_session(session, disabled):
+    with_session(session, disabled)
+"#,
+            "EFF101"
+        ),
+        vec![d(26, "EFF101 [heuristic]", "tn_session", "time.sleep")]
+    );
+}
+
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a
 /// literal or a module constant without an in-memory form, or a path built from such parts and
 /// `__file__`, with or without `uri=True`, as no such part starts a URI query. Every other way of opening an in-memory database (a module constant, a partial, a

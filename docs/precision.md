@@ -298,7 +298,8 @@ Exact claims hold in every run consistent with ten assumptions:
   assumption: nothing pins them, so a report that rests on one is heuristic.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
-heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an
+heuristic. Neither is a context manager heki does not resolve, nor a library one that may be an
+instance of a project subclass with an exit of its own: it may suppress exceptions, so an
 exact report claims nothing that runs in its body after a statement that may raise.
 
 Each checked report gets one class:
