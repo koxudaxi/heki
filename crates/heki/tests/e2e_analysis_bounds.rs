@@ -19171,7 +19171,13 @@ fn imported_modules_stop_at_sixteen_and_keep_one_way_down_a_long_chain() {
     });
     assert_eq!(
         small,
-        (16, "toy_mod00000".to_owned(), json!(true), json!("toy_deep"), true)
+        (
+            16,
+            "toy_mod00000".to_owned(),
+            json!(true),
+            json!("toy_deep"),
+            true
+        )
     );
     assert_eq!(large, small);
     let p = Project::new("bounds_imported_modules_text");

@@ -961,7 +961,7 @@
     },
     "ImportedModuleInfo": {
       "additionalProperties": false,
-      "description": "A module a function may import, with the shortest way to the import ([`Imports::modules`]).",
+      "description": "A module a function may import, with the shortest way to the import.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Location",
@@ -986,7 +986,7 @@
           "type": "array"
         },
         "module": {
-          "description": "The module's absolute name, or a package and `*` for a module under it (`pkg.plugins.*` of `import_module(f\"pkg.plugins.{name}\")`). None when a parameter names it or heki cannot tell.",
+          "description": "The module's absolute name, or the start of its name and `*` where the code fixes only that (`pkg.plugins.*` of `import_module(f\"pkg.plugins.{name}\")`), null when a parameter names it or heki cannot tell.",
           "type": [
             "string",
             "null"
@@ -1012,7 +1012,7 @@
     },
     "Imports": {
       "additionalProperties": false,
-      "description": "The modules a function may import when it runs (`heki_effect::imports::ImportedModules`).",
+      "description": "The modules a function may import when it runs.",
       "properties": {
         "modules": {
           "description": "One per module, by name: a module whose name heki knows, then those the parameters name, then one whose name heki cannot tell.",

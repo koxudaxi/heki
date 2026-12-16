@@ -3080,7 +3080,9 @@ impl EffectSummary {
             may.open = true;
             may.open_around();
         }
-        self.imported.iter_mut().for_each(|imported| imported.more = true);
+        self.imported
+            .iter_mut()
+            .for_each(|imported| imported.more = true);
         self.unknown_calls = true;
         self.only_read_params = 0;
         self.holds_task_scope = task_scopes::HoldsScope::None;

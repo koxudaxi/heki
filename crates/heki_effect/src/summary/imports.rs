@@ -704,7 +704,9 @@ impl Extractor<'_> {
                 })
                 .collect(),
             None => {
-                let param = passed.var(slot(&loads.name)).and_then(|v| self.own_param(v));
+                let param = passed
+                    .var(slot(&loads.name))
+                    .and_then(|v| self.own_param(v));
                 vec![param.map_or(ImportedName::Unknown, ImportedName::Param)]
             }
         };

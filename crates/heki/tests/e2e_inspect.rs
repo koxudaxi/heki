@@ -4708,7 +4708,9 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
     assert_eq!(load["effects"], json!([]));
     assert_eq!(
         imported(&report(&p, "pkg.run.load_plugin")),
-        ["pkg.plugins.* by importlib.import_module at pkg/run.py:15 [] pkg pkg.plugins pkg.plugins.*"]
+        [
+            "pkg.plugins.* by importlib.import_module at pkg/run.py:15 [] pkg pkg.plugins pkg.plugins.*"
+        ]
     );
     assert_eq!(
         imported(&report(&p, "pkg.run.load_prefixed")),
@@ -4738,7 +4740,11 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
         ]
     );
     for silent in ["pkg.run.find", "pkg.run.typed_only", "pkg.use.in_pool"] {
-        assert_eq!(imported(&report(&p, silent)), Vec::<String>::new(), "{silent}");
+        assert_eq!(
+            imported(&report(&p, silent)),
+            Vec::<String>::new(),
+            "{silent}"
+        );
     }
     // A caller passing a constant names the module, one passing its own parameter hands it on,
     // and one passing a computed value or a relative name leaves it unknown.
@@ -4761,18 +4767,26 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
             imported(&report(&p, unknown)),
             [format!(
                 "? by importlib.import_module at pkg/run.py:11 [{} pkg.run.load] ",
-                if unknown.ends_with("computed") { 19 } else { 23 }
+                if unknown.ends_with("computed") {
+                    19
+                } else {
+                    23
+                }
             )],
             "{unknown}"
         );
     }
     assert_eq!(
         imported(&report(&p, "pkg.use.plugin")),
-        ["pkg.plugins.* by importlib.import_module at pkg/run.py:15 [32 pkg.run.load_plugin] pkg pkg.plugins pkg.plugins.*"]
+        [
+            "pkg.plugins.* by importlib.import_module at pkg/run.py:15 [32 pkg.run.load_plugin] pkg pkg.plugins pkg.plugins.*"
+        ]
     );
     assert_eq!(
         imported(&report(&p, "pkg.use.defaulted")),
-        ["toy_default by importlib.import_module at pkg/run.py:23 [36 pkg.run.load_default] toy_default"]
+        [
+            "toy_default by importlib.import_module at pkg/run.py:23 [36 pkg.run.load_default] toy_default"
+        ]
     );
     // Of two ways to one module, the shorter one, also when it comes second.
     assert_eq!(
@@ -4791,11 +4805,16 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
     );
     let (_, out, _) = p.heki(&["inspect", "pkg.run.local_imports"]);
     assert!(
-        out.contains("  sys.modules[\"json.decoder\"] and its packages by import at pkg/run.py:31\n"),
+        out.contains(
+            "  sys.modules[\"json.decoder\"] and its packages by import at pkg/run.py:31\n"
+        ),
         "{out}"
     );
     let (_, out, _) = p.heki(&["inspect", "pkg.use.computed"]);
-    assert!(out.contains("imports  unknown\n  sys.modules[?] by importlib.import_module"), "{out}");
+    assert!(
+        out.contains("imports  unknown\n  sys.modules[?] by importlib.import_module"),
+        "{out}"
+    );
     let (_, out, _) = p.heki(&["inspect", "pkg.run.find"]);
     assert!(!out.contains("imports"), "{out}");
 }

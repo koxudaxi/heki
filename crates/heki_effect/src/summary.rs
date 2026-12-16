@@ -866,7 +866,9 @@ fn merge_container_params(
 
 /// Add the modules another body of the function imports (`other`) to `into`'s.
 fn join_imported(into: &mut EffectSummary, other: Option<&crate::imports::ImportedModules>) {
-    other.into_iter().for_each(|o| into.imported.get_or_insert_default().join(o));
+    other
+        .into_iter()
+        .for_each(|o| into.imported.get_or_insert_default().join(o));
 }
 
 /// Add the changes of shared state of another body of the function (`other`'s changed state,
