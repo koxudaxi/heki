@@ -5198,7 +5198,7 @@ pub struct ProjectDecls {
     super_runs: KeptAnswers<(String, String, Asker), Option<Vec<FuncKey>>>,
     /// The answers of [`Self::super_lookups`] so far, by owner, name, how the MROs chase bases,
     /// and asker, cleared with the indexes.
-    super_lookups: KeptAnswers<(String, String, Chase, Asker), Option<Arc<[SuperLookup]>>>,
+    super_lookups: KeptAnswers<(String, String, Chase, Asker), SuperFinds>,
     /// The answers of [`Self::super_tails`] so far, by owner, how the MROs chase bases, and
     /// asker, cleared with the indexes.
     super_tails: KeptAnswers<(String, Chase, Asker), SuperTails>,
@@ -5590,6 +5590,10 @@ type Overriding = Arc<[(String, FuncKey)]>;
 /// The parts of MROs past a class ([`ProjectDecls::super_tails`]), each `None` for an MRO without
 /// it; `None` past [`SUPER_TAIL_LIMIT`] of them.
 type SuperTails = Option<Arc<[Option<Arc<[String]>>]>>;
+
+/// What `super()` in a class finds along the parts of MROs past it
+/// ([`ProjectDecls::super_lookups`]); `None` past [`SUPER_TAIL_LIMIT`] parts.
+type SuperFinds = Option<Arc<[SuperLookup]>>;
 
 /// The first subclasses of a class that are instances of a tested class too
 /// ([`ProjectDecls::first_subclasses_of_both`]).
@@ -12188,7 +12192,7 @@ impl ProjectDecls {
         name: &str,
         how: Chase,
         asker: Asker,
-    ) -> Option<Arc<[SuperLookup]>> {
+    ) -> SuperFinds {
         let owner = self.canonical(owner);
         let key = (owner.clone(), name.to_owned(), how, asker);
         self.kept(&self.super_lookups, key, || {
