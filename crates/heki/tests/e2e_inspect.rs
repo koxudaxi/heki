@@ -5903,4 +5903,9 @@ fn a_monkeypatch_call_names_what_pytest_undoes_of_it() {
         text.contains("syspath_prepend(sys.path)  undo: the whole container"),
         "{text}"
     );
+    let (_, text, _) = p.heki(&["inspect", "test_scope"]);
+    assert!(
+        text.contains("context()  undo: every call on its object"),
+        "{text}"
+    );
 }
