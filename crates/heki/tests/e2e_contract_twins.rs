@@ -305,3 +305,23 @@ fn an_invalidation_report_takes_the_stale_cache_reports_of_its_write() {
         vec![contract(24), contract(35), contract(50)]
     );
 }
+
+/// A boundary report that `per-file-ignores` turns off in the file takes no report: the `EFF101`
+/// report of the same call shows, as where the boundary's rule does not run.
+#[test]
+fn a_boundary_report_a_file_ignores_leaves_the_blocking_call_report() {
+    let p = Project::new("twins_per_file_ignores");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"app\"\n\n[tool.heki.lint]\nper-file-ignores = { \"app/handlers.py\" = [\"EFF201\"] }\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"app.handlers.*\"]\nforbid = [\"sleep\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write(
+        "app/handlers.py",
+        "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+    );
+    assert_eq!(
+        found(&p, "app/handlers.py", &[]),
+        vec![r(5, "EFF101", "exact", "error")]
+    );
+}
