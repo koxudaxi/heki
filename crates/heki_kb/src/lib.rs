@@ -939,6 +939,12 @@ pub struct HoldsPath {
     /// The handle shares delete on Windows (`O_TEMPORARY`: the file may be renamed or deleted
     /// while it is open) unless one of these arguments is false. Each is true when left out.
     pub shares_delete_unless_false: Vec<ArgSlot>,
+    /// The call opens no handle on the path when one of these arguments is passed as anything
+    /// but `None`: it works on the file object given (`tarfile.open(fileobj=...)`), or a
+    /// function of the caller opens the file (`open(opener=...)`).
+    pub unless_passed: Vec<ArgSlot>,
+    /// Iterating the handle to its end closes it (an `os.scandir` iterator).
+    pub closes_when_exhausted: bool,
 }
 
 /// The paths a call renames, replaces or deletes (`EcosystemEntry::changes_paths`). An unset
@@ -8765,17 +8771,33 @@ mod tests {
             path: slot(arg, param),
             ..HoldsPath::default()
         };
+        let opener = |holds: HoldsPath| HoldsPath {
+            unless_passed: vec![slot(7, "opener")],
+            ..holds
+        };
         let delayed = |delay: u8| HoldsPath {
             delayed_by: Some(slot(delay, "delay")),
             ..at(0, "filename")
         };
         vec![
-            ("builtins.open", at(0, "file")),
-            ("io.open", at(0, "file")),
+            ("builtins.open", opener(at(0, "file"))),
+            ("io.open", opener(at(0, "file"))),
             ("pathlib.Path.open", HoldsPath::default()),
-            ("os.scandir", at(0, "path")),
+            (
+                "os.scandir",
+                HoldsPath {
+                    closes_when_exhausted: true,
+                    ..at(0, "path")
+                },
+            ),
             ("zipfile.ZipFile", at(0, "file")),
-            ("tarfile.open", at(0, "name")),
+            (
+                "tarfile.open",
+                HoldsPath {
+                    unless_passed: vec![slot(2, "fileobj")],
+                    ..at(0, "name")
+                },
+            ),
             ("sqlite3.connect", at(0, "database")),
             ("mmap.mmap", at(0, "fileno")),
             ("logging.FileHandler", delayed(3)),

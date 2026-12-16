@@ -30,7 +30,9 @@ use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg};
 use crate::{CallHop, FuncKey, SharedChain};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{BinOpKind, BlockId, CompareOpKind, Inst, InstKind, Terminator, UnaryOpKind, VarId};
+use heki_ir::{
+    BinOpKind, BlockId, CompareOpKind, ConstLiteral, Inst, InstKind, Terminator, UnaryOpKind, VarId,
+};
 use heki_kb::{ArgSlot, ChangesPaths, HoldsPath};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,13 @@ use std::sync::Arc;
 /// The most derivation steps followed from a value to its base: past them it names no path heki
 /// knows.
 const MAX_DERIVATION: usize = 32;
+
+/// The most paths a function's facts keep ([`PathChanges`]): a chain of helpers each changing
+/// a path of its own would otherwise give each function every path below it.
+const MAX_PATH_CHANGES: usize = 16;
+
+/// The most calls a propagated change goes through ([`must_changes_through_calls`]).
+const MAX_CHANGE_HOPS: usize = 16;
 
 /// The classes of `pathlib` whose `/` and `joinpath` go below the path.
 const PATH_CLASSES: &[&str] = &[
@@ -154,9 +163,12 @@ impl PathChanges {
         out
     }
 
-    /// Add one more way to change `name`: the first one found stays.
+    /// Add one more way to change `name`: the first one found stays, and past
+    /// [`MAX_PATH_CHANGES`] paths no other is kept.
     pub(crate) fn add(&mut self, name: PathName, change: PathChange) {
-        self.0.entry(name).or_insert(change);
+        if self.0.len() < MAX_PATH_CHANGES {
+            self.0.entry(name).or_insert(change);
+        }
     }
 }
 
@@ -179,6 +191,8 @@ pub struct Held {
     pub opener: String,
     /// The span of the call opening it.
     pub opened_at: Span,
+    /// Iterating the handle to its end closes it (`HoldsPath::closes_when_exhausted`).
+    pub closes_when_exhausted: bool,
 }
 
 /// A change of a path at a call ([`PathCx::changed_paths`]).
@@ -378,10 +392,12 @@ impl<'f> PathCx<'_, '_, 'f> {
         let passed = |slot: &ArgSlot, default: bool| self.passed_bool(holder.inst, slot, default);
         let delayed =
             (holds.delayed_by.as_ref()).is_some_and(|delay| passed(delay, false) != Some(false));
+        let given =
+            (holds.unless_passed.iter()).any(|slot| self.passed_something(holder.inst, slot));
         let shares_delete = !holds.shares_delete_unless_false.is_empty()
             && !(holds.shares_delete_unless_false.iter())
                 .any(|slot| passed(slot, true) == Some(false));
-        if delayed || shares_delete {
+        if delayed || given || shares_delete {
             return None;
         }
         if holds.attr.is_some() {
@@ -391,6 +407,27 @@ impl<'f> PathCx<'_, '_, 'f> {
             });
         }
         self.term(self.slot_value(holder.inst, &holds.path)?)
+    }
+
+    /// Whether a call may pass something but `None` at `slot`.
+    fn passed_something(&self, inst: &Inst, slot: &ArgSlot) -> bool {
+        let none = |v: VarId| {
+            let literal = self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
+            matches!(
+                literal,
+                Some(InstKind::Const {
+                    literal: ConstLiteral::None,
+                    ..
+                })
+            )
+        };
+        call_operands(&inst.kind).is_some_and(|(_, args, kwargs, star_from)| {
+            match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
+                BoundArg::Unbound => false,
+                BoundArg::Var(v) => !none(v),
+                BoundArg::Unpacked => true,
+            }
+        })
     }
 
     /// The boolean a call passes at `slot`, `default` when it leaves the argument out; `None`
@@ -455,7 +492,7 @@ impl<'f> PathCx<'_, '_, 'f> {
             .collect()
     }
 
-    /// The path the change of a call's callees (`change`, at the call `inst` of `site`) names
+    /// The path `name`, which a callee bound by `bc` changes at the call `inst` of `site`, names
     /// in this function: the callee's parameter as the argument the call binds to it, with the
     /// attribute and the parts below it; a module global or a closure variable as it is. `None`
     /// for an argument unpacking may pass, the default of a parameter, and an attribute of a
@@ -464,12 +501,13 @@ impl<'f> PathCx<'_, '_, 'f> {
         &self,
         inst: &Inst,
         site: &crate::CallSite,
-        change: &SitePathChange<'_>,
+        bc: &crate::BoundCallee,
+        name: &PathName,
     ) -> Option<PathTerm> {
-        let ObjRef::Param { param, attr } = &change.name.obj else {
-            return Some(change.name.term());
+        let ObjRef::Param { param, attr } = &name.obj else {
+            return Some(name.term());
         };
-        let decl = self.tcx.project.function_decl(&change.bc.callee)?;
+        let decl = self.tcx.project.function_decl(&bc.callee)?;
         let i = usize::from(*param);
         let bound = site.binds_recv && !decl.is_staticmethod;
         let (recv, args, kwargs, star_from) = call_operands(&inst.kind)?;
@@ -500,7 +538,7 @@ impl<'f> PathCx<'_, '_, 'f> {
             }
             (Some(_), _) => None,
         };
-        let below = [passed.below, change.name.below.clone()].concat();
+        let below = [passed.below, name.below.clone()].concat();
         Some(PathTerm { base: base?, below })
     }
 
@@ -681,9 +719,9 @@ pub struct HandleSteps {
 impl HandleSteps {
     /// The handles `px`'s function opens with a `with` in the blocks a run reaches (`live`),
     /// and what each instruction does to them: the `with` takes one, and gives it back at its
-    /// exit, a `close()` of the handle gives it back, and so do a call handed the handle, which
-    /// may close it, and an instruction binding the name its path is reached by again
-    /// (`rebound`, [`locks::rebound_name`] and `ProjectIndex::site_rebinds`).
+    /// exit. Every other use of the handle that may close it gives it back too ([`Self::keeps`]),
+    /// and so does an instruction binding the name its path is reached by again (`rebound`,
+    /// [`locks::rebound_name`] and `ProjectIndex::site_rebinds`).
     pub fn of(
         px: &PathCx<'_, '_, '_>,
         live: &Live,
@@ -711,6 +749,7 @@ impl HandleSteps {
                     term,
                     opener: holder.symbol.to_owned(),
                     opened_at: holder.inst.span,
+                    closes_when_exhausted: holder.holds.closes_when_exhausted,
                 };
                 let k = steps.taken.add(inst.span, Some(*mgr), held);
                 steps.changes.insert((bb.id, i), Change::Take(k));
@@ -730,14 +769,11 @@ impl HandleSteps {
             for (i, inst) in bb.insts.iter().enumerate() {
                 let mut given: Vec<usize> = match &inst.kind {
                     InstKind::ExitWith { mgr, .. } => steps.taken.exited(*mgr, inst.span),
-                    InstKind::MethodCall { recv, method, .. } if method == "close" => {
-                        handle_of(*recv).cloned().unwrap_or_default()
-                    }
                     _ => Vec::new(),
                 };
-                if let Some((_, args, kwargs, _)) = call_operands(&inst.kind) {
-                    let passed = args.iter().chain(kwargs.iter().map(|(_, v)| v));
-                    given.extend(passed.filter_map(|v| handle_of(*v)).flatten());
+                for v in inst.kind.operands() {
+                    let ks = handle_of(v).into_iter().flatten();
+                    given.extend(ks.filter(|k| !Self::keeps(&inst.kind, v, steps.taken.item(**k))));
                 }
                 let names = rebound(inst);
                 if !names.is_empty() {
@@ -753,6 +789,22 @@ impl HandleSteps {
             }
         }
         steps
+    }
+
+    /// Whether `kind`, which reads the handle `v` holding `held`, leaves it open: its `with`
+    /// entering and leaving it, a copy, a call of one of its methods but `close`, a read of its
+    /// `name`, and a loop over it unless that closes it at its end. A call it is handed to, a
+    /// store, a closure capturing it, or another attribute (`buffer`, a bound `close`) may close
+    /// it.
+    fn keeps(kind: &InstKind, v: VarId, held: &Held) -> bool {
+        match kind {
+            InstKind::EnterWith { mgr, .. } | InstKind::ExitWith { mgr, .. } => *mgr == v,
+            InstKind::Copy { .. } => true,
+            InstKind::MethodCall { recv, method, .. } => *recv == v && method != "close",
+            InstKind::AttrLoad { attr, .. } => attr == "name",
+            InstKind::MakeIter { .. } => !held.closes_when_exhausted,
+            _ => false,
+        }
     }
 }
 
@@ -814,13 +866,12 @@ pub fn own_changes(
 }
 
 /// A path the project callees of a call site change whenever the call returns
-/// ([`crate::ProjectIndex::site_path_changes`]).
+/// ([`crate::ProjectIndex::site_path_changes`]), in the caller's names.
 #[derive(Debug, Clone)]
-pub struct SitePathChange<'s> {
-    /// How the call binds the first implementation's parameters.
-    pub bc: &'s crate::BoundCallee,
-    /// The path, in the names of the callees.
-    pub name: &'s PathName,
+pub struct SitePathChange<'s, K> {
+    /// The path, in the caller's names.
+    pub name: K,
+    pub kind: ChangeKind,
     pub symbol: &'s str,
     /// Starts with the hop of this call site; ends at the change.
     pub chain: SharedChain,
@@ -829,29 +880,36 @@ pub struct SitePathChange<'s> {
 impl crate::ProjectIndex {
     /// The paths every implementation the call at `site` (in file `path`) runs changes whenever
     /// it returns normally ([`Self::must_targets`]), under a name none of them may bind first
-    /// ([`locks::may_rebind`]): each with the first implementation's binding and chain.
-    pub fn site_path_changes<'s>(
+    /// ([`locks::may_rebind`]), each named in the caller by `in_caller` through the binding of
+    /// that implementation (implementations may bind keyword arguments to other positions):
+    /// those every implementation names the same, with the first one's chain.
+    pub fn site_path_changes<'s, K: PartialEq>(
         &'s self,
         path: &Path,
         site: &'s crate::CallSite,
-    ) -> Vec<SitePathChange<'s>> {
+        in_caller: impl Fn(&crate::BoundCallee, &PathName) -> Option<K>,
+    ) -> Vec<SitePathChange<'s, K>> {
         let targets = self.must_targets(path, site).unwrap_or_default();
-        let Some((first, rest)) = targets.split_first() else {
-            return Vec::new();
-        };
         let changes = |t: &crate::callgraph::MustTarget<'s>| {
             (t.facts.path_changes.as_deref().into_iter())
                 .flat_map(|p| &p.0)
                 .filter(|(name, _)| !locks::may_rebind(t.facts, &name.obj))
+                .filter_map(|(name, change)| Some((in_caller(t.bc, name)?, name.kind, change)))
                 .collect::<Vec<_>>()
         };
+        let Some((first, rest)) = targets.split_first() else {
+            return Vec::new();
+        };
         let others: Vec<_> = rest.iter().map(changes).collect();
+        let every = |key: &K, kind: ChangeKind| {
+            (others.iter()).all(|o| o.iter().any(|(k, c, _)| k == key && *c == kind))
+        };
         changes(first)
             .into_iter()
-            .filter(|(name, _)| others.iter().all(|o| o.iter().any(|(n, _)| n == name)))
-            .map(|(name, change)| SitePathChange {
-                bc: first.bc,
+            .filter(|(key, kind, _)| every(key, *kind))
+            .map(|(name, kind, change)| SitePathChange {
                 name,
+                kind,
                 symbol: &change.symbol,
                 chain: crate::callgraph::extend_chain(&first.lead, &change.chain, first.rewrite),
             })
@@ -861,8 +919,9 @@ impl crate::ProjectIndex {
 
 /// Add to `s` the paths it changes through the project calls it has made whenever it returns
 /// ([`crate::OnEveryReturn::returned`]): each path every implementation of such a call changes
-/// whenever it returns ([`crate::ProjectIndex::site_path_changes`]), in the function's names.
-/// A caller asks a name bound to two definitions nothing ([`crate::ProjectIndex::must_targets`]).
+/// whenever it returns ([`crate::ProjectIndex::site_path_changes`]), in the function's names,
+/// through at most [`MAX_CHANGE_HOPS`] calls. A caller asks a name bound to two definitions
+/// nothing ([`crate::ProjectIndex::must_targets`]).
 pub(crate) fn must_changes_through_calls(
     index: &crate::ProjectIndex,
     sites: &[(std::path::PathBuf, usize)],
@@ -874,20 +933,21 @@ pub(crate) fn must_changes_through_calls(
         if site.project_callees().is_empty() || !site.on_every_return.returned {
             continue;
         }
-        for change in index.site_path_changes(path, site) {
-            let Some(obj) = change.name.obj.through(change.bc) else {
-                continue;
-            };
-            let name = PathName {
-                obj,
-                below: change.name.below.clone(),
-                kind: change.name.kind,
-            };
-            let change = PathChange {
-                symbol: change.symbol.to_owned(),
-                chain: change.chain,
-            };
-            found.add(name, change);
+        let in_caller = |bc: &crate::BoundCallee, name: &PathName| {
+            Some(PathName {
+                obj: name.obj.through(bc)?,
+                below: name.below.clone(),
+                kind: name.kind,
+            })
+        };
+        let changes = index.site_path_changes(path, site, in_caller);
+        for change in changes
+            .into_iter()
+            .filter(|c| c.chain.len() <= MAX_CHANGE_HOPS)
+        {
+            let symbol = change.symbol.to_owned();
+            let chain = change.chain;
+            found.add(change.name, PathChange { symbol, chain });
         }
     }
     if !found.0.is_empty() {

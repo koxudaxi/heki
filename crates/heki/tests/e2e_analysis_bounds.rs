@@ -18599,6 +18599,33 @@ fn platform_tests_before_a_change_take_linear_steps() {
     assert_eq!(lines, [&json!(8 + 2 * n)], "{diags:#?}");
 }
 
+/// A chain of thousands of helpers, each deleting a file of its own below the directory it is
+/// given and then calling the next, under a function holding the first file open (`EFF125`):
+/// each helper keeps a bounded number of the paths changed below it, so the facts grow with the
+/// chain. The call into the chain is reported.
+#[test]
+fn a_chain_of_cleanup_helpers_keeps_bounded_path_facts() {
+    let shape = |n: usize| {
+        let mut src = String::from(
+            "import os\n\n\ndef hold(root):\n    with open(os.path.join(root, \"0.tmp\")) as handle:\n        handle.read()\n        clean0(root)\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "\n\ndef clean{i}(root):\n    os.unlink(os.path.join(root, \"{i}.tmp\"))\n"
+            ));
+            if i + 1 < n {
+                src.push_str(&format!("    clean{}(root)\n", i + 1));
+            }
+        }
+        let p = Project::new(&format!("bounds_path_held_chain_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let diags = past_budgets(2_000, &[], shape, |p| counted_for(p, "EFF125"));
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(7)], "{diags:#?}");
+}
+
 /// `heki check --select <code>` of `p`, with the steps of its walks.
 fn counted_for(p: &Project, code: &str) -> (Vec<Value>, StepsByOwner) {
     let path = p.dir.join(".walk-steps.json");

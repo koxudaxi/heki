@@ -93,7 +93,9 @@ opaque_to_layer3 = true
 # listing holds its directory, so a rename, a replace or a deletion of the path, or of a directory
 # above it, fails with `PermissionError` while the handle is open. `tempfile.NamedTemporaryFile`
 # holds its own `name`, and with `delete` and `delete_on_close` true it opens with `O_TEMPORARY`,
-# which shares delete. `changes_paths`: the calls renaming, replacing or deleting a path, the
+# which shares delete. A handle the call gets from the caller (`fileobj`, `opener`) is no hold
+# heki can name (`unless_passed`), and a listing closes when its iteration ends
+# (`closes_when_exhausted`). `changes_paths`: the calls renaming, replacing or deleting a path, the
 # paths they take away (`removes`) and the one they take the place of (`replaces`). The
 # destination of `shutil.move` is left out: a directory takes the source inside it, and a file
 # held open is overwritten by a copy when the rename fails.
@@ -107,7 +109,7 @@ effects = ["blocking_fs"]
 exit_suppresses = false
 items = "lines"
 file_object = { file = { arg = 0, param = "file" }, mode = { arg = 1, param = "mode" }, buffering = { arg = 2, param = "buffering" } }
-holds_path = { path = { arg = 0, param = "file" } }
+holds_path = { path = { arg = 0, param = "file" }, unless_passed = [{ arg = 7, param = "opener" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -116,7 +118,7 @@ path_access = { op = "read", path = { arg = 0, param = "file" } }
 effects = ["blocking_fs"]
 items = "lines"
 file_object = { file = { arg = 0, param = "file" }, mode = { arg = 1, param = "mode" }, buffering = { arg = 2, param = "buffering" } }
-holds_path = { path = { arg = 0, param = "file" } }
+holds_path = { path = { arg = 0, param = "file" }, unless_passed = [{ arg = 7, param = "opener" }] }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -859,7 +861,7 @@ symbol = "os.scandir"
 path_access = { op = "list", path = { arg = 0, param = "path" } }
 effects = ["blocking_fs"]
 items = "entries"
-holds_path = { path = { arg = 0, param = "path" } }
+holds_path = { path = { arg = 0, param = "path" }, closes_when_exhausted = true }
 opaque_to_layer3 = true
 
 [[entries]]
@@ -1679,7 +1681,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "tarfile.open"
-holds_path = { path = { arg = 0, param = "name" } }
+holds_path = { path = { arg = 0, param = "name" }, unless_passed = [{ arg = 2, param = "fileobj" }] }
 opaque_to_layer3 = true
 
 [[entries]]

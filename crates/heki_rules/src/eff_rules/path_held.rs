@@ -16,8 +16,8 @@ use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_ast::text;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
-use heki_effect::fs_paths::{ChangeKind, HandleSteps, Held, PathBase, PathCx, PathTerm};
-use heki_effect::held;
+use heki_effect::fs_paths::{self, ChangeKind, HandleSteps, Held, PathBase, PathCx, PathTerm};
+use heki_effect::held::{self, Change};
 use heki_effect::locks::{self, ObjRef};
 use heki_effect::ownership;
 use heki_effect::{CallHop, FuncKey, anchors_call_site};
@@ -133,21 +133,32 @@ fn findings(
                 .collect();
                 if anchors_call_site(&inst.kind) {
                     for site in sites.at(&px.key.qualname, inst.span) {
-                        for change in cx.index.site_path_changes(&unit.input.path, site) {
-                            if let Some(term) = px.site_change_term(inst, site, &change) {
-                                let chain = heki_effect::owned_chain(&change.chain);
-                                changes.push((
-                                    term,
-                                    change.name.kind,
-                                    change.symbol.to_owned(),
-                                    chain,
-                                ));
-                            }
+                        let in_caller =
+                            |bc: &heki_effect::BoundCallee, name: &fs_paths::PathName| {
+                                px.site_change_term(inst, site, bc, name)
+                            };
+                        for change in cx
+                            .index
+                            .site_path_changes(&unit.input.path, site, in_caller)
+                        {
+                            let chain = heki_effect::owned_chain(&change.chain);
+                            changes.push((
+                                change.name,
+                                change.kind,
+                                change.symbol.to_owned(),
+                                chain,
+                            ));
                         }
                     }
                 }
+                // A call handed the handle, or binding the name of its path, may close it or
+                // bind the name before it makes its change.
+                let mut before_change = state.clone();
+                if let Some(given @ Change::Give(_)) = steps.changes.get(&(bb, i)) {
+                    before_change.apply(Some(given));
+                }
                 for (changed, kind, symbol, chain) in changes {
-                    let held = (state.ones())
+                    let held = (before_change.ones())
                         .filter(|k| kind.takes(&changed, &steps.taken.item(*k).term))
                         .min_by_key(|k| steps.taken.span(*k).start);
                     if let Some(held) = held {
