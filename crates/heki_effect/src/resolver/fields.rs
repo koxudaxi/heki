@@ -12,8 +12,8 @@ use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
     Asker, CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl,
-    KeyKind, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind,
-    Symbol, TypeCtx, dataclass_args, decorator_parts, keyword_bool, qualifiers, unquote,
+    KeyKind, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, ProjectDecls, ReadOnlyKind, Symbol,
+    TypeCtx, dataclass_args, decorator_parts, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -264,12 +264,13 @@ fn class_fields(
     let by = match (named_tuple, decorator) {
         (true, None) => Generated::NamedTuple,
         (false, Some(args)) => {
-            if !init_left_on(&args) {
+            // `init` left on: no `init=` other than `True`, and without one no `**` mapping.
+            if args.flag("init", true) != Some(true) {
                 return None;
             }
-            kw_only = PassedFlag::of_args(&args, "kw_only").or(Some(false))?;
+            kw_only = args.flag("kw_only", false)?;
             Generated::Dataclass {
-                frozen: keyword_bool(&args, "frozen") == Some(true),
+                frozen: args.flag("frozen", false) == Some(true),
             }
         }
         // Which decorator, base or metaclass carries a transform, and so whether the fields are
