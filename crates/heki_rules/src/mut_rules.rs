@@ -1473,14 +1473,15 @@ impl ContractTarget {
     }
 
     /// What the class family has of the names the target's glob may name on an object of
-    /// unknown class ([`GlobNames`]). `None` when its member is no glob, whose matches there take
-    /// nothing of the family ([`Self::matches_on_unknown`]).
+    /// unknown class ([`GlobNames`]). `None` when its member is no glob and no `exclude` entry may
+    /// take it from the classes, whose matches there take nothing of the family
+    /// ([`Self::matches_on_unknown`]).
     pub(crate) fn glob_names(
         &self,
         members: &ClassMembers<'_>,
         decls: &ProjectDecls,
     ) -> Option<GlobNames> {
-        let pattern = self.attr.as_ref().filter(|p| p.is_glob())?;
+        let pattern = (self.attr.as_ref()).filter(|p| p.is_glob() || !self.exclude.is_empty())?;
         Some(self.family_members(members, decls).named_by(pattern))
     }
 
