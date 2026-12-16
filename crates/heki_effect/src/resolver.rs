@@ -12849,9 +12849,8 @@ impl ProjectDecls {
     /// class ([`Self::class_targets`]): no project class, or one whose lookup of
     /// `__init__` meets no binding heki does not name and no `def` only type checkers see (a
     /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
-    /// `def` on some paths a `def` of a later class. Heki reads that `__init__` only where every
-    /// `class` statement the instance may come from is the last
-    /// ([`Self::known_by_last_statements`]).
+    /// `def` on some paths a `def` of a later class. The class takes `__init__` alike on every MRO
+    /// another `class` statement may give it ([`Self::found_alike_on_paths`]).
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -12859,7 +12858,7 @@ impl ProjectDecls {
         };
         !self.is_project_class(class) || {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
-            self.known_by_last_statements(class, class)
+            self.found_alike_on_paths(class, "__init__", None)
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
