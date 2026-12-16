@@ -82,6 +82,20 @@ pub struct LocalOrigins {
     pub results: Vec<ResultOf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<u32>,
+    /// The one item of a module global that every held object the walk found is ([`HeldSlot`]),
+    /// when there is one: none when it found no held object or one kept elsewhere. Propagation
+    /// clears it for a returned value when a call or phi it may be adds held state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_in: Option<HeldSlot>,
+}
+
+/// An item of a module global at a constant string key (`_cache["hosts"]`): the object it holds
+/// is held state, which a removal of the item (`_cache.pop("hosts")`, `del _cache["hosts"]`)
+/// leaves held by no one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HeldSlot {
+    pub global: String,
+    pub key: String,
 }
 
 impl LocalOrigins {
@@ -133,6 +147,7 @@ pub(crate) static NO_RETURN_ORIGINS: ReturnOrigins = ReturnOrigins {
         },
         results: Vec::new(),
         nodes: Vec::new(),
+        held_in: None,
     },
     nodes: Vec::new(),
     ways: Vec::new(),
@@ -620,8 +635,9 @@ pub enum ParamRole {
     Packed,
 }
 
-/// What the function stores where, per stored value: the place and the block of the store.
-pub(crate) type Kept<'i> = FxHashMap<VarId, Vec<(Place<'i>, heki_ir::BlockId)>>;
+/// What the function stores where, per stored value: the place, the block of the store, and the
+/// constant string key of an item store (`c["k"] = v`).
+pub(crate) type Kept<'i> = FxHashMap<VarId, Vec<(Place<'i>, heki_ir::BlockId, Option<&'i str>)>>;
 
 /// A root of the backward walk: a value and its part, and the block it is returned from (none
 /// when it is not a return, or is met through a phi node, which every store may reach).
@@ -643,7 +659,9 @@ pub(crate) enum Part {
 /// one, and one stored in a global or a closure cell is held; a root returned from a block
 /// (`at`) takes only the stores that can run before it (`reaches`). A project call's result is one of
 /// the `results`, which propagation resolves with what its callees return. A phi other than a
-/// root is one of the `nodes` ([`OriginNodes`]), walked once from it.
+/// root is one of the `nodes` ([`OriginNodes`]), walked once from it. Where every held object
+/// found is the item of a module global at one constant key, read there (`G["k"]`,
+/// `G.get("k")`) or stored there (`G["k"] = v`), that item is `held_in`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn origins_of<'i>(
     defs: &FxHashMap<VarId, &'i Inst>,
@@ -653,18 +671,27 @@ pub(crate) fn origins_of<'i>(
     source_of: impl Fn(&'i Inst) -> Source<'i>,
     param_of: impl Fn(VarId) -> Option<ParamRole>,
     slice_copies: impl Fn(VarId) -> bool,
-    kept: &Kept<'_>,
+    kept: &Kept<'i>,
     reaches: impl Fn(heki_ir::BlockId, heki_ir::BlockId) -> bool,
     nodes: &mut OriginNodes,
 ) -> LocalOrigins {
     let mut out = LocalOrigins::default();
-    let mut seen: FxHashSet<Root> = FxHashSet::default();
-    let mut work: Vec<Root> = roots.to_vec();
-    while let Some((var, part, at)) = work.pop() {
-        if !seen.insert((var, part, at)) {
+    // Each value with the constant key the object sought is an item of it at, when the walk
+    // stepped into its items through one (`G["k"]`): the item of a global it may be.
+    let mut seen: FxHashSet<(Root, Option<&str>)> = FxHashSet::default();
+    let mut work: Vec<(Root, Option<&str>)> = roots.iter().map(|r| (*r, None)).collect();
+    // The items of globals the held objects found are (`None`: one held elsewhere).
+    let mut slots: Vec<Option<(&str, &str)>> = Vec::new();
+    while let Some(((var, part, at), key)) = work.pop() {
+        if !seen.insert(((var, part, at), key)) {
             continue;
         }
         nodes.steps += 1;
+        // The key of the item `var`'s definition reads, for a step into the items of its operand.
+        let item = || match part {
+            Part::Object => defs.get(&var).and_then(|i| item_key(defs, &i.kind)),
+            Part::Element => None,
+        };
         if let Some(role) = param_of(var) {
             match (role, part) {
                 (ParamRole::Plain(i), Part::Object) if i < 64 => out.known.params |= 1u64 << i,
@@ -672,20 +699,29 @@ pub(crate) fn origins_of<'i>(
                     out.known.elements |= 1u64 << i;
                 }
                 (ParamRole::Packed, Part::Object) => out.known.new = true,
-                _ => out.known.held = true,
+                _ => {
+                    out.known.held = true;
+                    slots.push(None);
+                }
             }
             continue;
         }
         if let Some(into) = kept.get(&var) {
             let mut stored = false;
-            for (place, block) in into {
+            for (place, block, store_key) in into {
                 if at.is_some_and(|ret| !reaches(*block, ret)) {
                     continue;
                 }
                 stored = true;
                 match place {
-                    Place::Object(c) => work.push((*c, Part::Element, None)),
-                    Place::Global(_) | Place::Cell(_) => out.known.held = true,
+                    Place::Object(c) => {
+                        let key = store_key.filter(|_| part == Part::Object);
+                        work.push(((*c, Part::Element, None), key));
+                    }
+                    Place::Global(_) | Place::Cell(_) => {
+                        out.known.held = true;
+                        slots.push(None);
+                    }
                 }
             }
             if stored {
@@ -698,7 +734,7 @@ pub(crate) fn origins_of<'i>(
                     phi.incoming
                         .iter()
                         .filter(|(from, _)| live.edge(*from, *block))
-                        .map(|(_, v)| (*v, part, at)),
+                        .map(|(_, v)| ((*v, part, at), key)),
                 );
             } else {
                 out.nodes.push(nodes.id((var, part)));
@@ -710,21 +746,30 @@ pub(crate) fn origins_of<'i>(
             Source::New => out.known.new |= part == Part::Object,
             Source::Copy(copied) => match part {
                 Part::Object => out.known.new = true,
-                Part::Element => work.extend(copied.iter().map(|v| (*v, Part::Element, at))),
+                Part::Element => {
+                    work.extend(copied.iter().map(|v| ((*v, Part::Element, at), None)))
+                }
             },
-            Source::Held(_) => out.known.held = true,
-            Source::Same(v) => work.push((v, part, at)),
-            Source::Element(v) => work.push((v, Part::Element, at)),
+            Source::Held(holder) => {
+                out.known.held = true;
+                slots.push(match holder {
+                    Holder::Global(g) if part == Part::Element => key.map(|k| (g, k)),
+                    _ => None,
+                });
+            }
+            Source::Same(v) => work.push(((v, part, at), key)),
+            Source::Element(v) => work.push(((v, Part::Element, at), item())),
             Source::ElementOr(v, default) => {
-                work.push((v, Part::Element, at));
-                work.push((default, part, at));
+                work.push(((v, Part::Element, at), item()));
+                work.push(((default, part, at), key));
             }
             Source::HeldOr(_, default) => {
                 out.known.held = true;
-                work.push((default, part, at));
+                slots.push(None);
+                work.push(((default, part, at), key));
             }
             Source::Slice(v) if slice_copies(v) => out.known.new |= part == Part::Object,
-            Source::Slice(v) => work.push((v, part, at)),
+            Source::Slice(v) => work.push(((v, part, at), None)),
             Source::Project => out.results.push(ResultOf {
                 span: defs[&var].span,
                 element: part == Part::Element,
@@ -732,7 +777,32 @@ pub(crate) fn origins_of<'i>(
             Source::Unknown => {}
         }
     }
+    out.held_in = match slots.split_first() {
+        Some((Some((global, key)), rest)) if rest.iter().all(|s| *s == Some((global, key))) => {
+            Some(HeldSlot {
+                global: (*global).to_owned(),
+                key: (*key).to_owned(),
+            })
+        }
+        _ => None,
+    };
     out
+}
+
+/// The constant string key the item load `kind` reads: `obj["k"]`, or `obj.get("k")`,
+/// `obj.pop("k")`, `obj.setdefault("k", d)` with the key spelled as a literal.
+fn item_key<'i>(defs: &FxHashMap<VarId, &'i Inst>, kind: &'i InstKind) -> Option<&'i str> {
+    match kind {
+        InstKind::SubscriptLoad { key_const, .. } => key_const.as_deref(),
+        InstKind::MethodCall { args, .. } => match defs.get(args.first()?).map(|i| &i.kind) {
+            Some(InstKind::Const {
+                literal: heki_ir::ConstLiteral::Str(k),
+                ..
+            }) => Some(k.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[cfg(test)]

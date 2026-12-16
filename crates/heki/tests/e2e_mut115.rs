@@ -3182,3 +3182,85 @@ fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
         "{diags:#?}"
     );
 }
+
+/// Helpers handed a copy of the caller's list of lists that change the inner lists they iterate
+/// (`group.remove(x)`, an item store or delete): a shallow copy shares those lists, so the
+/// caller's lists change, also for a working copy handed to such a helper on each turn and read
+/// again. A helper setting an attribute of each element it iterates changes them as a loop over
+/// the copy would, on purpose, and the function's own loop over its copy is not reported.
+const INNER_LISTS: &str = r#"def _drop_pair(groups, index):
+    for group in groups:
+        if index in group:
+            at = group.index(index)
+            group.remove(group[at ^ 1])
+            group.remove(index)
+
+
+def clear_all(groups: list[list[int]]) -> None:
+    for group in groups:
+        group.clear()
+
+
+def zero_first(groups):
+    for group in groups:
+        group[0] = 0
+
+
+def drop_first(groups):
+    for group in groups:
+        del group[0]
+
+
+def mark_all(leaves):
+    for leaf in leaves:
+        leaf.done = True
+
+
+def canonical(groups, order):
+    work = groups[:]
+    result = []
+    for index in order:
+        result.append([len(group) for group in work])
+        _drop_pair(work, index)
+    return result
+
+
+def cleared(groups: list[list[int]], at: int) -> None:
+    clear_all(groups[at:])
+
+
+def zeroed(groups):
+    zero_first(list(groups))
+
+
+def dropped(groups, at):
+    drop_first(groups[at:])
+
+
+def marked(leaves, at):
+    mark_all(leaves[at:])
+
+
+def canonical_inline(groups, order):
+    work = groups[:]
+    result = []
+    for index in order:
+        result.append([len(group) for group in work])
+        for group in work:
+            if index in group:
+                group.remove(index)
+    return result
+"#;
+
+#[test]
+fn mut115_reports_a_helper_changing_the_inner_lists_of_a_copy_it_iterates() {
+    let p = Project::new("mut115_inner_lists");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/pairs.py", INNER_LISTS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/pairs.py"),
+        vec![(34, false), (39, false), (43, false), (47, false)],
+        "{diags:#?}"
+    );
+}

@@ -34,7 +34,7 @@ use heki_effect::{
     BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, GuardTest, InputGuard,
     SiteRole, TypeCtx, Val, container_mutator, param_change_at, self_aliases,
 };
-use heki_ir::walk::{Budget, FnShape, ReadLog as _};
+use heki_ir::walk::{Budget, Def, FnShape, ReadLog as _};
 use heki_ir::{
     BlockId, CompareOpKind, ConstLiteral, DominatorTree, FunctionId, Inst, InstKind, IrFunction,
     PhiNode, Terminator, UnaryOpKind, VarId,
@@ -1213,11 +1213,11 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         out
     }
 
-    /// A value stored in `self.<attr>` at `inst`.
-    fn self_store(&self, inst: &'a Inst) -> Option<(&'a str, &Own)> {
+    /// A value stored in `self.<attr>` at `inst`, and what it holds.
+    fn self_store(&self, inst: &'a Inst) -> Option<(&'a str, VarId, &Own)> {
         match &inst.kind {
             InstKind::AttrStore { obj, attr, value } if self.self_vars.contains(obj) => {
-                Some((attr.as_str(), self.own.get(value)?))
+                Some((attr.as_str(), *value, self.own.get(value)?))
             }
             _ => None,
         }
@@ -1247,6 +1247,68 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         (o.borrowed.as_ref() == Some(&place)).then_some(o)
     }
 
+    /// Whether the instruction at `before` runs before the one at `at` on every path to it.
+    fn runs_before(&self, (d, i): (BlockId, usize), (b, j): (BlockId, usize)) -> bool {
+        if d == b {
+            return i < j;
+        }
+        // An exception raised in the block before the instruction may take a handler to the
+        // later one.
+        self.shape.dominators().dominates(d, b) && self.f.block(d).exc_target.is_none()
+    }
+
+    /// Whether the object `v` holds at the instruction at `at` is a project call's result that
+    /// is held by nothing any more where it is borrowed: every callee of the call keeps the state
+    /// it returns in one item of a global of this module ([`ownership::LocalOrigins::held_in`]),
+    /// and the function removes that item (`G.pop("k")`, `del G["k"]`) after the call and before
+    /// `at` on every path. On the other paths the result is a new object.
+    fn released(&self, v: VarId, at: (BlockId, usize)) -> bool {
+        let root = self.shape.copy_root(v);
+        let (Some(o), Def::Inst(b, i)) = (self.own.get(&root), self.shape.def(root)) else {
+            return false;
+        };
+        if !matches!(o.borrowed, Some(Borrow::Returned(_))) || o.defaulted.is_some() || o.several {
+            return false;
+        }
+        let call = &self.f.block(b).insts[i as usize];
+        let site = (self.getter_call(call).or_else(|| self.call_of(call))).and_then(|c| c.site);
+        let slots = site.iter().flat_map(|s| s.project_callees()).map(|bc| {
+            (bc.callee.module == self.key.module)
+                .then(|| self.u.cx.index.summary(&bc.callee))
+                .flatten()
+                .and_then(|s| s.return_origin_facts().returned.held_in.as_ref())
+        });
+        let Some(Some(slot)) = slots.reduce(|a, b| a.filter(|_| a == b)) else {
+            return false;
+        };
+        let global = |obj: VarId| {
+            matches!(
+                self.defs.get(&self.shape.copy_root(obj)).map(|i| &i.kind),
+                Some(InstKind::LoadGlobal { name, .. }) if *name == slot.global
+            )
+        };
+        let removes = |inst: &Inst| match &inst.kind {
+            InstKind::SubscriptDelete { obj, key_const, .. } => {
+                key_const.as_deref() == Some(slot.key.as_str()) && global(*obj)
+            }
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if method == "pop" => {
+                (args.first()).and_then(|k| self.shape.str_const(*k)) == Some(slot.key.as_str())
+                    && global(*recv)
+            }
+            _ => false,
+        };
+        let call_at = (b, i as usize);
+        (self.f.blocks.iter().filter(|b| self.live.block(b.id))).any(|block| {
+            (block.insts.iter().enumerate()).any(|(j, inst)| {
+                removes(inst)
+                    && self.runs_before(call_at, (block.id, j))
+                    && self.runs_before((block.id, j), at)
+            })
+        })
+    }
+
     fn report(&self, out: &mut Vec<Diagnostic>) {
         self.report_erased_causes(out);
         let mut stores: Vec<(Span, &'a str, &Own)> = Vec::new();
@@ -1257,7 +1319,11 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let mut at: FxHashMap<Span, (BlockId, usize)> = FxHashMap::default();
         for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
             for (i, inst) in block.insts.iter().enumerate() {
-                if let Some((attr, o)) = self.self_store(inst).filter(|(_, o)| o.is_conditional()) {
+                let conditional =
+                    |v: VarId, o: &Own| o.is_conditional() && !self.released(v, (block.id, i));
+                if let Some((attr, _, o)) =
+                    self.self_store(inst).filter(|(_, v, o)| conditional(*v, o))
+                {
                     stores.push((inst.span, attr, o));
                 }
                 settled.extend(self.settled(inst));
@@ -1265,7 +1331,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                     let Some(o) = self.own.get(&change.var) else {
                         continue;
                     };
-                    if o.is_conditional() {
+                    if conditional(change.var, o) {
                         at.entry(change.span).or_insert((block.id, i));
                         changes.push((change, o));
                     } else if let Some(p) = o.only_param().filter(|_| change.via.is_empty()) {
@@ -1276,18 +1342,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         }
         // A change that runs after the function has changed the parameter's object itself on
         // every path changes nothing the caller would not see changed anyway.
-        let dominators = self.shape.dominators();
-        let changed_before = |p: &Borrow, (b, j): (BlockId, usize)| {
-            param_changes.iter().any(|&(q, (d, i))| {
-                q == p
-                    && if d == b {
-                        i < j
-                    } else {
-                        // An exception raised in the block before its change may take a
-                        // handler to the later change.
-                        dominators.dominates(d, b) && self.f.block(d).exc_target.is_none()
-                    }
-            })
+        let changed_before = |p: &Borrow, at: (BlockId, usize)| {
+            (param_changes.iter()).any(|&(q, before)| q == p && self.runs_before(before, at))
         };
         let stored: FxHashSet<&Own> = stores.iter().map(|(_, _, o)| *o).collect();
         // One report per value, at its first change; a settled value or a memo is never one.

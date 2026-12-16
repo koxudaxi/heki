@@ -3002,3 +3002,132 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
         "{diags:#?}"
     );
 }
+
+/// A cache a module keeps in an item of a global: what the callee returns is that item, or a new
+/// object where it does not fill the cache. A caller that removes the item (`pop`, `del`) after
+/// the call and before the change, on every path, changes an object nothing else holds. A removal
+/// before the call, of another key, on one branch, after the change, or of another module's
+/// global leaves the report.
+const REMOVED_FROM_THE_CACHE: &str = r#"_context = {}
+
+
+def _list_hosts(path):
+    try:
+        return _context["hosts"]
+    except KeyError:
+        ret = {}
+        try:
+            with open(path) as handle:
+                for line in handle:
+                    ip, *names = line.split()
+                    ret.setdefault(ip, []).extend(names)
+        except OSError:
+            return ret
+        _context["hosts"] = ret
+        return ret
+
+
+def _rows(path):
+    cached = _context.get("rows")
+    if cached is not None:
+        return cached
+    rows = []
+    try:
+        with open(path) as handle:
+            rows.extend(handle)
+    except OSError:
+        return rows
+    _context["rows"] = rows
+    return rows
+
+
+def add_host(path, ip, alias):
+    hosts = _list_hosts(path)
+    # the next read goes back to the file
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, []).append(alias)
+    return hosts
+
+
+def add_host_del(path, ip, alias):
+    hosts = _list_hosts(path)
+    del _context["hosts"]
+    for known in hosts.values():
+        if alias in known:
+            return hosts
+    hosts.setdefault(ip, []).append(alias)
+    return hosts
+
+
+def add_row(path, row):
+    rows = _rows(path)
+    _context.pop("rows")
+    rows.append(row)
+
+
+class Table:
+    def __init__(self, path):
+        hosts = _list_hosts(path)
+        _context.pop("hosts", None)
+        self.hosts = hosts
+
+    def add(self, ip):
+        self.hosts.setdefault(ip, [])
+
+
+def popped_first(path, ip, alias):
+    _context.pop("hosts", None)
+    hosts = _list_hosts(path)
+    hosts.setdefault(ip, []).append(alias)
+
+
+def other_key(path, ip, alias):
+    hosts = _list_hosts(path)
+    _context.pop("rows", None)
+    hosts.setdefault(ip, []).append(alias)
+
+
+def one_branch(path, ip, alias, fresh):
+    hosts = _list_hosts(path)
+    if fresh:
+        _context.pop("hosts", None)
+    hosts.setdefault(ip, []).append(alias)
+
+
+def popped_after(path, ip, alias):
+    hosts = _list_hosts(path)
+    hosts.setdefault(ip, []).append(alias)
+    _context.pop("hosts", None)
+"#;
+
+const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
+
+_context = {}
+
+
+def add_host_elsewhere(path, ip, alias):
+    hosts = _list_hosts(path)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, []).append(alias)
+"#;
+
+#[test]
+fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_change() {
+    let p = Project::new("mut112_removed_from_the_cache");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/hosts.py", REMOVED_FROM_THE_CACHE)
+        .write("pkg/elsewhere.py", REMOVED_ELSEWHERE);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let (s, o) = ("pkg/hosts.py", "pkg/elsewhere.py");
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(o, 9, "add_host_elsewhere", "hosts"),
+            d(s, 71, "popped_first", "hosts"),
+            d(s, 77, "other_key", "hosts"),
+            d(s, 84, "one_branch", "hosts"),
+            d(s, 89, "popped_after", "hosts"),
+        ],
+        "{diags:#?}"
+    );
+}
