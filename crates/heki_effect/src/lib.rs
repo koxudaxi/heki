@@ -3868,8 +3868,8 @@ pub struct CallSite {
 /// ([`CallSite::one_of`]): the `at`-th of `of` (an object heki does not resolve has no site).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OneOfTarget {
-    pub at: u8,
-    pub of: u8,
+    pub at: u16,
+    pub of: u16,
 }
 
 /// The locks the caller of a call certainly holds ([`CallSite::locks`]); one byte, as a call
