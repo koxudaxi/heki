@@ -5074,7 +5074,7 @@ fn a_class_an_attribute_holds_only_under_a_test_of_a_fixed_attribute() {
     check_marks(
         "guards_bound_attribute",
         &[("pkg/__init__.py", ""), ("pkg/bound.py", BOUND)],
-        &["--extend-select", "EFF105", "--heuristic"],
+        &["--extend-select", "EFF105"],
         &["EFF105"],
     );
 }
