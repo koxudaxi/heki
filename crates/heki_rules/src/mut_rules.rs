@@ -1908,6 +1908,7 @@ impl<'a> FamilyMembers<'a> {
                 .map(str::to_owned)
                 .collect(),
             any: self.any,
+            by_name: self.by_name,
         }
     }
 }
@@ -1921,11 +1922,17 @@ pub(crate) struct GlobNames {
     names: BTreeSet<String>,
     /// Some class of the family may have any member.
     any: bool,
+    /// The target names its written-out name whether or not the family has it
+    /// ([`FamilyMembers::by_name`]).
+    by_name: bool,
 }
 
 impl GlobNames {
     /// What the family has of the member `attr` ([`FamilyMembers::membership`]).
     pub(crate) fn membership(&self, attr: &str) -> Membership {
+        if self.by_name {
+            return Membership::Has;
+        }
         membership_of(|name| self.names.contains(name), self.any, attr)
     }
 }
