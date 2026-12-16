@@ -12274,8 +12274,11 @@ impl ProjectDecls {
     /// which the class alias lookup and [`Self::runs_a_target`] read there; along another, heki
     /// follows no binding but a method ([`Lookup::methods`]). An MRO no class of which has the
     /// method adds no target (the call raises there), nor does one along which a class binds the
-    /// name to another value or a base heki knows nothing of may define it: a call on a class with
-    /// several MROs is never complete ([`Self::known_by_last_statements`]).
+    /// name to another value or a base heki knows nothing of may define it. Of a class with
+    /// several MROs, neither does a library method the catalog says nothing of (a special method
+    /// any class has, such as the `__init__` of a class an optional dependency defines): it gives
+    /// the call no fact. A call on such a class is never complete
+    /// ([`Self::known_by_last_statements`]).
     fn path_targets<'s>(
         &'s self,
         class: &'s str,
@@ -12284,6 +12287,7 @@ impl ProjectDecls {
         overridden: bool,
         kb: &'s EffectiveEcosystemKb,
     ) -> impl Iterator<Item = Callee> + 's {
+        let several = matches!(self.mros_on_paths(class, Chase::Bases), OnPaths::Many(_));
         let paths = self.lookups_on_paths(class, method, skip_self, Chase::Bases);
         paths
             .enumerate()
@@ -12297,7 +12301,11 @@ impl ProjectDecls {
                     true if overridden || (at > 0 && !lookup.unbound()) => return None,
                     true => (self.inherited_external(&order, method, skip_self, kb)).callee(self),
                 };
-                (!matches!(target, Callee::Unresolved)).then_some(target)
+                let known = match &target {
+                    Callee::External(symbol) => !several || self.catalog(kb, symbol).is_some(),
+                    other => !matches!(other, Callee::Unresolved),
+                };
+                known.then_some(target)
             })
     }
 
