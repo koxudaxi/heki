@@ -12169,9 +12169,17 @@ impl<'a> Extractor<'a> {
         let project = self.cx.project;
         // A member whose own lookup heki does not resolve (a method bound after the body) may
         // find it, unless the member has no attribute of the name at all.
+        let lacks = |m: &UnionMember, name: &str| {
+            project.lacks_member(&m.class, name, self.cx.kb)
+                && !project.lookup_rebound(
+                    &project.lineage(&m.class, true).mro,
+                    name,
+                    self.cx.asker(),
+                )
+        };
         let finds = |m: &&UnionMember| {
             let found = method
-                .filter(|name| !project.lacks_member(&m.class, name, self.cx.kb))
+                .filter(|name| !lacks(m, name))
                 .map(|name| (self.cx).method_call_targets(Some(Recv::Exact(&m.class)), name));
             match &found {
                 Some(Callee::Project(keys, _)) => keys.contains(key),

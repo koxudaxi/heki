@@ -2991,8 +2991,9 @@ async def handle_backed(text: str, file: io.BufferedWriter) -> str:
 
 #[test]
 fn a_value_bound_on_several_paths_keeps_the_exact_class_of_each_construction() {
-    check_marks(
+    check_marks_in(
         "bound_on_paths",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n",
         &[("pkg/render.py", BOUND_ON_PATHS)],
         &["EFF105", "EFF105 [heuristic]"],
     );
