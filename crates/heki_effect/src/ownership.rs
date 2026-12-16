@@ -620,6 +620,13 @@ pub enum ParamRole {
     Packed,
 }
 
+/// What the function stores where, per stored value: the place and the block of the store.
+pub(crate) type Kept<'i> = FxHashMap<VarId, Vec<(Place<'i>, heki_ir::BlockId)>>;
+
+/// A root of the backward walk: a value and its part, and the block it is returned from (none
+/// when it is not a return, or is met through a phi node, which every store may reach).
+pub(crate) type Root = (VarId, Part, Option<heki_ir::BlockId>);
+
 /// A value of the backward walk: the object itself, or one of its elements.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Part {
@@ -633,7 +640,8 @@ pub(crate) enum Part {
 /// ([`source`] by `source_of`) or parameter (`param_of`) makes of it. An element of a new object
 /// is of unknown origin, one of a parameter is the caller's, and one of held state is held; an
 /// object the function stores in another (`kept`, through copies and phis) is an element of that
-/// one, and one stored in a global or a closure cell is held. A project call's result is one of
+/// one, and one stored in a global or a closure cell is held; a root returned from a block
+/// (`at`) takes only the stores that can run before it (`reaches`). A project call's result is one of
 /// the `results`, which propagation resolves with what its callees return. A phi other than a
 /// root is one of the `nodes` ([`OriginNodes`]), walked once from it.
 #[allow(clippy::too_many_arguments)]
@@ -641,18 +649,19 @@ pub(crate) fn origins_of<'i>(
     defs: &FxHashMap<VarId, &'i Inst>,
     phis: &FxHashMap<VarId, (heki_ir::BlockId, &PhiNode)>,
     live: &Live,
-    roots: &[(VarId, Part)],
+    roots: &[Root],
     source_of: impl Fn(&'i Inst) -> Source<'i>,
     param_of: impl Fn(VarId) -> Option<ParamRole>,
     slice_copies: impl Fn(VarId) -> bool,
-    kept: &FxHashMap<VarId, Vec<Place<'_>>>,
+    kept: &Kept<'_>,
+    reaches: impl Fn(heki_ir::BlockId, heki_ir::BlockId) -> bool,
     nodes: &mut OriginNodes,
 ) -> LocalOrigins {
     let mut out = LocalOrigins::default();
-    let mut seen: FxHashSet<(VarId, Part)> = FxHashSet::default();
-    let mut work: Vec<(VarId, Part)> = roots.to_vec();
-    while let Some((var, part)) = work.pop() {
-        if !seen.insert((var, part)) {
+    let mut seen: FxHashSet<Root> = FxHashSet::default();
+    let mut work: Vec<Root> = roots.to_vec();
+    while let Some((var, part, at)) = work.pop() {
+        if !seen.insert((var, part, at)) {
             continue;
         }
         nodes.steps += 1;
@@ -668,21 +677,28 @@ pub(crate) fn origins_of<'i>(
             continue;
         }
         if let Some(into) = kept.get(&var) {
-            for place in into {
+            let mut stored = false;
+            for (place, block) in into {
+                if at.is_some_and(|ret| !reaches(*block, ret)) {
+                    continue;
+                }
+                stored = true;
                 match place {
-                    Place::Object(c) => work.push((*c, Part::Element)),
+                    Place::Object(c) => work.push((*c, Part::Element, None)),
                     Place::Global(_) | Place::Cell(_) => out.known.held = true,
                 }
             }
-            continue;
+            if stored {
+                continue;
+            }
         }
         if let Some((block, phi)) = phis.get(&var) {
-            if roots.contains(&(var, part)) {
+            if roots.iter().any(|r| (r.0, r.1) == (var, part)) {
                 work.extend(
                     phi.incoming
                         .iter()
                         .filter(|(from, _)| live.edge(*from, *block))
-                        .map(|(_, v)| (*v, part)),
+                        .map(|(_, v)| (*v, part, at)),
                 );
             } else {
                 out.nodes.push(nodes.id((var, part)));
@@ -694,21 +710,21 @@ pub(crate) fn origins_of<'i>(
             Source::New => out.known.new |= part == Part::Object,
             Source::Copy(copied) => match part {
                 Part::Object => out.known.new = true,
-                Part::Element => work.extend(copied.iter().map(|v| (*v, Part::Element))),
+                Part::Element => work.extend(copied.iter().map(|v| (*v, Part::Element, at))),
             },
             Source::Held(_) => out.known.held = true,
-            Source::Same(v) => work.push((v, part)),
-            Source::Element(v) => work.push((v, Part::Element)),
+            Source::Same(v) => work.push((v, part, at)),
+            Source::Element(v) => work.push((v, Part::Element, at)),
             Source::ElementOr(v, default) => {
-                work.push((v, Part::Element));
-                work.push((default, part));
+                work.push((v, Part::Element, at));
+                work.push((default, part, at));
             }
             Source::HeldOr(_, default) => {
                 out.known.held = true;
-                work.push((default, part));
+                work.push((default, part, at));
             }
             Source::Slice(v) if slice_copies(v) => out.known.new |= part == Part::Object,
-            Source::Slice(v) => work.push((v, part)),
+            Source::Slice(v) => work.push((v, part, at)),
             Source::Project => out.results.push(ResultOf {
                 span: defs[&var].span,
                 element: part == Part::Element,

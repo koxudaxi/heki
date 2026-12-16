@@ -2914,3 +2914,91 @@ def add_item(table: dict[str, list[int]]):
         "`add` changes a value in place, which is a new object on one path and what `Rows.__getitem__` returns on another"
     );
 }
+
+/// A value stored after a return is held only on the paths that run the store first.
+const RETURN_BEFORE_THE_STORE: &str = r#"STORE = {}
+
+
+def early(name):
+    converted = {"title": name}
+    if name == "root":
+        return converted
+    STORE[name] = converted
+    return {"$ref": name}
+
+
+def use_early(name):
+    schema = early(name)
+    schema["x"] = 1
+
+
+def late(name):
+    converted = {"title": name}
+    STORE[name] = converted
+    if name == "root":
+        return converted
+    return {"$ref": name}
+
+
+def use_late(name):
+    schema = late(name)
+    schema["x"] = 1
+
+
+def looped(names):
+    converted = {}
+    for n in names:
+        if n == "root":
+            return converted
+        STORE[n] = converted
+    return {}
+
+
+def use_looped(names):
+    schema = looped(names)
+    schema["x"] = 1
+"#;
+
+#[test]
+fn mut112_counts_a_store_only_for_the_returns_it_can_precede() {
+    let p = Project::new("mut112_return_before_store");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", RETURN_BEFORE_THE_STORE);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let s = "pkg/store.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(s, 27, "use_late", "schema"),
+            d(s, 41, "use_looped", "schema"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Past the size of the function's origin walks, a store counts for every return of the value,
+/// as it did before stores were ordered against returns: 300 returns before the store keep the
+/// report that three returns before it lose.
+#[test]
+fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
+    let early = |returns: usize| {
+        let guards: String = (0..returns)
+            .map(|i| format!("    if flags[{i}]:\n        return converted\n"))
+            .collect();
+        format!(
+            "STORE = {{}}\n\n\ndef early(name, flags):\n    converted = {{\"title\": name}}\n{guards}    \
+             STORE[name] = converted\n    return {{\"$ref\": name}}\n\n\ndef use_early(name, flags):\n    \
+             schema = early(name, flags)\n    schema[\"x\"] = 1\n"
+        )
+    };
+    let p = Project::new("mut112_return_before_store_budget");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/small.py", &early(3))
+        .write("pkg/large.py", &early(300));
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d("pkg/large.py", 612, "use_early", "schema")],
+        "{diags:#?}"
+    );
+}
