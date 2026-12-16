@@ -1012,6 +1012,11 @@ def options_seq(order: Order) -> Sequence[int]:
 
 def same_list(items: list[int]) -> list[int]:
     return items
+
+
+class Checkout:
+    def __init__(self) -> None:
+        self.order = Order()
 "#;
 
 const RECEIVED_HELPER: &str = r#"from pkg.model import Order
@@ -1033,7 +1038,7 @@ def clear_published(order: Order, key: str) -> None:
     order.data[key] = []
 "#;
 
-const RECEIVED_USES: &str = r#"from pkg.model import Order, options_of, options_seq, same_list
+const RECEIVED_USES: &str = r#"from pkg.model import Checkout, Order, options_of, options_seq, same_list
 from pkg.store import clear, clear_published, reset
 
 QUEUE: list[Order] = []
@@ -1168,6 +1173,21 @@ def dict_changed_after_publishing_it() -> None:
     QUEUE.append(o.data)
     o.data["options"] = [1]
     QUEUE.append(o)
+
+
+def dict_changed_after_publishing_it_in_a_display() -> None:
+    o = Order()
+    QUEUE.append({"order": o.data})
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_of_a_part_changed_in_the_round_after_publishing_it(rows: list[int]) -> None:
+    checkout = Checkout()
+    o = checkout.order
+    for row in rows:
+        o.data["options"] = [row]
+        QUEUE.append(o.data)
 "#;
 
 /// A change of an entry a getter hands out of an object the function makes, in any form the
@@ -1207,7 +1227,9 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
             entry(101),
             entry(105),
             entry(110),
-            entry(134)
+            entry(134),
+            entry(141),
+            entry(149)
         ]
     );
 }

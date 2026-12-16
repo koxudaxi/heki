@@ -8119,10 +8119,17 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Whether the object `obj` holds is a parameter or may be new: one whose parts a question
-    /// may ask about.
+    /// Whether the object `obj` holds is a parameter, may be new, or is read out of an attribute
+    /// of an object that may be new (a part its constructor may have made): one whose parts a
+    /// question may ask about.
     fn holds_parts(&self, obj: VarId) -> bool {
-        matches!(self.param_alias.get(&obj), Some((_, None))) || self.may_be_new(obj)
+        let read_out_of_new = || {
+            matches!(self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind),
+                Some(InstKind::AttrLoad { obj: holder, .. }) if self.may_be_new(*holder))
+        };
+        matches!(self.param_alias.get(&obj), Some((_, None)))
+            || self.may_be_new(obj)
+            || read_out_of_new()
     }
 
     /// Whether `obj` holds a container or an object the function made (a display, or a value
@@ -8141,8 +8148,19 @@ impl<'a> Extractor<'a> {
     /// the attribute holds may be anyone's from then on. A store into an object the function
     /// made keeps it among the function's own objects.
     fn store_part(&mut self, value: VarId, into: Option<VarId>) {
-        let local = into.is_some_and(|c| self.locally_made(c));
-        if let Some((obj, attr)) = self.part_of(value).filter(|_| self.track && !local) {
+        if !self.track || into.is_some_and(|c| self.locally_made(c)) {
+            return;
+        }
+        // A display stored holds what it is made of (`QUEUE.append({"order": o.data})`).
+        let shape = self.shape;
+        let held = match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
+            Some(kind @ (InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })) => {
+                kind.operands()
+            }
+            _ => vec![value],
+        };
+        let parts: Vec<(VarId, &str)> = held.into_iter().filter_map(|v| self.part_of(v)).collect();
+        for (obj, attr) in parts {
             let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
             self.rec.part_stored(self.at(), obj, attr, known);
         }
