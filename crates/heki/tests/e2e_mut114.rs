@@ -3884,6 +3884,7 @@ class Fast(Cached):
 
 
 class Catalog(abc.ABC):
+    name: str
     stores: list[Fast]
 
     def provider(self) -> Fast | None:
@@ -3963,6 +3964,25 @@ def gathered(source):
         found[0].stores[0].items("k").append("v")
 
 
+def captured_pattern(source):
+    if isinstance(source, Catalog):
+        match source.provider():
+            case (Fast() | Live()) as p:
+                p.items("k").append("v")
+
+
+def zipped(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store, other in zip(source.stores, local):
+            store.items("k").append("v")
+
+
+def fallback(source, local: Fast):
+    if isinstance(source, Catalog):
+        stores = {"local": local}
+        stores.get("remote", source.stores[0]).items("k").append("v")
+
+
 def pattern_one(source):
     if isinstance(source, Catalog):
         p = source.provider()
@@ -3997,17 +4017,43 @@ def deferred_plain(source):
 def filtered_plain(source):
     if isinstance(source, Plain):
         [store for store in source.stores if store][0].items("k").append("v")
+
+
+def pair(source, local: Fast):
+    if isinstance(source, Catalog):
+        stores = source.provider(), local
+        stores[1].items("k").append("v")
+
+
+def zipped_beside(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store, other in zip(source.stores, local):
+            other.items("k").append("v")
+
+
+def ordered(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store in sorted(local, key=id, reverse=bool(source.stores)):
+            store.items("k").append("v")
+
+
+def looked_up(source, registry: dict[str, Fast], local: Fast):
+    if isinstance(source, Catalog):
+        registry.get(source.name, local).items("k").append("v")
 "#;
 
 /// A value read from one a true `isinstance` test of an ABC let through stays open where it is
-/// unpacked from a tuple display, read back from a dict display, handed to a builtin or a library
-/// call (`next(iter(...))`, `enumerate`, `getattr`, `itertools.chain`), collected by a
-/// comprehension (appended to the list it builds), or captured by a lambda, and so does the
-/// tested value appended to a list. Class patterns of several classes (`case Fast() | Live():`,
-/// also two tests joined by `or`) decide only that the value is one of them, so the class it held
-/// before them stays open. One class pattern decides the class, and a value of an ordinary class
-/// keeps the claim exact through the same flows: the patterns, the item beside an open one in an
-/// unpacking, a builtin call, a lambda capturing a new instance, and a comprehension.
+/// unpacked from a tuple display or from what `zip` yields, read back from a dict display, handed
+/// to a builtin or a library call that gives it back (`next(iter(...))`, `enumerate`, `getattr`,
+/// `itertools.chain`, the default of `dict.get`), collected by a comprehension (appended to the
+/// list it builds), or captured by a lambda, and so does the tested value appended to a list.
+/// Class patterns of several classes (`case Fast() | Live():`, also with `as`, and two tests
+/// joined by `or`) decide only that the value is one of them, so the class it held before them
+/// stays open. One class pattern decides the class, and a value of an ordinary class keeps the
+/// claim exact through the same flows: the patterns, the item beside an open one in a tuple
+/// display, also one bound to a name, or in what `zip` yields, a builtin call, a lambda capturing
+/// a new instance, a comprehension, and a call that gives back no object of the open one's class
+/// (`sorted(..., reverse=...)`, a lookup by a key read from it).
 #[test]
 fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
     let p = Project::new("mut114_open_value_derived");
@@ -4026,23 +4072,30 @@ fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open()
     assert_eq!(
         reports,
         [
-            ("pattern_union", 37, "heuristic"),
-            ("either_test", 44, "heuristic"),
-            ("unpacked", 50, "heuristic"),
-            ("first", 55, "heuristic"),
-            ("numbered", 61, "heuristic"),
-            ("grouped", 68, "heuristic"),
-            ("dynamic", 74, "heuristic"),
-            ("deferred.<locals>.<lambda>", 80, "heuristic"),
-            ("chained", 86, "heuristic"),
-            ("filtered", 91, "heuristic"),
-            ("gathered", 98, "heuristic"),
-            ("pattern_one", 106, "exact"),
-            ("pattern_union_plain", 112, "exact"),
-            ("unpacked_beside", 118, "exact"),
-            ("first_plain", 123, "exact"),
-            ("deferred_plain.<locals>.<lambda>", 129, "exact"),
-            ("filtered_plain", 134, "exact"),
+            ("pattern_union", 38, "heuristic"),
+            ("either_test", 45, "heuristic"),
+            ("unpacked", 51, "heuristic"),
+            ("first", 56, "heuristic"),
+            ("numbered", 62, "heuristic"),
+            ("grouped", 69, "heuristic"),
+            ("dynamic", 75, "heuristic"),
+            ("deferred.<locals>.<lambda>", 81, "heuristic"),
+            ("chained", 87, "heuristic"),
+            ("filtered", 92, "heuristic"),
+            ("gathered", 99, "heuristic"),
+            ("captured_pattern", 106, "heuristic"),
+            ("zipped", 112, "heuristic"),
+            ("fallback", 118, "heuristic"),
+            ("pattern_one", 126, "exact"),
+            ("pattern_union_plain", 132, "exact"),
+            ("unpacked_beside", 138, "exact"),
+            ("first_plain", 143, "exact"),
+            ("deferred_plain.<locals>.<lambda>", 149, "exact"),
+            ("filtered_plain", 154, "exact"),
+            ("pair", 160, "exact"),
+            ("zipped_beside", 166, "exact"),
+            ("ordered", 172, "exact"),
+            ("looked_up", 177, "exact"),
         ],
         "{diags:#?}"
     );
