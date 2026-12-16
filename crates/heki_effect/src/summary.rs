@@ -14744,7 +14744,8 @@ impl<'a> Extractor<'a> {
         // runs, and an entry it lacks is one with no other fact.
         let starts = (self.opt_in.starts)
             .then(|| self.cx.kb.starts(&symbol))
-            .flatten();
+            .flatten()
+            .filter(|row| is_awaited || !row.when_awaited);
         let unlisted = heki_kb::EcosystemEntry::default();
         if self.opt_in.starts && own {
             self.party_target(&symbol, passed);

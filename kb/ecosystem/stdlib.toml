@@ -5681,7 +5681,8 @@ opaque_to_layer3 = true
 # directory, or callable (a thread or process object runs the callable its construction is
 # handed: `[[calls_unawaited]]`). `waits` says the call waits for the party to end. Otherwise
 # `handle` names the object whose methods in `ends` end it (`__exit__`: the end of a `with`
-# over it). A process id (`os.fork`, `os.spawn*`) is no handle heki follows.
+# over it). A process id (`os.fork`, `os.spawn*`) is no handle heki follows. `when_awaited` says
+# the call returns a coroutine that starts the party only once it runs.
 
 [[starts]]
 symbol = "subprocess.Popen"
@@ -5739,6 +5740,7 @@ waits = true
 [[starts]]
 symbol = "asyncio.create_subprocess_exec"
 party = "process"
+when_awaited = true
 argv = { arg = 0, param = "program" }
 cwd = { param = "cwd" }
 env = { param = "env" }
@@ -5748,6 +5750,7 @@ ends = ["wait", "communicate"]
 [[starts]]
 symbol = "asyncio.create_subprocess_shell"
 party = "process"
+when_awaited = true
 argv = { arg = 0, param = "cmd" }
 cwd = { param = "cwd" }
 env = { param = "env" }

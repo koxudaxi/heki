@@ -4977,6 +4977,10 @@ def serve(cmd: list[str]) -> None:
     SERVER = subprocess.Popen(cmd)
 
 
+def spawn_later(cmd: str):
+    return asyncio.create_subprocess_shell(cmd)
+
+
 def long_command() -> int:
     return subprocess.call(["python", "-m", "service.tools.rebuild_every_index", "--include-archived-records"])
 "#;
@@ -5187,9 +5191,12 @@ fn a_started_process_or_thread_makes_the_function_impure() {
             "{symbol}: {r:#}"
         );
     }
-    let r = report(&p, "m.adds");
-    assert_eq!(r["purity"]["verdict"], "pure", "{r:#}");
-    assert!(r["starts"].as_array().unwrap().is_empty(), "{r:#}");
+    // A coroutine not awaited here starts nothing yet.
+    for symbol in ["m.adds", "m.spawn_later"] {
+        let r = report(&p, symbol);
+        assert_eq!(r["purity"]["verdict"], "pure", "{symbol}: {r:#}");
+        assert!(r["starts"].as_array().unwrap().is_empty(), "{symbol}: {r:#}");
+    }
     // The object returned whole, kept in an attribute it is loaded from, or in a global. A
     // thread made by a project factory, or handed in, runs what heki does not see here.
     for (symbol, returned_as, kept_in, target) in [

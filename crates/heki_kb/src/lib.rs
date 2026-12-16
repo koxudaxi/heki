@@ -1186,6 +1186,10 @@ pub struct Starts {
     /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
     #[serde(default)]
     pub waits: bool,
+    /// The call returns a coroutine that starts the party when it runs
+    /// (`asyncio.create_subprocess_exec`): only an awaited call starts it where it is made.
+    #[serde(default)]
+    pub when_awaited: bool,
     /// The object whose methods end the party, when heki follows one: none for a process id
     /// (`os.fork`).
     #[serde(default)]
