@@ -4537,6 +4537,37 @@ fn steps_output_writes() -> Vec<Step> {
     ]
 }
 
+const STARTS_NOTHING: &str = "import threading\n\n\ndef begin(work):\n    work()\n";
+const STARTS_THREAD: &str =
+    "import threading\n\n\ndef begin(work):\n    threading.Thread(target=work).start()\n";
+const STARTS_USER: &str =
+    "from pkg.starts_helper import begin\n\n\ndef run(work):\n    begin(work)\n";
+
+/// A helper of another module comes to start a thread (`ExecEffectKind::ThreadStart`, from a
+/// `[[starts]]` row): no rule reports it, but `heki inspect` lists it in the caller's starts, so
+/// the helper's edit is no Early Cutoff for the caller's file, and neither is its undoing.
+fn steps_party_starts() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a helper of another module starts nothing",
+            vec![
+                Action::Create("pkg/starts_helper.py", STARTS_NOTHING.to_owned()),
+                Action::Create("pkg/starts_user.py", STARTS_USER.to_owned()),
+            ],
+        ),
+        Step::new(
+            "the helper comes to start a thread",
+            vec![save("pkg/starts_helper.py", STARTS_THREAD)],
+        )
+        .propagates(),
+        Step::new(
+            "the helper stops starting it",
+            vec![save("pkg/starts_helper.py", STARTS_NOTHING)],
+        )
+        .propagates(),
+    ]
+}
+
 const MEMBER_SLOW: &str = "import time\n\n\ndef name():\n    time.sleep(1)\n";
 const MEMBER_QUIET: &str = "def name():\n    pass\n";
 const MEMBER_HELPERS: &str = "def apply(c):\n    c.name()\n";
@@ -17925,6 +17956,7 @@ sessions!(editing, Session::start, {
     handed_items: steps_handed_items,
     default_globals: steps_default_globals,
     output_writes: steps_output_writes,
+    party_starts: steps_party_starts,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     inline_suppressions: steps_inline_suppressions,

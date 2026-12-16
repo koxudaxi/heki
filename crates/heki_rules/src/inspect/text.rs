@@ -2,7 +2,7 @@
 //! hops shown by its first two and last two hops. Every place is the file relative to the
 //! project root, as the header gives the function's, and the line.
 
-use super::{Hop, InspectReport, Location, ParamChangeInfo};
+use super::{HandleInfo, Hop, InspectReport, Location, ParamChangeInfo, StartInfo};
 use heki_diagnostics::{Cell, Stylesheet};
 use std::fmt::Write;
 
@@ -95,6 +95,51 @@ fn inline_chain(s: &Stylesheet, chain: &[Hop], at: Option<&Location>) -> String 
         parts.push(s.path_line(&at.path, at.line).to_string());
     }
     parts.join(" -> ")
+}
+
+/// One start on one line: the party, when it runs and how far down, what the call hands it,
+/// and what the function making the call does with the object ending it.
+fn start_text(s: &Stylesheet, t: &StartInfo, module: &str) -> String {
+    let how = if t.direct {
+        "directly".to_owned()
+    } else {
+        format!("{} calls down", t.chain.len())
+    };
+    let mut parts = vec![format!("{} ({}), {how}", t.party, t.runs)];
+    let given = [
+        ("argv", &t.argv),
+        ("env", &t.env),
+        ("cwd", &t.cwd),
+        ("target", &t.target),
+    ];
+    for (label, value) in given {
+        parts.extend(value.iter().map(|v| format!("{label} {}", v.text)));
+    }
+    if t.waits {
+        parts.push("waits for it".to_owned());
+    }
+    parts.extend(t.handle.iter().map(|h| handle_text(s, t, h, module)));
+    parts.join(", ")
+}
+
+/// What the function making the call does with the object ending the party: the calls ending
+/// it, how it returns it, where it keeps it, or none of these. A start through callees names
+/// that function.
+fn handle_text(s: &Stylesheet, t: &StartInfo, h: &HandleInfo, module: &str) -> String {
+    let mut uses: Vec<String> = (h.ended_by.iter())
+        .map(|e| format!("ended by {} at {}", e.by, s.path_line(&e.path, e.line)))
+        .collect();
+    uses.extend(h.returned_as.iter().map(|r| format!("returned as {r}")));
+    uses.extend(h.kept_in.iter().map(|k| format!("kept in {k}")));
+    if uses.is_empty() {
+        uses.push("not ended".to_owned());
+    }
+    let uses = uses.join(", ");
+    if t.direct {
+        uses
+    } else {
+        format!("{uses} in {}", short(&h.function, module))
+    }
 }
 
 /// A part of the text form below the function's header: a title and a value on one line, the
@@ -211,6 +256,15 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
     }
     let none = |lines: &String| lines.is_empty().then(|| "none".to_owned());
     sections.push(Section::new("effects", none(&effects), effects));
+    // Most functions start nothing: the section is left out then.
+    let mut starts = String::new();
+    for t in &r.starts {
+        let _ = writeln!(starts, "  {}", start_text(s, t, &f.module));
+        chain_lines(s, &mut starts, "    ", &t.chain);
+    }
+    if !starts.is_empty() {
+        sections.push(Section::new("starts", None::<String>, starts));
+    }
     let changes = changes_text(s, r);
     sections.push(Section::new("changes", none(&changes), changes));
     let stored = if r.retains.stored.is_empty() {

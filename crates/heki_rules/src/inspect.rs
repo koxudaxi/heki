@@ -397,8 +397,12 @@ pub struct InspectReport {
     pub function: FunctionInfo,
     /// Whether the function is pure, and why heki cannot tell.
     pub purity: Purity,
-    /// The effects the function has, directly or through the functions it calls.
+    /// The effects the function has, directly or through the functions it calls. The starts
+    /// of processes and threads are listed under `starts`.
     pub effects: Vec<EffectInfo>,
+    /// The processes and threads the function starts, directly or through the functions it
+    /// calls.
+    pub starts: Vec<StartInfo>,
     /// What the function changes.
     pub changes: Changes,
     /// What the function keeps.
@@ -673,7 +677,7 @@ pub struct Purity {
     /// `pure`, `impure`, or `unknown`.
     #[schemars(extend("enum" = ["pure", "impure", "unknown"]))]
     pub verdict: &'static str,
-    /// Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.
+    /// Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `starts_processes`, `starts_threads`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.
     pub because: Vec<&'static str>,
     /// The first entry of `unknown_reach`, whatever the verdict.
     pub unknown_at: Option<UnknownAt>,
@@ -725,6 +729,79 @@ pub struct EffectInfo {
     /// The subclasses whose methods have the effect, run only when a parameter is an instance
     /// of one.
     pub via_subclasses: Vec<SubclassChain>,
+}
+
+/// A process or a thread the function starts (`heki_effect::starts`).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StartInfo {
+    /// `process` (a child process, or a program run in place of this one), `thread`, or
+    /// `thread_or_process` (a worker of a pool that may be either).
+    #[schemars(extend("enum" = ["process", "thread", "thread_or_process"]))]
+    pub party: &'static str,
+    /// The library call starting it (`subprocess.Popen`, `threading.Thread.start`).
+    pub call: String,
+    /// Whether the function makes the call itself, not only through a callee.
+    pub direct: bool,
+    /// When the body making the call runs: `called`, `awaited`, `iterated`, or
+    /// `result_iterated`.
+    #[schemars(extend("enum" = ["called", "awaited", "iterated", "result_iterated"]))]
+    pub runs: &'static str,
+    /// The calls from the function to the start.
+    pub chain: Vec<Hop>,
+    /// The command line the call hands a process: the program and its arguments, or the
+    /// command a shell runs.
+    pub argv: Option<StartValue>,
+    /// The environment variables the call hands a process.
+    pub env: Option<StartValue>,
+    /// The working directory the call hands a process.
+    pub cwd: Option<StartValue>,
+    /// The callable the party runs.
+    pub target: Option<StartValue>,
+    /// Whether the call waits for the party to end.
+    pub waits: bool,
+    /// What the function making the call does with the object ending the party. None when the
+    /// call waits, or gives no object heki follows (the process id of `os.fork`).
+    pub handle: Option<HandleInfo>,
+}
+
+/// A value a call hands the party it starts, as the call passes it.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StartValue {
+    /// The variable's name, or the expression's text, at most 80 characters.
+    pub text: String,
+    /// The parameters of the function making the call the value may be.
+    pub params: Vec<String>,
+}
+
+/// What a function does with the object whose methods end a party it starts: a `Popen`, a
+/// thread object, a pool.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct HandleInfo {
+    /// The function making the call, which holds the object.
+    pub function: String,
+    /// The calls there ending the party (`wait`, `communicate`, `join`, `shutdown`), and the
+    /// end of a `with` statement over the object (`with`).
+    pub ended_by: Vec<EndInfo>,
+    /// How the function returns the object: `result`, or `result[i]` for item `i` of the tuple
+    /// it returns.
+    pub returned_as: Option<String>,
+    /// The attributes (`self._process`) and module globals holding the object.
+    pub kept_in: Vec<String>,
+}
+
+/// A call ending a party, or the `with` statement whose end does.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct EndInfo {
+    /// The method, or `with`.
+    pub by: String,
+    /// The file, relative to the project root.
+    pub path: String,
+    /// The line.
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -1346,6 +1423,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let function = function_info(b, key, path, summary, &own_params);
         let params = with_captured_params(inputs.decls, key, own_params);
         let effects = effects(b, summary, &params);
+        let starts = starts(b, key, path, summary);
         let changes = changes(b, key, summary, local, &params);
         let retains = Retains {
             stored: param_names(summary.escapes_params, &params),
@@ -1376,7 +1454,14 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let reports = reports(b, key, path, query, &callers);
         let shown: Vec<&Diagnostic> = reports.iter().map(|r| &r.diagnostic).collect();
         let contracts = inputs.contracts.of(key, &shown);
-        let purity = purity(b, key, summary, &effects, &changes, function.stub);
+        let purity = purity(
+            b,
+            key,
+            summary,
+            (&effects, &starts),
+            &changes,
+            function.stub,
+        );
         let registered = self.registered(key, &params);
         let raises = b.raises(summary, &params);
         let imports = b.imports(summary, &params);
@@ -1393,6 +1478,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             function,
             purity,
             effects,
+            starts,
             changes,
             retains,
             only_reads,
@@ -1642,6 +1728,7 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                     .flat_map(|w| w.exec_effects.keys()),
             )
             .copied()
+            .filter(|e| !e.is_start())
             .collect();
         for e in all {
             let guards = facts.exec_guards.get(&e);
@@ -1715,6 +1802,136 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
         }
     }
     out
+}
+
+const PARTY_PROCESS: &str = "process";
+const PARTY_THREAD: &str = "thread";
+
+/// The longest text of a value handed a party [`StartValue`] shows.
+const MAX_VALUE_TEXT: usize = 80;
+
+/// [`InspectReport::starts`] of `key` (in `path`): every start of its own body, then the start
+/// each chain of a start effect ends in, through callees or through the subclasses a parameter
+/// may be an instance of, once per call.
+fn starts(b: &Builder<'_, '_>, key: &FuncKey, path: &Path, s: &EffectSummary) -> Vec<StartInfo> {
+    let index = b.inputs.index;
+    let mut out = Vec::new();
+    let mut listed: FxHashSet<(FuncKey, Span)> = FxHashSet::default();
+    for start in &s.party_starts {
+        let hop = CallHop {
+            caller: key.clone(),
+            callee: start.symbol.clone(),
+            span: start.span,
+            path: path.to_path_buf(),
+        };
+        if listed.insert((key.clone(), start.span)) {
+            let chain = vec![b.hop(&hop)];
+            out.push(start_info(
+                b,
+                start,
+                chain,
+                runs_of(s, false),
+                true,
+                (key, path),
+            ));
+        }
+    }
+    for (facts, result) in [(Some(s), false), (s.iterated.as_deref(), true)] {
+        let Some(facts) = facts else { continue };
+        for e in [ExecEffectKind::ProcessStart, ExecEffectKind::ThreadStart] {
+            let chains = (facts.exec_chains.get(&e).into_iter())
+                .chain(facts.provided_effect(e).map(|(_, chain)| chain));
+            for chain in chains {
+                // The call ending the chain, once: a start of the function's own body is
+                // listed above.
+                let found = chain
+                    .last()
+                    .filter(|last| listed.insert((last.caller.clone(), last.span)));
+                let start = found.and_then(|last| {
+                    let summary = index.summary(&last.caller)?;
+                    let start = summary.party_starts.iter().find(|p| p.span == last.span)?;
+                    Some((last, start))
+                });
+                let Some((last, start)) = start else { continue };
+                let hops = b.hops(chain.iter().map(|h| &**h));
+                let direct = facts.direct_exec_effects.contains(&e) && hops.len() == 1;
+                let at = (&last.caller, last.path.as_path());
+                out.push(start_info(b, start, hops, runs_of(s, result), direct, at));
+            }
+        }
+    }
+    out
+}
+
+/// One [`StartInfo`]: the start `start` of the function `caller` (in `path`), reached through
+/// `chain`.
+fn start_info(
+    b: &Builder<'_, '_>,
+    start: &heki_effect::starts::PartyStart,
+    chain: Vec<Hop>,
+    runs: &'static str,
+    direct: bool,
+    (caller, path): (&FuncKey, &Path),
+) -> StartInfo {
+    let params = b
+        .inputs
+        .decls
+        .function_decl(caller)
+        .map(|d| d.param_names.clone())
+        .unwrap_or_default();
+    let text = b.inputs.texts.get(path);
+    let value = |v: &Option<heki_effect::starts::PartyValue>| {
+        let v = v.as_ref()?;
+        let written = || {
+            let span = v.span?;
+            let source = &text.as_ref()?.text;
+            let written = source.get(span.start as usize..span.end as usize)?;
+            Some(written.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        let mut text = v.name.clone().or_else(written)?;
+        if text.chars().count() > MAX_VALUE_TEXT {
+            text = text.chars().take(MAX_VALUE_TEXT - 3).collect::<String>() + "...";
+        }
+        Some(StartValue {
+            text,
+            params: param_names(v.params, &params),
+        })
+    };
+    let handle = start.handle.as_ref().map(|h| HandleInfo {
+        function: caller.fqn(),
+        ended_by: (h.ends.iter())
+            .map(|(by, span)| {
+                let at = b.location(path, *span);
+                EndInfo {
+                    by: by.clone(),
+                    path: at.path,
+                    line: at.line,
+                }
+            })
+            .collect(),
+        returned_as: h.returned.map(|item| match item {
+            Some(i) => format!("result[{i}]"),
+            None => "result".to_owned(),
+        }),
+        kept_in: h.kept_in.clone(),
+    });
+    StartInfo {
+        party: match start.party {
+            heki_kb::Party::Process => PARTY_PROCESS,
+            heki_kb::Party::Thread => PARTY_THREAD,
+            heki_kb::Party::ThreadOrProcess => "thread_or_process",
+        },
+        call: start.symbol.clone(),
+        direct,
+        runs,
+        chain,
+        argv: value(&start.argv),
+        env: value(&start.env),
+        cwd: value(&start.cwd),
+        target: value(&start.target),
+        waits: start.waits,
+        handle,
+    }
 }
 
 /// The write statement a typed write site stands for: its span in the function that writes.
@@ -2039,6 +2256,7 @@ fn returns(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Returns
                     .chain(&i.transitive_exec_effects)
             })
             .copied()
+            .filter(|e| !e.is_start())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(effect_name)
@@ -2263,7 +2481,7 @@ fn purity(
     b: &Builder<'_, '_>,
     key: &FuncKey,
     s: &EffectSummary,
-    effects: &[EffectInfo],
+    (effects, starts): (&[EffectInfo], &[StartInfo]),
     changes: &Changes,
     stub: bool,
 ) -> Purity {
@@ -2276,6 +2494,14 @@ fn purity(
     let impure: Vec<&'static str> = [
         ("effects", effects.iter().any(|e| e.effect != output)),
         ("writes_output", effects.iter().any(|e| e.effect == output)),
+        (
+            "starts_processes",
+            starts.iter().any(|t| t.party != PARTY_THREAD),
+        ),
+        (
+            "starts_threads",
+            starts.iter().any(|t| t.party != PARTY_PROCESS),
+        ),
         (
             "changes_params",
             changes.params.iter().any(|c| !self_of_method(c)),
