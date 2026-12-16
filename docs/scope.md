@@ -287,6 +287,13 @@ resolve is not followed:
   any project class either;
 - a function outside the checked files that the catalog does not list.
 
+A method name a class along the MRO binds in its body, before any class defining it, to an
+object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)
+leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
+method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method, unless
+it is a `classmethod` or a `staticmethod` read from another class (`make = Factory.make`, bound to
+`Factory`): heki does not name that object. A binding under `if TYPE_CHECKING:` binds nothing.
+
 Two more cases stay quiet by design:
 
 - A branch the caller's arguments switch off is not followed: `load(name, cache=False)` does not

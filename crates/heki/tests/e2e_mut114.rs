@@ -2746,8 +2746,10 @@ def fast_unpacked(grid: FastGrid) -> None:
 /// `Sequence` yields what its `__getitem__` gives, in a pattern and a `for` loop, and a `dict`
 /// yields its keys. Iterating a class taking `__iter__` from `Sequence` runs its cached
 /// `__getitem__`, so a sequence pattern, an unpacking (also with a star), a `for` loop, and a
-/// comprehension changing the item are exact, and heuristic where the class binds `__iter__` to
-/// another function, a subclass defines its own, or the subject may be one of two classes. An
+/// comprehension changing the item are exact, and heuristic where a subclass defines its own
+/// `__iter__` or the subject may be one of two classes. A class binding `__iter__` to another
+/// method of its body (`__iter__ = iter_cells`) runs that method, whose new lists change no
+/// cached value. An
 /// instance of that subclass runs no cached `__getitem__` there. A subclass's
 /// own `__iter__` is one of the methods iterating may run: heuristic. A mapping pattern reads a
 /// value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
@@ -2796,7 +2798,6 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
             ("spelled", "heuristic"),
             ("kept_unpacked", "exact"),
             ("kept_loop", "exact"),
-            ("aliased_pattern", "heuristic"),
             ("either_cells", "heuristic"),
             ("cells_unpacked", "exact"),
             ("cells_starred", "exact"),

@@ -123,6 +123,241 @@ fn methods_are_found_along_the_c3_linearization() {
     check_marks("mro_c3", &[("pkg/diamond.py", DIAMOND)], &["EFF101"]);
 }
 
+const BACKEND: &str = r#"import time
+
+
+class Backend:
+    def flush(self):
+        time.sleep(1)
+"#;
+
+/// Subclasses of `Backend`, in another module, binding `flush` in their bodies.
+const BOUND_IN_BODIES: &str = r#"import time
+from typing import TYPE_CHECKING, Self
+
+from pkg.backend import Backend
+
+
+def build():
+    return None
+
+
+def close(self):
+    time.sleep(1)
+
+
+class Memory(Backend):
+    def close(self):
+        pass
+
+    flush = close
+
+
+class Draining(Backend):
+    def drain(self):
+        time.sleep(1)
+
+    flush = drain
+
+
+class Built(Backend):
+    flush = build()
+
+
+class Middle(Backend):
+    flush = build()
+
+
+class Leaf(Middle):
+    pass
+
+
+class Maybe(Backend):
+    def close(self):
+        pass
+
+    if time.time() > 0:
+        flush = close
+
+
+class Early(Backend):
+    flush = close
+
+    def close(self):
+        pass
+
+
+class Plain(Backend):
+    def close(self):
+        pass
+
+
+class Typed(Backend):
+    if TYPE_CHECKING:
+        flush = build()
+
+
+class Quiet:
+    def flush(self):
+        pass
+
+
+class Slow:
+    def flush(self):
+        time.sleep(1)
+
+
+class Picked(Quiet, Slow):
+    flush = Slow.flush
+
+
+class Disk(Backend):
+    pass
+
+
+class Inherited(Quiet, Disk):
+    flush = Disk.flush
+
+
+def quiet(self):
+    pass
+
+
+class Named(Backend):
+    flush = quiet
+
+
+class Chained(Named):
+    def flush(self):
+        super().flush()
+
+
+class Stored(Backend):
+    pass
+
+
+Stored.flush = quiet
+
+
+class Copied:
+    flush = Stored.flush
+
+
+class Remote:
+    def get(self, key):
+        time.sleep(1)
+
+
+class Cache(dict, Remote):
+    pass
+
+
+class Local(Cache):
+    lookup = Cache.get
+
+
+class Source:
+    @classmethod
+    def make(cls) -> Self:
+        return cls()
+
+    def run(self):
+        pass
+
+
+class Destination:
+    make = Source.make
+
+    def run(self):
+        time.sleep(1)
+
+
+async def alias():
+    Memory().flush()
+
+
+async def alias_through_the_class(obj):
+    Memory.flush(obj)
+
+
+async def alias_of_a_waiting_method():
+    Draining().flush()  # EFF101
+
+
+async def alias_on_a_parameter(d: Draining):
+    d.flush()  # EFF101
+
+
+async def unknown():
+    Built().flush()  # EFF101 [heuristic]
+
+
+async def shadowed_in_a_middle_class():
+    Leaf().flush()  # EFF101 [heuristic]
+
+
+async def bound_on_some_paths():
+    Maybe().flush()  # EFF101 [heuristic]
+
+
+async def a_global_read_before_the_def():
+    Early().flush()  # EFF101
+
+
+async def the_base_method():
+    Plain().flush()  # EFF101
+
+
+async def bound_only_for_type_checkers():
+    Typed().flush()  # EFF101
+
+
+async def a_method_of_a_later_base():
+    Picked().flush()  # EFF101
+
+
+async def a_method_a_base_inherits():
+    Inherited().flush()  # EFF101
+
+
+async def super_past_a_function_a_class_binds():
+    Chained().flush()  # EFF101 [heuristic]
+
+
+async def a_method_the_module_stores_again():
+    Copied().flush()
+
+
+async def a_member_a_library_base_defines_first():
+    Local().lookup("key")
+
+
+async def a_class_method_another_class_binds():
+    Destination().make().run()
+"#;
+
+/// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
+/// hides the bases' methods of the name: an alias of a method of the body runs that method, an
+/// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
+/// class's lookup finds (unless the module stores it on that class again, a library base such
+/// as `dict` may define it first, or it is a `classmethod`, bound to the class it is read
+/// from), and a function of the module (`flush = close`, read before
+/// the body's `def close`) that function. Any other
+/// binding holds an object heki does not name, also for a subclass of a class binding it and
+/// for `super()` past a class binding a function: the base's method is one candidate, no exact
+/// claim. A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
+#[test]
+fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
+    check_marks(
+        "class_body_binding",
+        &[
+            ("pkg/backend.py", BACKEND),
+            ("pkg/stores.py", BOUND_IN_BODIES),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time

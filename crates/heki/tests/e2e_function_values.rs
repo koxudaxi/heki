@@ -3970,6 +3970,100 @@ fn a_private_class_attribute_joins_the_methods_super_and_a_class_call_run() {
     check_marks("function_values_param_super", SUPER_DEFS, SUPER_CALLS);
 }
 
+const MASKED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop, require
+
+
+class _Root:
+    def __init__(self, a: Callable[[Field], bool]) -> None:
+        self.a = a
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.a = fn
+
+
+class _Mask(_Root):
+    put = None
+
+
+class _Left:
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        super().put(fn)
+
+
+class _Diamond(_Left, _Mask):
+    pass
+
+
+def wire(diamond: _Diamond) -> None:
+    diamond.put(require)
+
+
+ITEMS = (_Diamond(noop),)
+"#;
+
+const MASKED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Diamond
+from pkg.model import Field
+
+
+def through_a_class_binding_the_name(item: _Diamond, field: Field) -> None:
+    item.a(field)  # unresolved
+"#;
+
+const ALIASED_DEFS: &str = r#"from __future__ import annotations
+
+from collections.abc import Callable
+
+from pkg.model import Field, noop, require
+
+
+class _Other:
+    def __init__(self, a: Callable[[Field], bool]) -> None:
+        self.a = a
+
+    def put(self, fn: Callable[[Field], bool]) -> None:
+        self.a = fn
+
+
+class _Close(_Other):
+    def close(self, fn: Callable[[Field], bool]) -> None:
+        pass
+
+    put = close
+
+
+def wire(closed: _Close) -> None:
+    closed.put(require)
+
+
+ITEMS = (_Close(noop),)
+"#;
+
+const ALIASED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.defs import _Close
+from pkg.model import Field
+
+
+def through_an_alias(item: _Close, field: Field) -> None:
+    item.a(field)
+"#;
+
+/// The method `super().put(fn)` runs is what the first class after the owner along the MRO
+/// binds the name to: in `_Diamond(_Left, _Mask)`, `_Mask`'s `put = None`, an object heki does
+/// not name, so the call stays open and `_Root.put` is not passed `fn`. A class body binding the
+/// name to another method of its body (`put = close`) runs that method, not the base's.
+#[test]
+fn a_private_class_attribute_joins_the_method_a_class_body_binds_the_name_to() {
+    check_marks("function_values_param_masked", MASKED_DEFS, MASKED_CALLS);
+    check_marks("function_values_param_aliased", ALIASED_DEFS, ALIASED_CALLS);
+}
+
 const MANGLED_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable

@@ -5139,7 +5139,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::Inst(_) => LookupOn::Instance,
                 _ => LookupOn::Class,
             };
-            let open = (cx.project).rebound_on((class, on), skip_self, method, cx.asker());
+            let open = (cx.project).rebound_on((class, on), skip_self, method, cx.asker())
+                || cx.project.binds_unnamed(class, method, skip_self, true);
             let decl = cx.project.function_decl(&key)?;
             let result = 'definition: {
                 // Calling what a property returns is calling its value, not the getter; a class

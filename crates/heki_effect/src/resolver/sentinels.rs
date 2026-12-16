@@ -207,6 +207,17 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 }
 
 impl NamedAttr {
+    /// Whether the class body binds the attribute to named objects, which a read of it on the
+    /// class or an instance finds ([`super::ProjectDecls::class_aliases`]): one name, names on
+    /// different paths, a `functools.partial` object or a getter object, and no field.
+    pub(super) fn names_objects(&self) -> bool {
+        let binds = self.body.is_some()
+            || !self.body_paths.is_empty()
+            || self.body_partial.is_some()
+            || self.body_getter.is_some();
+        binds && !self.annotated
+    }
+
     /// Add what `other`, found after it for the same attribute, says: the class body's binding
     /// found first stays, and the flags and the names held add up.
     fn join(&mut self, other: NamedAttr) {
@@ -221,6 +232,8 @@ impl NamedAttr {
         self.body_partial = self.body_partial.take().or(other.body_partial);
         self.body_call = self.body_call.take().or(other.body_call);
         self.body_getter = self.body_getter.take().or(other.body_getter);
+        self.body_method = self.body_method.take().or(other.body_method);
+        self.body_member = self.body_member.take().or(other.body_member);
         self.annotated |= other.annotated;
         self.validates_default |= other.validates_default;
         self.held.extend(other.held);
@@ -372,6 +385,10 @@ fn class_body_names(
                 let Binding::Copy(value) = binds[i].2 else {
                     continue;
                 };
+                if !field && let Some(attr) = method_binding(&shape, value, decls, stores) {
+                    found.push((body.qualname.clone(), name.to_owned(), attr));
+                    continue;
+                }
                 // `attr: T = field(default=NAME)`: a stdlib dataclass makes `NAME` the class
                 // attribute, and `init=False` leaves the field out of `__init__`.
                 let (named, init, body_static) = match field_default(&shape, value, &resolve) {
@@ -448,6 +465,37 @@ fn class_body_names(
             ..attr
         };
         found.push((body.qualname.clone(), name.to_owned(), attr));
+    }
+}
+
+/// What a class body binds a name to when it binds `value`, read in the class body `shape`: a
+/// copy of the function a `def` of the body binds (`flush = close`, [`NamedAttr::body_method`],
+/// by its qualname), or an attribute of a class the module defines and binds once (`fetch =
+/// Client.fetch`, [`NamedAttr::body_member`]).
+fn method_binding(
+    shape: &FnShape<'_>,
+    value: VarId,
+    decls: &ModuleDecls,
+    stores: &GlobalStores<'_>,
+) -> Option<NamedAttr> {
+    let root = shape.copy_root(value);
+    match shape.inst(root).map(|i| &i.kind) {
+        Some(InstKind::MakeClosure { .. }) => {
+            let qualname = format!("{}.{}", shape.f.qualname, shape.f.var_name(root)?);
+            decls.functions.contains_key(&qualname).then(|| NamedAttr {
+                body_method: Some(qualname),
+                ..NamedAttr::default()
+            })
+        }
+        Some(InstKind::AttrLoad { obj, attr, .. }) => {
+            let class = module_read(shape, *obj)
+                .filter(|c| decls.classes.contains_key(*c) && stores.once(c))?;
+            Some(NamedAttr {
+                body_member: Some((class.to_owned(), attr.clone())),
+                ..NamedAttr::default()
+            })
+        }
+        _ => None,
     }
 }
 
