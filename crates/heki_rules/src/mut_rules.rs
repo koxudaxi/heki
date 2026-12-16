@@ -5842,8 +5842,15 @@ struct Outcomes {
     contradicted: Vec<Option<BlockId>>,
     /// The blocks each outcome enters that no other block it enters dominates, by number.
     outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>>,
+    /// Per edge into a phi's block, from the block before it, [`Self::up_to`] the phi's block:
+    /// each change of the phi's value asks for the same edges (built on the first question).
+    edges: std::cell::RefCell<FxHashMap<(BlockId, BlockId), UpTo>>,
     steps: Budget,
 }
+
+/// The outcomes on the way to a block that are not on the way to another: each once, with the
+/// innermost block it enters, and the first block above them on the way to both.
+type UpTo = (Vec<((VarId, bool), BlockId)>, Option<BlockId>);
 
 impl Outcomes {
     fn new(decided: Vec<Decided>, dominators: &DominatorTree, blocks: usize) -> Self {
@@ -5881,6 +5888,7 @@ impl Outcomes {
             nearest: vec![None; blocks],
             contradicted: vec![None; blocks],
             outermost,
+            edges: std::cell::RefCell::default(),
             steps,
         };
         // In preorder, each block after the block above it.
@@ -5919,24 +5927,60 @@ impl Outcomes {
         dominators.dominates(o, b).then_some(o)
     }
 
-    /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
-    /// one condition. An outcome on the way to both has its other outcome on the way to `at` when
-    /// the outermost block entered by such a pair dominates `pred`. The outcomes on the way to
-    /// `pred` alone are read up from `pred` to the first block also on the way to `at`.
-    fn contradict(&self, pred: BlockId, at: BlockId, dominators: &DominatorTree) -> bool {
-        self.steps.take(1);
+    /// The outcomes from `from` (a block an outcome enters) up to the first such block that
+    /// dominates `stop` ([`UpTo`]).
+    fn up_to(&self, from: Option<BlockId>, stop: BlockId, dominators: &DominatorTree) -> UpTo {
         let next = |b: &BlockId| {
             let up = dominators.strict_dominator(*b)?;
             self.nearest[up.0 as usize]
         };
-        let mut own = std::iter::successors(self.nearest[pred.0 as usize], next)
-            .take_while(|b| !dominators.dominates(*b, at))
-            .flat_map(|b| &self.of[&b]);
-        self.contradicted[at.0 as usize].is_some_and(|b| dominators.dominates(b, pred))
-            || own.any(|&(cond, truthy)| {
-                self.steps.take(1);
-                (self.entered_on_the_way((cond, !truthy), at, dominators)).is_some()
-            })
+        let mut seen: FxHashSet<(VarId, bool)> = FxHashSet::default();
+        let mut below = Vec::new();
+        let above = std::iter::successors(from, next).find(|b| {
+            self.steps.take(1);
+            let on_the_way = dominators.dominates(*b, stop);
+            if !on_the_way {
+                below.extend(
+                    self.of[b]
+                        .iter()
+                        .filter(|o| seen.insert(**o))
+                        .map(|o| (*o, *b)),
+                );
+            }
+            on_the_way
+        });
+        (below, above)
+    }
+
+    /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
+    /// one condition, for the edge from `pred` into `block`, a phi's block. An outcome on the way
+    /// to both has its other outcome on the way to `at` when the outermost block entered by such
+    /// a pair dominates `pred`. The outcomes on the way to `pred` alone are those of the edge up
+    /// to `block` whose innermost block does not dominate `at`, and, where `block` does not
+    /// dominate `at`, those above up to `at`.
+    fn contradict(
+        &self,
+        block: BlockId,
+        pred: BlockId,
+        at: BlockId,
+        dominators: &DominatorTree,
+    ) -> bool {
+        self.steps.take(1);
+        let shared = self.contradicted[at.0 as usize];
+        let other_on_the_way = |&((cond, truthy), b): &((VarId, bool), BlockId)| {
+            self.steps.take(1);
+            !dominators.dominates(b, at)
+                && (self.entered_on_the_way((cond, !truthy), at, dominators)).is_some()
+        };
+        shared.is_some_and(|b| dominators.dominates(b, pred)) || {
+            let mut edges = self.edges.borrow_mut();
+            let (below, above) = &*(edges.entry((pred, block)))
+                .or_insert_with(|| self.up_to(self.nearest[pred.0 as usize], block, dominators));
+            // Where `block` dominates `at`, as it does a use of the phi, so does every block above.
+            let above = above.filter(|b| !dominators.dominates(*b, at));
+            let (rest, _) = self.up_to(above, at, dominators);
+            below.iter().chain(&rest).any(other_on_the_way)
+        }
     }
 }
 
@@ -6832,7 +6876,7 @@ impl<'a> Mut202Fn<'a> {
             return Some(Cow::Borrowed(r));
         };
         let decided = self.decided();
-        let ruled_out = |pred: BlockId| decided.contradict(pred, at, shape.dominators());
+        let ruled_out = |pred: BlockId| decided.contradict(block, pred, at, shape.dominators());
         let incoming = &self.f.block(block).phis[index as usize].incoming;
         if !incoming.iter().any(|(pred, _)| ruled_out(*pred)) {
             return Some(Cow::Borrowed(r));
