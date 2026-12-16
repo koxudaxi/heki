@@ -313,12 +313,12 @@ name of `attributes`. A class whose member `exclude` takes counts as a class out
 for `unresolved = "unique"` ([Names other classes have](ownership.md#names-other-classes-have))
 and for a caller passing one of its instances. An `exclude` entry with a key leaves the
 attribute matched, as such an access may write any entry. A report and a baseline name the table by its inline form.
-An effect boundary reports a write or read once per member, and names the member written or read
-(`pass:reads:pkg.state.Run.models`), as the table names no one member.
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
-selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
+selects no attribute. An effect boundary reports a write or read once per member, and names the
+member written or read (`pass:reads:pkg.state.Run.models`), as the table names no one member.
+The targets of `invalidation` take no table yet, and those of `call-owners` take
 [a function table](ownership.md#call-owners) or an attribute table, as the next section says.
 
 ### Attribute tables in call-owners

@@ -372,8 +372,8 @@ fn attribute_tables_name_the_members_of_the_read_and_write_lists() {
         reports("forbid_keys_table_judged", &judged),
         [
             "shop/gates.py:9:17: EFF201 [error, heuristic] `has_models` reads `shop.state.SettleRun.models` (by attribute), which effect boundary `gates` forbids",
-            "warning: `allow-reads` entry `{ classes = \"shop.state.ArgsView\", attributes = \"split\" }` of effect-boundaries `gates` (from pyproject.toml:10; contract at pyproject.toml:7) allowed no access in the analyzed files",
-            "warning: `forbid-reads` entry `{ classes = \"shop.state.Run\", attributes = \"nope\" }` of effect-boundaries `gates` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key in the analyzed files: its `attributes` names no member of `shop.state.Run` or `shop.state.SettleRun`",
+            "warning: `allow-reads` entry `{ classes = \"shop.state.ArgsView\", attributes = \"split\" }` of effect-boundaries `gates` (from pyproject.toml:11; contract at pyproject.toml:7) allowed no access in the analyzed files",
+            "warning: `forbid-reads` entry `{ classes = \"shop.state.Run\", attributes = \"nope\" }` of effect-boundaries `gates` (from pyproject.toml:10; contract at pyproject.toml:7) selects no attribute: `classes` names 2 classes, `attributes = nope` none of their members",
         ]
     );
     // On an object of unknown class a table names the members of the classes it selects: the
