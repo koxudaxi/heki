@@ -864,6 +864,7 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
             ),
         ]
     );
+}
 
 const ENTRY_GETTER_HELPERS: &str = r#"from pkg.model import Order
 
