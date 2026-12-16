@@ -413,6 +413,8 @@ struct FnCheck<'a, 'u> {
     own: FxHashMap<VarId, Own>,
     /// The method's `self` and its aliases.
     self_vars: FxHashSet<VarId>,
+    /// The method's receiver (`self`, `cls`), which has no value in `own`.
+    receiver: Option<&'a heki_ir::ParamInfo>,
     /// The blocks a run can reach and the edges it can take.
     live: ownership::Live,
     /// Per phi input (the phi's variable and the block the input comes from), the values an
@@ -485,6 +487,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             initial: own.clone(),
             own,
             self_vars,
+            receiver,
             live,
             not_same: FxHashMap::default(),
             callers: FxHashSet::default(),
@@ -813,10 +816,9 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 // The method's own receiver is no borrowed state itself, but a part of it that a
                 // callee returns is, as `self.<attr>` is.
                 if returned.elements & bit != 0
-                    && self.self_vars.contains(&var)
-                    && let Some(p) = self.f.params.first()
+                    && let Some(r) = self.receiver.filter(|r| r.var == self.shape.copy_root(var))
                 {
-                    add(&Own::borrowing(Borrow::Param(p.name.clone()).element()));
+                    add(&Own::borrowing(Borrow::Param(r.name.clone()).element()));
                 }
                 continue;
             };

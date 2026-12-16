@@ -7324,21 +7324,6 @@ impl<'a> Extractor<'a> {
                 Some((p.var, role))
             })
             .collect();
-        // To the caller, an attribute of the object a parameter binds is part of its argument, as
-        // an element of it is (`return x.data`): an object the caller made has it. A method's
-        // receiver keeps its attributes held, as the caller passes it as `self`, `cls` or
-        // `super()`, which its walks hold no origins of.
-        let receiver = usize::from(
-            f.owner_class_qualname.is_some()
-                && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any),
-        );
-        let handed: FxHashSet<VarId> = (f.params.iter().skip(receiver))
-            .filter(|p| !p.is_vararg && !p.is_kwarg)
-            .map(|p| p.var)
-            .collect();
-        let parts =
-            |v: VarId| self.made_here(v, &callees) || handed.contains(&self.shape.copy_root(v));
-        let source_of = |inst: &'a Inst| self.ownership_source_given(inst, &callees, &parts);
         let slice_copies = |v: VarId| {
             ownership::slice_copies(match self.types.get(&v) {
                 Some(Val::Inst(c, _)) => Some(c.as_str()),
@@ -7389,6 +7374,23 @@ impl<'a> Extractor<'a> {
                 _ => {}
             }
         }
+        // To the caller, an attribute of the object a parameter binds is part of its argument, as
+        // an element of it is (`return x.data`): an object the caller made has it. A method's
+        // receiver keeps its attributes held, as callers also pass it as `super()`, whose origins
+        // no walk knows; so does a parameter whose default is an object, which every call leaving
+        // it out shares, and one the function stores somewhere, which holds it too.
+        let receiver = usize::from(
+            f.owner_class_qualname.is_some()
+                && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any),
+        );
+        let handed: FxHashSet<VarId> = (f.params.iter().skip(receiver))
+            .filter(|p| !p.is_vararg && !p.is_kwarg && (!p.has_default || p.default.is_some()))
+            .filter(|p| !kept.contains_key(&p.var))
+            .map(|p| p.var)
+            .collect();
+        let parts =
+            |v: VarId| self.made_here(v, &callees) || handed.contains(&self.shape.copy_root(v));
+        let source_of = |inst: &'a Inst| self.ownership_source_given(inst, &callees, &parts);
         let mut nodes = ownership::OriginNodes::default();
         // Whether a run can go on from the block `from` to `to`, by the edges it can take (a
         // store reaches the returns after it). The blocks that reach a return are kept per

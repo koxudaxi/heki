@@ -3592,8 +3592,10 @@ fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_remov
 
 /// A callee returning an attribute of its parameter on one path and a new object on another: the
 /// attribute is part of the caller's argument, so a caller passing an object it made changes its
-/// own object on both paths. A parameter, an attribute, a global, or the caller's `self` passed
-/// in still borrows, and an attribute of a method's own receiver stays held.
+/// own object on both paths. A parameter, an attribute, a global, or the caller's `self` or `cls`
+/// passed in still borrows, and an attribute of a method's own receiver, of a parameter whose
+/// default is an object (shared by every call leaving it out), or of a parameter the callee also
+/// stores elsewhere stays held.
 const PARAMETER_ATTRIBUTES: &str = r#"class Array:
     def __init__(self, data):
         self.data = data
@@ -3677,6 +3679,58 @@ def receiver_fresh(raw: bool):
     items = Holder().own_data(raw)
     items.append(1)
     return items
+
+
+class Config:
+    def __init__(self):
+        self.settings = {}
+
+
+DEFAULT = Config()
+
+
+def settings_of(config=DEFAULT):
+    if config is None:
+        return {}
+    return config.settings
+
+
+def defaulted(flag):
+    settings = settings_of() if flag else {}
+    settings["x"] = 1
+    return settings
+
+
+def headers_of(obj):
+    if obj is None:
+        return {}
+    return obj.headers
+
+
+class Child(Holder):
+    headers = {}
+
+    @classmethod
+    def from_class(cls, flag):
+        headers = headers_of(cls) if flag else {}
+        headers["x"] = 1
+        return headers
+
+
+SAVED = []
+
+
+def unwrap_kept(x, raw):
+    SAVED.append(x)
+    if raw:
+        return x.data
+    return Array(x)
+
+
+def fresh_kept(raw: bool):
+    array = unwrap_kept(Wrapper([1, 2, 3]), raw)
+    array[0] = 5
+    return array
 "#;
 
 /// The same callee imported on two paths, from a module that resolves it to either.
@@ -3749,6 +3803,9 @@ fn mut112_takes_an_attribute_of_a_parameter_as_part_of_the_argument() {
             d(s, 66, "Holder.attribute", "array"),
             d(s, 71, "Holder.itself", "array"),
             d(s, 82, "receiver_fresh", "items"),
+            d(s, 102, "defaulted", "settings"),
+            d(s, 118, "Child.from_class", "headers"),
+            d(s, 134, "fresh_kept", "array"),
             d("use.py", 13, "fill_given", "array"),
         ],
         "{diags:#?}"
