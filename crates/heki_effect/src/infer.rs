@@ -2872,7 +2872,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 |bb, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |bb, v| (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |phi, p| decided_inputs.contains(&(phi, p)),
-                |kind| self.runs_outside(kind, ty),
+                |var, method| self.runs_outside(var, method, ty),
                 |kind| matches!(kind, InstKind::LoadDeref { dst, name } if self.open_cells.contains(name) && !self.store_read.contains_key(dst)),
                 |v| self.display_of(v),
             )
@@ -2908,25 +2908,21 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
-    /// Whether the call `kind` runs no code of the project, `ty` giving the types of its operands:
-    /// a call of a named object outside the project's modules, or a method call on such a module
-    /// or on an instance of classes outside them ([`open_values::open_values`]).
-    fn runs_outside<'t>(&self, kind: &InstKind, ty: impl Fn(VarId) -> Option<&'t Ty>) -> bool {
-        let project = &self.cx.project;
-        match kind {
-            InstKind::Call {
-                callee_var: Some(callee),
-                ..
-            } => matches!(ty(*callee), Some(Ty::Ref(fqn)) if !project.in_project_module(fqn)),
-            InstKind::MethodCall { recv, method, .. } => match ty(*recv) {
-                recv @ Some(Ty::Ref(_)) => (self.module_member(recv, method))
-                    .is_some_and(|fqn| !project.in_project_module(&fqn)),
-                recv => recv.map(Ty::members).is_some_and(|members| {
-                    !members.is_empty()
-                        && (members.iter()).all(|o| !project.in_project_module(&o.class))
-                }),
-            },
-            _ => false,
+    /// Whether a call of `var`, or of its method `method`, is a call of a function or class outside
+    /// the project's modules, also through its module (`itertools.chain(...)`), `ty` giving the
+    /// types of the variables: such a call gives what it reads of what it is handed
+    /// ([`open_values::open_values`]). A method of an instance gives what it reads of the instance.
+    fn runs_outside<'t>(
+        &self,
+        var: VarId,
+        method: Option<&str>,
+        ty: impl Fn(VarId) -> Option<&'t Ty>,
+    ) -> bool {
+        let outside = |fqn: &str| !self.cx.project.in_project_module(fqn);
+        match method {
+            None => (ty(var).map(Ty::named))
+                .is_some_and(|named| !named.is_empty() && named.iter().all(|fqn| outside(fqn))),
+            Some(method) => (self.module_member(ty(var), method)).is_some_and(|fqn| outside(&fqn)),
         }
     }
 

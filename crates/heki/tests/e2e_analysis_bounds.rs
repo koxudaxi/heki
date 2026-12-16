@@ -526,8 +526,9 @@ fn narrowing_through_a_loop_with_many_continues_takes_linear_time() {
 }
 
 /// A value a loop carries, which an `isinstance` test of an ABC lets through, then `steps`
-/// branches each calling a method on it and on the result: results of the value a phi joins,
-/// which the loop's back edge joins again.
+/// branches each calling a method on it and on the result, unpacking the result from a tuple and
+/// reading it back from a list: results of the value a phi joins, which the loop's back edge
+/// joins again, and the displays holding them.
 fn open_value_chain(steps: usize) -> String {
     let mut lines = vec![
         "from abc import ABC".to_owned(),
@@ -546,7 +547,8 @@ fn open_value_chain(steps: usize) -> String {
     ];
     for i in 0..steps {
         lines.push(format!("        if flag == {i}:"));
-        lines.push("            node.child().child()".to_owned());
+        lines.push("            found, key = node.child(), flag".to_owned());
+        lines.push("            [found][key].child()".to_owned());
     }
     lines.push("    return node".to_owned());
     lines.join("\n") + "\n"

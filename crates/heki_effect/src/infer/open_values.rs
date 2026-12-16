@@ -19,14 +19,15 @@ const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 /// a display the function adds one to ([`added_to`]). Where a true test decides the class of such
 /// a value (`decided_at(bb, var)`), what is read from it there rests on that test alone, and so
 /// does a phi's input a test decides on the edge it comes in by (`decided_input(phi, pred)`).
-/// `outside(kind)` says whether the call `kind` runs no code of the project, and `display_of(var)`
-/// which display built in the function the variable holds, of which kind.
+/// `outside(var, method)` says whether a call of `var`, or of its method `method`, calls a
+/// function or class outside the project, and `display_of(var)` which display built in the
+/// function the variable holds, of which kind.
 pub(super) fn open_values(
     shape: &FnShape<'_>,
     open_at: impl Fn(BlockId, VarId) -> bool,
     decided_at: impl Fn(BlockId, VarId) -> bool,
     decided_input: impl Fn(VarId, BlockId) -> bool,
-    outside: impl Fn(&InstKind) -> bool,
+    outside: impl Fn(VarId, Option<&str>) -> bool,
     open_read: impl Fn(&InstKind) -> bool,
     display_of: impl Fn(VarId) -> Option<(VarId, BuiltinKind)>,
 ) -> FxHashSet<VarId> {
@@ -115,9 +116,12 @@ enum MadeOf {
 
 /// The value `kind` makes and what it is made from: what it reads through an operand's class
 /// ([`read_through_class`]), or every operand of an operator, a display (its items, keys and
-/// values), a comprehension or a generator (what it iterates and holds), and a call that runs
-/// no code of the project (`outside`), which gives what it reads of what it is handed.
-fn made_from(kind: &InstKind, outside: &impl Fn(&InstKind) -> bool) -> Option<(VarId, MadeOf)> {
+/// values), a comprehension or a generator (what it iterates and holds), and a call of a function
+/// or class outside the project (`outside`), which gives what it reads of what it is handed.
+fn made_from(
+    kind: &InstKind,
+    outside: &impl Fn(VarId, Option<&str>) -> bool,
+) -> Option<(VarId, MadeOf)> {
     match kind {
         InstKind::AllocBuiltin { dst, .. }
         | InstKind::DictLiteral { dst, .. }
@@ -126,13 +130,18 @@ fn made_from(kind: &InstKind, outside: &impl Fn(&InstKind) -> bool) -> Option<(V
         | InstKind::MakeGenExpr { dst, .. } => Some((*dst, MadeOf::Every)),
         InstKind::Call {
             dst,
-            callee_var,
+            callee_var: None,
             callee,
             ..
-        } if heki_ir::comprehension_id(*callee_var, callee).is_some() || outside(kind) => {
-            Some((*dst, MadeOf::Every))
-        }
-        InstKind::MethodCall { dst, .. } if outside(kind) => Some((*dst, MadeOf::Every)),
+        } if heki_ir::comprehension_id(None, callee).is_some() => Some((*dst, MadeOf::Every)),
+        InstKind::Call {
+            dst,
+            callee_var: Some(callee),
+            ..
+        } if outside(*callee, None) => Some((*dst, MadeOf::Every)),
+        InstKind::MethodCall {
+            dst, recv, method, ..
+        } if outside(*recv, Some(method)) => Some((*dst, MadeOf::Every)),
         _ => read_through_class(kind).map(|(dst, from)| (dst, MadeOf::One(from))),
     }
 }
@@ -184,27 +193,24 @@ fn position(shape: &FnShape<'_>, kind: &InstKind) -> Option<VarId> {
     else {
         return None;
     };
-    let InstKind::AllocBuiltin {
-        kind: BuiltinKind::Tuple,
-        elems,
-        ..
-    } = &shape.inst(*obj)?.kind
+    let (
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple,
+            elems,
+            ..
+        },
+        InstKind::Const {
+            literal: ConstLiteral::Int(n),
+            ..
+        },
+    ) = (&shape.inst(*obj)?.kind, &shape.inst(*index)?.kind)
     else {
         return None;
     };
-    let InstKind::Const {
-        literal: ConstLiteral::Int(n),
-        ..
-    } = shape.inst(*index)?.kind
-    else {
-        return None;
-    };
-    if shape.f.starred.iter().any(|(d, _)| d == obj) {
-        return None;
-    }
+    let unpacked_into = shape.f.starred.iter().any(|(d, _)| d == obj);
     let len = i64::try_from(elems.len()).ok()?;
-    let at = usize::try_from(if n < 0 { len + n } else { n }).ok()?;
-    elems.get(at).copied()
+    let at = usize::try_from(if *n < 0 { len + n } else { *n }).ok()?;
+    elems.get(at).copied().filter(|_| !unpacked_into)
 }
 
 /// The value `kind` binds and the operand it reads it from through that operand's class: a copy,

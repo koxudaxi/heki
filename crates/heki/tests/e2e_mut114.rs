@@ -3956,6 +3956,13 @@ def filtered(source):
         [store for store in source.stores if store][0].items("k").append("v")
 
 
+def gathered(source):
+    if isinstance(source, Catalog):
+        found = []
+        found.append(source)
+        found[0].stores[0].items("k").append("v")
+
+
 def pattern_one(source):
     if isinstance(source, Catalog):
         p = source.provider()
@@ -3985,16 +3992,22 @@ def deferred_plain(source):
     if isinstance(source, Catalog):
         store = Fast()
         return lambda: store.items("k").append("v")
+
+
+def filtered_plain(source):
+    if isinstance(source, Plain):
+        [store for store in source.stores if store][0].items("k").append("v")
 "#;
 
 /// A value read from one a true `isinstance` test of an ABC let through stays open where it is
 /// unpacked from a tuple display, read back from a dict display, handed to a builtin or a library
 /// call (`next(iter(...))`, `enumerate`, `getattr`, `itertools.chain`), collected by a
-/// comprehension, or captured by a lambda. Class patterns of several classes (`case Fast() |
-/// Live():`, also two tests joined by `or`) decide only that the value is one of them, so the
-/// class it held before them stays open. One class pattern decides the class, and a value of an
-/// ordinary class keeps the claim exact through the same flows: the patterns, the item beside an
-/// open one in an unpacking, a builtin call, and a lambda capturing a new instance.
+/// comprehension (appended to the list it builds), or captured by a lambda, and so does the
+/// tested value appended to a list. Class patterns of several classes (`case Fast() | Live():`,
+/// also two tests joined by `or`) decide only that the value is one of them, so the class it held
+/// before them stays open. One class pattern decides the class, and a value of an ordinary class
+/// keeps the claim exact through the same flows: the patterns, the item beside an open one in an
+/// unpacking, a builtin call, a lambda capturing a new instance, and a comprehension.
 #[test]
 fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
     let p = Project::new("mut114_open_value_derived");
@@ -4023,11 +4036,13 @@ fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open()
             ("deferred.<locals>.<lambda>", 80, "heuristic"),
             ("chained", 86, "heuristic"),
             ("filtered", 91, "heuristic"),
-            ("pattern_one", 99, "exact"),
-            ("pattern_union_plain", 105, "exact"),
-            ("unpacked_beside", 111, "exact"),
-            ("first_plain", 116, "exact"),
-            ("deferred_plain.<locals>.<lambda>", 122, "exact"),
+            ("gathered", 98, "heuristic"),
+            ("pattern_one", 106, "exact"),
+            ("pattern_union_plain", 112, "exact"),
+            ("unpacked_beside", 118, "exact"),
+            ("first_plain", 123, "exact"),
+            ("deferred_plain.<locals>.<lambda>", 129, "exact"),
+            ("filtered_plain", 134, "exact"),
         ],
         "{diags:#?}"
     );
