@@ -841,6 +841,13 @@ def bound_twice() -> None:
     write_alias = options
     write_alias.append(n)
     QUEUE.append(o)
+
+
+def emptied() -> None:
+    o = Order()
+    o.options().append(1)
+    del o.options()[0]
+    QUEUE.append(o)
 "#;
 
 /// A change through a getter of an entry of an object the function makes (a method or a function
