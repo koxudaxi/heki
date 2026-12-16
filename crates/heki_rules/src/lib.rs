@@ -2098,7 +2098,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::PerCheck(mut_rules::mut208),
     ProjectRun::Shared(mut_rules::mut205),
     ProjectRun::Shared(eff_rules::eff112),
-    ProjectRun::PerCheck(mut_rules::mut201),
+    ProjectRun::Shared(mut_rules::mut201),
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
     ProjectRun::PerCheck(imp_rules::imp101),
