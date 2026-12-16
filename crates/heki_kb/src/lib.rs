@@ -6312,7 +6312,7 @@ mod tests {
                 .concat(),
                 entry(&[BlockingNet]),
             ),
-            // Mounting an adapter gives the session's requests of its prefix to it; the library's
+            // Mounting an adapter gives the session's requests of its prefix to it. The library's
             // own `HTTPAdapter` keeps what they wait on.
             (
                 s(&["requests.Session.mount"]),
