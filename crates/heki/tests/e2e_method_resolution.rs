@@ -358,6 +358,481 @@ fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
     );
 }
 
+const QUIET: &str = r#"class Quiet:
+    def flush(self):
+        return None
+"#;
+
+/// Subclasses, in another module, of `Quiet` (whose `flush` does not wait) and of `Backend`
+/// (whose `flush` waits), defining `flush` on some paths through their bodies.
+const DEFINED_ON_SOME_PATHS: &str = r#"import sys
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pkg.backend import Backend
+from pkg.quiet import Quiet
+
+
+class Platform(Quiet):
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+
+
+class Skipping(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            pass
+
+
+class Waiting(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(2)
+
+
+class Locked(Quiet):
+    try:
+        import fcntl
+
+        def flush(self):
+            time.sleep(1)
+    except ImportError:
+        pass
+
+
+class Split(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+    else:
+        def flush(self):
+            pass
+
+
+class Silent(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            pass
+    else:
+        def flush(self):
+            return None
+
+
+class Typed(Backend):
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+
+
+class Runtime(Quiet):
+    if not TYPE_CHECKING:
+        def flush(self):
+            time.sleep(1)
+
+
+class Plain(Quiet):
+    def flush(self):
+        time.sleep(1)
+
+
+class Only:
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+
+
+class Child(Platform):
+    def flush(self):
+        super().flush()
+
+
+class Proxy:
+    def __getattr__(self, name):
+        return getattr(self.target, name)
+
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+
+
+class Opening:
+    if sys.platform == "win32":
+        def __init__(self):
+            time.sleep(1)
+
+
+class TypedOpening(Opening):
+    if TYPE_CHECKING:
+        def __init__(self) -> None: ...
+
+
+def build():
+    return None
+
+
+class Waits:
+    def __init__(self):
+        time.sleep(1)
+
+
+class Rebuilt(Waits):
+    __init__ = build()
+
+
+class Timed(Waits):
+    if sys.platform == "win32":
+        def __init__(self):
+            time.sleep(2)
+
+
+@dataclass
+class Config(Waits):
+    host: str = "localhost"
+
+    if TYPE_CHECKING:
+        def __init__(self, host: str = "localhost") -> None: ...
+
+
+class Forwarding:
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+
+    def __getattr__(self, name):
+        return getattr(self.target, name)
+
+
+class SlowForwarding(Forwarding):
+    def flush(self):
+        time.sleep(1)
+
+
+class Slow:
+    def flush(self):
+        time.sleep(1)
+
+
+class Hollow:
+    def flush(self):
+        pass
+
+
+class HollowCopy(Hollow):
+    flush = Platform.flush
+
+
+class Native:
+    if sys.platform == "win32":
+        def sync(self):
+            time.sleep(1)
+
+
+class NativeCopy:
+    sync = Native.sync
+
+
+class Patched:
+    def flush(self):
+        time.sleep(1)
+
+
+class TypedPatched(Patched):
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+
+
+def quiet(self):
+    pass
+
+
+Patched.flush = quiet
+
+
+class Adapter:
+    flush = Waiting.flush
+
+
+class QuietAdapter:
+    flush = Platform.flush
+
+
+class Client:
+    def fetch(self):
+        time.sleep(1)
+
+
+class Pool:
+    def __init__(self, client):
+        self.client = client
+
+    def get(self):
+        return self.client
+
+
+class ClientPool(Pool):
+    if TYPE_CHECKING:
+        def get(self) -> Client: ...
+
+
+async def the_issue():
+    Platform().flush()  # EFF101 [heuristic]
+
+
+async def the_base_method_on_the_other_paths():
+    Skipping().flush()  # EFF101 [heuristic]
+
+
+async def every_path_waits():
+    Waiting().flush()  # EFF101
+
+
+async def a_handler_leaves_it_unbound():
+    Locked().flush()  # EFF101 [heuristic]
+
+
+async def through_the_class(obj):
+    Platform.flush(obj)  # EFF101 [heuristic]
+
+
+async def on_a_parameter(p: Platform):
+    p.flush()  # EFF101 [heuristic]
+
+
+async def on_the_base(q: Quiet):
+    q.flush()  # EFF101 [heuristic]
+
+
+async def through_super():
+    Child().flush()  # EFF101 [heuristic]
+
+
+async def both_branches():
+    Split().flush()  # EFF101 [heuristic]
+
+
+async def both_branches_quiet():
+    Silent().flush()
+
+
+async def only_for_type_checkers():
+    Typed().flush()  # EFF101 [heuristic]
+
+
+async def only_at_run_time():
+    Runtime().flush()  # EFF101
+
+
+async def on_every_path():
+    Plain().flush()  # EFF101
+
+
+async def no_other_class_defines_it():
+    Only().flush()  # EFF101 [heuristic]
+
+
+async def a_getattr_on_the_other_paths():
+    Proxy().flush()  # EFF101 [heuristic]
+
+
+async def a_constructor_on_some_paths():
+    TypedOpening()  # EFF101 [heuristic]
+
+
+async def a_constructor_bound_to_a_call():
+    Rebuilt()  # EFF101 [heuristic]
+
+
+async def a_constructor_on_every_path():
+    Waits()  # EFF101
+
+
+async def every_constructor_waits():
+    Timed()  # EFF101
+
+
+async def a_dataclass_constructor_type_checkers_see():
+    Config()
+
+
+async def a_getattr_behind_a_def_for_type_checkers(f: Forwarding):
+    f.flush()  # EFF101 [heuristic]
+
+
+async def a_union_with_a_def_for_type_checkers(obj: Forwarding | Slow):
+    obj.flush()  # EFF101 [heuristic]
+
+
+async def a_copy_in_a_subclass(h: Hollow):
+    h.flush()  # EFF101 [heuristic]
+
+
+async def a_copy_of_a_method_defined_on_some_paths_only():
+    NativeCopy().sync()  # EFF101
+
+
+async def a_method_the_module_replaces():
+    TypedPatched().flush()  # EFF101 [heuristic]
+
+
+async def a_copy_of_a_method_on_some_paths():
+    Adapter().flush()  # EFF101
+
+
+async def a_copy_of_a_quiet_method_on_other_paths():
+    QuietAdapter().flush()  # EFF101 [heuristic]
+
+
+async def a_return_type_only_type_checkers_see(client: Client):
+    ClientPool(client).get().fetch()  # EFF101
+"#;
+
+/// A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a
+/// `try` whose handler finishes the body) leaves the bases' method of the name on the others:
+/// both are candidates, and the call is exact only when both wait. Defined on both branches of
+/// an `if`, the name holds one of the class's `def`s, never the base's. A `def` under
+/// `if TYPE_CHECKING:` never runs: the base's method is the candidate (one under
+/// `if not TYPE_CHECKING:` runs on every path), with no exact claim, as something heki does not
+/// see (`__getattr__`, a dataclass) may give the name, while its declaration still types the
+/// call. Past a `def` on some paths that no later class backs, `object` or `__getattr__` may
+/// give the name. A copy of such a method in another class body holds one of the candidates.
+#[test]
+fn a_def_on_some_paths_leaves_the_bases_method_on_the_others() {
+    check_marks(
+        "defined_on_some_paths",
+        &[
+            ("pkg/backend.py", BACKEND),
+            ("pkg/quiet.py", QUIET),
+            ("pkg/stores.py", DEFINED_ON_SOME_PATHS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Dataclasses deriving from a class whose `__init__` waits.
+const DATACLASS_RECORDS: &str = r#"import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+
+class Base:
+    def __init__(self):
+        time.sleep(1)
+
+
+@dataclass
+class Record(Base):
+    value: int = 0
+
+
+@dataclass
+class Typed(Base):
+    value: int = 0
+
+    if TYPE_CHECKING:
+        def __init__(self, value: int = 0) -> None: ...
+
+
+@dataclass(init=False)
+class Kept(Base):
+    value: int = 0
+
+
+@dataclass
+class OwnInit(Base):
+    value: int = 0
+
+    def __init__(self):
+        time.sleep(2)
+
+
+def register(cls):
+    return cls
+
+
+@register
+class Registered(Base):
+    pass
+
+
+class Session(Record):
+    reset = Record.__init__
+
+
+class TypedSession(Typed):
+    reset = Typed.__init__
+"#;
+
+const RECORD_USERS: &str = r#"from pkg import records
+from pkg.records import Kept, OwnInit, Record, Registered
+
+
+class Child(records.Record):
+    def __init__(self):
+        super().__init__()
+
+
+class TypedChild(records.Typed):
+    def __init__(self):
+        super().__init__()
+
+
+async def through_the_module():
+    records.Record()  # EFF101 [heuristic]
+
+
+async def by_name():
+    Record()  # EFF101 [heuristic]
+
+
+async def declared_for_type_checkers():
+    records.Typed()
+
+
+async def through_super():
+    Child()  # EFF101 [heuristic]
+
+
+async def through_super_past_a_declaration():
+    TypedChild()
+
+
+async def a_copy(s: records.Session):
+    s.reset()
+
+
+async def a_copy_of_a_declaration(t: records.TypedSession):
+    t.reset()
+
+
+async def init_off():
+    Kept()  # EFF101
+
+
+async def its_own_init():
+    OwnInit()  # EFF101
+
+
+async def another_decorator():
+    Registered()  # EFF101
+"#;
+
+/// A stdlib `@dataclass` with init on gives the class an `__init__` of its own where the body
+/// runs none (one only for type checkers included), which does not call the base's: no exact
+/// claim reaches the base's `__init__` through it, constructed by name, through the module,
+/// through `super()`, or copied into another class body. With `init=False`, an `__init__` of
+/// the class's own, or another decorator, the `__init__` the lookup finds runs.
+#[test]
+fn a_dataclass_init_hides_the_init_of_its_bases() {
+    check_marks(
+        "dataclass_init",
+        &[
+            ("pkg/records.py", DATACLASS_RECORDS),
+            ("pkg/record_users.py", RECORD_USERS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time

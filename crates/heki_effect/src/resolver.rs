@@ -818,6 +818,14 @@ impl ClassDecl {
         Some(&self.bound_definitions[at].1)
     }
 
+    /// Which paths through the class body bind the method `name` its `def`s define.
+    fn defined_on(&self, name: &str) -> DefinedOn {
+        (self
+            .unsure_definitions
+            .binary_search_by(|(n, _)| (**n).cmp(name)))
+        .map_or(DefinedOn::Every, |at| self.unsure_definitions[at].1)
+    }
+
     /// Whether a branch always replaces at least one of the two later definitions.
     /// Reading the second from the first requires both to be visible on the same path.
     pub fn replaces_one_of(&self, first: &str, second: &str) -> bool {
@@ -1440,6 +1448,10 @@ pub struct ClassDecl {
     /// ([`ClassDecl::bound_definitions`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     bound_definitions: BoundDefinitions,
+    /// Sorted by name, the methods whose `def`s some path through the class body passes none of
+    /// ([`ClassDecl::defined_on`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    unsure_definitions: Box<[(Box<str>, DefinedOn)]>,
     /// Each normal exit binds all the names in at least one arm of each branch.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     alternative_values: Box<[AlternativeValues]>,
@@ -6361,7 +6373,8 @@ impl ProjectDecls {
             {
                 return true;
             }
-            found |= decl.members.contains(name);
+            // A `def` some paths through the body pass none of leaves the next class's binding.
+            found |= decl.members.contains(name) && decl.defined_on(name) == DefinedOn::Every;
         }
         false
     }
@@ -10426,14 +10439,34 @@ impl ProjectDecls {
                         false => self.body_binding(c, &attr),
                     }
                 };
-                let found = mro.iter().map(binding).find(|own| *own != Own::Unbound);
+                // A class defining the attribute on some paths leaves the next one on the others.
+                let mut partly = Vec::new();
+                let found = mro.iter().map(binding).find_map(|own| match own {
+                    Own::Unbound | Own::Declared(_) => None,
+                    Own::Partly(k) => {
+                        partly.push(k);
+                        None
+                    }
+                    own => Some(own),
+                });
+                // Reading the attribute where no class binds it raises: the class body never
+                // finishes on those paths.
+                let last = match found {
+                    Some(own) => own.method(),
+                    None => partly.pop(),
+                };
                 // Read from its class, a `classmethod` is a method bound to that class and a
                 // `staticmethod` a plain function: neither binds the instances of this class as
                 // the method does.
                 let rebinds = |k: &FuncKey| {
                     (self.function_decl(k)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
                 };
-                (found.and_then(Own::method).filter(rebinds)).map_or(Own::Other, Own::Method)
+                match last {
+                    Some(k) if !rebinds(&k) || !partly.iter().all(rebinds) => Own::Other,
+                    Some(k) if partly.is_empty() => Own::Method(k),
+                    Some(k) => Own::Methods(partly.into(), k),
+                    None => Own::Other,
+                }
             }
             own => own,
         }
@@ -10443,11 +10476,12 @@ impl ProjectDecls {
     /// path to another method of its own (`flush = close`, [`NamedAttr::body_method`]) holds that
     /// method, and one it binds to an attribute of a class of the module is that class's member
     /// ([`NamedAttr::body_member`]). Otherwise the class's own `def` counts when no binding the
-    /// body runs may replace it ([`ClassDecl::may_replace_method`]), and the body binds nothing
-    /// when it runs no binding of the name (one under `if TYPE_CHECKING:` never runs). Named
-    /// objects ([`NamedAttr::names_objects`]) are for the class alias lookup
-    /// ([`Self::class_aliases`]). Any other binding (an assignment, a binding on some paths, an
-    /// import) holds an object heki does not name.
+    /// body runs may replace it ([`ClassDecl::may_replace_method`]), on the paths that run it
+    /// ([`ClassDecl::defined_on`]), and the body binds nothing when it runs no binding of the
+    /// name (one under `if TYPE_CHECKING:` never runs). Named objects
+    /// ([`NamedAttr::names_objects`]) are for the class alias lookup ([`Self::class_aliases`]).
+    /// Any other binding (an assignment, a binding on some paths, an import) holds an object
+    /// heki does not name.
     fn body_binding(&self, class: &str, name: &str) -> Own {
         self.read(|k| k.note(KeyKind::ClassFact, class));
         let def = self.own_method(class, name);
@@ -10468,8 +10502,26 @@ impl ProjectDecls {
             // The class alias lookup gives the `def` on the paths that leave it bound.
             Some(n) if n.body_defined => def.map_or(Own::Named, Own::Method),
             Some(_) => Own::Named,
-            None if !decl.may_replace_method(name) => def.map_or(Own::Unbound, Own::Method),
+            None if !decl.may_replace_method(name) => match (def, decl.defined_on(name)) {
+                (Some(k), DefinedOn::Every) => Own::Method(k),
+                (Some(k), DefinedOn::SomePaths) => Own::Partly(k),
+                // The `__init__` a decorator generates where the body runs none
+                // ([`ClassDecl::init_step`]) is a function heki does not read.
+                _ if name == "__init__" && self.decorator_makes_init(class, decl) => Own::Other,
+                (Some(k), DefinedOn::NoPath) => Own::Declared(k),
+                (None, _) => Own::Unbound,
+            },
             None => Own::Other,
+        }
+    }
+
+    /// Whether a decorator of the project class `class` (`decl`) gives it an `__init__`: a
+    /// stdlib or pydantic `@dataclass` with init on, or a `dataclass_transform` decorator that
+    /// builds it ([`ClassDecl::init_step`], `ProjectDecls::built`).
+    fn decorator_makes_init(&self, class: &str, decl: &ClassDecl) -> bool {
+        match decl.init_step.as_deref() {
+            Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => true,
+            step => step == Some(&InitStep::Open) && self.built.contains_key(class),
         }
     }
 
@@ -10664,14 +10716,12 @@ impl ProjectDecls {
         skip_self: bool,
         kb: &EffectiveEcosystemKb,
     ) -> bool {
-        matches!(
-            self.first_lookup(class, "__new__", skip_self, Chase::Reexports)
-                .0,
-            Own::Unbound
-        ) && matches!(
-            self.inherited_external(&self.mro(class), "__new__", skip_self, kb),
-            Inherited::External(symbol) if symbol == "builtins.object.__new__"
-        )
+        self.first_lookup(class, "__new__", skip_self, Chase::Reexports)
+            .unbound()
+            && matches!(
+                self.inherited_external(&self.mro(class), "__new__", skip_self, kb),
+                Inherited::External(symbol) if symbol == "builtins.object.__new__"
+            )
     }
 
     /// The definition of method `name` a call on an instance of `class` finds first along the
@@ -10688,7 +10738,8 @@ impl ProjectDecls {
 
     /// The first project definition of `name` along the MRO of `class` with the bases chased
     /// as `how` says, past `class` itself with `skip_self` ([`Self::first_lookup`]): a candidate
-    /// of the lookup, also past a binding heki does not name.
+    /// of the lookup, also past a binding heki does not name, or before every candidate the
+    /// `def` only type checkers see, whose declaration types the call.
     fn first_definition(
         &self,
         class: &str,
@@ -10696,13 +10747,15 @@ impl ProjectDecls {
         skip_self: bool,
         how: Chase,
     ) -> Option<FuncKey> {
-        self.first_lookup(class, name, skip_self, how).1
+        let lookup = self.first_lookup(class, name, skip_self, how);
+        (lookup.declared.clone()).or_else(|| lookup.candidates().next().cloned())
     }
 
-    /// Whether the first class along the MRO of `class` (past it with `skip_self`) binding `name`
-    /// binds it to an object the lookup of a `def` does not name ([`Self::first_lookup`]), named
-    /// objects ([`Self::class_aliases`]) counted with `named`: a call may then run another object
-    /// than the definition found.
+    /// Whether a class along the MRO of `class` (past it with `skip_self`) binding `name` binds
+    /// a `def` of it on some paths only, or the first binding it on every path binds it to an
+    /// object the lookup of a `def` does not name ([`Self::first_lookup`]), named objects
+    /// ([`Self::class_aliases`]) counted with `named`: a call may then run another object than
+    /// the definition found.
     pub(crate) fn binds_unnamed(
         &self,
         class: &str,
@@ -10710,20 +10763,16 @@ impl ProjectDecls {
         skip_self: bool,
         named: bool,
     ) -> bool {
-        match self
-            .first_lookup(class, name, skip_self, Chase::Reexports)
-            .0
-        {
-            Own::Named => named,
-            own => matches!(own, Own::Member(..) | Own::Other),
-        }
+        let lookup = self.first_lookup(class, name, skip_self, Chase::Reexports);
+        !lookup.partly.is_empty()
+            || match lookup.own {
+                Own::Named => named,
+                own => matches!(own, Own::Member(..) | Own::Other),
+            }
     }
 
-    /// The first binding of `name` along the MRO of `class` with the bases chased as `how` says,
-    /// past `class` itself with `skip_self` ([`Self::first_binding`]), and the first project
-    /// definition along it: the method that binding holds, or where the binding names no method
-    /// the first `def` of the name, a candidate an object heki does not name may come from (a
-    /// `def` the body wraps again, one a binding on some paths leaves bound). The answer is kept as the MRO is
+    /// The lookup of `name` along the MRO of `class` with the bases chased as `how` says, past
+    /// `class` itself with `skip_self` ([`Self::first_binding`]). The answer is kept as the MRO is
     /// ([`Self::forget_class_reads`]): the call sites of a method a class takes from far up a
     /// long chain of bases walk the chain once.
     fn first_lookup(&self, class: &str, name: &str, skip_self: bool, how: Chase) -> Lookup {
@@ -10732,23 +10781,57 @@ impl ProjectDecls {
             let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
             // Unmetered: one step per class of the MRO, once per class and name.
             let mro = self.mro_with(class, how);
-            let classes = || mro.iter().skip(usize::from(skip_self));
-            let own = self.first_binding(classes().inspect(|_| _ = budget.take(1)), name);
-            let found = match &own {
-                Own::Method(k) => Some(k.clone()),
-                _ => classes().find_map(|c| self.own_method(c, name)),
-            };
-            (own, found)
+            let classes = mro.iter().skip(usize::from(skip_self));
+            self.first_binding(classes.inspect(|_| _ = budget.take(1)), name)
         })
     }
 
-    /// The binding of `name` the first class along `classes` (an MRO, or the part of one after
-    /// a class) that binds it has ([`Self::own_binding`]): [`Own::Unbound`] when none does.
-    fn first_binding<'c>(&self, classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
-        classes
-            .map(|c| self.own_binding(c, name))
-            .find(|own| *own != Own::Unbound)
-            .unwrap_or(Own::Unbound)
+    /// The lookup of `name` along `classes` (an MRO, or the part of one after a class): the
+    /// bindings of the classes up to the first whose body binds it on every path
+    /// ([`Self::own_binding`]).
+    fn first_binding<'c>(
+        &self,
+        mut classes: impl Iterator<Item = &'c String>,
+        name: &str,
+    ) -> Lookup {
+        let mut partly = Vec::new();
+        let mut declared = None;
+        while let Some(c) = classes.next() {
+            let own = match self.own_binding(c, name) {
+                Own::Unbound => continue,
+                Own::Declared(k) => {
+                    declared = declared.or(partly.is_empty().then_some(k));
+                    continue;
+                }
+                Own::Partly(k) => {
+                    partly.push(k);
+                    continue;
+                }
+                Own::Methods(some, k) => {
+                    partly.extend(some);
+                    Own::Method(k)
+                }
+                own => own,
+            };
+            let first = match &own {
+                Own::Method(k) => Some(k.clone()),
+                _ => std::iter::once(c)
+                    .chain(classes)
+                    .find_map(|c| self.own_method(c, name)),
+            };
+            return Lookup {
+                declared,
+                partly: partly.into(),
+                own,
+                first,
+            };
+        }
+        Lookup {
+            declared,
+            partly: partly.into(),
+            own: Own::Unbound,
+            first: None,
+        }
     }
 
     /// The type a declaration names (an annotation, or a type stored in the declarations), with
@@ -10965,11 +11048,11 @@ impl ProjectDecls {
     }
 
     /// The project functions `name` names on an instance of the canonical project class
-    /// `class`: the first definition along the MRO (past `class` itself with `skip_self`, for
-    /// `super()`) and, with `overrides`, the definitions of every overriding project subclass
-    /// whose instances the code it names may hold (Priority 4 CHA,
-    /// [`Self::overriding_definitions`]), each one kept when `keep` accepts it (sorted,
-    /// deduplicated).
+    /// `class`: the definitions the lookup along the MRO may find (past `class` itself with
+    /// `skip_self`, for `super()`, [`Self::first_lookup`]) and, with `overrides`, the
+    /// definitions of every overriding project subclass whose instances the code it names may
+    /// hold (Priority 4 CHA, [`Self::overriding_definitions`]), each one kept when `keep` accepts
+    /// it (sorted, deduplicated).
     fn definitions(
         &self,
         class: &str,
@@ -10992,12 +11075,8 @@ impl ProjectDecls {
         overrides: Option<(Asker, &Excluded)>,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
-        let mut found = Vec::new();
-        if let Some(k) = self.first_definition(class, name, skip_self, how)
-            && keep(&k)
-        {
-            found.push(k);
-        }
+        let lookup = self.first_lookup(class, name, skip_self, how);
+        let mut found: Vec<FuncKey> = lookup.candidates().filter(|k| keep(k)).cloned().collect();
         if let Some((asker, excluded)) = overrides {
             let overriding = self.overriding_definitions(class, name, asker);
             // A subclass of a class ruled out is ruled out too ([`Self::rules_out`]). The walk
@@ -11027,12 +11106,20 @@ impl ProjectDecls {
                 [class],
                 |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
                 |c| {
-                    // A binding heki does not name leaves the class's own `def` a candidate.
-                    if c != class
-                        && let Some(k) = (self.own_binding(c, name).method())
-                            .or_else(|| self.own_method(c, name))
-                    {
-                        found.push((c.to_owned(), k));
+                    // A binding heki does not name leaves the class's own `def` a candidate, a
+                    // `def` that never runs none.
+                    let own = if c == class {
+                        Own::Unbound
+                    } else {
+                        self.own_binding(c, name)
+                    };
+                    let at = |k| (c.to_owned(), k);
+                    match own {
+                        Own::Unbound | Own::Declared(_) => {}
+                        Own::Methods(some, k) => found.extend(some.into_iter().chain([k]).map(at)),
+                        own => {
+                            found.extend(own.method().or_else(|| self.own_method(c, name)).map(at))
+                        }
                     }
                     Visit::<()>::Expand
                 },
@@ -11493,13 +11580,12 @@ impl ProjectDecls {
     pub(crate) fn lacks_member(&self, class: &str, name: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
         self.is_project_class(&class) && {
-            matches!(
-                self.first_lookup(&class, name, false, Chase::Reexports).0,
-                Own::Unbound
-            ) && matches!(
-                self.inherited_external(&self.mro(&class), name, false, kb),
-                Inherited::Absent
-            )
+            self.first_lookup(&class, name, false, Chase::Reexports)
+                .unbound()
+                && matches!(
+                    self.inherited_external(&self.mro(&class), name, false, kb),
+                    Inherited::Absent
+                )
         }
     }
 
@@ -11987,9 +12073,10 @@ impl ProjectDecls {
             for c in &classes {
                 let mro = self.mro(c);
                 let after = &mro[after_owner(&mro, &owner)?..];
-                match self.first_binding(after.iter(), name) {
+                let lookup = self.first_binding(after.iter(), name);
+                match lookup.own {
                     Own::Other | Own::Named => return None,
-                    own => found.extend(own.method()),
+                    _ => found.extend(lookup.candidates().cloned()),
                 }
             }
             found.sort();
@@ -12036,8 +12123,8 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether an instance of exactly `class` calling `method` runs one of `callee`: the
-    /// definition its MRO finds is a target (a library one, [`Self::inherited_external`], only
+    /// Whether an instance of exactly `class` calling `method` runs one of `callee`: each
+    /// definition its MRO may find is a target (a library one, [`Self::inherited_external`], only
     /// as the call's single target, and only when the class binds none of the names the library
     /// method looks up on the instance, [`Self::replaces_delegate`]), or it has none and the call
     /// raises. A protocol has implementations no class names, and a base heki knows nothing of
@@ -12061,38 +12148,45 @@ impl ProjectDecls {
             Callee::Project(keys, _) => &keys[..],
             _ => &[],
         };
-        match self.first_lookup(class, method, false, Chase::Reexports) {
-            (Own::Method(found), _) => keys.contains(&found),
-            // A class binding the name to named objects runs them.
-            (Own::Named, _) if let Some(alias) = self.class_aliases(class, method, asker) => {
-                let runs = |fqn: &str| {
-                    let named = self.object_named(fqn, asker);
-                    match self.symbol(&named) {
-                        Symbol::Function(k, _) => keys.contains(&k),
-                        symbol => {
-                            matches!(symbol, Symbol::External)
-                                && matches!(callee, Callee::External(s) if *s == named)
+        let lookup = self.first_lookup(class, method, false, Chase::Reexports);
+        // A class binding a `def` on some paths only runs it there. A `def` only type checkers
+        // see tells of an object heki does not see (`__getattr__`, a metaclass) giving the name.
+        let partly_run = lookup.partly.iter().all(|k| keys.contains(k));
+        partly_run
+            && lookup.declared.is_none()
+            && match lookup.own {
+                Own::Method(found) => keys.contains(&found),
+                // A class binding the name to named objects runs them.
+                Own::Named if let Some(alias) = self.class_aliases(class, method, asker) => {
+                    let runs = |fqn: &str| {
+                        let named = self.object_named(fqn, asker);
+                        match self.symbol(&named) {
+                            Symbol::Function(k, _) => keys.contains(&k),
+                            symbol => {
+                                matches!(symbol, Symbol::External)
+                                    && matches!(callee, Callee::External(s) if *s == named)
+                            }
                         }
-                    }
-                };
-                (alias.getter)
-                    .is_none_or(|g| matches!(callee, Callee::External(s) if *s == getter_call(g)))
-                    && alias.names.iter().all(|(name, _)| runs(name))
-                    && alias.partial.is_none_or(|p| runs(&p.callable))
-                    && alias.defined.as_deref().is_none_or(runs)
+                    };
+                    (alias.getter).is_none_or(
+                        |g| matches!(callee, Callee::External(s) if *s == getter_call(g)),
+                    ) && alias.names.iter().all(|(name, _)| runs(name))
+                        && alias.partial.is_none_or(|p| runs(&p.callable))
+                        && alias.defined.as_deref().is_none_or(runs)
+                }
+                Own::Unbound => match self.inherited_external(&mro, method, false, kb) {
+                    // An instance without the method raises at the call: it never returns from it.
+                    // Past a `def` on some paths, `object` or `__getattr__` may give it.
+                    Inherited::Absent => lookup.partly.is_empty(),
+                    other => matches!(
+                        (other, callee),
+                        (Inherited::External(external), Callee::External(s))
+                            if *s == external && !self.replaces_delegate(&mro, &external, kb, asker)
+                    ),
+                },
+                // A binding heki does not name may hold any object.
+                _ => false,
             }
-            // A binding heki does not name may hold any object.
-            (Own::Named | Own::Member(..) | Own::Other, _) => false,
-            (Own::Unbound, _) => match self.inherited_external(&mro, method, false, kb) {
-                // An instance without the method raises at the call: it never returns from it.
-                Inherited::Absent => true,
-                other => matches!(
-                    (other, callee),
-                    (Inherited::External(external), Callee::External(s))
-                        if *s == external && !self.replaces_delegate(&mro, &external, kb, asker)
-                ),
-            },
-        }
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
@@ -12171,8 +12265,10 @@ impl ProjectDecls {
 
     /// Resolve `class.method` on an object that is exactly `class`: the class object itself
     /// (`Base.method(obj)`, and the `__init__` of constructing it) or an instance of exactly the
-    /// class ([`Recv::Exact`]). The definition its MRO finds first ([`Self::declared_mro`]); the
-    /// overrides of subclasses do not count, as the object is no subclass's.
+    /// class ([`Recv::Exact`]). The definition its MRO finds first ([`Self::declared_mro`]), with
+    /// those of the classes before it that bind the name on some paths only
+    /// ([`Self::first_lookup`]). The overrides of subclasses do not count, as the object is no
+    /// subclass's.
     pub(crate) fn class_targets(
         &self,
         class: &str,
@@ -12180,10 +12276,34 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Callee {
         let class = self.canonical(class);
-        match self.first_definition(&class, method, false, Chase::Bases) {
-            Some(found) => Callee::Project(vec![found], true),
-            None => (self.inherited_external(&self.declared_mro(&class), method, false, kb))
-                .callee(self),
+        let lookup = self.first_lookup(&class, method, false, Chase::Bases);
+        let mut found: Vec<FuncKey> = lookup.candidates().cloned().collect();
+        if found.is_empty() {
+            return (self.inherited_external(&self.declared_mro(&class), method, false, kb))
+                .callee(self);
+        }
+        found.sort();
+        Callee::Project(found, true)
+    }
+
+    /// Whether calling `class` runs one of the `__init__`s `callee` holds when it constructs a
+    /// class ([`Self::class_targets`]): no project class, or one whose lookup of
+    /// `__init__` meets no binding heki does not name and no `def` only type checkers see (a
+    /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
+    /// `def` on some paths a `def` of a later class.
+    pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee) -> bool {
+        let keys = match callee {
+            Callee::Project(keys, _) => &keys[..],
+            _ => &[],
+        };
+        !self.is_project_class(class) || {
+            let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
+            lookup.declared.is_none()
+                && lookup.candidates().all(|k| keys.contains(k))
+                && match lookup.own {
+                    Own::Unbound => lookup.partly.is_empty(),
+                    own => matches!(own, Own::Method(_)),
+                }
         }
     }
 
@@ -13604,10 +13724,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.getattr_rebinds = input.ir.constants.getattr_rebinds;
     decls.path_changes = (!path_changes.is_empty()).then(|| Box::new(path_changes));
     attr_displays(input, &mut decls);
+    // `init_step` reads which `def`s of a class body run (`ClassDecl::defined_on`).
+    class_body_facts(input, &mut decls);
     len_caps(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
-    class_body_facts(input, &mut decls);
     let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);
     for (class, attr) in rebinding.rebound {
         if let Some(c) = decls.classes.get_mut(&class) {
@@ -14070,7 +14191,10 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 }
             }
             caps.sort_by(|a, b| a.0.cmp(&b.0));
-            let own_init = members.is_some_and(|m| m.contains("__init__"));
+            // A `def __init__` only type checkers see is none of the class's own.
+            let own_init = members.is_some_and(|m| m.contains("__init__"))
+                && (decls.classes.get(&f.qualname))
+                    .is_none_or(|c| c.defined_on("__init__") != DefinedOn::NoPath);
             let step = init_step(f, own_init, init_names.get(f.qualname.as_str()), decls);
             if let Some(class) = decls.classes.get_mut(&f.qualname) {
                 class.field_len_caps = caps.into();
@@ -14332,6 +14456,7 @@ fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             class.value_attrs = names.values.always;
             class.possible_replacements = names.possible_replacements;
             class.bound_definitions = names.bound_definitions;
+            class.unsure_definitions = names.unsure_definitions;
             class.alternative_values = names.values.alternatives;
             class.class_vars = class_vars;
             class.body_value_kinds = names.value_kinds;
@@ -14347,6 +14472,7 @@ struct BodyNames {
     bound: BTreeSet<String>,
     possible_replacements: Box<[Box<str>]>,
     bound_definitions: BoundDefinitions,
+    unsure_definitions: Box<[(Box<str>, DefinedOn)]>,
     /// The bindings that replace later definitions ([`ClassDecl::value_attrs`]).
     values: BodyValues,
     /// The builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
@@ -14367,8 +14493,10 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     // Keep names even after a method overwrites the assignment. A later
     // conditional definition of the same name can make the writer uncertain.
     let mut possible_replacements = BTreeMap::new();
-    // The live definitions of each method name, in order.
-    let mut definitions: BTreeMap<&str, Vec<(BlockId, Span)>> = BTreeMap::new();
+    // The live definitions of each method name, in order, each with its statement.
+    let mut definitions: BTreeMap<&str, Vec<(BlockId, usize, Span)>> = BTreeMap::new();
+    // The method names the body defines in blocks that never run (`if TYPE_CHECKING:`).
+    let mut unrun = BTreeSet::new();
     let mut discarded_fields = BTreeSet::new();
     let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
     let insts = f
@@ -14448,7 +14576,9 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
             };
             if let Some(method) = method {
                 if ix.decided().is_live(block) {
-                    (definitions.entry(name).or_default()).push((block, method.span));
+                    (definitions.entry(name).or_default()).push((block, at, method.span));
+                } else {
+                    unrun.insert(name);
                 }
                 if let Some(replaced) = possible_replacements.get_mut(name) {
                     // Only the entry block precedes all branches. A local
@@ -14482,22 +14612,40 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     };
     // Another binding may install a descriptor. A `del` also leaves a load in `code_attrs`.
     points.retain(|name, _| !code_attrs.contains(*name) && !discarded_fields.contains(*name));
-    let values = if points.is_empty() {
+    // Every normal exit passes the entry block: a `def` elsewhere (under an `if`, in a `try` a
+    // handler can leave) may leave its name unbound.
+    let entered = |&(block, ..): &(BlockId, usize, Span)| {
+        block == BlockId(0) && f.block(block).exc_target.is_none()
+    };
+    let unsure: Vec<(&str, Vec<(BlockId, usize)>)> = (definitions.iter())
+        .filter(|(_, defs)| !defs.iter().any(entered))
+        .map(|(name, defs)| (*name, defs.iter().map(|&(b, at, _)| (b, at)).collect()))
+        .collect();
+    let mut values = if points.is_empty() && unsure.is_empty() {
         BodyValues::default()
     } else {
-        bound_on_every_path(&ix, points)
+        bound_on_every_path(&ix, points, unsure)
     };
+    let unrun = unrun
+        .into_iter()
+        .filter(|name| !definitions.contains_key(name));
+    let mut unsure_definitions = std::mem::take(&mut values.defined_on_some_paths);
+    unsure_definitions.extend(unrun.map(|name| (Box::from(name), DefinedOn::NoPath)));
+    unsure_definitions.sort_by(|(a, _), (b, _)| a.cmp(b));
     // The definitions of a name in one block are adjacent, in order: the last one of a block
     // replaces the others there.
     let bound_definitions = (definitions.into_iter())
         .filter(|(_, defs)| defs.len() > 1)
         .map(|(name, defs)| {
-            let left_bound = |&(i, &(block, ..)): &(usize, &(BlockId, Span))| {
+            let left_bound = |&(i, &(block, ..)): &(usize, &(BlockId, usize, Span))| {
                 f.block(block).exc_target.is_some()
-                    || defs.get(i + 1).is_none_or(|&(next, _)| next != block)
+                    || defs.get(i + 1).is_none_or(|&(next, ..)| next != block)
             };
             let spans = defs.iter().enumerate().filter(left_bound);
-            (Box::from(name), spans.map(|(_, &(_, span))| span).collect())
+            (
+                Box::from(name),
+                spans.map(|(_, &(.., span))| span).collect(),
+            )
         })
         .collect();
     BodyNames {
@@ -14509,6 +14657,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
             .map(|(name, _)| Box::from(name))
             .collect(),
         bound_definitions,
+        unsure_definitions: unsure_definitions.into(),
         values,
         value_kinds,
     }
@@ -14527,14 +14676,30 @@ struct AlternativeValues([Box<[Box<str>]>; 2]);
 struct BodyValues {
     always: Box<[Box<str>]>,
     alternatives: Box<[AlternativeValues]>,
+    /// The methods of the `def`s asked about that some path finishes the body without.
+    defined_on_some_paths: Vec<(Box<str>, DefinedOn)>,
+}
+
+/// Which paths through a class body bind a method its `def`s define
+/// ([`ClassDecl::defined_on`]): a lookup along the MRO goes on past the class on the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum DefinedOn {
+    /// Every path that finishes the body.
+    Every,
+    /// Some paths only (a `def` under `if sys.platform == "win32":`).
+    SomePaths,
+    /// No path: every `def` is in a block that never runs (`if TYPE_CHECKING:`).
+    NoPath,
 }
 
 /// A single binding can dominate the normal exit, or several can cover it together (both
 /// sides of an `if`, or a `try` and its handler). If the class body's budget runs out, keep
-/// the later definition in scope.
+/// the later definition in scope, and take the `def`s of `defs` (each name's, by statement) for
+/// ones some path finishes the body without.
 fn bound_on_every_path(
     ix: &FnIndex<'_>,
     points: BTreeMap<&str, Vec<(BlockId, usize)>>,
+    defs: Vec<(&str, Vec<(BlockId, usize)>)>,
 ) -> BodyValues {
     let budget = Budget::of_function("heki_effect::resolver::bound_on_every_path", ix.f);
     let paths = Paths::new(ix, &PathReader::ir(), &budget);
@@ -14580,9 +14745,14 @@ fn bound_on_every_path(
             }
         }
     }
+    let defined_on_some_paths = (defs.into_iter())
+        .filter(|(_, at)| !(at.iter().any(one) || at.len() > 1 && every(at)))
+        .map(|(name, _)| (Box::from(name), DefinedOn::SomePaths))
+        .collect();
     BodyValues {
         always: always.into_boxed_slice(),
         alternatives: alternatives.into_boxed_slice(),
+        defined_on_some_paths,
     }
 }
 
@@ -18013,9 +18183,37 @@ enum Inherited {
     Absent,
 }
 
-/// The first binding of a name along an MRO and the first project definition of it
-/// ([`ProjectDecls::first_lookup`]).
-type Lookup = (Own, Option<FuncKey>);
+/// The lookup of a name along an MRO ([`ProjectDecls::first_binding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Lookup {
+    /// The `def` only type checkers see (`if TYPE_CHECKING:`) of a class before every candidate:
+    /// the method a type checker takes the call's type from ([`ProjectDecls::first_definition`]).
+    declared: Option<FuncKey>,
+    /// The methods of the classes before `own` whose bodies bind the name on some paths only, in
+    /// MRO order: the lookup goes on past each on the others.
+    partly: Box<[FuncKey]>,
+    /// The first binding every path through its class body leaves ([`Own::Unbound`]: none).
+    own: Own,
+    /// The method `own` holds, or where it names none the first `def` of the name from its class
+    /// on: a candidate an object heki does not name may come from (a `def` the body wraps again,
+    /// one a binding on some paths leaves bound).
+    first: Option<FuncKey>,
+}
+
+impl Lookup {
+    /// The methods the lookup may find, in MRO order: where it finds none, the `def` only type
+    /// checkers see stands for what something heki does not see gives at run time.
+    fn candidates(&self) -> impl Iterator<Item = &FuncKey> {
+        let found = self.partly.iter().chain(&self.first);
+        let stand_in = (self.partly.is_empty() && self.first.is_none()).then_some(&self.declared);
+        found.chain(stand_in.into_iter().flatten())
+    }
+
+    /// Whether no class along the MRO binds the name, also for type checkers.
+    fn unbound(&self) -> bool {
+        self.partly.is_empty() && self.own == Own::Unbound && self.declared.is_none()
+    }
+}
 
 /// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18024,6 +18222,14 @@ enum Own {
     Unbound,
     /// A method of the class.
     Method(FuncKey),
+    /// A method of the class its body binds on some paths only ([`ClassDecl::defined_on`]).
+    Partly(FuncKey),
+    /// A method of the class only type checkers see (`if TYPE_CHECKING:`): the body binds
+    /// nothing at run time.
+    Declared(FuncKey),
+    /// Methods of another class the binding holds (`flush = Platform.flush`, of a class defining
+    /// it on some paths only): the first ones on some paths, the last on the others.
+    Methods(Box<[FuncKey]>, FuncKey),
     /// Named objects the class alias lookup resolves ([`ProjectDecls::class_aliases`]).
     Named,
     /// An attribute of another class, by the class's fqn ([`ProjectDecls::body_binding`]).
@@ -18036,7 +18242,7 @@ impl Own {
     fn method(self) -> Option<FuncKey> {
         match self {
             Self::Method(k) => Some(k),
-            Self::Unbound | Self::Named | Self::Member(..) | Self::Other => None,
+            _ => None,
         }
     }
 }
@@ -18846,9 +19052,11 @@ impl<'a> TypeCtx<'a> {
         let Val::OneOf(fqns) = value else {
             return None;
         };
-        let complete = fqns.iter().all(|f| self.name_targets_complete(f));
-        let callees = fqns.iter().map(|f| self.call_targets(Some(Recv::Ref(f))));
-        alternatives(callees, complete)
+        let callees: Vec<Callee> = (fqns.iter())
+            .map(|f| self.call_targets(Some(Recv::Ref(f))))
+            .collect();
+        let complete = (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
+        alternatives(callees.into_iter(), complete)
     }
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
@@ -19196,7 +19404,7 @@ impl<'a> TypeCtx<'a> {
                     let named = self
                         .project
                         .object_named(&format!("{owner}.{method}"), self.asker());
-                    self.name_targets_complete(&self.outside_object(named))
+                    self.name_targets_complete(&self.outside_object(named), callee)
                 }
             },
             // The library method `super()` finds looks names up on the instance, of any class
@@ -19633,9 +19841,11 @@ impl<'a> TypeCtx<'a> {
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
     /// project does not bind the name to another object ([`ProjectDecls::call_rebound`]), and
     /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
-    /// one name the project does not bind again either.
-    fn name_targets_complete(&self, fqn: &str) -> bool {
+    /// one name the project does not bind again either. A class it constructs runs one of the
+    /// `__init__`s of `callee` ([`ProjectDecls::init_targets_complete`]).
+    fn name_targets_complete(&self, fqn: &str, callee: &Callee) -> bool {
         !self.project.call_rebound(fqn, self.asker())
+            && self.project.init_targets_complete(fqn, callee)
             && self.global_partial(fqn).is_none_or(
                 |(callable, ..)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c, self.asker())),
             )
@@ -19647,7 +19857,7 @@ impl<'a> TypeCtx<'a> {
     /// `__call__` as for a method.
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
-            Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
+            Some(Val::Ref(fqn)) => self.name_targets_complete(fqn, callee),
             Some(Val::Inst(class, InstReach::Subclasses(excluded))) => {
                 self.project.instance_targets_complete(
                     (class, LookupOn::Instance),
