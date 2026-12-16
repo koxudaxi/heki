@@ -357,6 +357,12 @@ pub(crate) struct Inferred {
     value_of: FxHashMap<VarId, VarId>,
     /// [`Narrowing::tested`].
     tested: FxHashSet<VarId>,
+    /// The values an open one flows into, open wherever they are read
+    /// ([`open_values::open_values`]).
+    open_values: FxHashSet<VarId>,
+    /// By block, the values whose class a true test decides ([`Certainty`]), also where the
+    /// value already has the class. Empty when the checks narrow no value.
+    decided: Vec<VarMap<()>>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
     /// The variables holding the type heki guessed for a parameter (a `lambda-parameters`
@@ -439,7 +445,9 @@ impl Inferred {
             (
                 self.value_of.clone(),
                 self.tested.clone(),
-                VarMap::filter_map_each(&self.narrowed, |_, (_, open)| open.then_some(())),
+                VarMap::filter_map_each(&self.narrowed, |_, (_, certainty)| {
+                    (*certainty == Certainty::Open).then_some(())
+                }),
             )
         };
         let (scope_of, scopes) = VarMap::numbered(&by_value);
@@ -448,6 +456,8 @@ impl Inferred {
             value_of,
             tested,
             opened,
+            open_values: self.open_values.clone(),
+            decided: self.decided.clone(),
             scope_of,
             scopes,
             copies_narrowed: FxHashMap::default(),
@@ -530,6 +540,10 @@ pub struct NarrowedVals {
     /// By block, the values of `by_value` a true test of a class another class may pass narrows
     /// ([`Narrowed`]).
     opened: Vec<VarMap<()>>,
+    /// [`Inferred::open_values`].
+    open_values: FxHashSet<VarId>,
+    /// [`Inferred::decided`].
+    decided: Vec<VarMap<()>>,
     /// [`Self::scope`] of each block.
     scope_of: Vec<usize>,
     /// [`Self::scopes`].
@@ -564,7 +578,9 @@ impl NarrowedVals {
     /// [`Self::val_at`] for a call that runs one implementation for certain only when the value
     /// is of its class for certain: none where a true `isinstance` test, or a class pattern, of
     /// a class another class may pass narrows the value on a path reaching block `bb`
-    /// ([`Narrowed`]). The value left is one candidate only, as it is before the test.
+    /// ([`Narrowed`]), or where the value is one such a value flows into
+    /// ([`Inferred::open_values`]) and no true test decides its class there ([`Certainty`]). The
+    /// value left is one candidate only, as it is before the test.
     pub fn certain_val_at<'v>(
         &'v self,
         bb: BlockId,
@@ -574,6 +590,11 @@ impl NarrowedVals {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
         match self.get(bb, var) {
             Some(_) if (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) => {
+                None
+            }
+            _ if self.open_values.contains(&var)
+                && !(self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) =>
+            {
                 None
             }
             _ => self.val_at(bb, var, own),
@@ -1909,13 +1930,13 @@ fn instance_of(class: &str) -> Obj {
 /// both, or one leaves its class unknown and the other does not) has its own class where they
 /// join: a call through it reaches that class on a path that does not rule it out.
 fn intersect(a: Narrowed, b: &Narrowed) -> Narrowed {
-    a.meet(b, |(t, open), (other, other_open)| {
+    a.meet(b, |(t, certainty), (other, other_certainty)| {
         let joined = match (t, other) {
             (None, None) => None,
             (Some(t), Some(other)) => Some(t.join(other)?),
             _ => return None,
         };
-        Some((joined, *open || *other_open))
+        Some((joined, certainty.join(*other_certainty)))
     })
 }
 
@@ -1959,10 +1980,36 @@ fn pair(a: Elem, b: Elem) -> Elem {
 /// ([`values_named`]). `None` is a value of unknown class: the false branch of a test of every
 /// class the value may have. The annotation is a hint, and the branch runs for a caller passing
 /// something else, so the branch stays reachable and only calls through the value are unknown.
-/// Beside each type, whether it rests on a true test of a class another class may pass
-/// ([`ProjectDecls::instance_test_open`]), on some path ([`NarrowedVals::certain_val_at`]).
+/// Beside each type, how certain the checks leave its class ([`Certainty`]).
 /// The maps of the blocks share what they agree on ([`VarMap`]).
-type Narrowed = VarMap<(Option<Ty>, bool)>;
+type Narrowed = VarMap<(Option<Ty>, Certainty)>;
+
+/// How certain the checks on the paths to a block leave the class of a value they narrow
+/// ([`NarrowedVals::certain_val_at`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Certainty {
+    /// As certain as what the value held before the checks.
+    Held,
+    /// On some path, a true test of a class another class may pass narrows it
+    /// ([`ProjectDecls::instance_test_open`]), and no later test decides its class.
+    Open,
+    /// On every path, a true test of classes no other class passes narrows it to those classes
+    /// alone: an instance of one of them, whatever it held before.
+    Decided,
+}
+
+impl Certainty {
+    /// Where paths join: open when it is on one path, decided when it is on every path.
+    fn join(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else if self == Self::Open || other == Self::Open {
+            Self::Open
+        } else {
+            Self::Held
+        }
+    }
+}
 
 /// The catalog APIs handing back what a callable returns (`asyncio.to_thread(f, x)`) that one
 /// call is followed through, each running the next (`to_thread(run_in_threadpool, f)`).
@@ -2739,6 +2786,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             }
         }
         self.cur.clear();
+        self.implied_memo.get_mut().clear();
+        let decided_inputs = self.decided_inputs();
         // The facts as transfers see them: a declared local has its declaration.
         let declared: Vec<(VarId, Fact)> =
             self.declared.keys().map(|v| (*v, self.fact(*v))).collect();
@@ -2759,24 +2808,43 @@ impl<'e, 'a> Engine<'e, 'a> {
         let mut narrowed = Vec::new();
         let mut value_of = FxHashMap::default();
         let mut tested = FxHashSet::default();
+        let mut decided = Vec::new();
         if let Some(n) = self.narrowing.take() {
             let entries: Vec<Narrowed> =
                 n.entry.into_iter().map(Option::unwrap_or_default).collect();
             // An unknown class is kept even where the fact is already unknown: a copy declared
             // with a class gets it back from its declaration without the entry.
-            narrowed = VarMap::filter_map_each(&entries, |v, (t, open)| {
+            narrowed = VarMap::filter_map_each(&entries, |v, (t, certainty)| {
                 let own = t
                     .as_ref()
                     .is_some_and(|t| matches!(&facts[v.0 as usize], Fact::Known(f) if f == t));
-                (!own).then(|| (t.clone(), *open))
+                (!own).then(|| (t.clone(), *certainty))
             });
             if narrowed.iter().any(|m| !m.is_empty()) {
+                // Every decided entry, also one whose type the fact already is.
+                decided = VarMap::filter_map_each(&entries, |_, (_, certainty)| {
+                    (*certainty == Certainty::Decided).then_some(())
+                });
                 value_of = n.value_of;
                 tested = n.tested.into_inner();
             } else {
                 narrowed.clear();
             }
         }
+        let opened = VarMap::filter_map_each(&narrowed, |_, (_, certainty)| {
+            (*certainty == Certainty::Open).then_some(())
+        });
+        let open_values = if opened.iter().all(VarMap::is_empty) {
+            FxHashSet::default()
+        } else {
+            let value = |v| value_of.get(&v).copied().unwrap_or(v);
+            open_values::open_values(
+                shape,
+                |bb, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
+                |bb, v| (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
+                |phi, p| decided_inputs.contains(&(phi, p)),
+            )
+        };
         let exact = exact_instances(self.f, shape, &facts, self.cx);
         let guessed = (0u32..)
             .zip(&facts)
@@ -2796,6 +2864,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             narrowed,
             value_of,
             tested,
+            open_values,
+            decided,
             exact,
             guessed,
         }
@@ -2967,13 +3037,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let mut entry: Option<Narrowed> = None;
         for &p in self.shape.preds(bb) {
-            let Some(at) = &n.entry[p.0 as usize] else {
+            let Some(edge) = self.edge(n, p, bb) else {
                 continue;
             };
-            let mut edge = at.clone();
-            if let Terminator::Branch { cond, then_bb, .. } = &self.f.block(p).terminator {
-                edge.extend(self.implied(n, *cond, *then_bb == bb, p, 0));
-            }
             entry = Some(match entry {
                 None => edge,
                 Some(acc) => intersect(acc, &edge),
@@ -2984,6 +3050,56 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Some(n) = &mut self.narrowing {
             n.entry[bb.0 as usize] = Some(entry);
         }
+    }
+
+    /// The narrowed types predecessor `p` hands `bb`: its own, and what its branch condition
+    /// implies on this edge. `None` when no pass reached `p`.
+    fn edge(&self, n: &Narrowing<'_>, p: BlockId, bb: BlockId) -> Option<Narrowed> {
+        let mut edge = n.entry[p.0 as usize].clone()?;
+        if let Terminator::Branch { cond, then_bb, .. } = &self.f.block(p).terminator {
+            edge.extend(self.implied(n, *cond, *then_bb == bb, p, 0));
+        }
+        Some(edge)
+    }
+
+    /// Each phi and predecessor whose input a true test decides the class of on the edge it
+    /// comes in by ([`Certainty::Decided`]), within the type the phi takes it as, in a function
+    /// where a test leaves a value open: what [`open_values::open_values`] reads of a phi's inputs.
+    /// The phi takes an input as the checks guarding its own block narrow it, or as inferred.
+    fn decided_inputs(&self) -> FxHashSet<(VarId, BlockId)> {
+        let mut out = FxHashSet::default();
+        let Some(n) = &self.narrowing else {
+            return out;
+        };
+        let open = VarMap::filter_map_each(n.entry.iter().flatten(), |_, (_, c)| {
+            (*c == Certainty::Open).then_some(())
+        });
+        if open.iter().all(VarMap::is_empty) {
+            return out;
+        }
+        for b in self.f.blocks.iter().filter(|b| !b.phis.is_empty()) {
+            let at = n.entry[b.id.0 as usize].as_ref();
+            let taken = |v: VarId| match at.and_then(|at| at.get(n.value(v))) {
+                Some((t, _)) => t.clone(),
+                None => self.need(v).ok().flatten().cloned(),
+            };
+            for &p in self.shape.preds(b.id) {
+                let edge = self.edge(n, p, b.id).unwrap_or_default();
+                // The phi takes the input as a class the decided one is within.
+                let decided = |v: VarId| {
+                    (edge.get(n.value(v))).is_some_and(|(t, c)| {
+                        *c == Certainty::Decided
+                            && (taken(v).zip(t.as_ref())).is_some_and(|(k, t)| k.join(t) == Some(k))
+                    })
+                };
+                for phi in &b.phis {
+                    if (phi.incoming.iter()).any(|(q, v)| *q == p && decided(*v)) {
+                        out.insert((phi.dst, p));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The narrowed types that `cond` being `truth` implies, where the narrowed types at the
@@ -3137,7 +3253,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         out: &mut Narrowed,
     ) {
         let is_object = |o: &Obj| o.class == "builtins.object";
-        let (x, (current, open)) = self.narrowed_at(n, test.value, from);
+        let (x, (current, certainty)) = self.narrowed_at(n, test.value, from);
         let members = current.map_or(&[][..], Ty::members);
         let kept: Vec<Obj> = (members.iter())
             .filter(|o| !is_object(o))
@@ -3145,23 +3261,23 @@ impl<'e, 'a> Engine<'e, 'a> {
             .collect();
         let only_sentinel = self.only_sentinel.get(&(test.call, test.arg));
         if kept.len() < members.len() && only_sentinel == Some(&true) {
-            out.insert(x, (Ty::of_part(kept, members), open));
+            out.insert(x, (Ty::of_part(kept, members), certainty));
         }
     }
 
     /// The variable naming the value `value` names ([`Narrowing::value`]) and its type at the
-    /// entry of `from`: as the checks before narrow it, or as inferred, and whether it is open
-    /// there ([`Narrowed`]).
+    /// entry of `from`: as the checks before narrow it, or as inferred, and how certain its class
+    /// is there ([`Certainty`]).
     fn narrowed_at<'n>(
         &'n self,
         n: &'n Narrowing<'_>,
         value: VarId,
         from: BlockId,
-    ) -> (VarId, (Option<&'n Ty>, bool)) {
+    ) -> (VarId, (Option<&'n Ty>, Certainty)) {
         let x = n.value(value);
         let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(x)) {
-            Some((narrowed, open)) => (narrowed.as_ref(), *open),
-            None => (self.need(value).ok().flatten(), false),
+            Some((narrowed, certainty)) => (narrowed.as_ref(), *certainty),
+            None => (self.need(value).ok().flatten(), Certainty::Held),
         };
         (x, current)
     }
@@ -3226,7 +3342,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// What a test that the value `value` names is an instance of one of `classes` being
     /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
     /// The value is open where the test is `open`, and where it was: a later test narrows what
-    /// the open one left.
+    /// the open one left. Otherwise a true test of classes no other class passes decides its
+    /// class where it leaves only instances of them ([`Certainty`]).
     fn narrow_value(
         &self,
         n: &Narrowing<'_>,
@@ -3235,9 +3352,21 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         out: &mut Narrowed,
     ) {
-        let (x, (current, was_open)) = self.narrowed_at(n, value, from);
+        let (x, (current, was)) = self.narrowed_at(n, value, from);
         if let Some(t) = self.narrow(current, classes, truth) {
-            out.insert(x, (t, open || was_open));
+            // What the test alone gives: instances of the tested classes, each of them.
+            let alone = || {
+                self.narrow(None, classes, true)
+                    .is_some_and(|only| only == t)
+            };
+            let certainty = if open || was == Certainty::Open {
+                Certainty::Open
+            } else if truth && alone() {
+                Certainty::Decided
+            } else {
+                was
+            };
+            out.insert(x, (t, certainty));
             n.tested.borrow_mut().insert(value);
         }
     }
@@ -5218,5 +5347,6 @@ fn unpacks(call: &Passed<'_>) -> bool {
     call.star_from.is_some() || call.kwargs.iter().any(|(k, _)| k.is_none())
 }
 
+mod open_values;
 #[cfg(test)]
 mod tests;

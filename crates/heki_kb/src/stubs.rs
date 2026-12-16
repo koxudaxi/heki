@@ -130,6 +130,7 @@ struct Rows<S> {
     aliases: FxHashMap<S, S>,
     bases: FxHashMap<S, S>,
     calls: FxHashMap<S, S>,
+    metaclasses: FxHashMap<S, S>,
     reads: FxHashMap<S, S>,
     signatures: FxHashMap<S, S>,
     variables: FxHashMap<S, S>,
@@ -144,6 +145,7 @@ impl<S> Default for Rows<S> {
             aliases: FxHashMap::default(),
             bases: FxHashMap::default(),
             calls: FxHashMap::default(),
+            metaclasses: FxHashMap::default(),
             reads: FxHashMap::default(),
             signatures: FxHashMap::default(),
             variables: FxHashMap::default(),
@@ -158,6 +160,7 @@ enum Tag {
     Alias,
     Base,
     Call,
+    Metaclass,
     Read,
     Signature,
     Variable,
@@ -261,6 +264,7 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
                 "A" => &mut table.aliases,
                 "C" => &mut table.bases,
                 "F" => &mut table.calls,
+                "M" => &mut table.metaclasses,
                 "R" => &mut table.reads,
                 "V" => &mut table.variables,
                 _ => continue,
@@ -292,6 +296,7 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
             Tag::Alias => &self.aliases,
             Tag::Base => &self.bases,
             Tag::Call => &self.calls,
+            Tag::Metaclass => &self.metaclasses,
             Tag::Read => &self.reads,
             Tag::Signature => &self.signatures,
             Tag::Variable => &self.variables,
@@ -303,6 +308,7 @@ impl<S: Borrow<str> + Eq + Hash> Rows<S> {
             &self.aliases,
             &self.bases,
             &self.calls,
+            &self.metaclasses,
             &self.reads,
             &self.signatures,
             &self.variables,
@@ -366,6 +372,14 @@ pub trait StubLayers {
                 .map(|base| base.split_once('[').map_or(base, |(head, _)| head))
                 .collect(),
         )
+    }
+
+    /// The metaclass a definition of the library class `class` names, `typing._ProtocolMeta` for
+    /// a protocol, as its metaclass row gives it: `None` for one made by the metaclass of its
+    /// bases.
+    fn metaclass(&self, class: &str) -> Option<&str> {
+        let class = self.canonical(class);
+        self.layer(class).0.get(Tag::Metaclass, class)
     }
 
     /// Whether the rows hold the class `class`: its class row, or a row of a method or an

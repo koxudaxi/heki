@@ -5805,13 +5805,14 @@ fn steps_sentinel_identity() -> Vec<Step> {
 /// only while the class's metaclass is no `abc.ABCMeta`, which passes the classes registered
 /// with it: the report turns heuristic once the class, in another module, derives from `ABC`,
 /// and exact again once it does not, and so does it once the metaclass the class names, in a
-/// third module, derives from `ABCMeta`, unsaved and saved. The server and the CLI are compared
-/// on certainty and message at each step.
+/// third module, derives from `ABCMeta`, unsaved and saved. A call on a value joined from the
+/// tested one and a new instance turns with it. The server and the CLI are compared on certainty
+/// and message at each step.
 fn steps_abc_instance_test() -> Vec<Step> {
     const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
     const META: &str = "class CatalogMeta(type):\n    pass\n";
-    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n";
-    const REPORTED: Reported = &[(6, "MUT114")];
+    const USE: &str = "from pkg.catalog_base import Catalog\n\n\ndef collect(source):\n    if isinstance(source, Catalog):\n        source.items(\"new\").append(\"x\")\n\n\ndef pick(source):\n    if isinstance(source, Catalog):\n        chosen = source\n    else:\n        chosen = Catalog()\n    chosen.items(\"new\").append(\"x\")\n";
+    const REPORTED: Reported = &[(6, "MUT114"), (14, "MUT114")];
     let abstract_base = PLAIN
         .replace("from functools", "from abc import ABC\nfrom functools")
         .replace("class Catalog:", "class Catalog(ABC):");
