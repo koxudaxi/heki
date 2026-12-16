@@ -173,6 +173,17 @@ app.domain.orders (app/domain/orders.py, open code)
 
 The import is in `total`, so it runs when `total` runs, and loading `app.domain.orders` loads no other module. Use it to see why an import cycle exists, or what an entry point pulls in at start-up. The command is experimental, like the rest of `heki inspect`.
 
+`heki inspect` on a function lists under `imports` the modules it may import when it runs, itself or in the functions its calls run, with the `sys.modules` key each import sets. A module a parameter names (`importlib.import_module(name)`) is named at each call that passes a string constant. A test that imports a module through a helper shows which entry it leaves behind:
+
+```console
+$ heki inspect tests.test_leaks.test_import
+...
+imports  toy_pets
+  sys.modules["toy_pets"] by importlib.import_module at pkg/run.py:13, through tests/test_leaks.py:30 run.load
+```
+
+An import is not an effect: a function that only imports stays `pure`. The [field table](coding-agents.md#what-a-function-does-heki-inspect-experimental) says which imports are listed.
+
 ## 📋 The rules and the contract
 
 | Rule | Reports | Tier |

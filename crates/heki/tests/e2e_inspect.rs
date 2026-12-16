@@ -5912,7 +5912,7 @@ fn a_monkeypatch_call_names_what_pytest_undoes_of_it() {
 
 const IMPORTING_RUN: &str = r#"import importlib
 import importlib.util
-
+from typing import TYPE_CHECKING
 try:
     import ujson
 except ImportError:
@@ -5947,7 +5947,6 @@ def local_imports():
 
 
 def typed_only():
-    from typing import TYPE_CHECKING
     if TYPE_CHECKING:
         import toy_never
     return None
@@ -6059,7 +6058,7 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
     );
     assert_eq!(
         imported(&report(&p, "pkg.run.load_prefixed")),
-        ["toy_* by importlib.import_module at pkg/run.py:55 [] toy_*"]
+        ["toy_* by importlib.import_module at pkg/run.py:54 [] toy_*"]
     );
     assert_eq!(
         imported(&report(&p, "pkg.run.load_spec")),
@@ -6080,8 +6079,8 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
     assert_eq!(
         imported(&report(&p, "pkg.run.parse")),
         [
-            "json by import at pkg/run.py:50 [] json",
-            "ujson by import at pkg/run.py:46 [] ujson",
+            "json by import at pkg/run.py:49 [] json",
+            "ujson by import at pkg/run.py:45 [] ujson",
         ]
     );
     for silent in ["pkg.run.find", "pkg.run.typed_only", "pkg.use.in_pool"] {
