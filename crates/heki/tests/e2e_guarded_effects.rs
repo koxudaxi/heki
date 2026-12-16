@@ -4791,10 +4791,12 @@ fn correlated_isinstance_guards() {
 /// made it false (in a method or a function given the object) runs it on the caller's file.
 /// The same holds for a project class's method beside a buffer's.
 /// Where the test holds, where the caller made none, where another method binds `_input` again,
-/// where another store opens a file under no test (also on another instance), and where a
-/// dataclass field declares the file's class, the call on the opened file stays.
+/// where another store opens a file under no test (also on another instance), where the
+/// constructor binds the tested attribute twice or a copy's namespace takes another value of it,
+/// and where a dataclass field declares the file's class, the call on the opened file stays.
 const BOUND: &str = r#"import asyncio
 import io
+from copy import copy
 from dataclasses import dataclass
 from io import BufferedReader
 from os import PathLike
@@ -4933,12 +4935,56 @@ class Buffered:
     def rewind(self):
         self._file.seek(0)
 
+    def release(self):
+        del self._file
+
     async def arewind(self):
         if not isinstance(self._input, PathLike):
             self.rewind()
 
     async def arewind_any(self):
         self.rewind()  # EFF105
+
+
+class Consumed:
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path
+        self.stream = io.BytesIO()
+        self.connect()
+        self.path = None
+
+    def connect(self):
+        if self.path is not None:
+            self.stream = Path(self.path).open("rb")
+
+    def rewind(self):
+        self.stream.seek(0)
+
+    async def reset(self):
+        if self.path is None:
+            self.rewind()  # EFF105
+
+
+class Cloned:
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path
+        self.stream = io.BytesIO()
+
+    def connect(self):
+        if self.path is not None:
+            self.stream = Path(self.path).open("rb")
+
+    def clone(self, path: str | None = None):
+        result = copy(self)
+        result.__dict__.update(path=path)
+        return result
+
+    def rewind(self):
+        self.stream.seek(0)
+
+    async def reset(self):
+        if self.path is None:
+            self.rewind()  # EFF105
 
 
 @dataclass

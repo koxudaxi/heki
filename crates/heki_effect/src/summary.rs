@@ -1460,22 +1460,33 @@ struct PendingSite {
     rebinds: bool,
 }
 
+/// A class, one of its attributes, and the class of a value there ([`BindingTests::tests`]).
+type BoundKey = (String, String, String);
+
 /// What the stores of a module into the attributes of its classes' instances tell of the values
 /// a read of those attributes finds, kept in the module's [`TypeCtx`] as the calls on such
 /// values ask for it ([`Extractor::binding_guards`]).
 #[derive(Default)]
 pub(crate) struct BindingTests {
     /// By class, attribute, and class of the value there: [`Extractor::bound_tests`].
-    tests: RefCell<FxHashMap<(String, String, String), Rc<[InputGuard]>>>,
+    tests: RefCell<FxHashMap<BoundKey, Rc<[InputGuard]>>>,
     /// By class and attribute: [`Extractor::bound_once`].
     bound_once: RefCell<FxHashMap<(String, String), bool>>,
+    /// The stores of the module's code by the attribute they name, those that may name any
+    /// under `None` ([`Extractor::module_stores`]).
+    stores: OnceCell<FxHashMap<Option<String>, Vec<AttrBinding>>>,
 }
 
-/// A store or deletion of an attribute through `self` in a method ([`Extractor::module_bindings`]).
+/// A store or deletion of an attribute in the module's code ([`Extractor::module_stores`]).
 struct AttrBinding {
-    /// The method, by its position among the module's functions, and the block of the store.
+    /// The function, by its position among the module's functions, and the block of the store.
     function: usize,
     block: BlockId,
+    /// The class of the method whose `self` the store goes through, `None` for another receiver.
+    own: Option<String>,
+    /// For another receiver: the classes it may be an instance of, `None` where heki does not
+    /// know them.
+    receiver: Option<Vec<String>>,
     /// The classes of the value stored, `None` where heki does not know them, none for a value
     /// that never arrives (`None`) and for a deletion.
     classes: Option<Vec<String>>,
@@ -1489,6 +1500,87 @@ struct AttrBinding {
 fn known_classes(value: Option<Val>) -> Option<Vec<String>> {
     let classes = value.map(|v| v.instance_classes().to_vec());
     classes.filter(|c| !c.is_empty())
+}
+
+/// The stores and deletions of attributes the function `f` (the `function`-th of its module)
+/// makes ([`Extractor::module_stores`]), each with the attribute it names, `None` for one that
+/// may name any: a name heki cannot read, or a write through a namespace the function loads.
+fn function_stores(
+    cx: &TypeCtx<'_>,
+    function: usize,
+    f: &IrFunction,
+) -> Vec<(Option<String>, AttrBinding)> {
+    let insts = || (f.blocks.iter()).flat_map(|b| b.insts.iter().map(move |i| (b.id, i)));
+    let may_store = |kind: &InstKind| match kind {
+        InstKind::AttrStore { .. } | InstKind::AttrDelete { .. } => true,
+        InstKind::AttrLoad { attr, .. } => attr == "__dict__",
+        InstKind::Call { callee, .. } => {
+            callee.ends_with("setattr") || callee.ends_with("delattr") || callee.ends_with("vars")
+        }
+        InstKind::MethodCall { method, .. } => {
+            matches!(method.as_str(), "__setattr__" | "__delattr__")
+        }
+        _ => false,
+    };
+    if !insts().any(|(_, i)| may_store(&i.kind)) {
+        return Vec::new();
+    }
+    let inferred = cx.infer_types(f);
+    let vals = inferred.vals();
+    let defs: FxHashMap<VarId, &Inst> = insts()
+        .filter_map(|(_, i)| Some((i.kind.dst()?, i)))
+        .collect();
+    let def = |v: VarId| defs.get(&v).copied();
+    let key = |v: VarId| stores::key_name(cx, f, v, &def, &vals);
+    let method = (cx.owner_fqn(f))
+        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any));
+    let selfs = match (&method, f.params.first()) {
+        (Some(_), Some(p)) => self_aliases(f, p.var),
+        _ => FxHashSet::default(),
+    };
+    let writes_through = |dst: VarId| {
+        let ns = FxHashSet::from_iter([dst]);
+        insts().any(|(_, i)| {
+            i.kind.operands().contains(&dst)
+                && !matches!(
+                    stores::namespace_op(&i.kind, &ns, key),
+                    stores::NamespaceOp::Reads
+                )
+        })
+    };
+    let value_classes = |v: VarId| match inferred.stored(v) {
+        None => Some(Vec::new()),
+        Some(t) => known_classes(t.and_then(Ty::val)),
+    };
+    let mut out = Vec::new();
+    for (block, inst) in insts() {
+        let (obj, name, classes, deletes) = match stores::attr_op(&inst.kind, |v| vals.get(&v), key)
+        {
+            Some(stores::AttrOp::Store {
+                obj, name, value, ..
+            }) => (obj, name, value_classes(value), false),
+            Some(stores::AttrOp::Delete { obj, name }) => (obj, name, Some(Vec::new()), true),
+            Some(stores::AttrOp::Namespace { dst, obj }) if writes_through(dst) => {
+                (obj, AttrName::Unknown, None, false)
+            }
+            _ => continue,
+        };
+        let name = match name {
+            AttrName::Named(n) => Some(n.into_owned()),
+            _ => None,
+        };
+        let store = AttrBinding {
+            function,
+            block,
+            own: method.clone().filter(|_| selfs.contains(&obj)),
+            receiver: known_classes(vals.get(&obj).cloned()),
+            classes,
+            init: matches!(f.name.as_str(), "__init__" | "__post_init__"),
+            deletes,
+        };
+        out.push((name, store));
+    }
+    out
 }
 
 struct Extractor<'a> {
@@ -8806,7 +8898,7 @@ impl<'a> Extractor<'a> {
         let kept = self.cx.binding_tests.bound_once.borrow().get(&key).copied();
         kept.unwrap_or_else(|| {
             let found = (self.module_bindings(holder, attr, None))
-                .is_some_and(|stores| stores.iter().all(|s| s.init && !s.deletes));
+                .is_some_and(|stores| matches!(stores.as_slice(), [s] if s.init && !s.deletes));
             (self.cx.binding_tests.bound_once.borrow_mut()).insert(key, found);
             found
         })
@@ -8842,81 +8934,39 @@ impl<'a> Extractor<'a> {
         holder: &str,
         attr: &str,
         value: Option<&str>,
-    ) -> Option<Vec<AttrBinding>> {
+    ) -> Option<Vec<&'a AttrBinding>> {
         let module = self.cx.module_name();
         let family = (self.cx.project).attr_bound_in_module(holder, attr, module, value)?;
-        let names_attr = |n: &AttrName<'_>| {
-            !matches!(n, AttrName::Named(n) if n != attr)
-                && !matches!(n, AttrName::OneOf(names) if !names.iter().any(|n| n == attr))
-        };
-        let may_store = |kind: &InstKind| match kind {
-            InstKind::AttrStore { attr: a, .. } | InstKind::AttrDelete { attr: a, .. } => a == attr,
-            InstKind::Call { callee, .. } => {
-                callee.ends_with("setattr") || callee.ends_with("delattr")
-            }
-            InstKind::MethodCall { method, .. } => {
-                matches!(method.as_str(), "__setattr__" | "__delattr__")
-            }
-            _ => false,
-        };
+        let stores = self.module_stores();
+        let named = [Some(attr.to_owned()), None];
         let mut out = Vec::new();
-        for (function, f) in self.cx.ir().functions.iter().enumerate() {
-            let insts = || {
-                f.blocks
-                    .iter()
-                    .flat_map(|b| b.insts.iter().map(move |i| (b.id, i)))
-            };
-            if !insts().any(|(_, i)| may_store(&i.kind)) {
-                continue;
-            }
-            let inferred = self.cx.infer_types(f);
-            let vals = inferred.vals();
-            let defs: FxHashMap<VarId, &Inst> = insts()
-                .filter_map(|(_, i)| Some((i.kind.dst()?, i)))
-                .collect();
-            let def = |v: VarId| defs.get(&v).copied();
-            let key = |v: VarId| stores::key_name(self.cx, f, v, &def, &vals);
-            let method = (self.cx.owner_fqn(f)).filter(|_| {
-                !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
-            });
-            let own = method.as_ref().is_some_and(|c| family.contains(c));
-            let selfs = match (&method, f.params.first()) {
-                (Some(_), Some(p)) => self_aliases(f, p.var),
-                _ => FxHashSet::default(),
-            };
-            let of_family = |v: VarId| {
-                known_classes(vals.get(&v).cloned())
-                    .is_none_or(|classes| classes.iter().any(|c| family.contains(c)))
-            };
-            for (block, inst) in insts() {
-                let (obj, name, value) = match stores::attr_op(&inst.kind, |v| vals.get(&v), key) {
-                    Some(stores::AttrOp::Store {
-                        obj, name, value, ..
-                    }) => (obj, name, Some(value)),
-                    Some(stores::AttrOp::Delete { obj, name }) => (obj, name, None),
-                    _ => continue,
-                };
-                let through_self = selfs.contains(&obj);
-                if !names_attr(&name) || !(through_self && own) && !of_family(obj) {
-                    continue;
-                }
-                if !through_self {
-                    return None;
-                }
-                let classes = match value.map(|v| inferred.stored(v)) {
-                    None | Some(None) => Some(Vec::new()),
-                    Some(Some(t)) => known_classes(t.and_then(Ty::val)),
-                };
-                out.push(AttrBinding {
-                    function,
-                    block,
-                    classes,
-                    init: matches!(f.name.as_str(), "__init__" | "__post_init__"),
-                    deletes: value.is_none(),
-                });
+        for store in named.iter().filter_map(|n| stores.get(n)).flatten() {
+            let own = store.own.as_ref().map(|c| family.contains(c));
+            let foreign = (store.receiver.as_ref())
+                .is_none_or(|classes| classes.iter().any(|c| family.contains(c)));
+            if own == Some(true) {
+                out.push(store);
+            } else if own.is_none() && foreign {
+                return None;
             }
         }
         Some(out)
+    }
+
+    /// The stores and deletions of attributes the module's code makes, however it spells them,
+    /// by the attribute they name ([`BindingTests::stores`]): a write through a namespace
+    /// (`vars(obj).update(path=p)`) may name any. Built once per module.
+    fn module_stores(&self) -> &'a FxHashMap<Option<String>, Vec<AttrBinding>> {
+        let cx: &'a TypeCtx<'a> = self.cx;
+        cx.binding_tests.stores.get_or_init(|| {
+            let mut out: FxHashMap<Option<String>, Vec<AttrBinding>> = FxHashMap::default();
+            for (function, f) in cx.ir().functions.iter().enumerate() {
+                for (name, store) in function_stores(cx, function, f) {
+                    out.entry(name).or_default().push(store);
+                }
+            }
+            out
+        })
     }
 
     /// A non-reentrant lock `kind` takes (`LockFacts::acquires`), with the guards on the
