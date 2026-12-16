@@ -1331,7 +1331,7 @@ class PollingLock:
         time.sleep(1)
 
     def __exit__(self, *args):
-        time.sleep(1)
+        return None
 
 
 try:
