@@ -348,15 +348,6 @@ fn execution_effects_run_property_getters() {
             // An `async` getter is an `async def`: it reports its own boundary, and reading it
             // (`not_awaited`, `awaited`) reports nothing.
             d(a, 77, "EFF101", "Lazy.value", "requests.get"),
-            // `super().remote` in `Child` finds `Middle`'s class attribute after `Child`, not
-            // `Base`'s getter.
-            d(
-                a,
-                141,
-                "EFF101 [heuristic]",
-                "Child.via_super",
-                "requests.get"
-            ),
             d(h, 7, "EFF101", "direct", "requests.get"),
             // One helper deeper.
             d(h, 11, "EFF101", "one_deeper", "requests.get"),
@@ -378,6 +369,8 @@ fn execution_effects_run_property_getters() {
             // (only its subclass `Square` defines the property), a base heki does not know
             // comes before the getter (`Traced`), `__getattribute__` runs on every read
             // (`Audited`), and a subclass's class attribute shadows the property (`StaticFeed`).
+            // `super().remote` in `Child` finds `Middle`'s class attribute after `Child`, not
+            // `Base`'s getter, so `Child.via_super` runs no getter.
             d(h, 69, "EFF101 [heuristic]", "no_getter", "requests.get"),
             d(h, 73, "EFF101 [heuristic]", "traced", "requests.get"),
             d(h, 77, "EFF101 [heuristic]", "audited", "requests.get"),

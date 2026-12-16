@@ -2,7 +2,7 @@
 //! through the real binary: the call's targets are no longer every implementation it can run,
 //! so `EFF101` does not claim the chain and reports it as heuristic, with "Every implementation"
 //! open. The stores are those of the module defining the name (a `del` of the global, a
-//! decorator applied by hand, a `del` in the class body, a store on the class object, also
+//! decorator applied by hand, a store on the class object, also
 //! through `setattr`, `__code__`, also in a function, `__bases__`, `__class__` through `self`,
 //! and `globals()`) and those of another module (by name, through `setattr` with a string
 //! literal, `del` and `delattr`, `__code__`, `__bases__`, on a class a subclass reaches through
@@ -11,7 +11,8 @@
 //! binds again keep the exact report. A name the module body or the class body binds last to
 //! one named object on every path is that object (`assigned = fast`, `body = fast`,
 //! `Made = Other`, none of which waits), and one bound so on a branch is either object, a
-//! target without the fact. `MUT114`'s claim that the changed object is what a cached function
+//! target without the fact. A method the class body deletes is no target: the call raises.
+//! `MUT114`'s claim that the changed object is what a cached function
 //! returned rests on the same targets, and a module constant set through `setattr` is no
 //! constant. A local bound once to a bound method or a `functools.partial` object calls what it
 //! holds, exactly. A decorator binds the name to what it returns: `typing.final` and
@@ -307,7 +308,7 @@ async def body():
 
 
 async def removed():
-    lib.C().removed()  # EFF101 [heuristic]
+    lib.C().removed()
 
 
 async def stored():

@@ -10677,11 +10677,17 @@ impl ProjectDecls {
 
     /// The binding of `name` the first class along `classes` (an MRO, or the part of one after
     /// a class) that binds it has ([`Self::own_binding`]): [`Own::Unbound`] when none does.
-    fn first_binding<'c>(&self, classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
-        classes
+    fn first_binding<'c>(&self, mut classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
+        let own = (classes.by_ref())
             .map(|c| self.own_binding(c, name))
             .find(|own| *own != Own::Unbound)
-            .unwrap_or(Own::Unbound)
+            .unwrap_or(Own::Unbound);
+        // A binding that names no method may leave a later definition to a reader taking every
+        // candidate (`MUT111`): what the lookup read depends on the classes up to that one.
+        if !matches!(own, Own::Method(_)) {
+            let _ = classes.find_map(|c| self.own_method(c, name));
+        }
+        own
     }
 
     /// The type a declaration names (an annotation, or a type stored in the declarations), with
@@ -12013,7 +12019,8 @@ impl ProjectDecls {
                         }
                     }
                 };
-                alias.getter.is_none()
+                (alias.getter)
+                    .is_none_or(|g| matches!(callee, Callee::External(s) if *s == getter_call(g)))
                     && alias.names.iter().all(|(name, _)| runs(name))
                     && alias.partial.is_none_or(|p| runs(&p.callable))
                     && alias.defined.as_deref().is_none_or(runs)
