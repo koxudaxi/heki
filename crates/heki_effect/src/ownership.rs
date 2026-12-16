@@ -328,16 +328,17 @@ pub(crate) fn handed_back(symbol: &str, args: &[VarId], star_from: Option<u8>) -
 
 /// What the instruction `kind` of `f` makes of the object its result holds. A call's resolution
 /// is `callee`, as is the project `__getitem__` a subscript runs (`None` for any other
-/// instruction). `constructs` says the call constructs a project class. `made_here` tells the
-/// values holding an object the function makes itself ([`made_here`]): an attribute of such an
-/// object is one of its elements, not state that outlives the call.
+/// instruction). `constructs` says the call constructs a project class. `parts` tells the values
+/// whose attributes are elements of the object they hold, not state that outlives the call: one
+/// the function makes itself ([`made_here`]), or, for what the function returns, one its caller
+/// passes it.
 pub fn source<'i>(
     f: &IrFunction,
     kind: &'i InstKind,
     callee: Option<&Callee>,
     constructs: bool,
     kb: &EffectiveEcosystemKb,
-    made_here: &dyn Fn(VarId) -> bool,
+    parts: &dyn Fn(VarId) -> bool,
 ) -> Source<'i> {
     let copy = || {
         let callee = callee.unwrap_or(&Callee::Unresolved);
@@ -364,7 +365,7 @@ pub fn source<'i>(
         InstKind::Copy { src, .. } => Source::Same(*src),
         InstKind::LoadGlobal { name, .. } => Source::Held(Holder::Global(name)),
         InstKind::LoadDeref { name, .. } => Source::Held(Holder::Cell(name)),
-        InstKind::AttrLoad { obj, .. } if made_here(*obj) => Source::Element(*obj),
+        InstKind::AttrLoad { obj, .. } if parts(*obj) => Source::Element(*obj),
         InstKind::AttrLoad { obj, attr, .. } => Source::Held(Holder::Attr { obj: *obj, attr }),
         // `obj[k]` is what `obj.__getitem__(k)` returns.
         InstKind::SubscriptLoad { .. } if matches!(callee, Some(Callee::Project(..))) => {
@@ -416,7 +417,7 @@ pub fn source<'i>(
                     obj: *obj,
                     name: *name,
                 };
-                return match (args.get(2), made_here(*obj)) {
+                return match (args.get(2), parts(*obj)) {
                     (Some(default), true) => Source::ElementOr(*obj, *default),
                     (Some(default), false) => Source::HeldOr(held, *default),
                     (None, true) => Source::Element(*obj),

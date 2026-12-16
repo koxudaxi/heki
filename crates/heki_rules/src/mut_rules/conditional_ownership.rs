@@ -806,12 +806,20 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 )));
             }
         }
-        for (key, _, pos, var) in bound {
-            let Some(o) = self.own.get(&var).filter(|_| pos < 64) else {
-                continue;
-            };
+        for (key, _, pos, var) in bound.into_iter().filter(|b| b.2 < 64) {
             let bit = 1u64 << pos;
             let returned = at_call[key];
+            let Some(o) = self.own.get(&var) else {
+                // The method's own receiver is no borrowed state itself, but a part of it that a
+                // callee returns is, as `self.<attr>` is.
+                if returned.elements & bit != 0
+                    && self.self_vars.contains(&var)
+                    && let Some(p) = self.f.params.first()
+                {
+                    add(&Own::borrowing(Borrow::Param(p.name.clone()).element()));
+                }
+                continue;
+            };
             if returned.params & bit != 0 {
                 add(o);
             }
