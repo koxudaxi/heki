@@ -91,9 +91,8 @@ set that a cached function returned:
   of it with another value, what a method call, an attribute or item read, iteration, an
   operator, `await`, or `with` gives from it, a display holding it (an unpacking takes the item
   at its position, also of what `zip` yields), a list it is appended to (as a comprehension's
-  elements are), what a call outside the project gives back when handed it, an object of a
-  class it is or holds (`next(iter(...))`, `enumerate`, the default of `dict.get`, and
-  `getattr`, which reads an attribute of it), and a closure cell a lambda or nested function
+  elements are), what a builtin or library function gives when handed it first
+  (`next(iter(...))`, `enumerate`, `getattr`), and a closure cell a lambda or nested function
   reads, until a true test of an ordinary class that leaves only its instances decides its class
   (`if not isinstance(p, Provider): p = Provider()` too). Class patterns of several classes
   (`case Fast() | Live():`, also bound with `as`) decide only that it is one of them. A receiver
