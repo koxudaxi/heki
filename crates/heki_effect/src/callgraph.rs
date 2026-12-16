@@ -4146,11 +4146,15 @@ pub(crate) fn construction_at_call(
 }
 
 /// Whether a call runs the callee's body: calling a generator function only creates the
-/// generator, and calling an `async def` without awaiting or driving it only creates a
-/// coroutine. Its body runs later: where the generator is iterated, or on the event loop,
-/// where the coroutine's own boundary reports it.
+/// generator, calling one `contextmanager` decorates only creates a context manager, and
+/// calling an `async def` without awaiting or driving it only creates a coroutine. Its body
+/// runs later: where the generator is iterated, where the caller enters the manager (counted at
+/// the call, [`CallSite::enters_result`]), or on the event loop, where the coroutine's own
+/// boundary reports it.
 pub(crate) fn runs_at_call(callee: &EffectSummary, site: &CallSite) -> bool {
-    !callee.is_generator && (!callee.is_async || site.is_awaited || site.drives_coroutine_manually)
+    !callee.is_generator
+        && (!callee.makes_context_manager || site.enters_result)
+        && (!callee.is_async || site.is_awaited || site.drives_coroutine_manually)
 }
 
 /// [`ProjectIndex::changes_in_body`] with the summaries `summary_of` gives.

@@ -109,3 +109,149 @@ async def via_with():
         .collect();
     assert_eq!(found, ["via_with"], "{stdout}");
 }
+
+/// Calling a `contextmanager` generator only makes the manager: its body runs where the caller
+/// enters it (a `with` over the call or over a name bound to it, `ExitStack.enter_context`,
+/// `__enter__` called by hand, a list or tuple of managers, the manager as a decorator), reported
+/// at the call. A manager the caller only returns, stores or hands to another call runs nothing
+/// there. An `asynccontextmanager` body runs on the event loop and is
+/// reported in its own function, entered or not.
+#[test]
+fn a_context_manager_generator_blocks_where_a_with_enters_it() {
+    let p = Project::new("eff101_contextmanager");
+    let source = r#"import sqlite3
+import time
+from contextlib import ExitStack, asynccontextmanager, contextmanager
+
+KEPT = []
+
+
+@contextmanager
+def transaction(db: sqlite3.Connection):
+    db.execute("BEGIN")
+    with db:
+        yield db
+
+
+@asynccontextmanager
+async def atransaction():
+    time.sleep(1)
+    yield
+
+
+async def returned(db):
+    return transaction(db)
+
+
+async def entered(db):
+    with transaction(db):
+        pass
+
+
+async def entered_as_name(db):
+    with transaction(db) as tx:
+        print(tx)
+
+
+async def entered_later(db):
+    tx = transaction(db)
+    with tx:
+        pass
+
+
+async def stacked(db):
+    with ExitStack() as stack:
+        stack.enter_context(transaction(db))
+
+
+async def entered_by_hand(db):
+    tx = transaction(db)
+    tx.__enter__()
+
+
+async def entered_from_a_tuple(db):
+    first, second = transaction(db), transaction(db)
+    with first, second:
+        pass
+
+
+async def entered_from_a_list(dbs):
+    managers = [transaction(db) for db in dbs]
+    with ExitStack() as stack:
+        for manager in managers:
+            stack.enter_context(manager)
+
+
+async def entered_from_a_dict(dbs):
+    managers = {}
+    for key, db in dbs.items():
+        managers[key] = transaction(db)
+    with ExitStack() as stack:
+        enter = stack.enter_context
+        for manager in managers.values():
+            enter(manager)
+
+
+async def decorating(db, rows):
+    @transaction(db)
+    def insert(row):
+        print(row)
+
+    for row in rows:
+        insert(row)
+
+
+class Holder:
+    async def store(self, db):
+        self.tx = transaction(db)
+
+
+async def registered(db, registry):
+    registry["tx"] = transaction(db)
+
+
+async def kept(db):
+    KEPT.append(transaction(db))
+
+
+async def areturned():
+    return atransaction()
+
+
+async def aentered():
+    async with atransaction():
+        pass
+"#;
+    p.write("m.py", source);
+    let at =
+        |needle: &str| (source[..source.find(needle).unwrap()].matches('\n').count() + 1) as u64;
+    let sleep_in_atransaction = at("async def atransaction") + 1;
+    assert_eq!(
+        eff101(&p),
+        [
+            (sleep_in_atransaction, "atransaction".to_owned()),
+            (at("    with transaction(db):"), "entered".to_owned()),
+            (
+                at("with transaction(db) as tx:"),
+                "entered_as_name".to_owned()
+            ),
+            (
+                at("    tx = transaction(db)\n    with tx:"),
+                "entered_later".to_owned()
+            ),
+            (at("stack.enter_context"), "stacked".to_owned()),
+            (
+                at("    tx = transaction(db)\n    tx.__enter__"),
+                "entered_by_hand".to_owned()
+            ),
+            (at("first, second = "), "entered_from_a_tuple".to_owned()),
+            (at("first, second = "), "entered_from_a_tuple".to_owned()),
+            (
+                at("managers = [transaction"),
+                "entered_from_a_list".to_owned()
+            ),
+            (at("managers[key] = "), "entered_from_a_dict".to_owned()),
+            (at("    @transaction(db)"), "decorating".to_owned()),
+        ]
+    );
+}

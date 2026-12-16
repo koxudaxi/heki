@@ -2105,6 +2105,7 @@ impl<'a> Extractor<'a> {
         let summary = EffectSummary {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_generator: is_generator_function(f, cx.module),
+            makes_context_manager: crate::decorators::makes_context_manager(f, cx.module),
             is_cached_property: decorated_as(cx.module, f, &["cached_property"]),
             cached_per_arguments: readonly::unbounded_cache(&f.decorators, cx.module)
                 .then(|| (0..f.params.len().min(64)).fold(0, |m, i| m | 1u64 << i)),
@@ -6520,6 +6521,34 @@ impl<'a> Extractor<'a> {
                     }
                 }
             }
+        }
+        // A `contextmanager` generator's body runs where the manager its call makes is entered,
+        // counted at the call. Only a function its decorators replace may be one, and the caller
+        // enters the manager unless it only hands it on: returns it, stores it, or passes it to a
+        // call other than `ExitStack.enter_context`. Any other use may enter it (`with tx:`,
+        // `tx.__enter__()`, a tuple of managers a loop enters, a decorator the manager is).
+        let replaced = (self.project_calls.iter()).any(|c| {
+            (self.sites[c.site].project_callees().iter()).any(|bc| {
+                (self.cx.project.function_decl(&bc.callee)).is_some_and(|d| !d.called_as_defined)
+            })
+        });
+        let statement_uses = self.cx.ir().statement_uses_of(f.id).map(|(v, _)| v);
+        let made_here = |v: VarId| {
+            matches!(
+                self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind),
+                Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })
+            )
+        };
+        let entering = (f.blocks.iter().filter(|_| replaced))
+            .flat_map(|bb| {
+                (bb.insts.iter().enumerate()).flat_map(|(i, inst)| {
+                    entering_operands(&inst.kind, flow.callees.get(&(bb.id, i)), made_here)
+                })
+            })
+            .chain(statement_uses.filter(|_| replaced));
+        let entering: Vec<VarId> = entering.collect();
+        for c in calls_in(&flow.roots_of_any(&entering)) {
+            self.sites[self.project_calls[c].site].enters_result = true;
         }
         // Results passed to a project call (`consume(rows())`, `chunked(rows(), 100)`).
         for (x, call) in self.project_calls.iter().enumerate() {
@@ -11353,6 +11382,7 @@ impl<'a> Extractor<'a> {
                         recv_is_self: call.recv_is_self,
                         recv_is_super: false,
                         drives_coroutine_manually: false,
+                        enters_result: false,
                         constructs: Some(class),
                         role: SiteRole::Call,
                         returned: None,
@@ -13171,6 +13201,7 @@ impl<'a> Extractor<'a> {
             recv_is_self: false,
             recv_is_super: false,
             drives_coroutine_manually: false,
+            enters_result: false,
             constructs: None,
             role: SiteRole::Call,
             returned: None,
@@ -15439,6 +15470,38 @@ impl PassedItems {
     }
 }
 
+/// The methods that enter the context manager they are handed and exit it when their stack
+/// closes.
+const ENTERS_CONTEXT: &[&str] = &[
+    "contextlib.ExitStack.enter_context",
+    "contextlib.AsyncExitStack.enter_context",
+];
+
+/// The operands through which the instruction `kind` (calling `callee`) may enter a context
+/// manager: all but the values it only hands on (copies, stored values, and the arguments of a
+/// call other than `ExitStack.enter_context`). A value put in a container the function made
+/// (`made_here`: a display, a comprehension's accumulator) stays one: a list of managers is made
+/// to be entered.
+fn entering_operands(
+    kind: &InstKind,
+    callee: Option<&Callee>,
+    made_here: impl Fn(VarId) -> bool,
+) -> Vec<VarId> {
+    let enters_context = matches!(callee,
+        Some(Callee::External(symbol)) if ENTERS_CONTEXT.contains(&symbol.as_str()));
+    match kind {
+        _ if enters_context => kind.operands(),
+        InstKind::Copy { .. } | InstKind::StoreGlobal { .. } | InstKind::StoreDeref { .. } => {
+            Vec::new()
+        }
+        InstKind::AttrStore { obj, .. } => vec![*obj],
+        InstKind::SubscriptStore { obj, index, .. } if !made_here(*obj) => vec![*obj, *index],
+        InstKind::Call { callee_var, .. } => callee_var.iter().copied().collect(),
+        InstKind::MethodCall { recv, .. } if !made_here(*recv) => vec![*recv],
+        _ => kind.operands(),
+    }
+}
+
 /// Another site of the callees of the call site `site`, for a use of the object the call
 /// returns (`SiteRole`): at `span` and loop depth `depth`, awaited and driven as `flags` says
 /// (the use is no call of the callees themselves).
@@ -15460,6 +15523,7 @@ fn role_site(
         recv_is_self: site.recv_is_self,
         recv_is_super: site.recv_is_super,
         drives_coroutine_manually: drives,
+        enters_result: false,
         constructs: None,
         role,
         returned: None,
@@ -16172,6 +16236,7 @@ impl CallSite {
             recv_is_self: false,
             recv_is_super: false,
             drives_coroutine_manually: false,
+            enters_result: false,
             constructs,
             role: SiteRole::Call,
             returned: None,
