@@ -267,7 +267,8 @@ pub(super) fn mut206(
                             .filter(|(k, t)| {
                                 let membership = t.matches_on_unknown(&a.name, || {
                                     let at = (r, *k);
-                                    let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
+                                    let family =
+                                        globs.of(cx, at, |m| t.family_members(m, cx.decls));
                                     family.membership(&a.name)
                                 });
                                 named |= membership == Membership::Has;

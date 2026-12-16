@@ -1868,36 +1868,69 @@ fn graph_project(name: &str, contract: &str) -> Project {
 fn exclusions_of_an_attribute_table_apply_on_objects_of_unknown_class() {
     let both = r#"exclude = ["pkg.types.DataType.parent", "pkg.fields.DataModelFieldBase.parent"]"#;
     let one = r#"exclude = ["pkg.types.DataType.parent"]"#;
-    let table = |kind: &str, attributes: &str, exclude: &str, mode: &str| {
-        let who = if kind == "write-owners" { "writers" } else { "readers" };
+    let table = |kind: &str, who: &str, attributes: &str, exclude: &str, mode: &str| {
         format!(
             "[[tool.heki.{kind}]]\nname = \"graph\"\ntargets = [{{ classes = {{ modules = [\"pkg.types\", \"pkg.fields\"] }}, attributes = {attributes}, {exclude} }}]\nallowed-{who} = [\"pkg.types\", \"pkg.fields\"]\nunresolved = \"{mode}\"\n"
         )
     };
+    let writes =
+        |attributes, exclude, mode| table("write-owners", "writers", attributes, exclude, mode);
+    let reads = |exclude| table("read-owners", "readers", "\"*\"", exclude, "report");
     let globs = "[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [\"pkg.types.DataType.[!p]*\", \"pkg.fields.DataModelFieldBase.[!p]*\"]\nallowed-writers = [\"pkg.types\", \"pkg.fields\"]\nunresolved = \"report\"\n".to_owned();
     let keyed = |exclude: &str| {
         format!(
             "[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [{{ classes = \"pkg.fields.DataModelFieldBase\", attributes = \"c*\", exclude = [{exclude}] }}]\nallowed-writers = [\"pkg.fields\"]\nunresolved = \"report\"\n"
         )
     };
+    let nested = r#"{ classes = "pkg.fields.DataModelFieldBase", attributes = "cache", exclude = ['pkg.fields.DataModelFieldBase.cache["k"]'] }"#;
     let cases: [(&str, String, &str, &[u64]); 11] = [
-        ("everywhere", table("write-owners", "\"*\"", both, "report"), "MUT205", &[9, 13]),
-        ("everywhere_unique", table("write-owners", "\"*\"", both, "unique"), "MUT205", &[9, 13]),
-        ("written_out", table("write-owners", r#"["parent", "name"]"#, both, "report"), "MUT205", &[9]),
-        ("globs", globs, "MUT205", &[9, 13]),
-        ("one_class", table("write-owners", "\"*\"", one, "report"), "MUT205", &[5, 9, 13]),
-        ("one_class_unique", table("write-owners", "\"*\"", one, "unique"), "MUT205", &[9, 13]),
-        ("reads_everywhere", table("read-owners", "\"*\"", both, "report"), "MUT206", &[21]),
-        // `parent_of` is called with a `DataType` only, whose `parent` is no target.
-        ("reads_one_class", table("read-owners", "\"*\"", one, "report"), "MUT206", &[17, 21]),
-        ("keyed", keyed(r#"'pkg.fields.DataModelFieldBase.cache["k"]'"#), "MUT205", &[13]),
-        ("whole", keyed(r#""pkg.fields.DataModelFieldBase.cache""#), "MUT205", &[]),
         (
-            "nested_keyed",
-            keyed(r#"{ classes = "pkg.fields.DataModelFieldBase", attributes = "cache", exclude = ['pkg.fields.DataModelFieldBase.cache["k"]'] }"#),
+            "everywhere",
+            writes("\"*\"", both, "report"),
+            "MUT205",
+            &[9, 13],
+        ),
+        (
+            "everywhere_unique",
+            writes("\"*\"", both, "unique"),
+            "MUT205",
+            &[9, 13],
+        ),
+        (
+            "written_out",
+            writes(r#"["parent", "name"]"#, both, "report"),
+            "MUT205",
+            &[9],
+        ),
+        ("globs", globs, "MUT205", &[9, 13]),
+        (
+            "one_class",
+            writes("\"*\"", one, "report"),
+            "MUT205",
+            &[5, 9, 13],
+        ),
+        (
+            "one_class_unique",
+            writes("\"*\"", one, "unique"),
+            "MUT205",
+            &[9, 13],
+        ),
+        ("reads_everywhere", reads(both), "MUT206", &[21]),
+        // `parent_of` is called with a `DataType` only, whose `parent` is no target.
+        ("reads_one_class", reads(one), "MUT206", &[17, 21]),
+        (
+            "keyed",
+            keyed(r#"'pkg.fields.DataModelFieldBase.cache["k"]'"#),
             "MUT205",
             &[13],
         ),
+        (
+            "whole",
+            keyed(r#""pkg.fields.DataModelFieldBase.cache""#),
+            "MUT205",
+            &[],
+        ),
+        ("nested_keyed", keyed(nested), "MUT205", &[13]),
     ];
     for (name, contract, select, lines) in cases {
         let p = graph_project(&format!("selectors_exclude_unknown_{name}"), &contract);
@@ -1911,7 +1944,10 @@ fn exclusions_of_an_attribute_table_apply_on_objects_of_unknown_class() {
         if name == "written_out" {
             // The written-out `parent` agrees with what heki says of its entry.
             let (_, _, stderr) = p.check(&["--select", select]);
-            assert!(stderr.contains("selects nothing after `exclude`"), "{stderr}");
+            assert!(
+                stderr.contains("selects nothing after `exclude`"),
+                "{stderr}"
+            );
         }
     }
 }
