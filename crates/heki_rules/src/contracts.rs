@@ -935,6 +935,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         checkpoints: selection.is_enabled("EFF118"),
         // `EFF124` reads the output among the effects around raises.
         output: selection.is_enabled("EFF124"),
+        starts: false,
         task_scopes: selection.is_enabled("EFF119"),
         fresh_returns: selection.is_enabled("MUT119"),
         // `EFF124` reads the module globals among the effects around raises.
@@ -957,7 +958,8 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
 }
 
 /// [`opt_in_facts`] with the facts `heki inspect` reads besides the rules: the shared state
-/// functions change, their writes to the output (`ExecEffectKind::Output`), what they return
+/// functions change, their writes to the output (`ExecEffectKind::Output`), the processes and
+/// threads they start (`heki_effect::EffectSummary::party_starts`), what they return
 /// (`returns.origins`), the parameters they only read (`only_reads`), the modules they import
 /// (`imports`), and the calls heki is blind to, a library function the catalog has no entry for
 /// among them (`purity`). `heki check` computes them only for the rules it runs.
@@ -967,6 +969,7 @@ pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
         return_origins: true,
         shared_state: true,
         output: true,
+        starts: true,
         only_read: true,
         dispatch: true,
         raises: true,

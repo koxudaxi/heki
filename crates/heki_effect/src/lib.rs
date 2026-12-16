@@ -72,6 +72,7 @@ mod report;
 pub mod resolver;
 mod scc;
 pub mod slots;
+pub mod starts;
 mod stub_types;
 mod summary;
 pub mod task_scopes;
@@ -2128,6 +2129,12 @@ pub struct EffectSummary {
     /// ([`OptInFacts::imported_modules`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<Box<imports::ImportedModules>>,
+    /// The calls of the function's own body that start a process or a thread
+    /// ([`starts::PartyStart`]), in the order of the calls. Empty while no reader asks for them
+    /// ([`OptInFacts::starts`]). Never propagated: a caller reaches them through the chains of
+    /// [`ExecEffectKind::ProcessStart`] and [`ExecEffectKind::ThreadStart`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub party_starts: Vec<starts::PartyStart>,
     /// `EFF124`: what the function returns where its parameters are instances of some classes
     /// ([`attempts::ReturnsByClass`]); `None` when no value it returns tells anything, and while
     /// [`OptInFacts::raise_effects`] is off. Never propagated.
@@ -5049,6 +5056,10 @@ pub struct OptInFacts {
     /// The writes to the output catalog calls make (`ExecEffectKind::Output`), which
     /// `heki inspect` shows; no rule reads them yet.
     pub output: bool,
+    /// The starts of processes and threads (`ExecEffectKind::ProcessStart`,
+    /// `ExecEffectKind::ThreadStart`, [`EffectSummary::party_starts`]), which `heki inspect`
+    /// shows. No rule reads them yet.
+    pub starts: bool,
     /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
     /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
     /// making it a context manager ([`CallSite::into_wrapper`]) (`EFF119`).
@@ -5110,6 +5121,7 @@ impl OptInFacts {
         guarded: true,
         checkpoints: true,
         output: true,
+        starts: true,
         task_scopes: true,
         fresh_returns: true,
         imports: true,
@@ -5125,9 +5137,14 @@ impl OptInFacts {
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:
-    /// the writes to the output only while a reader of them runs ([`Self::output`]).
+    /// the writes to the output ([`Self::output`]) and the starts ([`Self::starts`]) only while a
+    /// reader of them runs.
     pub fn keeps(self, e: ExecEffectKind) -> bool {
-        e != ExecEffectKind::Output || self.output
+        match e {
+            ExecEffectKind::Output => self.output,
+            ExecEffectKind::ProcessStart | ExecEffectKind::ThreadStart => self.starts,
+            _ => true,
+        }
     }
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
