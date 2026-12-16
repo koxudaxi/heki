@@ -1498,12 +1498,20 @@ def local_flag_in_loop(langs, mode: str):
         data = plain(lang).copy() if preview else plain(lang)
         if preview:
             data["title"] = "Preview"
+
+
+def checked_first(lang, preview: bool = False):
+    if not preview:
+        raise ValueError("preview only")
+    data = plain(lang).copy() if preview else plain(lang)
+    data["title"] = "Preview"
+    return data
 "#;
 
 /// A change under a test of a condition that also chose, by the same outcome, a copy over the
 /// shared value is a change of the copy: no report under `MUT114` or `MUT202`, for a conditional
-/// expression and an `if` statement, a negated test, and a helper changing its argument. The
-/// change is still reported under a test of another condition, on the side that keeps the shared
+/// expression and an `if` statement, a negated test, a helper changing its argument, and a test
+/// raising before the choice that leaves only the side of the copy. The change is still reported under a test of another condition, on the side that keeps the shared
 /// value, for a condition a loop sets again, for one rebound between the tests, and for a
 /// dictionary whose truth a change between the tests can turn.
 #[test]
