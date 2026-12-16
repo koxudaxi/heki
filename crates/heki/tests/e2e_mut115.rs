@@ -2701,3 +2701,484 @@ def by_positions(rows, positions):
         "{diags:#?}"
     );
 }
+
+/// Helpers handed a copy of the caller's list: one that changes each element as it iterates
+/// them (in another module, through a keyword, as a method, through a helper of its own, or
+/// handing its parameter or a copy of it on) changes them as a loop over the copy would, on
+/// purpose. One that indexes an element, iterates an item, iterates a view, or does both is
+/// reported, and so is a part of the copy handed over, and one that also changes an element it
+/// removes, that a call returns (also in a helper it calls, or awaited), that it picks from a
+/// list it fills or a nested function reads, or that a nested function indexes, and one that
+/// changes an item of a container or generator
+/// it builds (grouping, a filtered list handed to a helper, `next(...)` of a generator) or
+/// fills (`list()`, `deque()`, `dict()`, a `defaultdict(list)` group, a list attribute).
+const ITERATING_HELPERS: &str = r#"class Leaf:
+    def __init__(self) -> None:
+        self.orphaned = False
+        self.tags: list[str] = []
+
+
+def mark(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+
+
+def mark_rest(leaves: list[Leaf]) -> None:
+    for leaf in leaves[1:]:
+        leaf.orphaned = True
+
+
+def touch(leaf: Leaf) -> None:
+    leaf.tags.append("x")
+
+
+def touch_each(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        touch(leaf)
+
+
+def forward(leaves: list[Leaf]) -> None:
+    mark(leaves)
+
+
+def forward_copy(leaves: list[Leaf]) -> None:
+    mark(list(leaves))
+
+
+def first(leaves: list[Leaf]) -> None:
+    leaves[0].orphaned = True
+
+
+def first_touch(leaves: list[Leaf]) -> None:
+    touch(leaves[0])
+
+
+def forward_first(leaves: list[Leaf]) -> None:
+    first(leaves)
+
+
+def forward_copy_first(leaves: list[Leaf]) -> None:
+    first(list(leaves))
+
+
+def both(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    leaves[-1].tags.append("last")
+
+
+def nested(groups: list[list[Leaf]]) -> None:
+    for leaf in groups[0]:
+        leaf.orphaned = True
+
+
+def mark_values(leaves: dict[str, Leaf]) -> None:
+    for leaf in leaves.values():
+        leaf.orphaned = True
+
+
+class Splitter:
+    def mark(self, leaves: list[Leaf]) -> None:
+        for leaf in leaves:
+            leaf.orphaned = True
+
+
+def header_of(leaves: list[Leaf]) -> Leaf:
+    return leaves[0]
+
+
+def popped(leaves: list[Leaf]) -> None:
+    header = leaves.pop(0)
+    header.tags.append("header")
+    for leaf in leaves:
+        leaf.orphaned = True
+
+
+def headed(leaves: list[Leaf]) -> None:
+    header_of(leaves).tags.append("header")
+    for leaf in leaves[1:]:
+        leaf.orphaned = True
+
+
+def headed_by_helper(leaves: list[Leaf]) -> None:
+    touch(header_of(leaves))
+    for leaf in leaves[1:]:
+        leaf.orphaned = True
+
+
+def tag_header(leaves: list[Leaf]) -> None:
+    header_of(leaves).tags.append("header")
+
+
+def headed_twice(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    if leaves:
+        tag_header(leaves=leaves)
+
+
+def picked(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    tagged = [leaf for leaf in leaves if leaf.tags]
+    if tagged:
+        tagged[0].orphaned = False
+
+
+def selected(leaves: list[Leaf], at: int = 0) -> None:
+    def select(index: int) -> None:
+        leaves[index].orphaned = False
+
+    for leaf in leaves:
+        leaf.orphaned = True
+    select(at)
+
+
+def grouped(leaves: list[Leaf]) -> dict[str, list[Leaf]]:
+    groups: dict[str, list[Leaf]] = {}
+    for leaf in leaves:
+        leaf.orphaned = True
+        groups.setdefault(str(leaf.orphaned), []).append(leaf)
+    return groups
+
+
+def first_tagged(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    mark_first([leaf for leaf in leaves if leaf.tags])
+
+
+def mark_first(leaves: list[Leaf]) -> None:
+    if leaves:
+        leaves[0].orphaned = False
+
+
+def queued(leaves: list[Leaf]) -> None:
+    queue: list[Leaf] = []
+    for leaf in leaves:
+        leaf.orphaned = True
+    queue.extend(leaf for leaf in leaves if leaf.tags)
+    if queue:
+        queue[0].orphaned = False
+
+
+def found(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    match = next((leaf for leaf in leaves if leaf.tags), None)
+    if match is not None:
+        match.orphaned = False
+
+
+def kept(leaves: list[Leaf]) -> None:
+    tagged = [leaf for leaf in leaves if leaf.tags]
+
+    def select(at: int = 0) -> None:
+        tagged[at].orphaned = False
+
+    for leaf in leaves:
+        leaf.orphaned = True
+    select()
+
+
+from collections import defaultdict, deque
+
+
+def first_listed(leaves: list[Leaf]) -> None:
+    tagged: list[Leaf] = list()
+    for leaf in leaves:
+        leaf.orphaned = True
+        if leaf.tags:
+            tagged.append(leaf)
+    if tagged:
+        tagged[0].orphaned = False
+
+
+def first_queued(leaves: list[Leaf]) -> None:
+    queue: deque[Leaf] = deque()
+    for leaf in leaves:
+        leaf.orphaned = True
+        queue.append(leaf)
+    if queue:
+        queue[0].orphaned = False
+
+
+def first_grouped(leaves: list[Leaf]) -> None:
+    groups: defaultdict[int, list[Leaf]] = defaultdict(list)
+    for leaf in leaves:
+        leaf.orphaned = True
+        groups[len(leaf.tags)].append(leaf)
+    if groups[0]:
+        groups[0][0].orphaned = False
+
+
+def first_slotted(leaves: list[Leaf]) -> None:
+    slots: dict[int, Leaf] = dict()
+    for leaf in leaves:
+        leaf.orphaned = True
+        slots[len(leaf.tags)] = leaf
+    if 0 in slots:
+        slots[0].orphaned = False
+
+
+class Keeper:
+    def __init__(self) -> None:
+        self.seen: list[Leaf] = []
+
+    def keep(self, leaves: list[Leaf]) -> None:
+        for leaf in leaves:
+            leaf.orphaned = True
+            self.seen.append(leaf)
+        if self.seen:
+            self.seen[0].orphaned = False
+
+
+async def header_async(leaves: list[Leaf]) -> Leaf:
+    return leaves[0]
+
+
+async def headed_async(leaves: list[Leaf]) -> None:
+    for leaf in leaves:
+        leaf.orphaned = True
+    header = await header_async(leaves)
+    header.orphaned = False
+
+
+def counted(leaves: list[Leaf]) -> None:
+    tagged = [leaf for leaf in leaves if leaf.tags]
+
+    def count() -> int:
+        return len(tagged)
+
+    for leaf in leaves:
+        leaf.orphaned = True
+    if count():
+        tagged[0].orphaned = False
+"#;
+
+const ITERATING_CALLERS: &str = r#"from pkg.leaves import (
+    Leaf,
+    Splitter,
+    both,
+    first,
+    first_touch,
+    forward,
+    forward_copy,
+    forward_copy_first,
+    forward_first,
+    mark,
+    mark_rest,
+    mark_values,
+    nested,
+    touch_each,
+)
+
+
+def sliced(leaves: list[Leaf], at: int) -> None:
+    mark(leaves[at:])
+
+
+def listed(leaves: list[Leaf]) -> None:
+    mark(list(leaves))
+
+
+def by_keyword(leaves: list[Leaf], at: int) -> None:
+    mark(leaves=leaves[at:])
+
+
+def rest(leaves: list[Leaf], at: int) -> None:
+    mark_rest(leaves[at:])
+
+
+def each_touched(leaves: list[Leaf], at: int) -> None:
+    touch_each(leaves[at:])
+
+
+def forwarded(leaves: list[Leaf], at: int) -> None:
+    forward(leaves[at:])
+
+
+def forwarded_copy(leaves: list[Leaf], at: int) -> None:
+    forward_copy(leaves[at:])
+
+
+def by_method(splitter: Splitter, leaves: list[Leaf], at: int) -> None:
+    splitter.mark(leaves[at:])
+
+
+def trailing(leaves: list[Leaf], at: int) -> None:
+    rest = leaves[at:]
+    if not rest:
+        return
+    mark(rest)
+
+
+def first_of(leaves: list[Leaf], at: int) -> None:
+    first(leaves[at:])
+
+
+def first_touched(leaves: list[Leaf], at: int) -> None:
+    first_touch(leaves[at:])
+
+
+def forwarded_first(leaves: list[Leaf], at: int) -> None:
+    forward_first(leaves[at:])
+
+
+def forwarded_copy_first(leaves: list[Leaf], at: int) -> None:
+    forward_copy_first(leaves[at:])
+
+
+def both_of(leaves: list[Leaf], at: int) -> None:
+    both(leaves[at:])
+
+
+def nested_of(groups: list[list[Leaf]], at: int) -> None:
+    nested(groups[at:])
+
+
+def values_of(leaves: dict[str, Leaf]) -> None:
+    mark_values(dict(leaves))
+
+
+def part_of(groups: dict[str, list[Leaf]]) -> dict[str, list[Leaf]]:
+    copied = dict(groups)
+    mark(copied["k"])
+    return copied
+
+
+from pkg.leaves import headed, headed_by_helper, popped
+
+
+def popped_of(leaves: list[Leaf]) -> None:
+    popped(list(leaves))
+
+
+def headed_of(leaves: list[Leaf]) -> None:
+    headed(list(leaves))
+
+
+def headed_by_helper_of(leaves: list[Leaf]) -> None:
+    headed_by_helper(list(leaves))
+
+
+from pkg.leaves import headed_twice, picked, selected
+
+
+def headed_twice_of(leaves: list[Leaf]) -> None:
+    headed_twice(leaves[:])
+
+
+def picked_of(leaves: list[Leaf]) -> None:
+    picked(list(leaves))
+
+
+def selected_of(leaves: list[Leaf]) -> None:
+    selected(leaves.copy())
+
+
+from pkg.leaves import grouped
+
+
+def grouped_of(leaves: list[Leaf]) -> None:
+    grouped(leaves[1:])
+
+
+from pkg.leaves import first_tagged, found, kept, queued
+
+
+def first_tagged_of(leaves: list[Leaf]) -> None:
+    first_tagged(leaves[:])
+
+
+def queued_of(leaves: list[Leaf]) -> None:
+    queued(list(leaves))
+
+
+def found_of(leaves: list[Leaf]) -> None:
+    found(leaves.copy())
+
+
+def kept_of(leaves: list[Leaf]) -> None:
+    kept(leaves[1:])
+
+
+from pkg.leaves import Keeper, first_grouped, first_listed, first_queued, first_slotted
+
+
+def first_listed_of(leaves: list[Leaf]) -> None:
+    first_listed(leaves[:])
+
+
+def first_queued_of(leaves: list[Leaf]) -> None:
+    first_queued(list(leaves))
+
+
+def first_grouped_of(leaves: list[Leaf]) -> None:
+    first_grouped(leaves.copy())
+
+
+def first_slotted_of(leaves: list[Leaf]) -> None:
+    first_slotted(leaves[1:])
+
+
+def kept_by_keeper(keeper: Keeper, leaves: list[Leaf]) -> None:
+    keeper.keep(leaves[1:])
+
+
+from pkg.leaves import counted, headed_async
+
+
+async def headed_async_of(leaves: list[Leaf]) -> None:
+    await headed_async(leaves[1:])
+
+
+def counted_of(leaves: list[Leaf]) -> None:
+    counted(leaves[:])
+"#;
+
+#[test]
+fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
+    let p = Project::new("mut115_iterating_helpers");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/leaves.py", ITERATING_HELPERS)
+        .write("pkg/callers.py", ITERATING_CALLERS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/leaves.py"),
+        vec![(47, false)],
+        "{diags:#?}"
+    );
+    assert_eq!(
+        claims(&diags, "pkg/callers.py"),
+        vec![
+            (59, false),
+            (63, false),
+            (67, false),
+            (71, false),
+            (75, false),
+            (79, false),
+            (83, false),
+            (88, false),
+            (96, false),
+            (100, false),
+            (104, false),
+            (111, false),
+            (115, false),
+            (119, false),
+            (126, false),
+            (133, false),
+            (137, false),
+            (141, false),
+            (145, false),
+            (152, false),
+            (156, false),
+            (160, false),
+            (164, false),
+            (168, false),
+            (175, false),
+            (179, false)
+        ],
+        "{diags:#?}"
+    );
+}

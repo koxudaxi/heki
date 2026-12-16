@@ -96,6 +96,15 @@ const MIN_ORIGIN_STEPS: usize = 4096;
 /// The values an origin walk starts from ([`ownership::origins_of`]).
 type OriginRoots = Vec<ownership::Root>;
 
+/// The containers a function puts objects in or takes them out of ([`Extractor::filled`]).
+#[derive(Default)]
+struct Filled {
+    /// Their copy roots, with those of the containers they are items of.
+    roots: FxHashSet<VarId>,
+    /// The parameter attributes among them (`self.seen`).
+    attrs: FxHashSet<(u8, Option<String>)>,
+}
+
 /// The most groups of returned values by the tests of parameters holding where they are
 /// returned that a function keeps ([`ReturnOrigins::ways`]).
 const MAX_RETURN_WAYS: usize = 8;
@@ -1043,6 +1052,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     // A must-fact: propagate only through parameters both definitions forward unconditionally.
     into.unconditional_forwards &= other.unconditional_forwards;
     into.entry_change_params |= other.entry_change_params;
+    into.indexed_element_params |= other.indexed_element_params;
     for (i, paths) in other.mutated_param_paths {
         let memos = other.memo_param_paths.as_deref().and_then(|m| m.get(&i));
         let keys = other.param_store_keys.as_deref().and_then(|k| k.get(&i));
@@ -1631,12 +1641,18 @@ struct Extractor<'a> {
     /// The parameter and copy aliases of the values whose items the function stores, deletes,
     /// or adds ([`Self::keeps_items`]).
     items_changed: OnceCell<FxHashSet<(u8, Option<String>)>>,
+    /// The containers the function puts objects in or takes them out of ([`Self::builds_items`]):
+    /// their copy roots, and the parameter attributes they are.
+    filled: OnceCell<Filled>,
     /// The parameters whose items or elements each value may be, or be below
     /// ([`Self::element_paths`]), on the function's tables and budget.
     elements: ElementWalks<KeySet<(u8, String)>>,
     /// The parameters whose entries each value may be as part of the container
     /// ([`Self::entry_params`]), on the function's tables and budget.
     entries: ElementWalks<Or>,
+    /// The parameters whose items each value may be, or be below, reached other than by
+    /// iterating the parameter ([`Self::indexed_params`]), on the function's tables and budget.
+    indexed: ElementWalks<Or>,
     /// Allocations, escapes, and construction queries (`construction`).
     rec: Recorder,
     pending_sites: Vec<PendingSite>,
@@ -2191,8 +2207,10 @@ impl<'a> Extractor<'a> {
             getter_items: FxHashMap::default(),
             rebound: OnceCell::new(),
             items_changed: OnceCell::new(),
+            filled: OnceCell::new(),
             elements: ElementWalks::new(scopes),
             entries: ElementWalks::new(scopes),
+            indexed: ElementWalks::new(scopes),
             rec: Recorder::default(),
             pending_sites: Vec::new(),
             typed_write_at: Vec::new(),
@@ -3064,6 +3082,140 @@ impl<'a> Extractor<'a> {
             .open_means(0)
     }
 
+    /// The parameters (bit `i`) an item or element of which the object `var` holds may be, or
+    /// be below, reached other than by iterating the parameter itself
+    /// ([`crate::EffectSummary::indexed_element_params`]). The walk takes the steps of
+    /// [`Self::element_paths`], whether or not the function rebinds the parameter's items, to an
+    /// item of a parameter or of an enclosing function's one (`p[0]`, `p.get(k)`, an element of
+    /// `p.values()`). It also steps from the result of a call to the operands, as objects they
+    /// hold (`p.pop(0)`, `first(p)`), which that walk does not follow, except for a call that is
+    /// the parameter or a shallow copy of it (`list(p)`), which holds its items as they are. An
+    /// item or element of a container or generator the function builds
+    /// ([`Self::builds_items`]), and an object the walk does not account for
+    /// ([`Self::accounts_for`]), count every parameter, and so does the walk past the function's
+    /// budget.
+    fn indexed_params(&self, var: VarId, step: ItemStep) -> u64 {
+        let alias = |v: &VarId| (self.param_alias.get(v)).or_else(|| self.param_copy_alias.get(v));
+        let own = |(v, step): (VarId, ItemStep)| {
+            Or(match (alias(&v), step) {
+                (Some((i, None)), ItemStep::Items(_)) => {
+                    1u64.checked_shl(u32::from(*i)).unwrap_or(0)
+                }
+                (Some(attr @ (_, Some(_))), ItemStep::Items(_) | ItemStep::Iterated)
+                    if self.filled().attrs.contains(attr) =>
+                {
+                    u64::MAX
+                }
+                (Some(_), _) => 0,
+                (None, ItemStep::Below) if self.accounts_for(v) => 0,
+                (None, ItemStep::Items(_) | ItemStep::Iterated) if !self.builds_items(v) => {
+                    self.exact_param(v)
+                }
+                (None, _) => u64::MAX,
+            })
+        };
+        let next = |(v, step): (VarId, ItemStep), out: &mut Vec<_>| {
+            self.element_steps((v, step), out, |_| true);
+            if step == ItemStep::Below
+                && alias(&v).is_none()
+                && let Some(kind) = self.shape.inst(v).map(|i| &i.kind)
+            {
+                match kind {
+                    InstKind::Call { .. } | InstKind::MethodCall { .. } => out
+                        .extend((kind.operands().into_iter()).map(|w| (w, ItemStep::Items(None)))),
+                    InstKind::Await { value, .. } => out.push((*value, ItemStep::Below)),
+                    _ => {}
+                }
+            }
+        };
+        (self.indexed.of(self.narrowing_scope()))
+            .ask(&self.walk_budget, (var, step), own, next)
+            .map(|mask| mask.0)
+            .open_means(u64::MAX)
+    }
+
+    /// Whether `var` is a container or a generator the function builds or fills, through
+    /// copies: a display or a comprehension, a slice, an iterator (`iter(x)`), a generator
+    /// expression, a container it stores an item in or calls a method changing it on
+    /// (`c = list(); c.append(v)`), or one holding such a container as an item
+    /// (`groups[k].append(v)`). Its items are whatever the function puts in, which
+    /// [`Self::indexed_params`] does not follow.
+    fn builds_items(&self, var: VarId) -> bool {
+        let root = self.shape.copy_root(var);
+        let built = matches!(
+            self.shape.inst(root).map(|i| &i.kind),
+            Some(
+                InstKind::AllocBuiltin { .. }
+                    | InstKind::DictLiteral { .. }
+                    | InstKind::MakeGenExpr { .. }
+                    | InstKind::MakeIter { .. }
+                    | InstKind::SubscriptLoad { is_slice: true, .. }
+            )
+        );
+        built || self.filled().roots.contains(&root)
+    }
+
+    /// The copy roots of the containers the function stores an item in
+    /// (`c[k] = v`) or calls a method changing it on ([`iterations::method_change`]), with the
+    /// containers they are items of, and the parameter attributes among them.
+    fn filled(&self) -> &Filled {
+        self.filled.get_or_init(|| {
+            let mut filled = Filled::default();
+            for kind in self.f.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.kind) {
+                let container = match kind {
+                    InstKind::SubscriptStore { obj, .. } => *obj,
+                    InstKind::MethodCall { recv, method, .. }
+                        if iterations::method_change(method).is_some() =>
+                    {
+                        *recv
+                    }
+                    _ => continue,
+                };
+                let mut at = self.shape.copy_root(container);
+                if let Some(alias @ (_, Some(_))) = self.param_alias.get(&at) {
+                    filled.attrs.insert(alias.clone());
+                }
+                while filled.roots.insert(at)
+                    && let Some(InstKind::SubscriptLoad {
+                        obj,
+                        is_slice: false,
+                        ..
+                    }) = self.shape.inst(at).map(|i| &i.kind)
+                {
+                    at = self.shape.copy_root(*obj);
+                }
+            }
+            filled
+        })
+    }
+
+    /// Whether the walk of [`Self::indexed_params`] accounts for the object `var` holds, taken
+    /// as itself: one it steps on from (a copy, a phi, an item, an element, an attribute, a
+    /// call's result), a parameter or an enclosing function's one, or an object the function
+    /// makes or gets from outside its parameters (a display, a construction, a constant, a
+    /// module global). Not a variable of an enclosing function other than its parameters, a
+    /// value a nested function may rebind, nor one sent into a generator.
+    fn accounts_for(&self, var: VarId) -> bool {
+        match self.shape.def(var) {
+            Def::Phi(..) | Def::Param => true,
+            Def::Inst(..) | Def::None => match self.shape.inst(var).map(|i| &i.kind) {
+                Some(InstKind::LoadDeref { name, .. }) => self.captured_bit(name) != 0,
+                Some(InstKind::IterNext { iter, .. }) => matches!(
+                    self.shape.inst(*iter).map(|i| &i.kind),
+                    Some(InstKind::MakeIter { .. })
+                ),
+                Some(
+                    InstKind::LoadCell { .. }
+                    | InstKind::LoadName { .. }
+                    | InstKind::Yield { .. }
+                    | InstKind::YieldFrom { .. },
+                )
+                | None => false,
+                Some(_) => true,
+            },
+        }
+    }
+
     /// The narrowing scope of the block being read ([`crate::infer::NarrowedVals::scope`]).
     fn narrowing_scope(&self) -> usize {
         self.narrowed.scope(self.pos.0)
@@ -3073,10 +3225,11 @@ impl<'a> Extractor<'a> {
     /// the step `(v, step)` of [`Self::element_steps`] takes, while the function leaves them as
     /// the original's ([`Rebound::keeps_items`]).
     fn items_of_container(&self, v: VarId, step: ItemStep) -> Option<&(u8, Option<String>)> {
-        let ItemStep::Items(index) = step else {
-            return None;
+        let key = match step {
+            ItemStep::Items(index) => index.and_then(|i| self.shape.str_const(i)),
+            ItemStep::Iterated => None,
+            ItemStep::Below => return None,
         };
-        let key = index.and_then(|i| self.shape.str_const(i));
         self.param_alias
             .get(&v)
             .or_else(|| self.param_copy_alias.get(&v))
@@ -3108,8 +3261,10 @@ impl<'a> Extractor<'a> {
                 (InstKind::Copy { src, .. }, _) => out.push((*src, step)),
                 // The items of a parameter or of its copy are its own (`items_of_container`);
                 // those of any other value are below it.
-                (_, ItemStep::Items(_)) if container(&v).is_none() => out.push(below),
-                (_, ItemStep::Items(_)) => {}
+                (_, ItemStep::Items(_) | ItemStep::Iterated) if container(&v).is_none() => {
+                    out.push(below);
+                }
+                (_, ItemStep::Items(_) | ItemStep::Iterated) => {}
                 (
                     InstKind::SubscriptLoad {
                         obj,
@@ -3123,7 +3278,7 @@ impl<'a> Extractor<'a> {
                     if let Some(InstKind::MakeIter { iterable, .. }) =
                         shape.inst(*iter).map(|i| &i.kind)
                     {
-                        out.push((*iterable, ItemStep::Items(None)));
+                        out.push((*iterable, ItemStep::Iterated));
                     }
                 }
                 (kind, ItemStep::Below) => match self.attr_load(kind) {
@@ -4186,6 +4341,8 @@ impl<'a> Extractor<'a> {
             param: self.param_alias.get(&var).cloned(),
             typed_instance,
             may_params: self.may_params.get(&var).copied().unwrap_or(0),
+            indexed_params: self.indexed_params(var, ItemStep::Below),
+            indexed_item_params: self.indexed_params(var, ItemStep::Items(None)),
             retyped: self.retyped.contains(&var),
             fresh: self.is_fresh(var) || field.or(items.as_ref()).is_some_and(|a| a.fresh),
             class,
@@ -7967,6 +8124,30 @@ impl<'a> Extractor<'a> {
         // (The subscript instructions bind `index` to their key.)
         let index_in_block = index;
         self.store_escapes(kind);
+        // A nested function may change the items of the values it keeps (`candidates[at].x = v`
+        // in `def select(at)`), where no call ties the change to a parameter. Those of an
+        // enclosing function's parameter are the call's ([`Self::bind_captured`]).
+        // A module body has no parameter to set a bit of, and what its `def`s keep (annotation
+        // names among them) is no change.
+        if !self.f.is_module_body
+            && let InstKind::MakeClosure {
+                func_id: Some(_),
+                captured,
+                ..
+            } = kind
+        {
+            // One walk per captured variable, until every parameter is counted. An own parameter
+            // is the call's, whatever its position.
+            let own = |v: &VarId| matches!(self.shape.def(*v), Def::Param);
+            let mut kept = 0;
+            for v in (captured.iter()).filter(|v| !own(v) && self.exact_param(**v) == 0) {
+                kept |= self.indexed_params(*v, ItemStep::Items(None));
+                if kept == u64::MAX {
+                    break;
+                }
+            }
+            self.summary.indexed_element_params |= kept;
+        }
         if self.opt_in.locks {
             self.lock_acquired((bb, index), kind, span);
         }
@@ -9189,6 +9370,7 @@ impl<'a> Extractor<'a> {
         if of_entry {
             self.summary.entry_change_params |= self.entry_params(var, ItemStep::Below, &paths);
         }
+        self.summary.indexed_element_params |= self.indexed_params(var, ItemStep::Below);
         for (i, path) in paths {
             self.change_below_param_attr(i, path, span);
         }
@@ -12534,9 +12716,13 @@ impl<'a> Extractor<'a> {
         if matches!(step, ItemStep::Items(_)) {
             binding.stays_in_loops |= per_item_bit(self.shape.loop_depth(bb));
         }
+        // The receiver's items are below the object it is, which the walk reaches from it.
+        let indexed_params = self.indexed_params(root, step);
         let mut origin = ArgOrigin {
             param,
             binding: Some(binding),
+            indexed_params,
+            indexed_item_params: indexed_params,
             ..ArgOrigin::default()
         };
         let param_elements = self.element_paths(root, step, Some(budget()));
@@ -15398,11 +15584,12 @@ fn construction_of(answer: &NewArg, rebinds: bool) -> Construction {
 /// Give `dst` the alias shared by every aliased phi input (if they all agree).
 /// A step of [`Extractor::element_paths`]: the object a value holds is below another value's
 /// object, or is one of its items (under the constant key the index names; any item for
-/// `None`).
+/// `None`), or one of the elements an iteration over it yields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ItemStep {
     Below,
     Items(Option<VarId>),
+    Iterated,
 }
 
 /// The walks of [`Extractor::element_paths`] or [`Extractor::entry_params`], one per narrowing

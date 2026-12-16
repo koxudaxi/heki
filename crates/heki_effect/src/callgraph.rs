@@ -3172,6 +3172,18 @@ fn transfer(
             }
         }
     }
+    // Whatever ways the changes arrive by, and whether or not the callee records a path of
+    // them ([`EffectSummary::indexed_element_params`]).
+    let indexed = facts.indexed_element_params;
+    let changed = (0..64u8).filter(|i| indexed >> i & 1 == 1);
+    for i in changed.chain(facts.mutated_param_paths.keys().copied()) {
+        if let Some(o) = origin(usize::from(i)) {
+            let indexed = !facts.changes_only_iterated_elements(i);
+            let elements = (facts.changed_param_attrs.get(&i))
+                .is_some_and(|attrs| attrs.contains(crate::ELEMENTS_PATH));
+            t.indexed_element_params |= indexed_at_call(o, indexed, elements);
+        }
+    }
     t.escapes_params |= caller_params(facts.escapes_params, bc);
     // Returning the callee's reallocation of its argument reallocates the caller's parameter.
     if site.returned.is_some() {
@@ -3302,6 +3314,28 @@ fn add_param_changes(
             const_key: None,
         });
     }
+}
+
+/// The caller's parameters (bit `p`) a change the callee makes below its parameter bound to the
+/// argument `o` is an [`EffectSummary::indexed_element_params`] change of. Whatever the change,
+/// those the argument is reached from as an item ([`ArgOrigin::indexed_params`]). With
+/// `indexed` (the callee reached the object it changes other than by iterating its parameter),
+/// also those an item of the argument is ([`ArgOrigin::indexed_item_params`]) and those the
+/// argument may be (a captured one too). With `elements` alone (the callee changes the elements
+/// it iterates), those an element of the argument is, unless the argument is a parameter or a
+/// shallow copy of one: then the callee's loop is one over it.
+fn indexed_at_call(o: &ArgOrigin, indexed: bool, elements: bool) -> u64 {
+    let bit = |p: &u8| 1u64.checked_shl(u32::from(*p)).unwrap_or(0);
+    let own = match (&o.param, &o.rare().param_copy) {
+        (Some((p, None)), _) | (_, Some((p, None))) => bit(p) | o.may_params,
+        _ => o.may_params,
+    };
+    let items = match (indexed, elements) {
+        (true, _) => o.indexed_item_params | own,
+        (false, true) if own == 0 => o.indexed_item_params,
+        (false, _) => 0,
+    };
+    o.indexed_params | items
 }
 
 /// [`add_param_changes`] of changes that arrive only under each set of `needs`: the merged
