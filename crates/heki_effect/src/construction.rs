@@ -344,7 +344,7 @@ impl Recorder {
     }
 
     /// Ask about `var` just before the instruction at `pos`, for a write changing in place what
-    /// its attribute `changing` holds (`None`: any other question); returns the query id.
+    /// its attribute `changing` holds (`None`: any other question). The query id.
     pub(crate) fn query(&mut self, pos: Pos, var: VarId, changing: Option<&str>) -> usize {
         self.queries.push((pos, var));
         let id = self.queries.len() - 1;
