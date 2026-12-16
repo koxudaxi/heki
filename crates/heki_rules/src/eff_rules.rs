@@ -2137,11 +2137,10 @@ impl Boundary {
     }
 
     /// What the class family of the glob entry at `place` has of the member `attr` from project
-    /// code ([`BoundaryContract::glob_names`]).
+    /// code ([`BoundaryContract::glob_names`]). An entry with no such names writes its member out,
+    /// so an access of the name is one of it, as [`ContractTarget::matches_on_unknown`] takes it.
     fn membership(&self, place: EntryPlace, attr: &str) -> Membership {
-        let names = self.glob_names.get(&place);
-        let names = names.expect("a boundary has the names of its globs");
-        names.membership(attr)
+        (self.glob_names.get(&place)).map_or(Membership::Has, |names| names.membership(attr))
     }
 
     /// The read entries a read of `attr` on an object of unknown class may be one of: a glob

@@ -28,7 +28,7 @@ const PROBE: &str = "import os\n\n\ndef loader():\n    try:\n        import yaml
 
 const STATE: &str = "class ArgsView:\n    def __init__(self, split: bool) -> None:\n        self.split = split\n\n\nclass Run:\n    def __init__(self, args: ArgsView) -> None:\n        self.args = args\n        self.models: list[str] = []\n        self.opts: dict[str, int] = {}\n        self.done = False\n\n\nclass SettleRun(Run):\n    pass\n";
 
-const GATES: &str = "from shop.state import ArgsView, Run, SettleRun\n\n\ndef wants_split(run: Run) -> bool:\n    return run.args.split\n\n\ndef has_models(run: SettleRun) -> bool:\n    return bool(run.models)\n\n\ndef finish(run: Run) -> None:\n    run.done = True\n\n\ndef set_fixed(run: Run) -> None:\n    run.opts[\"fast\"] = 1\n\n\ndef set_opt(run: Run, key: str) -> None:\n    run.opts[key] = 1\n\n\ndef fresh() -> Run:\n    run = Run(ArgsView(False))\n    run.done = True\n    return run\n\n\ndef peek(thing):\n    return thing.split\n\n\ndef peek_models(thing):\n    return thing.models\n";
+const GATES: &str = "from shop.state import ArgsView, Run, SettleRun\n\n\ndef wants_split(run: Run) -> bool:\n    return run.args.split\n\n\ndef has_models(run: SettleRun) -> bool:\n    return bool(run.models)\n\n\ndef finish(run: Run) -> None:\n    run.done = True\n\n\ndef set_fixed(run: Run) -> None:\n    run.opts[\"fast\"] = 1\n\n\ndef set_opt(run: Run, key: str) -> None:\n    run.opts[key] = 1\n\n\ndef fresh() -> Run:\n    run = Run(ArgsView(False))\n    run.done = True\n    return run\n\n\ndef peek(thing):\n    return thing.split\n\n\ndef peek_models(thing):\n    return thing.models\n\n\ndef poke(thing):\n    thing.done = True\n";
 
 /// The toy shop of the worked examples, with `config` after its `[project]` table.
 fn shop(name: &str, config: &str) -> Project {
@@ -404,6 +404,16 @@ fn attribute_tables_name_the_members_of_the_read_and_write_lists() {
             "gates:unresolved-reads:models",
             "gates:unresolved-reads:split"
         ]
+    );
+    // A table writing its member out names it on an object of unknown class by its name, with
+    // an `exclude` entry too.
+    let poke = boundary(
+        "gates",
+        "scopes = [\"shop.gates.poke\"]\nforbid-writes = [{ classes = { modules = [\"shop.state\"] }, attributes = \"done\", exclude = [\"shop.state.SettleRun.done\"] }]\nunresolved = \"report\"\n",
+    );
+    assert_eq!(
+        targets("forbid_keys_table_unknown_written_out", &poke),
+        ["gates:unresolved-writes:done"]
     );
     // A read table names no entry of an attribute.
     let p = shop(
