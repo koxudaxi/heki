@@ -687,6 +687,74 @@ pub fn keyword_strings(text: &str, keyword: &str) -> Vec<KeywordString> {
     finder.found
 }
 
+/// What a call passes for one parameter of what it calls ([`call_arguments`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Argument {
+    /// Left out: the parameter takes its default.
+    Absent,
+    /// The literal `None`.
+    None,
+    /// A boolean literal.
+    Bool(bool),
+    /// An integer literal (`0`, `1_000`, `0x40`), `u64::MAX` for one past it.
+    Int(u64),
+    /// Any other expression (a name, `-1`, `size + 1`): only a run gives its value.
+    Other,
+}
+
+/// How a decorator expression applies what its dotted name names ([`call_arguments`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// As it is (`@cache`): no call passes anything.
+    Directly,
+    /// Called, with what the call passes for each asked parameter, in their order.
+    Called(Vec<Argument>),
+}
+
+/// How the expression `text`, a dotted name or a call of one, applies what it names, with what
+/// the call passes for each of `params`, the callee's parameters in their order, matched by
+/// position and keyword in the parsed call (a comment or a line break inside it passes nothing).
+/// An unpacked argument (`*args`, `**options`) may pass any parameter the call does not pass by
+/// name or by position before it: [`Argument::Other`]. `None` for any other expression, and for
+/// a call that passes more positional arguments than `params` holds, a keyword not among them,
+/// or one parameter twice.
+pub fn call_arguments(text: &str, params: &[&str]) -> Option<Applied> {
+    use ruff_python_ast::Expr;
+    let call = match parse_expression(text)? {
+        Expr::Call(call) if dotted_name(&call.func).is_some() => call,
+        other => return dotted_name(&other).map(|_| Applied::Directly),
+    };
+    let value = |e: &Expr| match e {
+        Expr::NoneLiteral(_) => Argument::None,
+        Expr::BooleanLiteral(b) => Argument::Bool(b.value),
+        Expr::NumberLiteral(n) => (n.value.as_int()).map_or(Argument::Other, |i| {
+            Argument::Int(i.as_u64().unwrap_or(u64::MAX))
+        }),
+        _ => Argument::Other,
+    };
+    let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
+    let starred = args
+        .iter()
+        .position(Expr::is_starred_expr)
+        .unwrap_or(args.len());
+    let mut passed = vec![Argument::Absent; params.len()];
+    for (at, arg) in args[..starred].iter().enumerate() {
+        *passed.get_mut(at)? = value(arg);
+    }
+    for (name, arg) in keywords
+        .iter()
+        .filter_map(|k| Some((k.arg.as_ref()?, &k.value)))
+    {
+        let at = params.iter().position(|p| *p == name.as_str())?;
+        *passed.get_mut(at).filter(|a| **a == Argument::Absent)? = value(arg);
+    }
+    if starred < args.len() || keywords.iter().any(|k| k.arg.is_none()) {
+        let open = passed.iter_mut().filter(|a| **a == Argument::Absent);
+        open.for_each(|a| *a = Argument::Other);
+    }
+    Some(Applied::Called(passed))
+}
+
 /// The dotted name an expression spells (`a`, `a.b.c`), or `None` for any other expression.
 fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     match expr {
