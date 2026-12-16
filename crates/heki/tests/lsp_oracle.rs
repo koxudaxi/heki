@@ -1765,12 +1765,6 @@ const RETRY_GUARDED: &str = "from pkg.retry_guard import retryable\nfrom pkg.ret
 // does only for one class.
 const RETRY_PLAN: &str = "from pkg.retry_parse import Refused\n\n\nclass Stale(Exception):\n    pass\n\n\ndef plan(error: BaseException) -> int | None:\n    if not isinstance(error, Refused):\n        return None\n    return 1\n";
 const RETRY_PLANNED: &str = "from pkg.retry_parse import parse\nfrom pkg.retry_plan import plan\n\n\ndef planned(names: list[str]) -> list[str]:\n    while True:\n        try:\n            return parse(names)\n        except Exception as error:\n            if plan(error) is None:\n                raise\n";
-// A handler retry only for `Retry`, after a raise of a parameter declared `Problem`: a project
-// class of another module deriving from both makes the raised exception a `Retry` too.
-const RETRY_PROBLEMS: &str =
-    "class Problem(Exception):\n    pass\n\n\nclass Retry(Exception):\n    pass\n";
-const RETRY_MIXED: &str = "from pkg.retry_problems import Problem, Retry\n\n\ndef fail(data: str, error: Problem) -> None:\n    print(\"failing\", data)\n    raise error\n\n\ndef deliver(data: str, error: Problem) -> None:\n    try:\n        fail(data, error)\n    except Exception as caught:\n        if not isinstance(caught, Retry):\n            raise\n        fail(data, error)\n";
-const RETRY_TIMEOUTS: &str = "from pkg.retry_problems import Problem, Retry\n\n\nclass TimedOut(Problem, Retry):\n    pass\n";
 
 // `MUT115`: the declarations of a copied class and of the builtin containers' subclasses in
 // other modules, and a helper in another module, decide whether a change below a copy states
@@ -13375,8 +13369,7 @@ fn steps_eff121() -> Vec<Step> {
 /// another module, which stops and starts warning before its raise. Whether `len` of the first
 /// list of a redo runs no `__len__` of the project comes from the subclasses of `list` that other
 /// modules declare. Which classes a retry loop goes round for comes from a type guard of another
-/// module, from what a helper of another module returns for each class, and from the subclasses
-/// another module declares of the raised class and the class a clause checks.
+/// module, and from what a helper of another module returns for each class.
 fn steps_eff124() -> Vec<Step> {
     let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
     let rows_plain = RETRY_ROWS.replace("Rows(list)", "Rows");
@@ -13465,27 +13458,6 @@ fn steps_eff124() -> Vec<Step> {
             vec![save("pkg/retry_plan.py", RETRY_PLAN)],
         )
         .present(&[("pkg/retry_planned.py", "EFF124")]),
-        Step::new(
-            "a clause retries only for a class no project class derives from with the raised one",
-            vec![
-                Action::Create("pkg/retry_problems.py", RETRY_PROBLEMS.to_owned()),
-                Action::Create("pkg/retry_mixed.py", RETRY_MIXED.to_owned()),
-            ],
-        )
-        .absent(&[("pkg/retry_mixed.py", "EFF124")]),
-        Step::new(
-            "another module declares a class deriving from both",
-            vec![Action::Create(
-                "pkg/retry_timeouts.py",
-                RETRY_TIMEOUTS.to_owned(),
-            )],
-        )
-        .present(&[("pkg/retry_mixed.py", "EFF124")]),
-        Step::new(
-            "the module declaring it is deleted",
-            vec![Action::Delete("pkg/retry_timeouts.py")],
-        )
-        .absent(&[("pkg/retry_mixed.py", "EFF124")]),
     ]
 }
 

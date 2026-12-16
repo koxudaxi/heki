@@ -1155,25 +1155,18 @@ fn instance_outcome(tcx: &TypeCtx<'_>, mro: &[String], classes: &[String]) -> Op
 /// (by fqn). It surely is not when the MRO alone decides an `isinstance` test of `class` (a
 /// project class with no metaclass, ABC or protocol on its MRO,
 /// [`crate::ProjectDecls::nominal_classes`], whose name holds no other class on some path,
-/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, and neither `class`
-/// nor a project subclass of the exception's class derives from both: a raise may make an
-/// instance of a subclass (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`, and a raise
-/// of a parameter declared `Problem` may raise a `TimedOut(Problem, Retryable)`). Walking the
-/// subclasses of the exception's class, not of `class`, keeps a check of a class that many
-/// raised classes derive from (`Retryable`) from walking all of them for each. A library class
-/// decides nothing: on some Python versions it is another class's alias
-/// (`asyncio.TimeoutError`).
+/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, and `class` does not
+/// derive from the exception's class, whose raise may make an instance of a subclass
+/// (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`). A library class decides nothing:
+/// on some Python versions it is another class's alias (`asyncio.TimeoutError`).
 fn may_be_instance(tcx: &TypeCtx<'_>, mro: &[String], class: &str) -> bool {
     let project = tcx.project;
-    let shares_a_subclass = |raised: &String| {
-        project.derives_from(class, raised)
-            || (project.subclasses_of(raised, tcx.asker()).iter())
-                .any(|sub| project.derives_from(sub, class))
-    };
     mro.iter().any(|c| c == class)
         || !project.nominal_classes(&[class.to_owned()])
         || !project.holds_class_alone(class, tcx.asker())
-        || mro.first().is_some_and(shares_a_subclass)
+        || mro
+            .first()
+            .is_some_and(|raised| project.derives_from(class, raised))
 }
 
 /// The second attempts in the function of `shape`, whose values are `flow`. `callee` gives what

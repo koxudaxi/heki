@@ -1080,32 +1080,6 @@ def resend(data: str) -> None:
     except Exception as error:
         if is_timeout(error):
             send(data, backup=True)
-
-
-class Problem(Exception):
-    pass
-
-
-class Retry(Exception):
-    pass
-
-
-class TimedOut(Problem, Retry):
-    pass
-
-
-def fail(data: str, error: Problem) -> None:
-    print("failing", data)
-    raise error
-
-
-def deliver(data: str, error: Problem) -> None:
-    try:
-        fail(data, error)
-    except Exception as caught:
-        if not isinstance(caught, Retry):
-            raise
-        fail(data, error)
 "#;
 
 #[test]
@@ -1118,7 +1092,6 @@ fn checks_that_do_not_rule_the_class_out_keep_the_report() {
         "pkg/checks.py:107: This second attempt of `send` over the same input may repeat what the call at line 103 changed before it raised `TimeoutError`: the output",
         "pkg/checks.py:132: This second attempt of `write` over the same input may repeat what the call at line 129 changed before it raised `Stalled`: the output",
         "pkg/checks.py:151: This second attempt of `send` over the same input may repeat what the call at line 148 changed before it raised `TimeoutError`: the output",
-        "pkg/checks.py:177: This second attempt of `fail` over the same input may repeat what the call at line 173 changed before it raised `Problem`: the output",
         "pkg/checks.py:23: This second attempt of `fetch` over the same input may repeat what the call at line 17 changed before it raised `ConnectionError`: the output",
         "pkg/checks.py:38: This second attempt of `send` over the same input may repeat what the call at line 34 changed before it raised `TimeoutError`: the output",
         "pkg/checks.py:55: This second attempt of `connect` over the same input may repeat what the call at line 51 changed before it raised `OSError`: the output",
