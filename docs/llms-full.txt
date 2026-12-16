@@ -12209,8 +12209,9 @@ generates, where the class body runs none, is the class's own: it does not run t
 looks the name up past the class along the MRO of each class the instance may be: a project subclass
 with more bases may put another class there (`class Store(Wrapper, Offline)` runs `Offline.get` from
 `super().get()` in `Wrapper`), whose method is a candidate too. A base outside the project that such
-a subclass puts before the method, a mixin whose own MRO finds no method, and more candidates than a
-call names leave the call with no exact claim. Where the class's own MRO reaches a library method
+a subclass puts before the method, a mixin whose own MRO finds no method, more candidates than a
+call names, and more than 32 different such MROs (whose classes are then not looked at) leave the
+call with no exact claim. Where the class's own MRO reaches a library method
 (`requests.Session.get`) that a subclass's MRO replaces, the library method stays the target, with
 no exact claim.
 
