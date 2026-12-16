@@ -12186,13 +12186,7 @@ impl ProjectDecls {
     /// ([`Self::super_tails`]), along each part of an MRO past the owner, each answer once; `None`
     /// past [`SUPER_TAIL_LIMIT`] parts, along which no lookup runs. The answer is kept for the
     /// life of the indexes, as [`Self::class_str_constant`]'s.
-    fn super_lookups(
-        &self,
-        owner: &str,
-        name: &str,
-        how: Chase,
-        asker: Asker,
-    ) -> SuperFinds {
+    fn super_lookups(&self, owner: &str, name: &str, how: Chase, asker: Asker) -> SuperFinds {
         let owner = self.canonical(owner);
         let key = (owner.clone(), name.to_owned(), how, asker);
         self.kept(&self.super_lookups, key, || {
