@@ -346,9 +346,9 @@ def copies(
 
 /// A sentinel the class never stores on an instance (a class attribute, a field `__init__` does
 /// not take, a `ClassVar`, the field of a `@dataclass` whose `init` a `**` mapping may turn off,
-/// also on both branches of a conditional decorator), a name bound twice or rebound by another
-/// module, a test with `==`, a test of an attribute of an unrelated class, and one on an object
-/// of no known class.
+/// also on both branches of a conditional decorator, unless `init=True` is passed beside it), a
+/// name bound twice or rebound by another module, a test with `==`, a test of an attribute of an
+/// unrelated class, and one on an object of no known class.
 #[test]
 fn values_that_are_no_sentinel_stored_on_the_instance() {
     let p = Project::new("mut118_negatives");
@@ -475,19 +475,25 @@ class Unpacked:
     mark: object = MISSING
 
 
+@dataclass(init=True, **OPTIONS)
+class Explicit:
+    mark: object = MISSING
+
+
 @dataclass
 class Generated:
     mark: object = MISSING
 
 
-def tests(b: Branches, u: Unpacked, g: Generated) -> bool:
-    return b.mark is MISSING or u.mark is MISSING or g.mark is MISSING
+def tests(b: Branches, u: Unpacked, e: Explicit, g: Generated) -> bool:
+    return b.mark is MISSING or u.mark is MISSING or e.mark is MISSING or g.mark is MISSING
 
 
-def copies(b: Branches, u: Unpacked, g: Generated):
+def copies(b: Branches, u: Unpacked, e: Explicit, g: Generated):
     return (
         copy.deepcopy(b),
         copy.deepcopy(u),
+        copy.deepcopy(e),
         copy.deepcopy(g),
     )
 "#,
@@ -495,7 +501,11 @@ def copies(b: Branches, u: Unpacked, g: Generated):
     let diags = diagnostics(&p, &[]);
     assert_eq!(
         reported(&diags),
-        vec![("models.py".to_owned(), 81), ("unpacked.py".to_owned(), 34)],
+        vec![
+            ("models.py".to_owned(), 81),
+            ("unpacked.py".to_owned(), 39),
+            ("unpacked.py".to_owned(), 40)
+        ],
         "{diags:#?}"
     );
 }
