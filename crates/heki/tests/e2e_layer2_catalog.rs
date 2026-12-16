@@ -2308,6 +2308,16 @@ async def tp_timed(session: Timed, url):
 
 async def tp_closing(session: Closing, url):
     return session.get(url)
+
+
+class SuperMounted(requests.Session):
+    def __init__(self):
+        super().__init__()
+        super().mount("http://", FakeAdapter())
+
+
+async def tn_super_mounted(session: SuperMounted, url):
+    return session.get(url)
 "#,
             "EFF101",
         ),
@@ -2350,7 +2360,37 @@ async def tp_closing(session: Closing, url):
             d(134, "EFF101", "tp_pooled", "requests.Session.get"),
             d(138, "EFF101", "tp_timed", "requests.Session.get"),
             d(142, "EFF101", "tp_closing", "requests.Session.get"),
+            d(
+                152,
+                "EFF101 [heuristic]",
+                "tn_super_mounted",
+                "requests.Session.get"
+            ),
         ]
+    );
+    // A construction through the module holding the class passes its transport the same way.
+    assert_eq!(
+        check_files(
+            "cat_client_state_module",
+            &[
+                (
+                    "app/clients.py",
+                    "import httpx\n\n\nclass Local(httpx.Client):\n    pass\n",
+                ),
+                (
+                    "app/use.py",
+                    "import httpx\n\nfrom app import clients\n\n\ndef make():\n    return clients.Local(transport=httpx.MockTransport(print))\n\n\ndef fetch(client: clients.Local):\n    return client.get(\"http://example.com\")\n\n\nasync def run(client):\n    fetch(client)\n",
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![(
+            "app/use.py".to_owned(),
+            15,
+            "EFF101 [heuristic]".to_owned(),
+            "run".to_owned(),
+            "httpx.Client.get".to_owned(),
+        )]
     );
     // A transport a test module passes leaves production code's client as it was.
     assert_eq!(

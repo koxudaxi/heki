@@ -2109,8 +2109,10 @@ impl<'f> Calls<'_, 'f> {
             InstKind::AttrLoad { attr, .. } => attr == "__dict__",
             // `builtins.setattr(obj, name, v)` calls the builtin through its module. A catalog
             // method may set its receiver's state (`session.mount(...)`).
-            InstKind::MethodCall { method, .. } => {
-                is_store_builtin_member(method) || self.cx.kb.may_set_state(method)
+            InstKind::MethodCall { method, kwargs, .. } => {
+                is_store_builtin_member(method)
+                    || self.cx.kb.may_set_state(method)
+                    || self.passes_state(kwargs)
             }
             // A construction may give a project subclass of a library class a state
             // ([`Classifier::constructed_state`]).
@@ -2120,12 +2122,17 @@ impl<'f> Calls<'_, 'f> {
                 ..
             } => {
                 self.may_name_store_builtin(*c)
-                    || (kwargs.iter())
-                        .any(|(k, _)| k.as_deref().is_some_and(|k| self.cx.kb.may_set_state(k)))
+                    || self.passes_state(kwargs)
                     || self.names_stateful_class(*c)
             }
             _ => false,
         }
+    }
+
+    /// Whether a call passes a keyword argument a catalog class with states picks its state by
+    /// (`transport`), which a construction of a project subclass may pass on.
+    fn passes_state(&self, kwargs: &[(Option<String>, VarId)]) -> bool {
+        (kwargs.iter()).any(|(k, _)| k.as_deref().is_some_and(|k| self.cx.kb.may_set_state(k)))
     }
 
     /// Whether `callee` loads a module-level name the module's declarations resolve to a project
@@ -3346,7 +3353,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
             } = &inst.kind
             {
                 self.hand_classes(&mut out, *callee, args, kwargs, *star_from);
-                self.constructed_state(&mut out, *callee, args, kwargs, *star_from);
+                let classes = match self.known_class_objects(*callee) {
+                    true => self.class_objects(*callee),
+                    false => Vec::new(),
+                };
+                self.constructed_state(&mut out, classes, args, kwargs, *star_from);
             }
             if let InstKind::MethodCall {
                 recv,
@@ -3358,6 +3369,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             } = &inst.kind
             {
                 self.receiver_state(&mut out, (*recv, method), args, kwargs, *star_from);
+                // `clients.Local(transport=...)` calls a class its module holds.
+                let classes = self.module_class(*recv, method).into_iter().collect();
+                self.constructed_state(&mut out, classes, args, kwargs, *star_from);
             }
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
@@ -3894,22 +3908,32 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// The project class, canonical, that the module `module` holds under `name`: what calling
+    /// `module.name(...)` constructs.
+    fn module_class(&self, module: VarId, name: &str) -> Option<String> {
+        let project = self.cx.project;
+        let class = match self.types.ty(module) {
+            Some(Ty::Ref(m)) if project.module(m).is_some() => format!("{m}.{name}"),
+            _ => return None,
+        };
+        project
+            .is_project_class(&class)
+            .then(|| project.canonical(&class))
+    }
+
     /// Notes the project classes whose instances a construction gives a state their library
-    /// base's catalog rows do not describe ([`StoresElsewhere::state_set_on`]): the classes the
-    /// called class object `callee` makes, when one passes an argument a case of the row of the
+    /// base's catalog rows do not describe ([`StoresElsewhere::state_set_on`]): the `classes`
+    /// the called class object makes, when one passes an argument a case of the row of the
     /// first library class along its MRO with such cases tests to pick the state
     /// (`heki_kb::ArgCase::return_type`), or unpacks arguments, which may be one.
     fn constructed_state(
         &self,
         out: &mut Sink<'_>,
-        callee: VarId,
+        classes: Vec<String>,
         args: &[VarId],
         kwargs: &[(Option<String>, VarId)],
         star_from: Option<u8>,
     ) {
-        if !self.known_class_objects(callee) {
-            return;
-        }
         let project = self.cx.project;
         let unpacked = star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none());
         let positional = star_from.map_or(args.len(), |s| args.len().min(usize::from(s)));
@@ -3919,7 +3943,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 || case.param.as_ref().is_some_and(by_name)
                 || case.arg.is_some_and(|a| usize::from(a) < positional)
         };
-        for class in self.class_objects(callee) {
+        for class in classes {
             let mro = project.mro(&class);
             let library = mro.iter().filter(|c| !project.is_project_class(c));
             let picks_state = |c: &String| {
@@ -3973,6 +3997,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .filter(|(_, selfs)| selfs.contains(&recv))
             .filter(|_| !CLASS_FIRST_METHODS.contains(&self.s.f.name.as_str()))
             .map(|(class, _)| format!("{}.{class}", self.cx.module_name()));
+        // `super().mount(...)` in a method sets it on the method's own instance.
+        let own = own.or_else(|| match self.types.ty(recv) {
+            Some(Ty::Super(class)) => Some(class.clone()),
+            _ => None,
+        });
         let members = self.types.ty(recv).map_or(&[][..], Ty::members);
         let typed = (members.iter()).map(|o| o.class.clone());
         let classes = own
