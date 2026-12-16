@@ -12768,20 +12768,21 @@ impl ProjectDecls {
         let OnPaths::Many(orders) = self.mros_on_paths(class, Chase::Reexports) else {
             return true;
         };
+        // An attribute the class's methods store on its instances or its annotations declare.
+        let instance_data = |c: &String| {
+            self.class(c).is_some_and(|d| {
+                d.attr_types.contains_key(name)
+                    || (d.attr_stores.binary_search_by(|(a, _)| (**a).cmp(name))).is_ok()
+            })
+        };
         // A class binding the name in its body or methods, or one heki keeps no body of.
-        let on_class = |c: &String| {
+        let decides = |c: &&String| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
             self.own_method(c, name).is_some()
                 || self
                     .class(c)
                     .is_none_or(|d| !d.other_bases.is_empty() || d.members.contains(name))
-        };
-        let decides = |c: &&String| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            on_class(c)
-                || self.class(c).is_some_and(|d| {
-                    d.attr_types.contains_key(name)
-                        || (d.attr_stores.binary_search_by(|(a, _)| (**a).cmp(name))).is_ok()
-                })
+                || instance_data(c)
         };
         let past = past.map(|p| self.canonical(p));
         let paths: Vec<&[String]> = (orders.iter())
@@ -12800,11 +12801,11 @@ impl ProjectDecls {
             Some(_) => self.lookup_rebound(along, name, asker),
             None => self.instance_lookup_rebound(along, name, asker),
         };
+        let on_class = first.is_some_and(|c| !instance_data(c));
         paths.is_empty()
             || (first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
                 && paths.iter().all(|along| {
-                    along.iter().find(decides) == first
-                        && !(first.is_some_and(on_class) && rebound(along))
+                    along.iter().find(decides) == first && !(on_class && rebound(along))
                 }))
     }
 
