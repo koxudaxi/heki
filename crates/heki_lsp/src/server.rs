@@ -198,7 +198,7 @@ impl Folder {
     fn new(named: PathBuf, config: Option<&Path>) -> Self {
         let root = folder_path(&named);
         Self {
-            config: config.map(|c| root.join(c)),
+            config: config.map(|c| file_path(&root.join(c))),
             root,
             named,
             workspace: None,
@@ -705,7 +705,7 @@ impl State {
     /// one is made.
     fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
         let loaded: Vec<PathBuf> = (self.folders.iter())
-            .flat_map(|f| f.baseline.iter().chain(&f.included))
+            .flat_map(|f| f.baseline.iter().chain(&f.included).chain(&f.config))
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
