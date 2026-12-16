@@ -7913,8 +7913,7 @@ impl<'a> Extractor<'a> {
         if let Some(known) = self.constructors.borrow().get(class) {
             return *known;
         }
-        let found =
-            (self.cx.project).constructor(class, |base| self.catalog_stores(base), self.cx.asker());
+        let found = self.cx.constructor(class, |base| self.catalog_stores(base));
         self.constructors.borrow_mut().insert(class.into(), found);
         found
     }

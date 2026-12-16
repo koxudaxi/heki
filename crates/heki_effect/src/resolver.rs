@@ -8962,11 +8962,12 @@ impl ProjectDecls {
     ///   attribute shared. A read of one of the attributes finds its container when reading it
     ///   finds what the instance stores ([`Self::attr_read_finds_stored`]).
     ///
-    /// `asker` is the code of the call ([`Asker`]).
+    /// `asker` is the code of the call ([`Asker`]), `stores_value` [`Self::attr_write_stores_value`]
+    /// of `class` for the attributes the `__init__`s store.
     pub(crate) fn constructor(
         &self,
         class: &str,
-        catalog_stores: impl Fn(&str) -> bool,
+        stores_value: impl FnOnce(&[&str]) -> bool,
         asker: Asker,
     ) -> Constructor<'_> {
         if self.construction_is_open(class, asker) {
@@ -9048,7 +9049,7 @@ impl ProjectDecls {
             }
             from = i + 1;
         }
-        if !stores.is_empty() && !self.attr_write_stores_value(class, &stores, &catalog_stores) {
+        if !stores.is_empty() && !stores_value(&stores) {
             return Constructor::HandsToInit;
         }
         let changes_construction = |d: &ClassDecl| {
@@ -18386,6 +18387,9 @@ pub struct TypeCtx<'a> {
     /// [`ProjectDecls::function_taken`] by class and name, asked once per module (the module's
     /// summaries are one recording, which the first answer's reads join).
     taken: RefCell<FxHashMap<(String, String), Option<FuncKey>>>,
+    /// [`ProjectDecls::attr_write_stores_value`] of the attributes the `__init__`s of each class
+    /// store, by class, asked once per module as `taken` is ([`Self::constructor`]).
+    init_stores: RefCell<FxHashMap<Box<str>, bool>>,
     /// What reading the module's globals and its classes' attributes gives while
     /// [`stores::record`] decides their types.
     store_reads: Option<&'a dyn stores::StoreReads>,
@@ -18488,6 +18492,26 @@ impl<'a> TypeCtx<'a> {
         Asker::of(self.test_module)
     }
 
+    /// [`ProjectDecls::constructor`] of the project class `class` in the module's code
+    /// (`catalog_stores`: the catalog's answer for a library base). Whether the stores of its
+    /// `__init__`s keep the values is decided once per module: it reads every subclass, which
+    /// each function constructing the class would read again.
+    pub(crate) fn constructor(
+        &self,
+        class: &str,
+        catalog_stores: impl Fn(&str) -> bool,
+    ) -> Constructor<'a> {
+        let stores_value = |stores: &[&str]| {
+            if let Some(&known) = self.init_stores.borrow().get(class) {
+                return known;
+            }
+            let found = (self.project).attr_write_stores_value(class, stores, &catalog_stores);
+            self.init_stores.borrow_mut().insert(class.into(), found);
+            found
+        };
+        self.project.constructor(class, stores_value, self.asker())
+    }
+
     /// Whether nested functions of the module's function `qualname` capture its variable
     /// `name` (a closure cell of it).
     pub(crate) fn captures(&self, qualname: &str, name: &str) -> bool {
@@ -18540,6 +18564,7 @@ impl<'a> TypeCtx<'a> {
             sort_keys: crate::order_flow::SortKeys::default(),
             bindings: std::cell::OnceCell::new(),
             taken: RefCell::default(),
+            init_stores: RefCell::default(),
             store_reads: None,
             seeded: None,
             fixture_joins: RefCell::default(),
