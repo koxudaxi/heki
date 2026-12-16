@@ -12768,34 +12768,44 @@ impl ProjectDecls {
         let OnPaths::Many(orders) = self.mros_on_paths(class, Chase::Reexports) else {
             return true;
         };
+        // A class binding the name in its body or methods, or one heki keeps no body of.
+        let on_class = |c: &String| {
+            self.own_method(c, name).is_some()
+                || self
+                    .class(c)
+                    .is_none_or(|d| !d.other_bases.is_empty() || d.members.contains(name))
+        };
         let decides = |c: &&String| {
             self.read(|k| k.note(KeyKind::ClassFact, c));
-            self.own_method(c, name).is_some()
-                || self.class(c).is_none_or(|d| {
-                    !d.other_bases.is_empty()
-                        || d.members.contains(name)
-                        || d.attr_types.contains_key(name)
+            on_class(c)
+                || self.class(c).is_some_and(|d| {
+                    d.attr_types.contains_key(name)
                         || (d.attr_stores.binary_search_by(|(a, _)| (**a).cmp(name))).is_ok()
                 })
         };
+        let past = past.map(|p| self.canonical(p));
+        let paths: Vec<&[String]> = (orders.iter())
+            .filter_map(|order| {
+                let from = match &past {
+                    Some(p) => order.iter().position(|c| c == p)? + 1,
+                    None => 0,
+                };
+                Some(&order[from..])
+            })
+            .collect();
+        let first = paths.first().and_then(|along| along.iter().find(decides));
+        // A name the class level binds may be bound again past the bodies, or on an instance
+        // (which a read finds first); an instance attribute is what the stores bind.
         let rebound = |along: &[String]| match past {
             Some(_) => self.lookup_rebound(along, name, asker),
             None => self.instance_lookup_rebound(along, name, asker),
         };
-        let past = past.map(|p| self.canonical(p));
-        let mut paths = orders.iter().filter_map(|order| {
-            let from = match &past {
-                Some(p) => order.iter().position(|c| c == p)? + 1,
-                None => 0,
-            };
-            let along = &order[from..];
-            Some((along.iter().find(decides), rebound(along)))
-        });
-        paths.next().is_none_or(|(first, rebound)| {
-            !rebound
-                && first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
-                && paths.all(|(found, rebound)| found == first && !rebound)
-        })
+        paths.is_empty()
+            || (first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
+                && paths.iter().all(|along| {
+                    along.iter().find(decides) == first
+                        && !(first.is_some_and(on_class) && rebound(along))
+                }))
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance

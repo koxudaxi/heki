@@ -1639,7 +1639,8 @@ async def run():
 /// is the one the module makes, though heki reads its body by name as well, so a claim resting on
 /// the class after such a statement is heuristic. A union with such a class among its members
 /// keeps a heuristic report. A class defined once keeps its claims where the members it reads
-/// (its own methods too) are its own, whatever statement made its base.
+/// (its own methods too) are its own, whatever statement made its base, unless a class only
+/// another statement's MRO has binds the name on its instances or past its body.
 const CLASS_STATEMENTS: &[(&str, &str)] = &[
     (
         "pkg/same_bases.py",
@@ -1944,6 +1945,74 @@ async def make():
 
 async def call(device: Device):
     device()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/shadowed.py",
+        r#"import sys
+import time
+
+
+def cached():
+    return 1
+
+
+class Cache:
+    def __init__(self):
+        self.get = cached
+
+
+if sys.platform != "win32":
+
+    class Base(Cache):
+        pass
+
+else:
+
+    class Base:
+        pass
+
+
+class Client(Base):
+    def get(self):
+        time.sleep(1)
+
+
+async def run():
+    Client().get()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/rebound.py",
+        r#"import sys
+import time
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+class Local(Remote):
+    pass
+
+
+def cached(self):
+    return 1
+
+
+Local.get = cached
+
+if sys.platform != "win32":
+
+    class Client(Local):
+        async def load(self):
+            return super().get()  # EFF101 [heuristic]
+
+else:
+
+    class Client(Remote):
+        pass
 "#,
     ),
     (
