@@ -629,8 +629,8 @@ async def every_constructor_waits():
     Timed()  # EFF101
 
 
-async def a_constructor_only_type_checkers_see():
-    Config()  # EFF101 [heuristic]
+async def a_dataclass_constructor_type_checkers_see():
+    Config()
 
 
 async def a_getattr_behind_a_def_for_type_checkers(f: Forwarding):
@@ -682,6 +682,131 @@ fn a_def_on_some_paths_leaves_the_bases_method_on_the_others() {
             ("pkg/backend.py", BACKEND),
             ("pkg/quiet.py", QUIET),
             ("pkg/stores.py", DEFINED_ON_SOME_PATHS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// Dataclasses deriving from a class whose `__init__` waits.
+const DATACLASS_RECORDS: &str = r#"import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+
+class Base:
+    def __init__(self):
+        time.sleep(1)
+
+
+@dataclass
+class Record(Base):
+    value: int = 0
+
+
+@dataclass
+class Typed(Base):
+    value: int = 0
+
+    if TYPE_CHECKING:
+        def __init__(self, value: int = 0) -> None: ...
+
+
+@dataclass(init=False)
+class Kept(Base):
+    value: int = 0
+
+
+@dataclass
+class OwnInit(Base):
+    value: int = 0
+
+    def __init__(self):
+        time.sleep(2)
+
+
+def register(cls):
+    return cls
+
+
+@register
+class Registered(Base):
+    pass
+
+
+class Session(Record):
+    reset = Record.__init__
+
+
+class TypedSession(Typed):
+    reset = Typed.__init__
+"#;
+
+const RECORD_USERS: &str = r#"from pkg import records
+from pkg.records import Kept, OwnInit, Record, Registered
+
+
+class Child(records.Record):
+    def __init__(self):
+        super().__init__()
+
+
+class TypedChild(records.Typed):
+    def __init__(self):
+        super().__init__()
+
+
+async def through_the_module():
+    records.Record()  # EFF101 [heuristic]
+
+
+async def by_name():
+    Record()  # EFF101 [heuristic]
+
+
+async def declared_for_type_checkers():
+    records.Typed()
+
+
+async def through_super():
+    Child()  # EFF101 [heuristic]
+
+
+async def through_super_past_a_declaration():
+    TypedChild()
+
+
+async def a_copy(s: records.Session):
+    s.reset()
+
+
+async def a_copy_of_a_declaration(t: records.TypedSession):
+    t.reset()
+
+
+async def init_off():
+    Kept()  # EFF101
+
+
+async def its_own_init():
+    OwnInit()  # EFF101
+
+
+async def another_decorator():
+    Registered()  # EFF101
+"#;
+
+/// A stdlib `@dataclass` with init on gives the class an `__init__` of its own where the body
+/// runs none (one only for type checkers included), which does not call the base's: no exact
+/// claim reaches the base's `__init__` through it, constructed by name, through the module,
+/// through `super()`, or copied into another class body. With `init=False`, an `__init__` of
+/// the class's own, or another decorator, the `__init__` the lookup finds runs.
+#[test]
+fn a_dataclass_init_hides_the_init_of_its_bases() {
+    check_marks(
+        "dataclass_init",
+        &[
+            ("pkg/records.py", DATACLASS_RECORDS),
+            ("pkg/record_users.py", RECORD_USERS),
         ],
         &["EFF101"],
     );

@@ -10497,10 +10497,23 @@ impl ProjectDecls {
             None if !decl.may_replace_method(name) => match (def, decl.defined_on(name)) {
                 (Some(k), DefinedOn::Every) => Own::Method(k),
                 (Some(k), DefinedOn::SomePaths) => Own::Partly(k),
+                // The `__init__` a decorator generates where the body runs none
+                // ([`ClassDecl::init_step`]) is a function heki does not read.
+                _ if name == "__init__" && self.decorator_makes_init(class, decl) => Own::Other,
                 (Some(k), DefinedOn::NoPath) => Own::Declared(k),
                 (None, _) => Own::Unbound,
             },
             None => Own::Other,
+        }
+    }
+
+    /// Whether a decorator of the project class `class` (`decl`) gives it an `__init__`: a
+    /// stdlib or pydantic `@dataclass` with init on, or a `dataclass_transform` decorator that
+    /// builds it ([`ClassDecl::init_step`], `ProjectDecls::built`).
+    fn decorator_makes_init(&self, class: &str, decl: &ClassDecl) -> bool {
+        match decl.init_step.as_deref() {
+            Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => true,
+            step => step == Some(&InitStep::Open) && self.built.contains_key(class),
         }
     }
 
@@ -13696,10 +13709,11 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.getattr_rebinds = input.ir.constants.getattr_rebinds;
     decls.path_changes = (!path_changes.is_empty()).then(|| Box::new(path_changes));
     attr_displays(input, &mut decls);
+    // `init_step` reads which `def`s of a class body run (`ClassDecl::defined_on`).
+    class_body_facts(input, &mut decls);
     len_caps(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
-    class_body_facts(input, &mut decls);
     let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);
     for (class, attr) in rebinding.rebound {
         if let Some(c) = decls.classes.get_mut(&class) {
@@ -14162,7 +14176,10 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 }
             }
             caps.sort_by(|a, b| a.0.cmp(&b.0));
-            let own_init = members.is_some_and(|m| m.contains("__init__"));
+            // A `def __init__` only type checkers see is none of the class's own.
+            let own_init = members.is_some_and(|m| m.contains("__init__"))
+                && (decls.classes.get(&f.qualname))
+                    .is_none_or(|c| c.defined_on("__init__") != DefinedOn::NoPath);
             let step = init_step(f, own_init, init_names.get(f.qualname.as_str()), decls);
             if let Some(class) = decls.classes.get_mut(&f.qualname) {
                 class.field_len_caps = caps.into();
@@ -19010,9 +19027,11 @@ impl<'a> TypeCtx<'a> {
         let Val::OneOf(fqns) = value else {
             return None;
         };
-        let complete = fqns.iter().all(|f| self.name_targets_complete(f));
-        let callees = fqns.iter().map(|f| self.call_targets(Some(Recv::Ref(f))));
-        alternatives(callees, complete)
+        let callees: Vec<Callee> = (fqns.iter())
+            .map(|f| self.call_targets(Some(Recv::Ref(f))))
+            .collect();
+        let complete = (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
+        alternatives(callees.into_iter(), complete)
     }
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
@@ -19360,7 +19379,7 @@ impl<'a> TypeCtx<'a> {
                     let named = self
                         .project
                         .object_named(&format!("{owner}.{method}"), self.asker());
-                    self.name_targets_complete(&self.outside_object(named))
+                    self.name_targets_complete(&self.outside_object(named), callee)
                 }
             },
             // The library method `super()` finds looks names up on the instance, of any class
@@ -19797,9 +19816,11 @@ impl<'a> TypeCtx<'a> {
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
     /// project does not bind the name to another object ([`ProjectDecls::call_rebound`]), and
     /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
-    /// one name the project does not bind again either.
-    fn name_targets_complete(&self, fqn: &str) -> bool {
+    /// one name the project does not bind again either. A class it constructs runs one of the
+    /// `__init__`s of `callee` ([`ProjectDecls::init_targets_complete`]).
+    fn name_targets_complete(&self, fqn: &str, callee: &Callee) -> bool {
         !self.project.call_rebound(fqn, self.asker())
+            && self.project.init_targets_complete(fqn, callee)
             && self.global_partial(fqn).is_none_or(
                 |(callable, ..)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c, self.asker())),
             )
@@ -19811,9 +19832,7 @@ impl<'a> TypeCtx<'a> {
     /// `__call__` as for a method.
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
-            Some(Val::Ref(fqn)) => {
-                self.name_targets_complete(fqn) && self.project.init_targets_complete(fqn, callee)
-            }
+            Some(Val::Ref(fqn)) => self.name_targets_complete(fqn, callee),
             Some(Val::Inst(class, InstReach::Subclasses(excluded))) => {
                 self.project.instance_targets_complete(
                     (class, LookupOn::Instance),

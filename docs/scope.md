@@ -294,7 +294,9 @@ method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs t
 binding under `if TYPE_CHECKING:` binds nothing. A `def` the class body runs on some paths only
 (under `if sys.platform == "win32":`, in a `try` whose handler finishes the body) leaves the
 definition after it a candidate too: the call is exact only when every candidate gives the same
-fact.
+fact. The `__init__` a `@dataclass` with init on generates, where the class body runs none, is
+the class's own: it does not run the base's `__init__`, and constructing the class through it
+makes no exact claim.
 
 Two more cases stay quiet by design:
 
