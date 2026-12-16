@@ -65,6 +65,10 @@ pub(crate) enum Escape {
     Added(VarId, ContainerKind),
 }
 
+/// A store of the value of the attribute of the object a variable holds, with the tests of the
+/// function's inputs that hold there, or (`None`) a store rebinding the attribute.
+type PartStore = (Pos, VarId, Box<str>, Option<Vec<InputGuard>>);
+
 /// One allocation: a variable defined by a constructor call, a copy, or a project call
 /// (`returns`) whose callees must return a new object.
 struct Alloc {
@@ -96,9 +100,8 @@ pub(crate) struct Recorder {
     /// changes in place: only a part stored of that attribute ([`KeptBy::Part`]) matters, and
     /// only to such a question.
     changing: FxHashMap<usize, Box<str>>,
-    /// The stores of the value of an attribute of an object, with the tests of the function's
-    /// inputs that hold there, and (`None`) the stores rebinding an attribute of an object.
-    parts: Vec<(Pos, VarId, Box<str>, Option<Vec<InputGuard>>)>,
+    /// The stores of the value of an attribute of an object, and the stores rebinding one.
+    parts: Vec<PartStore>,
     /// The writes of an attribute (`None`: of any) of the object a variable holds: a store, a
     /// delete, `setattr`, a write through its `__dict__`.
     writes: Vec<(Pos, VarId, Option<Box<str>>)>,

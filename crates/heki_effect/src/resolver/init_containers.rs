@@ -17,6 +17,9 @@ use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The object a global name of the module stands for, when it is one of a kind.
+type NameObject<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// A point of a function: block, instruction index.
 type At = (BlockId, usize);
 
@@ -110,10 +113,7 @@ pub(super) fn init_containers(input: &ModuleInput<'_>, decls: &mut ModuleDecls) 
 fn plain_init(
     f: &IrFunction,
     this: VarId,
-    (builtin, global): (
-        &dyn Fn(&str) -> Option<String>,
-        &dyn Fn(&str) -> Option<String>,
-    ),
+    (builtin, global): (NameObject<'_>, NameObject<'_>),
 ) -> Option<Box<PlainInit>> {
     let shape = FnShape::new(f);
     let selfs = self_aliases(f, this);
