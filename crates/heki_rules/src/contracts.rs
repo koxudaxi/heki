@@ -19,7 +19,8 @@ use crate::mut_rules::{
     summary_call_target,
 };
 use crate::{
-    CheckContext, DottedPattern, RuleConfigError, RuleSelection, last_name, split_last_dot,
+    CheckContext, DottedPattern, NamePart, RuleConfigError, RuleSelection, last_name,
+    qualname_spellings, split_last_dot,
 };
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
@@ -157,16 +158,16 @@ pub(crate) struct ConfigContracts {
     references: References,
     /// [`Contracts::module_members`].
     module_members: bool,
-    /// The `read-owners` and `write-owners` targets naming module namespace names
-    /// ([`Contracts::names_namespace`]).
-    namespaces: Vec<DottedPattern>,
+    /// Whether a `read-owners` or `write-owners` target names a module namespace name.
+    owner_namespaces: bool,
+    /// The module namespace names the `read-owners` and `write-owners` targets and the effect
+    /// boundaries' read and write entries name ([`Contracts::names_namespace`]): a write of such
+    /// a name of a module's namespace is kept as a target's is.
+    namespaces: NamespaceIndex,
     /// The `module:name` forms of the effect boundaries' read entries
     /// ([`Contracts::names_own_global`]): a dotted entry may name a module's name, which only
     /// the project's modules tell, and naming a class's attribute it names no module's.
-    boundary_reads: Vec<DottedPattern>,
-    /// The `module:name` forms of the effect boundaries' write entries: a write of such a name
-    /// of a module's namespace is kept as a target's is ([`Contracts::names_namespace`]).
-    boundary_writes: Vec<DottedPattern>,
+    boundary_reads: NamespaceIndex,
     external: ExternalNames,
     /// [`Contracts::own_receiver_calls`].
     own_receiver_calls: bool,
@@ -181,6 +182,73 @@ pub(crate) struct ConfigContracts {
     /// module names, the calls of library functions, and the facts an ownership contract turns
     /// on (`heki inspect --project`, [`observing_contracts`]).
     observes_every_access: bool,
+}
+
+/// Namespace patterns by the literal text of their module part, without repeats: the contracts
+/// repeat the same few names for every boundary, and a lookup reads the names of one module only.
+#[derive(Debug, Default)]
+struct NamespaceIndex {
+    by_module: FxHashMap<String, ModuleNames>,
+    /// The patterns without a literal module part, tried one by one.
+    other: Vec<DottedPattern>,
+}
+
+/// The name parts of the patterns that name one module.
+#[derive(Debug, Default)]
+struct ModuleNames {
+    literal: FxHashSet<String>,
+    globs: Vec<NamePart>,
+}
+
+impl NamespaceIndex {
+    fn of(patterns: impl IntoIterator<Item = DottedPattern>) -> Self {
+        let mut index = Self::default();
+        for pattern in patterns {
+            match pattern.module().filter(|m| m.glob().is_none()) {
+                Some(module) => {
+                    let names = index.by_module.entry(module.text().to_owned()).or_default();
+                    if pattern.name().glob().is_none() {
+                        names.literal.insert(pattern.name().text().to_owned());
+                    } else if !names
+                        .globs
+                        .iter()
+                        .any(|g| g.text() == pattern.name().text())
+                    {
+                        names.globs.push(pattern.name().clone());
+                    }
+                }
+                None if !index.other.contains(&pattern) => index.other.push(pattern),
+                None => {}
+            }
+        }
+        index
+    }
+
+    fn is_empty(&self) -> bool {
+        self.by_module.is_empty() && self.other.is_empty()
+    }
+
+    /// Whether a pattern names `name` of the project module `module`, as
+    /// `DottedPattern::matches_def(module.name, name)` of each pattern would say.
+    fn names(&self, module: &str, name: &str) -> bool {
+        let named = self.by_module.get(module).is_some_and(|names| {
+            qualname_spellings(name)
+                .any(|q| names.literal.contains(&*q) || names.globs.iter().any(|g| g.is_match(&q)))
+        });
+        named || {
+            let fqn = format!("{module}.{name}");
+            self.other.iter().any(|p| p.matches_def(&fqn, name))
+        }
+    }
+}
+
+/// The module namespace names among `texts` ([`namespace_form`]); a bad pattern is left out, as
+/// the rule of its contract reports it.
+fn namespace_patterns<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<DottedPattern> {
+    texts
+        .filter_map(|t| namespace_form(t, |_| true))
+        .filter_map(|t| DottedPattern::new(&t, "namespace patterns").ok())
+        .collect()
 }
 
 /// What the contracts name outside the project ([`Contracts::external_call`],
@@ -441,6 +509,21 @@ impl ConfigContracts {
         )?;
         let call_targets = calls.flat_map(|r| r.targets.iter().map(summary_call_target));
         let unresolved_calls = last_names(call_targets, "call-owners.targets")?;
+        let owners = namespace_patterns(
+            (config.read_owners.iter().flat_map(|r| &r.targets))
+                .chain(config.write_owners.iter().flat_map(|r| &r.targets))
+                .filter_map(AttributeEntry::pattern),
+        );
+        let reads = namespace_patterns(
+            (config.effect_boundaries.iter())
+                .flat_map(|b| b.forbid_reads.iter().chain(&b.allow_reads))
+                .map(|t| t.pattern()),
+        );
+        let writes = namespace_patterns(
+            (config.effect_boundaries.iter())
+                .flat_map(|b| b.forbid_writes.iter().chain(&b.allow_writes))
+                .map(|t| t.pattern()),
+        );
         Ok(Self {
             ownership: declares_ownership(config),
             producers,
@@ -458,22 +541,13 @@ impl ConfigContracts {
             references: counts_references(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).
             module_members: call_target_texts(config).any(|t| t.contains(['.', ':'])),
-            namespaces: (config.read_owners.iter().flat_map(|r| &r.targets))
-                .chain(config.write_owners.iter().flat_map(|r| &r.targets))
-                .filter_map(AttributeEntry::pattern)
-                .filter_map(|t| namespace_form(t, |_| true))
-                .filter_map(|t| DottedPattern::new(&t, "write-owners.targets").ok())
-                .collect(),
-            boundary_reads: (config.effect_boundaries.iter())
-                .flat_map(|b| b.forbid_reads.iter().chain(&b.allow_reads))
-                .filter_map(|t| namespace_form(t.pattern(), |_| true))
-                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-reads").ok())
-                .collect(),
-            boundary_writes: (config.effect_boundaries.iter())
-                .flat_map(|b| b.forbid_writes.iter().chain(&b.allow_writes))
-                .filter_map(|t| namespace_form(t.pattern(), |_| true))
-                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.forbid-writes").ok())
-                .collect(),
+            owner_namespaces: !owners.is_empty(),
+            namespaces: NamespaceIndex::of(
+                (owners.into_iter())
+                    .chain(reads.iter().cloned())
+                    .chain(writes),
+            ),
+            boundary_reads: NamespaceIndex::of(reads),
             external: ExternalNames::new(config, kb),
             own_receiver_calls: config
                 .call_owners
@@ -678,30 +752,21 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_namespaces(&self) -> bool {
-        self.observes_every_access
-            || !self.namespaces.is_empty()
-            || !self.boundary_reads.is_empty()
-            || !self.boundary_writes.is_empty()
+        self.observes_every_access || !self.namespaces.is_empty()
     }
 
     fn names_namespace(&self, module: &str, name: &str) -> bool {
         if self.observes_every_access {
             return true;
         }
-        let fqn = format!("{module}.{name}");
-        (self.namespaces.iter().chain(&self.boundary_reads))
-            .chain(&self.boundary_writes)
-            .any(|p| p.matches_def(&fqn, name))
+        self.namespaces.names(module, name)
     }
 
     fn names_own_global(&self, module: &str, name: &str) -> bool {
         if self.observes_every_access {
             return true;
         }
-        let fqn = format!("{module}.{name}");
-        self.boundary_reads
-            .iter()
-            .any(|p| p.matches_def(&fqn, name))
+        self.boundary_reads.names(module, name)
     }
 
     fn import_probes(&self) -> bool {
@@ -797,7 +862,7 @@ pub fn summary_contracts(
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored
         && !contracts.module_members
-        && contracts.namespaces.is_empty()
+        && !contracts.owner_namespaces
         && contracts.external.is_empty()
         && contracts.passed_scopes.is_empty()
     {
@@ -1499,5 +1564,49 @@ impl<'c> ContractRoles<'c> {
             add("ecosystem", 0, &fqn, vec!["catalog-entry"]);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(texts: &[&str]) -> NamespaceIndex {
+        NamespaceIndex::of(texts.iter().map(|t| DottedPattern::new(t, "test").unwrap()))
+    }
+
+    /// The index answers as each pattern's `matches_def` does, whatever the pattern's shape.
+    #[test]
+    fn names_what_a_pattern_names() {
+        let cases: &[(&[&str], &str, &str)] = &[
+            (&["pkg.cfg:DEBUG"], "pkg.cfg", "DEBUG"),
+            (&["pkg.cfg:DEBUG", "pkg.cfg:DEBUG"], "pkg.cfg", "DEBUG"),
+            (&["pkg.cfg:DEBUG"], "pkg.cfg", "OTHER"),
+            (&["pkg.cfg:DEBUG"], "pkg.other", "DEBUG"),
+            (&["pkg.cfg:DEB*"], "pkg.cfg", "DEBUG"),
+            (&["pkg.cfg:DEB*", "pkg.cfg:DEB*"], "pkg.cfg", "OTHER"),
+            (&["pkg.*:DEBUG"], "pkg.cfg", "DEBUG"),
+            (&["pkg.*:DEBUG"], "other.cfg", "DEBUG"),
+            (&["pkg.cfg.*:*"], "pkg.cfg", "ANY"),
+            (&["DEBUG"], "pkg.cfg", "DEBUG"),
+            (&["DEBUG", "DEBUG"], "pkg.cfg", "DEBUG"),
+            (&["pkg.cfg:_Cls__x"], "pkg.cfg", "Cls.__x"),
+            (&["pkg.cfg:Cls.__x"], "pkg.cfg", "_Cls__x"),
+        ];
+        for (texts, module, name) in cases {
+            let fqn = format!("{module}.{name}");
+            let expected = (texts.iter()).any(|t| {
+                DottedPattern::new(t, "test")
+                    .unwrap()
+                    .matches_def(&fqn, name)
+            });
+            assert_eq!(
+                index(texts).names(module, name),
+                expected,
+                "{texts:?} {fqn}"
+            );
+        }
+        assert!(index(&[]).is_empty());
+        assert!(!index(&["pkg.cfg:DEBUG"]).is_empty());
     }
 }
