@@ -12468,7 +12468,7 @@ impl ProjectDecls {
     /// MRO takes the name from after the owner ([`Self::function_taken`] from there) is one of
     /// them, also when a subclass's MRO puts another class there, and every MRO the class may
     /// have through another `class` statement finds it alike, with no code binding the name
-    /// again past the class bodies along it ([`Self::method_alike_on_paths`]); for a read in the
+    /// again past the class bodies along it ([`Self::method_alike_on_paths`]). For a read in the
     /// code `asker` names.
     pub(crate) fn super_getters_complete(
         &self,
@@ -12561,9 +12561,9 @@ impl ProjectDecls {
     /// ([`after_owner`]). Each MRO a subclass may have at run time counts ([`Self::mros_on_paths`]:
     /// on one platform `Store(Wrapper, Offline)`, on another `Store(Wrapper)`). A class with one
     /// base on every `class` statement has the parts its base has: only the subclasses with more
-    /// bases on some statement are read, and the walk ends past [`SUPER_TAIL_LIMIT`] parts. The answer is
-    /// kept for the life of the indexes, as [`Self::class_str_constant`]'s: the `super()` calls of
-    /// a class with many subclasses walk them once, whatever names they look up.
+    /// bases on some statement are read, and the walk ends past [`SUPER_TAIL_LIMIT`] parts. The
+    /// answer is kept for the life of the indexes, as [`Self::class_str_constant`]'s: the
+    /// `super()` calls of a class with many subclasses walk them once, whatever names they look up.
     fn super_tails(&self, owner: &str, how: Chase, asker: Asker) -> SuperTails {
         let owner = self.canonical(owner);
         let key = (owner.clone(), how, asker);
@@ -15080,9 +15080,9 @@ fn unread_base(base: &str) -> bool {
 }
 
 /// Whether `base`, a class outside the project along an MRO, may define `name` for a lookup that
-/// reaches it: any name of a base heki reads no members of ([`unread_base`]); of a builtin type
-/// or a standard-library container, a special name or one the standard library's stubs declare
-/// on it or along its MRO (`dict.get`, `str.upper`). A plain base defines none.
+/// reaches it: any name of a base heki reads no members of ([`unread_base`]), and of a builtin
+/// type or a standard-library container, a special name or one the standard library's stubs
+/// declare on it or along its MRO (`dict.get`, `str.upper`). A plain base defines none.
 fn outside_may_define(base: &str, name: &str) -> bool {
     if PLAIN_BASES.contains(&base) {
         return false;

@@ -2182,7 +2182,7 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
 /// A base outside the project before a project class may define the name the lookup asks for:
 /// `dict.get` runs on a `Store(dict, Base)`, and so it does through `super()`. A builtin type
 /// whose stubs lack the name, a private name, and a project base first leave the project method
-/// the one that runs; a base heki reads no members of may define any name.
+/// the one that runs. A base heki reads no members of may define any name.
 const LIBRARY_BASES: &str = r#"import threading
 import time
 
