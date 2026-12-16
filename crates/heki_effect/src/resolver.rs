@@ -355,6 +355,7 @@ const BUILTIN_TYPES: &[&str] = &[
     "object",
     "memoryview",
     "range",
+    "slice",
 ];
 
 /// The exception and warning classes of `builtins` (`IOError` and `EnvironmentError`, which name
@@ -1653,6 +1654,9 @@ pub enum Dataclass {
     /// `slots=True`: a slot descriptor replaces the class attribute of every field, the class's
     /// own and those of its dataclass bases.
     Slots,
+    /// Branches of a conditional decorator that do not agree on `slots=True`: a slot descriptor
+    /// may replace the class attribute of every field.
+    Unread,
 }
 
 /// The class each parameter of a lambda takes where the lambda is passed to a parameter
@@ -4541,8 +4545,8 @@ pub enum DataclassHash {
 
 impl DataclassHash {
     /// What the arguments `args` of a `@dataclass(...)` decorator make of `__hash__`.
-    fn of_args(args: &str) -> Self {
-        let flag = |name, default| PassedFlag::of_args(args, name).or(Some(default));
+    fn of_args(args: &DataclassArgs) -> Self {
+        let flag = |name, default| args.flag(name, default);
         match (
             flag("eq", true),
             flag("frozen", false),
@@ -4607,61 +4611,85 @@ fn common_specifiers(a: &[String], b: &[String]) -> Box<[String]> {
         .collect()
 }
 
-/// The arguments the class decorator `text` (its source) passes to `dataclass` /
-/// `dataclasses.dataclass` (resolved through the module's imports), `None` for any other
-/// decorator. A conditional decorator decorates with one branch on each path
-/// ([`heki_ast::decorator_uses`]), so it is a dataclass decorator when every branch is, and its
-/// arguments are those every branch passes alike: a keyword some branch passes otherwise or not
-/// at all reads as `key=?`, a value that is no literal, so each fact read from the arguments
-/// (`frozen`, `slots`, `init`, `kw_only`, `eq`) takes only what every branch gives.
-pub(crate) fn dataclass_args<'t>(
-    text: &'t str,
-    resolve: &impl Fn(&str) -> Option<String>,
-) -> Option<Cow<'t, str>> {
-    let is_dataclass = |head: &str| resolve(head).is_some_and(|fqn| fqn == "dataclasses.dataclass");
-    let (head, args) = decorator_parts(text);
-    if !head.is_empty() {
-        return is_dataclass(head).then_some(Cow::Borrowed(args));
+/// The parameters of `dataclasses.dataclass`, in their order (the class it decorates is the only
+/// one passed by position).
+const DATACLASS_PARAMS: &[&str] = &[
+    "cls",
+    "init",
+    "repr",
+    "eq",
+    "order",
+    "unsafe_hash",
+    "frozen",
+    "match_args",
+    "kw_only",
+    "slots",
+    "weakref_slot",
+];
+
+/// What a `dataclass` decorator passes for each of [`DATACLASS_PARAMS`], on each branch of a
+/// conditional one ([`dataclass_args`]).
+pub(crate) struct DataclassArgs(Vec<Vec<heki_ast::Argument>>);
+
+impl DataclassArgs {
+    /// The boolean flag `name` (`frozen`, `init`), `default` where it is not passed: `None`
+    /// when a branch passes a value that is no `True` / `False` literal, or a `**` mapping that
+    /// may pass it, or when the branches do not all give the same flag.
+    pub(crate) fn flag(&self, name: &str, default: bool) -> Option<bool> {
+        let at = DATACLASS_PARAMS.iter().position(|p| *p == name)?;
+        let mut flags = self.0.iter().map(|passed| match passed[at] {
+            heki_ast::Argument::Absent => Some(default),
+            heki_ast::Argument::Bool(flag) => Some(flag),
+            _ => None,
+        });
+        let first = flags.next().flatten();
+        flags.all(|flag| flag == first).then_some(first).flatten()
     }
-    let branches = (heki_ast::decorator_uses(text).iter())
-        .map(|branch| {
-            let (head, args) = decorator_parts(&branch.as_ref()?.2);
-            is_dataclass(head).then(|| args.to_owned())
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let args: Vec<&str> = branches.iter().map(String::as_str).collect();
-    Some(Cow::Owned(common_args(&args)))
+
+    /// Whether the decorator passes `slots=True`: a branch that passes no `True` literal there
+    /// is read as not passing it, as a plain decorator is, and `None` when the branches differ.
+    pub(crate) fn slots(&self) -> Option<bool> {
+        let at = DATACLASS_PARAMS.iter().position(|p| *p == "slots")?;
+        let mut each = (self.0.iter()).map(|passed| passed[at] == heki_ast::Argument::Bool(true));
+        let first = each.next()?;
+        each.all(|slots| slots == first).then_some(first)
+    }
 }
 
-/// The arguments `branches` (the source between the parentheses of each call) pass alike, and
-/// `key=?` for each keyword that a branch passes with another text or does not pass.
-fn common_args(branches: &[&str]) -> String {
-    let passed: Vec<Vec<&str>> = (branches.iter())
-        .map(|args| {
-            (split_top_level(args, ',').into_iter())
-                .filter(|a| !a.is_empty())
-                .collect()
-        })
-        .collect();
-    fn key(arg: &str) -> &str {
-        arg.split_once('=').map_or(arg, |(k, _)| k.trim())
-    }
-    fn argument<'a>(args: &[&'a str], k: &str) -> Option<&'a str> {
-        args.iter().copied().find(|a| key(a) == k)
-    }
-    let mut keys: Vec<&str> = passed.iter().flatten().map(|a| key(a)).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    let joined: Vec<String> = (keys.into_iter())
-        .map(|k| {
-            let first = passed.first().and_then(|args| argument(args, k));
-            match first {
-                Some(a) if passed.iter().all(|args| argument(args, k) == Some(a)) => a.to_owned(),
-                _ => format!("{k}=?"),
+/// What the class decorator `text` (its source) passes to `dataclass` /
+/// `dataclasses.dataclass` (resolved through the module's imports), read from its parsed call
+/// ([`heki_ast::call_arguments`]), `None` for any other decorator. A conditional decorator
+/// decorates with one branch on each path ([`heki_ast::decorator_uses`]), so it is a dataclass
+/// decorator when every branch is, and each flag read from it takes only what every branch gives
+/// ([`DataclassArgs::flag`]).
+pub(crate) fn dataclass_args(
+    text: &str,
+    resolve: &impl Fn(&str) -> Option<String>,
+) -> Option<DataclassArgs> {
+    let passed = |head: &str, call: &str| {
+        if resolve(head)? != "dataclasses.dataclass" {
+            return None;
+        }
+        match heki_ast::call_arguments(call, DATACLASS_PARAMS)? {
+            heki_ast::Applied::Directly => {
+                Some(vec![heki_ast::Argument::Absent; DATACLASS_PARAMS.len()])
             }
-        })
-        .collect();
-    joined.join(", ")
+            heki_ast::Applied::Called(passed) => Some(passed),
+        }
+    };
+    let (head, _) = decorator_parts(text);
+    let branches = if head.is_empty() {
+        (heki_ast::decorator_uses(text).iter())
+            .map(|branch| {
+                branch
+                    .as_ref()
+                    .and_then(|(head, _, call)| passed(head, call))
+            })
+            .collect::<Option<Vec<_>>>()?
+    } else {
+        vec![passed(head, text)?]
+    };
+    Some(DataclassArgs(branches))
 }
 
 /// Whether the decorator `text` is PEP 681 `typing.dataclass_transform` /
@@ -4998,8 +5026,9 @@ enum FieldDefaults {
     NoFields,
     /// A dataclass: each field's default stays the class attribute.
     Kept,
-    /// A dataclass with `slots=True`, whose slot descriptors replace the defaults, or a class
-    /// a `dataclass_transform` builds, whose runtime decides.
+    /// A dataclass with `slots=True`, whose slot descriptors replace the defaults (or may, where
+    /// the branches of its decorator do not agree), or a class a `dataclass_transform` builds,
+    /// whose runtime decides.
     Replaced,
 }
 
@@ -6934,7 +6963,7 @@ impl ProjectDecls {
         }
         match self.class(class).and_then(|d| d.dataclass) {
             Some(Dataclass::Defaults) => FieldDefaults::Kept,
-            Some(Dataclass::Slots) => FieldDefaults::Replaced,
+            Some(Dataclass::Slots | Dataclass::Unread) => FieldDefaults::Replaced,
             None => FieldDefaults::NoFields,
         }
     }
@@ -15979,7 +16008,7 @@ fn handed_back<'i>(
         let mut param = |var: VarId| param_of(handed_back_from(var));
         let call = def.and_then(|kind| {
             ForwardingCall::of(kind, &defs, decls, &mut param).or_else(|| {
-                ForwardingCall::through_partial(kind, f, cells, &defs, decls, &mut param)
+                ForwardingCall::through_closure(kind, f, cells, &defs, decls, &mut param)
             })
         });
         if let Some(call) = call {
@@ -17370,7 +17399,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
         let dataclass_call = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
         let dataclass =
-            (dataclass_call.as_deref()).map(|args| keyword_bool(args, "frozen") == Some(true));
+            (dataclass_call.as_ref()).map(|args| args.flag("frozen", false) == Some(true));
         let named_tuple = decls.classes.get(&body.qualname).is_some_and(|c| {
             c.bases
                 .iter()
@@ -17409,12 +17438,10 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         found.push(Found {
             qualname: body.qualname.clone(),
             is_frozen: named_tuple || dataclass == Some(true),
-            dataclass: dataclass_call.map(|args| {
-                if keyword_bool(&args, "slots") == Some(true) {
-                    Dataclass::Slots
-                } else {
-                    Dataclass::Defaults
-                }
+            dataclass: dataclass_call.map(|args| match args.slots() {
+                Some(false) => Dataclass::Defaults,
+                Some(true) => Dataclass::Slots,
+                None => Dataclass::Unread,
             }),
             fields,
             readonly,

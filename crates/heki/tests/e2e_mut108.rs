@@ -721,6 +721,24 @@ class Plain:
 
 class Derived(Both):
     pass
+
+
+@(dataclass(frozen = True) if SLOTS else dataclass(frozen=True))
+class Spaced:
+    tags: list[str] = field(default_factory=list)
+
+
+@(dataclass(**{"repr": "x, frozen=True, z"}) if SLOTS else dataclass(**{"repr": "x, frozen=True, z"}))
+class InString:
+    tags: list[str] = field(default_factory=list)
+
+
+def spaced(c: Spaced) -> None:
+    c.tags.append("x")
+
+
+def in_string(c: InString) -> None:
+    c.tags.append("x")
 "#;
 
 const CONDITIONAL_USE: &str = r#"from pkg.model import (
@@ -774,8 +792,9 @@ def derived(c: Derived) -> None:
 
 /// A dataclass decorator written as a conditional expression (`@(dataclass(frozen=True,
 /// slots=True) if SLOTS else dataclass(frozen=True))`) makes a frozen class when every branch is
-/// a dataclass call that passes `frozen=True`, however deep the branches nest and in whichever
-/// module the class is changed.
+/// a dataclass call that passes `frozen=True`, however deep the branches nest, however each
+/// spells the keyword, and in whichever module the class is changed. A keyword written inside a
+/// string passes nothing.
 #[test]
 fn mut108_conditional_dataclass_decorator_freezes_when_every_branch_does() {
     let p = Project::new("mut108_conditional");
@@ -786,6 +805,7 @@ fn mut108_conditional_dataclass_decorator_freezes_when_every_branch_does() {
     assert_eq!(
         found(&diagnostics(&p, &["--select", "MUT108"])),
         vec![
+            d("pkg/model.py", 68, "spaced", "Spaced.tags"),
             d(u, 15, "both", "Both.tags"),
             d(u, 19, "nested", "Nested.tags"),
             d(u, 43, "plain", "Plain.tags"),

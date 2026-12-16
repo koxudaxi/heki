@@ -2605,6 +2605,41 @@ def renamed_union(schema: dict[str, Any] | list[Any]) -> Any:
     );
 }
 
+/// A call of a builtin class types its result: a `slice(...)` argument decides the callee's
+/// `isinstance(index, slice)` test, so the callee returns the new list, never the held element.
+/// An argument of unknown class (a parameter) leaves both paths.
+#[test]
+fn mut112_decides_an_isinstance_test_by_the_builtin_class_a_call_constructs() {
+    let p = Project::new("mut112_builtin_constructor_argument");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/sorted_list.py",
+        r#"class SortedList:
+    def __init__(self):
+        self._lists = [[1, 2], [3, 4]]
+
+    def get(self, index):
+        if isinstance(index, slice):
+            return [1, 2]
+        return self._lists[index]
+
+    def by_slice(self, stop):
+        out = self.get(slice(0, stop))
+        out.reverse()
+        return out
+
+    def by_unknown(self, index):
+        out = self.get(index)
+        out.reverse()
+        return out
+"#,
+    );
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d("pkg/sorted_list.py", 17, "SortedList.by_unknown", "out")]
+    );
+}
+
 #[test]
 fn mut112_reads_the_callers_annotation_and_its_own_changes_of_the_parameter() {
     let p = Project::new("mut112_borrowed_views");
@@ -3374,6 +3409,182 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
             d(s, 286, "refill_kept", "hosts"),
             d(s, 303, "add_batched", "hosts"),
             d(s, 316, "add_defaulted", "hosts"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// What may keep the cached object elsewhere leaves it held after the removal: a project helper
+/// between the call and the removal (here one rebinding the global and keeping the old dict, so
+/// the removal runs on the new one), also on one branch, and a store of the result through a
+/// conditional expression or a copy before the removal, also on another path or in an earlier
+/// turn of a loop (the cache still holds the object, and the next call returns it). So does a
+/// callee filling the cache under a key it does not spell with objects its caller hands it, or
+/// with a new object it also stores under the item's key. The helper after the removal, the
+/// store after it, and a callee filling the cache with new objects under such a key alone
+/// leave the object free.
+const HELD_AFTER_THE_REMOVAL: &str = r#"_state = {"rows": []}
+_history = []
+
+
+def _rows(fresh):
+    if fresh:
+        return []
+    return _state.get("rows", [])
+
+
+def _reset():
+    global _state
+    _history.append(_state)
+    _state = {}
+
+
+def _reload():
+    _reset()
+
+
+def update(fresh):
+    items = _rows(fresh)
+    _reload()
+    _state.pop("rows", None)
+    items.append(1)
+
+
+def update_if(fresh, again):
+    items = _rows(fresh)
+    if again:
+        _reload()
+    _state.pop("rows", None)
+    items.append(1)
+
+
+def update_then_reload(fresh):
+    items = _rows(fresh)
+    _state.pop("rows", None)
+    _reload()
+    items.append(1)
+
+
+_cache = {}
+
+
+def _load(overrides):
+    if not overrides:
+        return []
+    for key, value in overrides.items():
+        _cache[key] = value
+    return _cache["rows"]
+
+
+def process(overrides):
+    items = _load(overrides)
+    _cache.pop("rows", None)
+    items.append(2)
+
+
+_built = {}
+
+
+def _build(keys):
+    if not keys:
+        return []
+    for key in keys:
+        _built[key] = []
+    return _built["rows"]
+
+
+def process_built(keys):
+    items = _build(keys)
+    _built.pop("rows", None)
+    items.append(2)
+
+
+_pending = {}
+_previous = {}
+
+
+def _pending_rows():
+    return _pending.get("rows", [])
+
+
+def flush(archive):
+    items = _pending_rows()
+    _previous["rows"] = items if archive else []
+    _pending.pop("rows", None)
+    items.append(3)
+
+
+def flush_kept(archive):
+    items = _pending_rows()
+    kept = items
+    if archive:
+        _previous["rows"] = kept
+    _pending.pop("rows", None)
+    items.append(3)
+
+
+def flush_after(archive):
+    items = _pending_rows()
+    _pending.pop("rows", None)
+    _previous["rows"] = items if archive else []
+    items.append(3)
+
+
+def retry(flags):
+    for skip in flags:
+        items = _pending_rows()
+        if skip:
+            _previous["last"] = items
+            continue
+        _pending.pop("rows", None)
+        items.append(4)
+
+
+def alternate(skip):
+    items = _pending_rows()
+    if skip:
+        _previous["last"] = items
+        return
+    _pending.pop("rows", None)
+    items.append(5)
+
+
+_marked = {}
+
+
+def _marked_rows(key, fresh):
+    if fresh:
+        return []
+    rows = []
+    _marked["rows"] = rows
+    _marked[key] = rows
+    return _marked["rows"]
+
+
+def mark(key, fresh):
+    items = _marked_rows(key, fresh)
+    _marked.pop("rows", None)
+    items.append(6)
+"#;
+
+#[test]
+fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_removal() {
+    let p = Project::new("mut112_held_after_the_removal");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/held.py", HELD_AFTER_THE_REMOVAL);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let s = "pkg/held.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(s, 25, "update", "items"),
+            d(s, 33, "update_if", "items"),
+            d(s, 57, "process", "items"),
+            d(s, 89, "flush", "items"),
+            d(s, 98, "flush_kept", "items"),
+            d(s, 115, "retry", "items"),
+            d(s, 124, "alternate", "items"),
+            d(s, 142, "mark", "items"),
         ],
         "{diags:#?}"
     );

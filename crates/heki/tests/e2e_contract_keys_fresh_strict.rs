@@ -753,14 +753,27 @@ def write_classes(field: DataModelFieldBase) -> None:
     field.__dict__[SlotKeys.KEY] = True
     field.__dict__[Built.KEY] = True
     field.__dict__[Decorated.KEY] = True
+
+
+import sys
+
+
+@(dataclass(slots=True) if sys.version_info >= (3, 10) else dataclass)
+class EitherKeys:
+    KEY: Final[str] = "_forced_field_assignment"
+
+
+def write_either(field: DataModelFieldBase) -> None:
+    field.__dict__[EitherKeys.KEY] = True
 "#;
 
 /// A `Final` name with a default in a dataclass is a field: an instance holds the value it was
 /// constructed with (`Keys("x").KEY`), so it is no constant there, unlike a `ClassVar`. The
 /// class object keeps the default as its attribute, unless a class along the way replaces it:
-/// `slots=True` (also on a subclass that `cls` may be) puts a slot descriptor there, and a
-/// class a `dataclass_transform` builds, through a base class or a decorator, holds what the
-/// transform's runtime makes of it.
+/// `slots=True` (also on a subclass that `cls` may be) puts a slot descriptor there, as it may
+/// where the branches of a conditional decorator do not agree on it, and a class a
+/// `dataclass_transform` builds, through a base class or a decorator, holds what the transform's
+/// runtime makes of it.
 #[test]
 fn a_final_dataclass_field_is_a_constant_only_where_the_class_keeps_its_default() {
     let p = class_keys_project("keys_dataclass_fields", FIELD_KEYS);
@@ -781,6 +794,7 @@ fn a_final_dataclass_field_is_a_constant_only_where_the_class_keeps_its_default(
             d(u, 55, "MUT205", "write_classes", class),
             d(u, 56, "MUT205", "write_classes", class),
             d(u, 57, "MUT205", "write_classes", class),
+            d(u, 69, "MUT205", "write_either", class),
         ]
     );
 }
