@@ -1439,9 +1439,9 @@ pub struct ClassDecl {
     /// binds nothing else ([`ProjectDecls::swap_rebinds`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub own_class_swaps: BTreeSet<String>,
-    /// The methods of its body named in some catalog class's `effect_methods` that call the
-    /// next definition along the MRO (`super().save(...)`) on every path to a return, each the
-    /// only binding of its name in the body (`chained_methods`).
+    /// The methods of its body named in some catalog class's `effect_methods`, and its
+    /// `__call__`, that call the next definition along the MRO (`super().save(...)`) on every
+    /// path to a return, each the only binding of its name in the body (`chained_methods`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub chains_to_next: BTreeSet<String>,
     /// The methods of its body that may call the next definition of their name along the MRO of
@@ -12062,18 +12062,16 @@ impl ProjectDecls {
     /// to a `functools.partial` or getter object (`KEY = attrgetter("name")`). No code may store
     /// the attribute on a class along the MRO up to that one or on an instance of one, in its
     /// module or another (`rebound_attrs`, what `stores::record` decides, attributes stored under
-    /// names heki cannot read, [`Self::attr_stored_elsewhere`], [`Self::rebound_elsewhere`],
-    /// a function or another named object stored through a receiver of no class,
-    /// [`Self::callable_stored_untyped`]), nor may a hook run on the read (`__getattribute__`, a
-    /// metaclass heki does not know). A field the class body annotates is the instance's own. For
-    /// a read in the code `asker` names.
+    /// names heki cannot read, [`Self::attr_stored_elsewhere`], [`Self::rebound_elsewhere`]), nor
+    /// may a hook run on the read (`__getattribute__`, a metaclass heki does not know). A field
+    /// the class body annotates is the instance's own. For a read in the code `asker` names.
     pub(crate) fn class_aliases(
         &self,
         class: &str,
         attr: &str,
         asker: Asker,
     ) -> Option<ClassAlias<'_>> {
-        if !self.binds_alias(attr) || self.callable_stored_untyped(attr, asker) {
+        if !self.binds_alias(attr) {
             return None;
         }
         let class = self.canonical(class);
@@ -12995,10 +12993,11 @@ impl ProjectDecls {
     /// Whether calling the project class `class` runs `type.__call__`, which calls the `__init__`
     /// its MRO finds on the new instance: along every MRO it may have at run time, no class names a
     /// metaclass ([`ClassDecl::custom_metaclass`], on another `class` statement too) but a
-    /// project class taking `__call__` from `type` (no class along its MRO binds it, in its body
-    /// or after it, and no base outside the project but `type` comes before). Any other metaclass
-    /// may hand back an instance without running `__init__` (a singleton's cache). For a call in
-    /// the code `asker` names.
+    /// project class each of whose MRO's classes is defined in one `class` statement, binds no
+    /// `__call__` in its body or after it but a `def` calling `super().__call__(...)` on every path
+    /// to a return ([`ClassDecl::chains_to_next`]), and is no class outside the project but
+    /// `type`. Any other metaclass may hand back an instance without running `__init__` (a
+    /// singleton's cache). For a call in the code `asker` names.
     fn metaclass_runs_init(&self, class: &str, asker: Asker) -> bool {
         let calls_init = |c: &String| {
             let Some(d) = self.class(c) else {
@@ -13016,15 +13015,15 @@ impl ProjectDecls {
                 .filter(|m| read && self.is_project_class(m));
             meta.is_some_and(|meta| {
                 let mro = self.mro(&meta);
-                let plain = |m: &String| {
-                    self.is_project_class(m)
-                        || matches!(m.as_str(), "builtins.type" | "builtins.object")
+                let passes_on = |m: &String| match self.class(m) {
+                    Some(d) => {
+                        d.other_bases.is_empty()
+                            && (!d.members.contains("__call__")
+                                || d.chains_to_next.contains("__call__"))
+                    }
+                    None => matches!(m.as_str(), "builtins.type" | "builtins.object"),
                 };
-                mro.iter().all(plain)
-                    && self
-                        .first_lookup(&meta, "__call__", false, Chase::Reexports)
-                        .unbound()
-                    && !self.lookup_rebound(&mro, "__call__", asker)
+                mro.iter().all(passes_on) && !self.lookup_rebound(&mro, "__call__", asker)
             })
         };
         (self.mros_on_paths(class, Chase::Reexports).all().iter())
@@ -15080,20 +15079,15 @@ fn unread_base(base: &str) -> bool {
 }
 
 /// Whether `base`, a class outside the project along an MRO, may define `name` for a lookup that
-/// reaches it: any name of a base heki reads no members of ([`unread_base`]), and of a builtin
-/// type or a standard-library container, a special name or one the standard library's stubs
-/// declare on it or along its MRO (`dict.get`, `str.upper`). A plain base defines none.
+/// reaches it: a plain base ([`PLAIN_BASES`]) defines none, any other base what
+/// [`library_base_may_bind`] says of it or of the builtin a `typing` base stands for
+/// ([`runtime_builtin`]): `dict.get` is there, `threading.Thread.load` is not.
 fn outside_may_define(base: &str, name: &str) -> bool {
-    if PLAIN_BASES.contains(&base) {
-        return false;
-    }
-    let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
     let stubs = heki_kb::StubTable::embedded();
-    unread_base(base)
-        || special
-        || std::iter::once(base)
+    !PLAIN_BASES.contains(&base)
+        && std::iter::once(base)
             .chain(runtime_builtin(base))
-            .any(|c| stubs.declares(c, name))
+            .any(|c| stubs_may_bind(stubs, c, name))
 }
 
 /// Whether `base`, a class outside the project that a project class derives from
@@ -15104,7 +15098,11 @@ fn outside_may_define(base: &str, name: &str) -> bool {
 /// `__str__` and `__format__`), and the constructors and hooks the rows never hold
 /// ([`SKIPPED_METHODS`]). Any other class, a bundled library's too, may bind any name.
 fn library_base_may_bind(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
-    let stubs = kb.stubs();
+    stubs_may_bind(kb.stubs(), base, name)
+}
+
+/// [`library_base_may_bind`] by the stubs `stubs`, which every project reads alike.
+fn stubs_may_bind(stubs: &heki_kb::StubTable, base: &str, name: &str) -> bool {
     let read = stubs.source(base).is_none() && stubs.holds_class(base);
     !read
         || SKIPPED_METHODS.contains(&name)
@@ -20225,8 +20223,10 @@ impl<'a> TypeCtx<'a> {
 
     /// Whether reading the property `attr` on `recv` finds it on every MRO the class may have
     /// through another `class` statement, with no code binding the name again past the class
-    /// bodies along one ([`ProjectDecls::method_alike_on_paths`]): the value
-    /// [`Self::property_value`] gives is then what the read gives.
+    /// bodies along one ([`ProjectDecls::method_alike_on_paths`]), and the lookup meets no
+    /// binding heki does not name before it, such as a base outside the project that may define
+    /// the name ([`ProjectDecls::binds_unnamed`]): the value [`Self::property_value`] gives is
+    /// then what the read gives.
     fn getter_alike_on_paths(&self, recv: Recv<'_>, attr: &str) -> bool {
         // `property_value` gives a value only for an instance or `super()`.
         let (class, on, past) = match recv {
@@ -20235,7 +20235,8 @@ impl<'a> TypeCtx<'a> {
                 (class, LookupOn::Instance, None)
             }
         };
-        (self.project).method_alike_on_paths(class, (attr, on), past, self.asker())
+        !(self.project).binds_unnamed(class, attr, past.is_some(), true)
+            && (self.project).method_alike_on_paths(class, (attr, on), past, self.asker())
     }
 
     /// Whether the library method `symbol`, run on an instance of `class` (of any class the

@@ -2181,10 +2181,13 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
 
 /// A base outside the project before a project class may define the name the lookup asks for:
 /// `dict.get` runs on a `Store(dict, Base)`, and so it does through `super()`. A builtin type
-/// whose stubs lack the name, a private name, and a project base first leave the project method
-/// the one that runs. A base heki reads no members of may define any name.
+/// whose stubs lack the name (also a standard-library class), a private name, and a project base
+/// first leave the project method the one that runs. A base heki reads no members of may define any
+/// name, a property's name too.
 const LIBRARY_BASES: &str = r#"import threading
 import time
+
+from vendor import VendorClient
 
 
 class Base:
@@ -2206,7 +2209,26 @@ class Kept(Base, dict):
     pass
 
 
-class Worker(threading.Thread, Base):
+class Worker(VendorClient, Base):
+    pass
+
+
+class Threaded(threading.Thread, Base):
+    pass
+
+
+class Slow:
+    def __call__(self, key):
+        time.sleep(1)
+
+
+class Getters:
+    @property
+    def get(self) -> Slow:
+        return Slow()
+
+
+class Mapping(dict, Getters):
     pass
 
 
@@ -2233,6 +2255,14 @@ async def project_base_first():
 
 async def unread_library_base():
     Worker().load()  # EFF101 [heuristic]
+
+
+async def standard_library_base_without_the_name():
+    Threaded().load()  # EFF101
+
+
+async def property_past_a_builtin():
+    Mapping().get("k")  # EFF101 [heuristic]
 "#;
 
 /// A function or another named object stored under a name through a receiver of no class (a
@@ -2307,11 +2337,25 @@ async def stored_by_a_helper(remote: Remote):
 
 async def stored_no_named_object(remote: Remote):
     remote.close()  # EFF101
+
+
+def write_record(self):
+    time.sleep(1)
+
+
+class Record:
+    save = write_record
+
+
+async def alias_of_a_stored_name():
+    Record().save()  # EFF101 [heuristic]
 "#;
 
 /// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
 /// cache), also one another `class` statement of a base names, one bound in the metaclass body
-/// to another function, or one bound after it. A metaclass taking `__call__` from `type` runs it.
+/// to another function, one bound after it, and one a metaclass defined in two statements may
+/// take. A metaclass taking `__call__` from `type`, or calling `super().__call__(...)` on every
+/// path, runs it.
 const METACLASSES: &str = r#"import sys
 import time
 
@@ -2346,6 +2390,28 @@ Counted.__call__ = counted_call
 
 class Aliased(type):
     __call__ = counted_call
+
+
+class Logging(type):
+    def __call__(cls, *args, **kwargs):
+        print(cls.__name__)
+        return super().__call__(*args, **kwargs)
+
+
+class Caching(type):
+    def __call__(cls):
+        return object.__new__(cls)
+
+
+if sys.platform == "linux":
+
+    class Switched(Caching):
+        pass
+
+else:
+
+    class Switched(type):
+        pass
 
 
 if sys.platform == "win32":
@@ -2405,6 +2471,16 @@ class Failure(Exception):
         time.sleep(1)
 
 
+class Logged(metaclass=Logging):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Built(metaclass=Switched):
+    def __init__(self):
+        time.sleep(1)
+
+
 async def other_statement():
     Client()  # EFF101 [heuristic]
 
@@ -2431,6 +2507,14 @@ async def statements_without_a_metaclass():
 
 async def library_base():
     Failure()  # EFF101
+
+
+async def calls_the_next_call():
+    Logged()  # EFF101
+
+
+async def metaclass_of_two_statements():
+    Built()  # EFF101 [heuristic]
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
