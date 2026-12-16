@@ -831,12 +831,29 @@ def bound_by_function() -> None:
     options = options_of(o)
     options.append(1)
     QUEUE.append(o)
+
+
+def bound_twice() -> None:
+    o = Order()
+    options = o.options()
+    read_alias = options
+    n = len(read_alias)
+    write_alias = options
+    write_alias.append(n)
+    QUEUE.append(o)
+
+
+def emptied() -> None:
+    o = Order()
+    o.options().append(1)
+    del o.options()[0]
+    QUEUE.append(o)
 "#;
 
 /// A change through a getter of an entry of an object the function makes (a method or a function
-/// returning the entry, changed as returned or under a name), while nothing else holds the object
-/// yet, constructs it (`fresh-objects = "allow"`), as the direct change and the property read do.
-/// Once the object is kept, the change through the getter is reported.
+/// returning the entry, changed as returned or under any name it is bound to), while nothing else
+/// holds the object yet, constructs it (`fresh-objects = "allow"`), as the direct change and the
+/// property read do. Once the object is kept, the change through the getter is reported.
 #[test]
 fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     let p = Project::new("getters_entry_new_object");
