@@ -16931,33 +16931,35 @@ fn searches_past_allowed_helpers_pay_for_the_callees_they_check() {
     );
 }
 
-/// `classes` classes `Model{i}` with the fields `id` and `token`, each with a scope function
-/// reading `id` off a parameter of unknown class, under a boundary forbidding the reads of every
-/// field of the family, allowing `id` of every class and `token` of one, and judging its
+/// `classes` classes `Model{i}` with the fields `id` and `f{i}`, as many classes `Record{i}`
+/// with the field `id`, and a scope function per model reading `id` and its own field off a
+/// parameter of unknown class, under a boundary forbidding the reads of every field of the
+/// models, allowing `id` and `f*` of every model and `id` of every record, and judging its
 /// allowances.
-fn reads_of_one_name_on_unknown_objects(classes: usize) -> Project {
+fn reads_on_unknown_objects(classes: usize) -> Project {
     let p = Project::new(&format!("bounds_unknown_reads_{classes}"));
     let models: String = (0..classes)
         .map(|i| {
             format!(
-                "class Model{i}:\n    id: int\n    token: str\n\n\ndef read{i}(row):\n    return row.id\n\n\n"
+                "class Model{i}:\n    id: int\n    f{i}: str\n\n\nclass Record{i}:\n    id: int\n\n\ndef read{i}(row):\n    return row.id, row.f{i}\n\n\n"
             )
         })
         .collect();
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"export\"\nscopes = [\"m.read*\"]\nforbid-reads = [\"Model*.*\"]\nallow-reads = [\"Model*.id\", \"Model0.token\"]\nunresolved = \"report\"\nunused-allowances = \"warning\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"export\"\nscopes = [\"m.read*\"]\nforbid-reads = [\"Model*.*\"]\nallow-reads = [\"Model*.id\", \"Model*.f*\", \"Record*.id\"]\nunresolved = \"report\"\nunused-allowances = \"warning\"\n",
     )
     .write("m.py", &models);
     p
 }
 
-/// Each read of `id` on an object of unknown class is one the allowances cover for every class
-/// of the family: the allowances naming the name for one of its classes are found once, not
-/// once per read.
+/// Each read on an object of unknown class is one the allowances cover for every class of the
+/// models: the allowances naming its name for one of the models are found once per name, not
+/// once per read, an allowance naming another name asks no class, and the records' allowance
+/// asks the classes of one of the two families.
 #[test]
-fn reads_of_one_name_on_unknown_objects_find_the_allowances_they_use_once() {
-    let found = check_linear(2_000, reads_of_one_name_on_unknown_objects);
+fn reads_on_unknown_objects_find_the_allowances_they_use_once_per_name() {
+    let found = check_linear(2_000, reads_on_unknown_objects);
     assert!(found.is_empty(), "{found:?}");
 }
 

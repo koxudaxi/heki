@@ -1571,6 +1571,26 @@ impl ContractTarget {
             }
     }
 
+    /// Whether the target, as an allowance, names the member `attr` of some class of `classes`
+    /// ([`Self::allows_member`]), taking a step of `steps` for each class it asks about. It names
+    /// members of its own classes only, so the smaller of the two families is asked, and none
+    /// when its attribute pattern does not name `attr`.
+    pub(crate) fn allows_member_of_some(
+        &self,
+        classes: &FxHashSet<String>,
+        attr: Option<&str>,
+        steps: &Budget,
+    ) -> bool {
+        if attr.is_some_and(|attr| !self.matches_attr(attr)) {
+            return false;
+        }
+        let mut families = [&self.classes, classes];
+        families.sort_by_key(|family| family.len());
+        let [few, many] = families;
+        (few.iter().inspect(|_| _ = steps.take(1)))
+            .any(|c| many.contains(c) && self.allows_member(MemberHolder::Class(c), attr))
+    }
+
     /// Whether `site` writes the target: its class and attribute, and for an item target the
     /// entry with its key (a write of the whole container, or with a computed key, writes the
     /// attribute only), apart from the writes its `exclude` entries name ([`Self::matches_entry`]).

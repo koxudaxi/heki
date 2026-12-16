@@ -1490,7 +1490,7 @@ struct Boundary {
     /// for the check ([`Self::allows_unresolved`]). Thousands of reads of one name would
     /// otherwise each ask every allowance about every class of a family of thousands.
     allowing: RefCell<FxHashMap<CoverKey, Vec<usize>>>,
-    /// A step for each class of an entry's family and allowance [`Self::allowing`] asks about.
+    /// A step for each class [`Self::allowing`] asks an allowance about.
     allowing_steps: Budget,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
@@ -2223,12 +2223,9 @@ impl Boundary {
             for t in &entries {
                 let key = (list, t.text.clone(), attr.map(str::to_owned));
                 let positions = allowing.entry(key).or_insert_with(|| {
-                    self.allowing_steps.take(t.classes.len() * allowances.len());
-                    let names = |a: &ContractTarget| {
-                        (t.classes.iter()).any(|c| a.allows_member(MemberHolder::Class(c), attr))
-                    };
+                    let steps = &self.allowing_steps;
                     (allowances.iter().enumerate())
-                        .filter(|(_, a)| names(a))
+                        .filter(|(_, a)| a.allows_member_of_some(&t.classes, attr, steps))
                         .map(|(position, _)| position)
                         .collect()
                 });
