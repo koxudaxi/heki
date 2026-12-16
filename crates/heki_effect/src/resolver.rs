@@ -21147,9 +21147,9 @@ impl<'a> TypeCtx<'a> {
     /// resolves it to whatever class `recv` is: every class a call on it dispatches on
     /// ([`Self::dispatch_classes`]: a member of a union, an implementation of a protocol the
     /// value does not rule out), else its own class, takes `name` from one of them
-    /// ([`ProjectDecls::function_taken_on_every_path`]). A named object (a function called by name, which
-    /// dispatches on `__call__`, or one read on a module or a class object) runs what it names
-    /// unless the project may bind it again ([`Self::call_targets_complete`],
+    /// ([`ProjectDecls::function_taken_on_every_path`]). A named object (a function called by
+    /// name, which dispatches on `__call__`, or one read on a module or a class object) runs what
+    /// it names unless the project may bind it again ([`Self::call_targets_complete`],
     /// [`Self::method_targets_complete`]). `cls` and `super()` dispatch on no instance: they run
     /// what they name.
     pub(crate) fn runs_on_every_class(

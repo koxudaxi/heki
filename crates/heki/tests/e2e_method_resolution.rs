@@ -1045,8 +1045,8 @@ fn super_finds_what_the_mro_of_each_subclass_puts_after_the_class() {
 /// statement's base defines `get`, gives no report. Heki reads the body of the last statement
 /// only, so no exact claim rests on the class, also where every branch waits. A class defined
 /// without the method on the last branch has it on the other, also in a union whose methods join
-/// into no one callee. A union of the library classes the switched class derives from keeps its
-/// claim: on each branch the instance runs a method of the union.
+/// into no one callee. No exact claim rests on a union of the library classes the switched class
+/// derives from either: a value of each may be the class one of its statements made.
 const BRANCHES: &str = r#"import ftplib
 import sys
 import time
@@ -1192,7 +1192,7 @@ async def log_in_on_class(box: Box):
 
 
 async def log_in_either(client: ftplib.FTP | ftplib.FTP_TLS):
-    client.login("u")  # EFF101
+    client.login("u")  # EFF101 [heuristic]
 
 
 async def log_in_by_type(box: Box):
