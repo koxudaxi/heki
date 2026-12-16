@@ -33,12 +33,13 @@ pub struct ForwardedReturn {
 }
 
 /// A call whose result a function returns ([`ForwardedReturn`]): a module global called by name
-/// (`same(x)`) or an attribute of an import (`ops.same(x)`), with the parameters of the function
-/// its arguments are.
+/// (`same(x)`), an attribute of an import (`ops.same(x)`), or a nested function
+/// ([`Self::through_closure`]), with the parameters of the function its arguments are.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ForwardingCall {
     /// The name called, as a global of the function's module (`app.use.same`,
-    /// `app.use.ops.same`), which [`ProjectDecls::named_ty`] reads through the module's imports.
+    /// `app.use.ops.same`, `app.use.run.<locals>.same`), which [`ProjectDecls::named_ty`] reads
+    /// through the module's imports.
     pub callee: Box<str>,
     /// The parameter each positional argument before any `*` unpacking is (`None`: another
     /// value).
@@ -92,14 +93,16 @@ impl ForwardingCall {
         Self::binding(callee, Vec::new(), args, kwargs, star_from, param)
     }
 
-    /// The call `kind` of a `functools.partial` object holding a module global and no `*`
-    /// unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of the
-    /// global it makes (`settle(lock, value)`), each argument the parameter `param` says it is
-    /// ([`Self::of`]). A keyword the object holds passes none of the function's parameters. The
-    /// object is made in the function `f`, or held by a closure cell the function around `f`
-    /// binds once ([`Cells::binding`]). An argument that function holds in it is none of `f`'s
-    /// parameters.
-    pub(super) fn through_partial<'i>(
+    /// The call `kind` of a function a `def` or `lambda` of the module makes (`settle(value)`
+    /// calling the `def settle` of the function around a nested `finish`), named by its qualname
+    /// as a global of the module, or of a `functools.partial` object holding a module global and
+    /// no `*` unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of
+    /// the global it makes (`settle(lock, value)`), each argument the parameter `param` says it
+    /// is ([`Self::of`]). A keyword the object holds passes none of the function's parameters.
+    /// The function or object is made in the function `f`, or held by a closure cell the
+    /// function around `f` binds once ([`Cells::binding`]). An argument that function holds in
+    /// it is none of `f`'s parameters.
+    pub(super) fn through_closure<'i>(
         kind: &InstKind,
         f: &'i IrFunction,
         cells: &mut Cells<'i>,
@@ -117,6 +120,7 @@ impl ForwardingCall {
         else {
             return None;
         };
+        let ir = cells.ir;
         let (object, defs, own) = match defs.get(c) {
             Some(InstKind::LoadDeref { name, .. }) => {
                 let (object, outer) = cells.binding(f, name)?;
@@ -135,6 +139,14 @@ impl ForwardingCall {
                 == Some(fqn)
         };
         let held = match defs.get(&object)? {
+            InstKind::MakeClosure {
+                func_id: Some(id), ..
+            } => {
+                // Calling a class statement's object makes another object.
+                let made = Some(ir.function(*id)).filter(|g| !g.is_class_body)?;
+                let callee = format!("{}.{}", decls.module_name, made.qualname);
+                return Self::binding(callee, Vec::new(), args, kwargs, *star_from, param);
+            }
             InstKind::Call {
                 callee_var: Some(p),
                 args,
@@ -233,7 +245,7 @@ fn called_global<'d>(
 }
 
 /// What the functions of a module bind to the closure cells their nested scopes read, found once
-/// per enclosing function for every closure of the module ([`ForwardingCall::through_partial`]).
+/// per enclosing function for every closure of the module ([`ForwardingCall::through_closure`]).
 pub(super) struct Cells<'i> {
     ir: &'i ModuleIr,
     /// The cells a scope nested in the function binding them binds again (`nonlocal`, or an
