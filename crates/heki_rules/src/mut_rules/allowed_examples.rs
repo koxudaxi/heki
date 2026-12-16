@@ -196,7 +196,7 @@ fn public_function(func: &FuncKey) -> bool {
 /// reading them reads nothing of the project's declarations a later edit could change.
 pub(super) fn place_functions<'a>(
     cx: &CheckContext<'a>,
-    names: impl Fn(&FuncKey) -> bool,
+    names: impl Fn(&FuncKey) -> bool + Sync,
 ) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary)> {
     let found = place_functions_with(cx, |key| names(key).then_some(()));
     found.into_iter().map(|(k, p, s, ())| (k, p, s)).collect()
@@ -206,7 +206,7 @@ pub(super) fn place_functions<'a>(
 /// the contracts (`key` of their allowance, in the order given) that name it as a place
 /// ([`Allowance::names_place`]): one pass over the functions answers for every contract, and a
 /// contract `wanted` leaves out (one no report wants a function of) is not asked.
-pub(super) fn placed_functions<'a, 'r, K: Copy + 'r>(
+pub(super) fn placed_functions<'a, 'r, K: Copy + Send + Sync + 'r>(
     cx: &CheckContext<'a>,
     allowances: impl Iterator<Item = (K, &'r Allowance)>,
     wanted: impl Fn(&K) -> bool,
@@ -223,22 +223,23 @@ pub(super) fn placed_functions<'a, 'r, K: Copy + 'r>(
 
 /// The functions of [`place_functions`], each with what `names` finds for it (`None`: not a
 /// place).
-fn place_functions_with<'a, T>(
+fn place_functions_with<'a, T: Send>(
     cx: &CheckContext<'a>,
-    names: impl Fn(&FuncKey) -> Option<T>,
+    names: impl Fn(&FuncKey) -> Option<T> + Sync,
 ) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary, T)> {
-    cx.index
-        .files
-        .iter()
-        .flat_map(|(path, file)| {
-            let declared = |key: &FuncKey| file.decls.functions.contains_key(&key.qualname);
-            (file.functions.iter())
-                .filter(move |(key, _)| declared(key))
-                .map(move |(key, s)| (key, path.as_path(), &**s))
-        })
-        .filter(|(key, path, _)| cx.index.file_of(key) == Some(path) && public_function(key))
-        .filter_map(|(key, path, s)| Some((key, path, s, names(key)?)))
-        .collect()
+    // One task per file, in the judgment that asked; the files' order is kept, as the serial
+    // walk had it.
+    let files: Vec<_> = cx.index.files.iter().collect();
+    let per_file = crate::allowance_uses::par::each(files, |(path, file)| {
+        let declared = |key: &FuncKey| file.decls.functions.contains_key(&key.qualname);
+        (file.functions.iter())
+            .filter(move |(key, _)| declared(key))
+            .map(move |(key, s)| (key, path.as_path(), &**s))
+            .filter(|(key, path, _)| cx.index.file_of(key) == Some(path) && public_function(key))
+            .filter_map(|(key, path, s)| Some((key, path, s, names(key)?)))
+            .collect::<Vec<_>>()
+    });
+    per_file.into_iter().flatten().collect()
 }
 
 /// The functions one kind of owner contract accepts as places to access its targets from

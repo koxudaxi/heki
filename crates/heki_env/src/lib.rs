@@ -1517,8 +1517,13 @@ impl ConfigLayout {
     /// returned are the folded tables, and its errors name the file and line as written.
     pub fn parse(self, path: &Path, text: &str, root: &Path) -> Result<HekiConfig, ConfigError> {
         let lambda_tables = |error| fold::with_lambda_tables(error, self, path, text, root);
-        let written = self.read(path, text, root).map_err(lambda_tables)?;
-        let files = fold::read_files(self, path, text, root).map_err(lambda_tables)?;
+        let doc = Self::syntax(path, text).map_err(lambda_tables)?;
+        let written = self
+            .read_parsed(path, text, &doc, root)
+            .map_err(lambda_tables)?;
+        // The syntax tree is handed on to the fold, which reads the main file's includes and
+        // tables from it.
+        let files = fold::read_files(self, path, text, Some(doc), root).map_err(lambda_tables)?;
         let folded = fold::fold(&files, root)?;
         let mut config = match folded.text {
             None => HekiConfig {
@@ -1542,11 +1547,26 @@ impl ConfigLayout {
 
     /// The configuration of `text` as written: the defaults tables are read, not yet applied.
     fn read(self, path: &Path, text: &str, root: &Path) -> Result<HekiConfig, ConfigError> {
-        let doc = toml_edit::Document::parse(text).map_err(|e| ConfigError::Syntax {
+        self.read_parsed(path, text, &Self::syntax(path, text)?, root)
+    }
+
+    /// The syntax tree of `text`, the contents of `path`.
+    fn syntax(path: &Path, text: &str) -> Result<toml_edit::Document<String>, ConfigError> {
+        toml_edit::Document::parse(text.to_owned()).map_err(|e| ConfigError::Syntax {
             path: path.to_path_buf(),
             position: e.span().map(|s| problem::line_column(text, s.start)),
             message: e.message().trim().replace('\n', "; "),
-        })?;
+        })
+    }
+
+    /// [`Self::read`] of `text` with its syntax tree `doc`.
+    fn read_parsed(
+        self,
+        path: &Path,
+        text: &str,
+        doc: &toml_edit::Document<String>,
+        root: &Path,
+    ) -> Result<HekiConfig, ConfigError> {
         schema::check_keys(self, path, text, doc.as_table())?;
         let toml_error = |cause: toml::de::Error| {
             let offset = cause.span().map(|s| s.start);
@@ -1615,13 +1635,13 @@ impl ConfigLayout {
             reason: None,
         };
         Ok(HekiConfig {
-            src_places: self.src_lines(&doc, text).into_iter().map(place).collect(),
+            src_places: self.src_lines(doc, text).into_iter().map(place).collect(),
             ..config
         })
     }
 
     /// The line of each entry of the `src` setting in `text`.
-    fn src_lines(self, doc: &toml_edit::Document<&str>, text: &str) -> Vec<u32> {
+    fn src_lines(self, doc: &toml_edit::Document<String>, text: &str) -> Vec<u32> {
         let table = match self.table_prefix() {
             Some(prefix) => prefix
                 .split('.')
