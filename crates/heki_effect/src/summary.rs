@@ -3165,8 +3165,8 @@ impl<'a> Extractor<'a> {
 
     /// The parameters (bit `i`) whose elements a loop of the function over the parameter, or
     /// over a shallow copy of it, yields as `var` (`for group in groups:` binds `group`): a
-    /// change of `var`'s own items (`group.remove(x)`) changes a container the caller's argument
-    /// holds, which a shallow copy of the argument shares
+    /// change of `var`'s own items (`group.remove(x)`, `group[0] = v`) changes a container the
+    /// caller's argument holds, which a shallow copy of the argument shares
     /// ([`crate::EffectSummary::indexed_element_params`]).
     fn iterated_containers(&self, var: VarId) -> u64 {
         let kind = |v: VarId| self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
@@ -10540,7 +10540,11 @@ impl<'a> Extractor<'a> {
             }
             Some((i, Some(path))) => self.change_below_param_attr(i, path, span),
             None => {
-                self.summary.indexed_element_params |= self.iterated_containers(var);
+                // A store under a constant string key sets a field of a record (`row["done"] =
+                // True`), as an attribute store does.
+                if const_key.is_none() {
+                    self.summary.indexed_element_params |= self.iterated_containers(var);
+                }
                 self.change_param_element(Some(var), true, span);
             }
         }

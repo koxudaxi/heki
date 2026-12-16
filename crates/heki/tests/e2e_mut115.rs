@@ -3186,8 +3186,9 @@ fn mut115_reads_a_helper_iterating_the_copy_as_a_loop_over_it() {
 /// Helpers handed a copy of the caller's list of lists that change the inner lists they iterate
 /// (`group.remove(x)`, an item store or delete): a shallow copy shares those lists, so the
 /// caller's lists change, also for a working copy handed to such a helper on each turn and read
-/// again. A helper setting an attribute of each element it iterates changes them as a loop over
-/// the copy would, on purpose, and the function's own loop over its copy is not reported.
+/// again. A helper setting an attribute of each element it iterates, or a field of a record
+/// under a constant key (`row["done"] = True`), changes them as a loop over the copy would, on
+/// purpose, and the function's own loop over its copy is not reported.
 const INNER_LISTS: &str = r#"def _drop_pair(groups, index):
     for group in groups:
         if index in group:
@@ -3250,6 +3251,16 @@ def canonical_inline(groups, order):
             if index in group:
                 group.remove(index)
     return result
+
+
+def mark_rows(rows):
+    for row in rows:
+        row["done"] = True
+        del row["pending"]
+
+
+def rows_marked(rows):
+    mark_rows(list(rows))
 "#;
 
 #[test]

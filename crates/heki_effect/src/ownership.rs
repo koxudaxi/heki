@@ -680,7 +680,7 @@ pub(crate) fn origins_of<'i>(
     // stepped into its items through one (`G["k"]`): the item of a global it may be.
     let mut seen: FxHashSet<(Root, Option<&str>)> = FxHashSet::default();
     let mut work: Vec<(Root, Option<&str>)> = roots.iter().map(|r| (*r, None)).collect();
-    // The items of globals the held objects found are (`None`: one held elsewhere).
+    // Per held object found, the item of a global it is (`None`: one held elsewhere).
     let mut slots: Vec<Option<(&str, &str)>> = Vec::new();
     while let Some(((var, part, at), key)) = work.pop() {
         if !seen.insert(((var, part, at), key)) {
@@ -699,10 +699,7 @@ pub(crate) fn origins_of<'i>(
                     out.known.elements |= 1u64 << i;
                 }
                 (ParamRole::Packed, Part::Object) => out.known.new = true,
-                _ => {
-                    out.known.held = true;
-                    slots.push(None);
-                }
+                _ => slots.push(None),
             }
             continue;
         }
@@ -718,10 +715,7 @@ pub(crate) fn origins_of<'i>(
                         let key = store_key.filter(|_| part == Part::Object);
                         work.push(((*c, Part::Element, None), key));
                     }
-                    Place::Global(_) | Place::Cell(_) => {
-                        out.known.held = true;
-                        slots.push(None);
-                    }
+                    Place::Global(_) | Place::Cell(_) => slots.push(None),
                 }
             }
             if stored {
@@ -750,13 +744,10 @@ pub(crate) fn origins_of<'i>(
                     work.extend(copied.iter().map(|v| ((*v, Part::Element, at), None)))
                 }
             },
-            Source::Held(holder) => {
-                out.known.held = true;
-                slots.push(match holder {
-                    Holder::Global(g) if part == Part::Element => key.map(|k| (g, k)),
-                    _ => None,
-                });
-            }
+            Source::Held(holder) => slots.push(match holder {
+                Holder::Global(g) if part == Part::Element => key.map(|k| (g, k)),
+                _ => None,
+            }),
             Source::Same(v) => work.push(((v, part, at), key)),
             Source::Element(v) => work.push(((v, Part::Element, at), item())),
             Source::ElementOr(v, default) => {
@@ -764,7 +755,6 @@ pub(crate) fn origins_of<'i>(
                 work.push(((default, part, at), key));
             }
             Source::HeldOr(_, default) => {
-                out.known.held = true;
                 slots.push(None);
                 work.push(((default, part, at), key));
             }
@@ -777,6 +767,7 @@ pub(crate) fn origins_of<'i>(
             Source::Unknown => {}
         }
     }
+    out.known.held |= !slots.is_empty();
     out.held_in = match slots.split_first() {
         Some((Some((global, key)), rest)) if rest.iter().all(|s| *s == Some((global, key))) => {
             Some(HeldSlot {

@@ -3007,7 +3007,8 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 /// object where it does not fill the cache. A caller that removes the item (`pop`, `del`) after
 /// the call and before the change, on every path, changes an object nothing else holds. A removal
 /// before the call, of another key, on one branch, after the change, or of another module's
-/// global leaves the report.
+/// global leaves the report, and so does a callee that may also return state kept elsewhere (an
+/// item of its `*args`, an attribute, a global it rebinds) or what another call returns.
 const REMOVED_FROM_THE_CACHE: &str = r#"_context = {}
 
 
@@ -3098,6 +3099,41 @@ def popped_after(path, ip, alias):
     hosts = _list_hosts(path)
     hosts.setdefault(ip, []).append(alias)
     _context.pop("hosts", None)
+
+
+_state = object()
+_last = None
+
+
+def _mixed(path, *extra):
+    try:
+        return _context["hosts"]
+    except KeyError:
+        pass
+    if extra:
+        return extra[0]
+    if path is None:
+        return getattr(_state, "hosts", {})
+    global _last
+    made = {}
+    _last = made
+    return made
+
+
+def add_mixed(path, ip):
+    hosts = _mixed(path)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _wrapped(path):
+    return _list_hosts(path)
+
+
+def add_wrapped(path, ip):
+    hosts = _wrapped(path)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
 "#;
 
 const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
@@ -3127,6 +3163,8 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
             d(s, 77, "other_key", "hosts"),
             d(s, 84, "one_branch", "hosts"),
             d(s, 89, "popped_after", "hosts"),
+            d(s, 115, "add_mixed", "hosts"),
+            d(s, 125, "add_wrapped", "hosts"),
         ],
         "{diags:#?}"
     );
