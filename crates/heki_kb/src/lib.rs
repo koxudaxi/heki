@@ -305,6 +305,13 @@ pub enum ExecEffectKind {
     /// A write to the program's output: a warning, a log record, `print`, a write to
     /// `sys.stdout` or `sys.stderr`. Kept only while a reader of it runs (`heki inspect`).
     Output,
+    /// A start of a child process or a program in place of this one (`[[starts]]` with
+    /// `party = "process"`). Kept only while a reader of it runs (`heki inspect`). No catalog
+    /// entry names it among its `effects`.
+    ProcessStart,
+    /// A start of a thread, or of a worker thread of a pool (`[[starts]]` with
+    /// `party = "thread"`). Kept as [`Self::ProcessStart`] is.
+    ThreadStart,
 }
 
 impl ExecEffectKind {
@@ -319,6 +326,8 @@ impl ExecEffectKind {
         Self::BlockingFs,
     ];
 
+    /// The effects a catalog entry or `[[tool.heki.ecosystem]]` names among its `effects`: every
+    /// kind but the starts, which the `[[starts]]` rows give.
     pub const ALL: &[Self] = &[
         Self::BlockingNet,
         Self::BlockingDb,
@@ -347,7 +356,14 @@ impl ExecEffectKind {
             Self::QuadraticRealloc => "quadratic_realloc",
             Self::Checkpoint => "checkpoint",
             Self::Output => "output",
+            Self::ProcessStart => "process_start",
+            Self::ThreadStart => "thread_start",
         }
+    }
+
+    /// Whether the effect is a start of a party ([`Self::ProcessStart`], [`Self::ThreadStart`]).
+    pub const fn is_start(self) -> bool {
+        matches!(self, Self::ProcessStart | Self::ThreadStart)
     }
 
     /// Whether the effect is one of [`Self::BLOCKING`].
@@ -370,7 +386,11 @@ impl ExecEffectKind {
             | Self::BlockingFs
             | Self::DbQuery
             | Self::Checkpoint => true,
-            Self::UnpooledClientAlloc | Self::QuadraticRealloc | Self::Output => false,
+            Self::UnpooledClientAlloc
+            | Self::QuadraticRealloc
+            | Self::Output
+            | Self::ProcessStart
+            | Self::ThreadStart => false,
         }
     }
 
@@ -387,7 +407,9 @@ impl ExecEffectKind {
             | Self::DbQuery
             | Self::QuadraticRealloc
             | Self::Checkpoint
-            | Self::Output => None,
+            | Self::Output
+            | Self::ProcessStart
+            | Self::ThreadStart => None,
         }
     }
 
@@ -395,7 +417,10 @@ impl ExecEffectKind {
     pub fn from_kb_name(name: &str) -> Result<Self, KbError> {
         let de: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
             name.into_deserializer();
-        Self::deserialize(de).map_err(|_| KbError::InvalidEffect(name.to_owned()))
+        Self::deserialize(de)
+            .ok()
+            .filter(|e| Self::ALL.contains(e))
+            .ok_or_else(|| KbError::InvalidEffect(name.to_owned()))
     }
 }
 
@@ -1131,6 +1156,79 @@ pub enum RunsOn {
     /// In another process, on copies of what it is handed: it shares no memory with the
     /// caller's threads (`multiprocessing.Process(target=f)`, a process pool's `submit(f)`).
     Process,
+}
+
+/// A library call that starts a party beside the code calling it (`[[starts]]`): a child
+/// process, a program in place of the running one, a thread, or the workers of a pool. The row
+/// says where the call takes what it hands the party (its command line, environment, working
+/// directory, or the callable it runs) and which object ends the party. A table beside the
+/// entries: the call needs no entry, and only the readers of starts look it up
+/// (`heki inspect`), so a row changes nothing `heki check` computes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Starts {
+    /// The callable, as call resolution names it (`subprocess.Popen`, `threading.Thread.start`).
+    pub symbol: String,
+    pub party: Party,
+    /// The argument giving the program and its arguments, or the command a shell runs.
+    #[serde(default)]
+    pub argv: Option<ArgSlot>,
+    /// The argument giving the party's environment variables.
+    #[serde(default)]
+    pub env: Option<ArgSlot>,
+    /// The argument giving the party's working directory.
+    #[serde(default)]
+    pub cwd: Option<ArgSlot>,
+    /// The argument giving the callable the party runs (`executor.submit(fn)`). A thread or
+    /// process object runs the callable its construction is handed (`[[calls_unawaited]]`).
+    #[serde(default)]
+    pub target: Option<ArgSlot>,
+    /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
+    #[serde(default)]
+    pub waits: bool,
+    /// The object whose methods end the party, when heki follows one: none for a process id
+    /// (`os.fork`).
+    #[serde(default)]
+    pub handle: Option<PartyHandle>,
+    /// The methods of [`Self::handle`] that end the party (`wait`, `join`); `__exit__` stands
+    /// for the end of a `with` statement over it.
+    #[serde(default)]
+    pub ends: Vec<String>,
+}
+
+impl Starts {
+    /// The effects a call of the row has ([`ExecEffectKind::is_start`]).
+    pub fn effects(&self) -> &'static [ExecEffectKind] {
+        match self.party {
+            Party::Process => &[ExecEffectKind::ProcessStart],
+            Party::Thread => &[ExecEffectKind::ThreadStart],
+            Party::ThreadOrProcess => &[ExecEffectKind::ThreadStart, ExecEffectKind::ProcessStart],
+        }
+    }
+}
+
+/// What a call of a [`Starts`] row starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Party {
+    /// A child process, or a program in place of the running one (`os.execv`).
+    Process,
+    /// A thread of the process, or a worker thread of a pool.
+    Thread,
+    /// A worker of a pool that may run threads or processes (`concurrent.futures.Executor`,
+    /// the base of both pools).
+    ThreadOrProcess,
+}
+
+/// The object whose methods end the party a [`Starts`] call starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PartyHandle {
+    /// What the call returns, awaited when the call is (`subprocess.Popen`,
+    /// `asyncio.create_subprocess_exec`).
+    Result,
+    /// The object whose method the call is (`Thread.start`, `executor.submit`).
+    Receiver,
 }
 
 /// The call whose result a call hands back (`EcosystemEntry::result_of`): of the callable at
@@ -2306,6 +2404,8 @@ struct EcosystemKbFile {
     declared_fields: Vec<DeclaredFields>,
     #[serde(default)]
     annotation_readers: Vec<AnnotationReaders>,
+    #[serde(default)]
+    starts: Vec<Starts>,
 }
 
 fn parse_ecosystem_file(file: &'static str, text: &str) -> Result<EcosystemKbFile, KbError> {
@@ -2363,6 +2463,9 @@ pub struct EffectiveEcosystemKb {
     /// The library calls replacing an attribute or an item, by symbol ([`Patch`]).
     #[serde(default)]
     pub patches: BTreeMap<String, Patch>,
+    /// The library calls starting a process or a thread, by symbol ([`Starts`]).
+    #[serde(default)]
+    pub starts: BTreeMap<String, Starts>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -2491,6 +2594,7 @@ impl EffectiveEcosystemKb {
             fixtures: None,
             getattr_objects: BTreeMap::new(),
             patches: BTreeMap::new(),
+            starts: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
             requires: Vec::new(),
@@ -2522,6 +2626,7 @@ impl EffectiveEcosystemKb {
         let mut fixture_rows = Vec::new();
         let mut getattr_objects = BTreeMap::new();
         let mut patches = BTreeMap::new();
+        let mut starts = BTreeMap::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         let mut requires = Vec::new();
@@ -2543,6 +2648,7 @@ impl EffectiveEcosystemKb {
                     .map(|o| (o.symbol, o.class)),
             );
             patches.extend(parsed.patches.into_iter().map(|p| (p.symbol.clone(), p)));
+            starts.extend(parsed.starts.into_iter().map(|s| (s.symbol.clone(), s)));
             opaque_packages.extend(parsed.opaque_packages);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
@@ -2594,6 +2700,7 @@ impl EffectiveEcosystemKb {
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let patched = serde_json::to_string(&patches).unwrap_or_default();
+        let started = serde_json::to_string(&starts).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let required = serde_json::to_string(&requires).unwrap_or_default();
         let mut stub_digest = blake3::Hasher::new();
@@ -2603,7 +2710,7 @@ impl EffectiveEcosystemKb {
         let stubs = stub_digest.finalize().to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{patterns}|{held}|{fixtures}|{served}|{patched}|{provided}|{required}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{patterns}|{held}|{fixtures}|{served}|{patched}|{started}|{provided}|{required}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -2622,6 +2729,7 @@ impl EffectiveEcosystemKb {
         kb.fixture_rows = fixture_rows;
         kb.getattr_objects = getattr_objects;
         kb.patches = patches;
+        kb.starts = starts;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.requires = requires;
@@ -2653,11 +2761,12 @@ impl EffectiveEcosystemKb {
     }
 
     /// Whether any row of the catalog names the library name `symbol`: an entry, or a row of
-    /// one of the tables keyed by symbol ([`Patch`], [`Invokes`], [`CachedPropertyDecorator`],
-    /// [`UnawaitedCall`], [`HeldClass`]).
+    /// one of the tables keyed by symbol ([`Patch`], [`Starts`], [`Invokes`],
+    /// [`CachedPropertyDecorator`], [`UnawaitedCall`], [`HeldClass`]).
     pub fn names_symbol(&self, symbol: &str) -> bool {
         self.entries.contains_key(symbol)
             || self.patches.contains_key(symbol)
+            || self.starts.contains_key(symbol)
             || self.invokes.contains_key(symbol)
             || self.cached_properties.contains_key(symbol)
             || self.calls_unawaited.contains_key(symbol)
@@ -2907,6 +3016,11 @@ impl EffectiveEcosystemKb {
     /// ([`Patch`]).
     pub fn patch(&self, symbol: &str) -> Option<&Patch> {
         self.patches.get(symbol)
+    }
+
+    /// The row of the library call `symbol` when it starts a process or a thread.
+    pub fn starts(&self, symbol: &str) -> Option<&Starts> {
+        self.starts.get(symbol)
     }
 
     /// The catalog under the project's pytest setup: the fixtures of pytest's own rows and of
@@ -10530,6 +10644,25 @@ mod tests {
     fn every_effect_name_parses_back() {
         for kind in ExecEffectKind::ALL {
             assert_eq!(ExecEffectKind::from_kb_name(kind.name()).ok(), Some(*kind));
+        }
+        // The starts come from `[[starts]]` rows, never from a list of effects.
+        for kind in [ExecEffectKind::ProcessStart, ExecEffectKind::ThreadStart] {
+            assert!(
+                ExecEffectKind::from_kb_name(kind.name()).is_err(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// A `[[starts]]` row names the methods ending its party exactly when it names the object
+    /// they are called on, and a call waiting for its party names neither.
+    #[test]
+    fn a_start_row_names_its_ends_with_its_object() {
+        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        assert!(kb.starts("subprocess.Popen").is_some());
+        for row in kb.starts.values() {
+            assert_eq!(row.handle.is_some(), !row.ends.is_empty(), "{}", row.symbol);
+            assert!(!(row.waits && row.handle.is_some()), "{}", row.symbol);
         }
     }
 }

@@ -26,8 +26,8 @@ cases = [
 opaque_to_layer3 = true
 
 # --- Subprocess ---
-# `subprocess.Popen` itself spawns without blocking and is deliberately NOT registered;
-# only `.wait()` / `.communicate()` block (a corpus measurement).
+# `subprocess.Popen` itself spawns without blocking and has no entry. Only `.wait()` and
+# `.communicate()` block (a corpus measurement). The process it starts is a `[[starts]]` row.
 
 [[entries]]
 symbol = "subprocess.run"
@@ -5673,3 +5673,270 @@ opaque_to_layer3 = true
 symbol = "typing.MutableMapping.__setattr__"
 stores_on_instance = true
 opaque_to_layer3 = true
+
+# --- Process and thread starts (`heki inspect`) ---
+# A call that starts a party beside the code calling it: a child process, a program in place of
+# the running one (`os.exec*`), a thread, or the workers of a pool. `argv`, `env`, `cwd` and
+# `target` name the arguments handing the party its command line, environment, working
+# directory, or callable (a thread or process object runs the callable its construction is
+# handed: `[[calls_unawaited]]`). `waits` says the call waits for the party to end. Otherwise
+# `handle` names the object whose methods in `ends` end it (`__exit__`: the end of a `with`
+# over it). A process id (`os.fork`, `os.spawn*`) is no handle heki follows.
+
+[[starts]]
+symbol = "subprocess.Popen"
+party = "process"
+argv = { arg = 0, param = "args" }
+cwd = { arg = 9, param = "cwd" }
+env = { arg = 10, param = "env" }
+handle = "result"
+ends = ["wait", "communicate", "__exit__"]
+
+[[starts]]
+symbol = "subprocess.run"
+party = "process"
+argv = { arg = 0, param = "args" }
+cwd = { param = "cwd" }
+env = { param = "env" }
+waits = true
+
+[[starts]]
+symbol = "subprocess.call"
+party = "process"
+argv = { arg = 0, param = "args" }
+cwd = { param = "cwd" }
+env = { param = "env" }
+waits = true
+
+[[starts]]
+symbol = "subprocess.check_call"
+party = "process"
+argv = { arg = 0, param = "args" }
+cwd = { param = "cwd" }
+env = { param = "env" }
+waits = true
+
+[[starts]]
+symbol = "subprocess.check_output"
+party = "process"
+argv = { arg = 0, param = "args" }
+cwd = { param = "cwd" }
+env = { param = "env" }
+waits = true
+
+[[starts]]
+symbol = "subprocess.getoutput"
+party = "process"
+argv = { arg = 0, param = "cmd" }
+waits = true
+
+[[starts]]
+symbol = "subprocess.getstatusoutput"
+party = "process"
+argv = { arg = 0, param = "cmd" }
+waits = true
+
+[[starts]]
+symbol = "asyncio.create_subprocess_exec"
+party = "process"
+argv = { arg = 0, param = "program" }
+cwd = { param = "cwd" }
+env = { param = "env" }
+handle = "result"
+ends = ["wait", "communicate"]
+
+[[starts]]
+symbol = "asyncio.create_subprocess_shell"
+party = "process"
+argv = { arg = 0, param = "cmd" }
+cwd = { param = "cwd" }
+env = { param = "env" }
+handle = "result"
+ends = ["wait", "communicate"]
+
+[[starts]]
+symbol = "os.system"
+party = "process"
+argv = { arg = 0, param = "command" }
+waits = true
+
+[[starts]]
+symbol = "os.popen"
+party = "process"
+argv = { arg = 0, param = "cmd" }
+handle = "result"
+ends = ["close", "__exit__"]
+
+[[starts]]
+symbol = "os.fork"
+party = "process"
+
+[[starts]]
+symbol = "os.forkpty"
+party = "process"
+
+[[starts]]
+symbol = "os.posix_spawn"
+party = "process"
+argv = { arg = 1, param = "argv" }
+env = { arg = 2, param = "env" }
+
+[[starts]]
+symbol = "os.posix_spawnp"
+party = "process"
+argv = { arg = 1, param = "argv" }
+env = { arg = 2, param = "env" }
+
+[[starts]]
+symbol = "os.spawnl"
+party = "process"
+
+[[starts]]
+symbol = "os.spawnle"
+party = "process"
+
+[[starts]]
+symbol = "os.spawnlp"
+party = "process"
+
+[[starts]]
+symbol = "os.spawnlpe"
+party = "process"
+
+[[starts]]
+symbol = "os.spawnv"
+party = "process"
+argv = { arg = 2, param = "args" }
+
+[[starts]]
+symbol = "os.spawnve"
+party = "process"
+argv = { arg = 2, param = "args" }
+env = { arg = 3, param = "env" }
+
+[[starts]]
+symbol = "os.spawnvp"
+party = "process"
+argv = { arg = 2, param = "args" }
+
+[[starts]]
+symbol = "os.spawnvpe"
+party = "process"
+argv = { arg = 2, param = "args" }
+env = { arg = 3, param = "env" }
+
+[[starts]]
+symbol = "os.execl"
+party = "process"
+
+[[starts]]
+symbol = "os.execle"
+party = "process"
+
+[[starts]]
+symbol = "os.execlp"
+party = "process"
+
+[[starts]]
+symbol = "os.execlpe"
+party = "process"
+
+[[starts]]
+symbol = "os.execv"
+party = "process"
+argv = { arg = 1, param = "argv" }
+
+[[starts]]
+symbol = "os.execve"
+party = "process"
+argv = { arg = 1, param = "argv" }
+env = { arg = 2, param = "env" }
+
+[[starts]]
+symbol = "os.execvp"
+party = "process"
+argv = { arg = 1, param = "args" }
+
+[[starts]]
+symbol = "os.execvpe"
+party = "process"
+argv = { arg = 1, param = "args" }
+env = { arg = 2, param = "env" }
+
+[[starts]]
+symbol = "threading.Thread.start"
+party = "thread"
+handle = "receiver"
+ends = ["join"]
+
+[[starts]]
+symbol = "threading.Timer.start"
+party = "thread"
+handle = "receiver"
+ends = ["join"]
+
+[[starts]]
+symbol = "multiprocessing.Process.start"
+party = "process"
+handle = "receiver"
+ends = ["join"]
+
+[[starts]]
+symbol = "multiprocessing.Pool"
+party = "process"
+handle = "result"
+ends = ["join", "terminate", "__exit__"]
+
+[[starts]]
+symbol = "multiprocessing.pool.Pool"
+party = "process"
+handle = "result"
+ends = ["join", "terminate", "__exit__"]
+
+[[starts]]
+symbol = "multiprocessing.pool.ThreadPool"
+party = "thread"
+handle = "result"
+ends = ["join", "terminate", "__exit__"]
+
+[[starts]]
+symbol = "concurrent.futures.ThreadPoolExecutor.submit"
+party = "thread"
+target = { arg = 0 }
+handle = "receiver"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "concurrent.futures.ThreadPoolExecutor.map"
+party = "thread"
+target = { arg = 0, param = "fn" }
+handle = "receiver"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "concurrent.futures.ProcessPoolExecutor.submit"
+party = "process"
+target = { arg = 0 }
+handle = "receiver"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "concurrent.futures.ProcessPoolExecutor.map"
+party = "process"
+target = { arg = 0, param = "fn" }
+handle = "receiver"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "concurrent.futures.Executor.submit"
+party = "thread-or-process"
+target = { arg = 0 }
+handle = "receiver"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "concurrent.futures.Executor.map"
+party = "thread-or-process"
+target = { arg = 0, param = "fn" }
+handle = "receiver"
+ends = ["shutdown", "__exit__"]
