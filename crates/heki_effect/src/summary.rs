@@ -69,7 +69,7 @@ use heki_kb::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
-use std::cell::{LazyCell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -1673,12 +1673,19 @@ struct Extractor<'a> {
     param_origins: Vec<ArgOrigin>,
     /// Unresolved writes waiting for the answer of their construction query.
     pending_unresolved: Vec<(UnresolvedWriteSite, usize)>,
-    /// Whether the construction queries can be answered with anything but "no": the function
-    /// allocates (a call returning a project-class instance, a copy), or it is a private helper
-    /// (its writes to its parameters are reported at callers that may hand it new objects), or an
-    /// effect boundary judges the objects the calls into a function hand it
-    /// ([`Contracts::judges_handed_objects`]) and the function has parameters or allocates.
+    /// Whether the visit records the allocations and escapes the construction queries are
+    /// answered from, and asks them: the function may allocate (a call returning an instance, a
+    /// copy), or it is a private helper (its writes to its parameters are reported at callers
+    /// that may hand it new objects), or an effect boundary judges the objects the calls into a
+    /// function hand it ([`Contracts::judges_handed_objects`]) and the function has parameters.
     track: bool,
+    /// Whether the answers of the construction queries are kept; otherwise each is "no". Set
+    /// before the visit for a private helper, a function a boundary judging handed objects
+    /// calls with parameters, and one that hands an object that may be new to a helper or
+    /// returns one ([`Self::constructs_something`]); and by the visit at a write it asks about
+    /// on an object that may be new ([`Self::write_query`]), so the change is the one the write
+    /// site records.
+    constructs: bool,
     /// Variables that may hold what a call returns that may be a new object (a superset of the
     /// allocations `Recorder` learns while visiting), through copies and phis: only they and the
     /// parameters are asked about.
@@ -2243,6 +2250,7 @@ impl<'a> Extractor<'a> {
             param_origins: Vec::new(),
             pending_unresolved: Vec::new(),
             track: false,
+            constructs: false,
             maybe_new: FxHashSet::default(),
             unpacked: FxHashMap::default(),
             unpacked_displays: FxHashSet::default(),
@@ -2283,7 +2291,9 @@ impl<'a> Extractor<'a> {
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects());
-        ex.track = ex.ownership && ex.may_construct(handed);
+        if ex.ownership {
+            ex.may_construct(handed);
+        }
         ex.build_same_objects();
         ex.build_may_params();
         ex.build_fresh();
@@ -7559,6 +7569,17 @@ impl<'a> Extractor<'a> {
     /// construction of its typed writes, `ArgOrigin::new_object` of its call arguments, and
     /// `EffectSummary::returns_new`.
     fn resolve_construction(&mut self) {
+        // A function that constructs nothing its contracts see answers every query "no", as
+        // one whose visit asked none.
+        if !self.constructs {
+            let sites = std::mem::take(&mut self.pending_sites).into_iter();
+            (self.summary.typed_field_write_sites).extend(sites.map(|p| p.site));
+            let unresolved = std::mem::take(&mut self.pending_unresolved).into_iter();
+            (self.summary.unresolved_write_sites).extend(unresolved.map(|(site, _)| site));
+            self.pending_receivers.clear();
+            self.pending_args.clear();
+            return;
+        }
         let mut rec = std::mem::take(&mut self.rec);
         for (item, elem) in &self.unpacked {
             rec.handed_back(*item, *elem);
@@ -7797,8 +7818,9 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// [`Self::track`], and [`Self::maybe_new`] when it is set.
-    fn may_construct(&mut self, handed: bool) -> bool {
+    /// [`Self::track`] and [`Self::constructs`] as known before the visit, and
+    /// [`Self::maybe_new`] when it is set.
+    fn may_construct(&mut self, handed: bool) {
         self.build_unpacked_displays();
         let mut seeds: FxHashSet<VarId> = FxHashSet::default();
         for i in self.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -7826,18 +7848,16 @@ impl<'a> Extractor<'a> {
         let synthetic = name.rsplit('.').next().is_some_and(|n| n.starts_with('<'));
         let private = crate::callgraph::is_private_name(name) || synthetic && name != "<module>";
         self.maybe_new = seeds;
-        private
-            || handed && !self.f.params.is_empty()
-            || !self.maybe_new.is_empty() && self.constructs_something(handed)
+        let always = private || handed && !self.f.params.is_empty();
+        self.track = always || !self.maybe_new.is_empty();
+        self.constructs = always || !self.maybe_new.is_empty() && self.constructs_something(handed);
     }
 
-    /// Whether a public function can construct what its contracts see: an object that may be
-    /// new is written (an attribute, `setattr`, a container one of its attributes holds, also
-    /// an entry of one a getter gives back, `o.options().append(x)` with
-    /// `return self.data["options"]`),
-    /// handed to a helper whose writes are reported here, or returned (a factory). When a
-    /// boundary follows public helpers, even a function with no parameters can hand a new
-    /// object to one of them.
+    /// Whether a public function constructs what its contracts see by handing an object that
+    /// may be new to a helper whose writes are reported here, or by returning one (a factory),
+    /// as known before its visit. When a boundary follows public helpers, even a function with
+    /// no parameters can hand a new object to one of them. A write of an object that may be new
+    /// is the visit's to tell ([`Self::write_query`]).
     fn constructs_something(&self, handed: bool) -> bool {
         let helper = |name: &str| handed || crate::callgraph::is_private_name(name);
         let new_argument = |args: &[VarId], kwargs: &[(Option<String>, VarId)]| {
@@ -7845,45 +7865,9 @@ impl<'a> Extractor<'a> {
                 .chain(kwargs.iter().map(|(_, v)| v))
                 .any(|a| self.may_be_new(*a))
         };
-        let mutated = |var: &VarId| {
-            (self.uses.get(var).into_iter().flatten())
-                .any(|u| self.changed_container(u) == Some(*var))
-        };
         let returned = self.f.blocks.iter().any(
             |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
         );
-        // A call or property read giving back an entry of a container of an object that may be
-        // new ([`Self::part_handed_back`]), changed here under any name it is bound to: the
-        // change a read of the entry makes, as below. The values a change may reach back to,
-        // through copies and the joins of branches (`a if c else b`), are found in one walk;
-        // past the budget every value may be one, and the construction query decides.
-        let changed: LazyCell<Option<FxHashSet<VarId>>, _> = LazyCell::new(|| {
-            let starts = (self.f.blocks.iter().flat_map(|b| &b.insts))
-                .filter_map(|i| self.changed_container(&i.kind));
-            let mut reached = FxHashSet::default();
-            let inputs = |v: VarId, next: &mut Vec<VarId>| {
-                if let Def::Phi(b, i) = self.shape.def(v) {
-                    let phi = &self.f.block(b).phis[i as usize];
-                    next.extend(phi.incoming.iter().map(|&(_, x)| x));
-                }
-                if let Some(InstKind::Copy { src, .. }) = self.shape.inst(v).map(|i| &i.kind) {
-                    next.push(*src);
-                }
-            };
-            let walked = reach(&self.walk_budget, starts, inputs, |v| {
-                reached.insert(v);
-                Visit::<()>::Expand
-            });
-            walked.map(|_| Some(reached)).open_means(None)
-        });
-        let changes_part_handed_back = |kind: &InstKind| {
-            kind.dst()
-                .is_some_and(|dst| changed.as_ref().is_none_or(|set| set.contains(&dst)))
-                && matches!(
-                    self.part_handed_back(kind),
-                    Some((_, holder, HandedPart::Entry { .. })) if self.may_be_new(holder)
-                )
-        };
         returned
             || self
                 .f
@@ -7891,11 +7875,6 @@ impl<'a> Extractor<'a> {
                 .iter()
                 .flat_map(|b| &b.insts)
                 .any(|i| match &i.kind {
-                    _ if changes_part_handed_back(&i.kind) => true,
-                    InstKind::AttrStore { obj, .. } | InstKind::AttrDelete { obj, .. } => {
-                        self.may_be_new(*obj)
-                    }
-                    InstKind::AttrLoad { dst, obj, .. } => self.may_be_new(*obj) && mutated(dst),
                     InstKind::MethodCall {
                         recv,
                         method,
@@ -7916,24 +7895,16 @@ impl<'a> Extractor<'a> {
                 })
     }
 
-    /// The container `kind` changes in place (`x.append(v)`, `x[k] = v`, `del x[k]`, `x += y` of
-    /// a container whose operator changes it) or reads an item of to change it
-    /// (`x[k].append(v)`), as [`Self::constructs_something`] counts a change of an object that
-    /// may be new.
-    fn changed_container(&self, kind: &InstKind) -> Option<VarId> {
-        match kind {
-            InstKind::MethodCall { recv, method, .. } if container_mutator(method) => Some(*recv),
-            InstKind::BinOp {
-                op,
-                lhs,
-                in_place: true,
-                ..
-            } if self.has_in_place_operator(*lhs, *op) => Some(*lhs),
-            InstKind::SubscriptStore { obj, .. }
-            | InstKind::SubscriptDelete { obj, .. }
-            | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
-            _ => None,
+    /// The construction query of a write of the object `var` holds, when one may be answered
+    /// with anything but "no" ([`Self::trackable`]). A write of an object that may be new keeps
+    /// the function's answers ([`Self::constructs`]): the visit, which normalizes the receiver
+    /// of each change and follows the values a getter hands out, tells which writes those are.
+    fn write_query(&mut self, var: VarId) -> Option<usize> {
+        if !(self.track && self.trackable(var)) {
+            return None;
         }
+        self.constructs |= self.may_be_new(var);
+        Some(self.rec.query(self.at(), var))
     }
 
     /// Whether `var` may hold what a call in [`Self::maybe_new`] returned: through copies; a
@@ -9569,8 +9540,7 @@ impl<'a> Extractor<'a> {
             passed: false,
         };
         // A site waiting for its answer joins the summary once the function is visited.
-        if let Some(holder) = obj.holder.filter(|h| self.track && self.trackable(*h)) {
-            let query = self.rec.query(self.at(), holder);
+        if let Some(query) = obj.holder.and_then(|h| self.write_query(h)) {
             self.pending_sites.push(PendingSite {
                 site,
                 query,
@@ -9949,8 +9919,7 @@ impl<'a> Extractor<'a> {
             name_param,
             entry: entry.map(Box::new),
         };
-        if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
-            let query = self.rec.query(self.at(), obj);
+        if let Some(query) = obj.and_then(|o| self.write_query(o)) {
             self.pending_unresolved.push((site, query));
             return;
         }

@@ -920,6 +920,103 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     );
 }
 
+const RECEIVED_GETTERS: &str = r#"from collections.abc import Sequence
+
+
+class Order:
+    def __init__(self) -> None:
+        self.data: dict[str, list[int]] = {"options": []}
+
+    def options(self) -> list[int]:
+        return self.data["options"]
+
+
+def options_of(order: Order) -> list[int]:
+    return order.data["options"]
+
+
+def options_seq(order: Order) -> Sequence[int]:
+    return order.data["options"]
+
+
+def same_list(items: list[int]) -> list[int]:
+    return items
+"#;
+
+const RECEIVED_USES: &str = r#"from pkg.model import Order, options_of, options_seq, same_list
+
+QUEUE: list[Order] = []
+
+
+def handed_back() -> None:
+    o = Order()
+    options = same_list(options_of(o))
+    options.append(1)
+    QUEUE.append(o)
+
+
+def unbound() -> None:
+    o = Order()
+    list.append(options_of(o), 1)
+    QUEUE.append(o)
+
+
+def narrowed() -> None:
+    o = Order()
+    options = options_seq(o)
+    if isinstance(options, list):
+        options += [1]
+    QUEUE.append(o)
+
+
+def handed_back_by_method() -> None:
+    o = Order()
+    same_list(o.options()).append(1)
+    QUEUE.append(o)
+
+
+def handed_back_param(o: Order) -> None:
+    options = same_list(options_of(o))
+    options.append(1)
+
+
+def unbound_param(o: Order) -> None:
+    list.append(options_of(o), 1)
+
+
+def narrowed_param(o: Order) -> None:
+    options = options_seq(o)
+    if isinstance(options, list):
+        options += [1]
+
+
+def handed_back_kept_first() -> None:
+    o = Order()
+    QUEUE.append(o)
+    list.append(same_list(options_of(o)), 1)
+"#;
+
+/// A change of an entry a getter hands out of an object the function makes, in any form the
+/// function's visit reads as a change of that entry: through a call handing its argument back,
+/// as the first argument of a builtin container's method looked up on the class, or by an
+/// in-place operator a type test narrows the receiver for. It constructs the object
+/// (`fresh-objects = "allow"`) while nothing else holds it, and is reported on an object the
+/// function is handed or one it kept before the change.
+#[test]
+fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
+    let p = Project::new("getters_entry_new_object_forms");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = ['pkg.model.Order.data[\"options\"]']\nallowed-writers = [\"pkg.model\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", RECEIVED_GETTERS)
+    .write("pkg/views.py", RECEIVED_USES);
+    let v = "pkg/views.py";
+    let entry = |line: u64| d(v, line, "MUT201", r#"pkg.model.Order.data["options"]"#);
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+}
+
 const ENTRY_GETTER_HELPERS: &str = r#"from pkg.model import Order
 
 
