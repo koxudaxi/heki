@@ -3379,12 +3379,15 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
     );
 }
 
-/// Something between the call and the removal that may keep the cached object elsewhere leaves
-/// it held after the removal: a project helper (here one rebinding the global and keeping the
-/// old dict, so the removal runs on the new one), also on one branch, and a store of the result
-/// through a conditional expression or a copy. So does a callee filling the cache under a key it
-/// does not spell with objects its caller hands it. The helper after the removal, the store after
-/// it, and a callee filling the cache with new objects under such a key leave the object free.
+/// What may keep the cached object elsewhere leaves it held after the removal: a project helper
+/// between the call and the removal (here one rebinding the global and keeping the old dict, so
+/// the removal runs on the new one), also on one branch, and a store of the result through a
+/// conditional expression or a copy before the removal, also on another path or in an earlier
+/// turn of a loop (the cache still holds the object, and the next call returns it). So does a
+/// callee filling the cache under a key it does not spell with objects its caller hands it, or
+/// with a new object it also stores under the item's key. The helper after the removal, the
+/// store after it, and a callee filling the cache with new objects under such a key alone
+/// leave the object free.
 const HELD_AFTER_THE_REMOVAL: &str = r#"_state = {"rows": []}
 _history = []
 
@@ -3490,6 +3493,43 @@ def flush_after(archive):
     _pending.pop("rows", None)
     _previous["rows"] = items if archive else []
     items.append(3)
+
+
+def retry(flags):
+    for skip in flags:
+        items = _pending_rows()
+        if skip:
+            _previous["last"] = items
+            continue
+        _pending.pop("rows", None)
+        items.append(4)
+
+
+def alternate(skip):
+    items = _pending_rows()
+    if skip:
+        _previous["last"] = items
+        return
+    _pending.pop("rows", None)
+    items.append(5)
+
+
+_marked = {}
+
+
+def _marked_rows(key, fresh):
+    if fresh:
+        return []
+    rows = []
+    _marked["rows"] = rows
+    _marked[key] = rows
+    return _marked["rows"]
+
+
+def mark(key, fresh):
+    items = _marked_rows(key, fresh)
+    _marked.pop("rows", None)
+    items.append(6)
 "#;
 
 #[test]
@@ -3507,6 +3547,9 @@ fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_remov
             d(s, 57, "process", "items"),
             d(s, 89, "flush", "items"),
             d(s, 98, "flush_kept", "items"),
+            d(s, 115, "retry", "items"),
+            d(s, 124, "alternate", "items"),
+            d(s, 142, "mark", "items"),
         ],
         "{diags:#?}"
     );

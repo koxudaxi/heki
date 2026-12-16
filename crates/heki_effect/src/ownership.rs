@@ -798,19 +798,24 @@ pub(crate) fn origins_of<'i>(
     // returns (`G["k"] = shared`, then `return G["k"]`), and so may one it made and stores in
     // another place too (`G["k"] = rows`, `other["k"] = rows`): asked once, by the walk from
     // the returns (only theirs is read). A store in the global under a key heki cannot read
-    // (`G[key] = value`) may be one in the item.
-    let item_of = |c: VarId, key: Option<&str>, g: &str, k: &str| {
-        key.is_none_or(|key| key == k)
+    // (`G[key] = value`) may be one in the item (`maybe`): an object the function did not make
+    // stored so counts, and so does one it made and stores so and in another place (or so
+    // twice), since such a store may be in another item.
+    let item_of = |c: VarId, key: Option<&str>, g: &str, k: &str, maybe: bool| {
+        (key == Some(k) || (maybe && key.is_none()))
             && matches!(source(c), Some(Source::Held(Holder::Global(n))) if n == g)
     };
     if roots.iter().any(|r| r.2.is_some())
         && let Some(Some((g, k))) = slots.first()
     {
         shared |= kept.iter().any(|(v, into)| {
-            let in_item = |(place, _, key): &(Place<'_>, heki_ir::BlockId, Option<&str>)| {
-                matches!(place, Place::Object(c) if item_of(*c, *key, g, k))
+            let in_item = |maybe: bool| {
+                move |(place, _, key): &(Place<'_>, heki_ir::BlockId, Option<&str>)| {
+                    matches!(place, Place::Object(c) if item_of(*c, *key, g, k, maybe))
+                }
             };
-            into.iter().any(in_item) && (!fresh(*v) || !into.iter().all(in_item))
+            into.iter().any(in_item(true))
+                && (!fresh(*v) || (into.len() > 1 && !into.iter().all(in_item(false))))
         });
     }
     out.known.held |= !slots.is_empty();
