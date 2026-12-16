@@ -90,12 +90,13 @@ set that a cached function returned:
   is heuristic. So does a value the tested one flows into, whatever its declarations say: a join
   of it with another value, what a method call, an attribute or item read, iteration, an
   operator, `await`, or `with` gives from it, a display holding it (an unpacking takes the item
-  at its position), a list it is appended to (as a comprehension's elements are), what a call of
-  a builtin or library function or class gives when handed it (`next(iter(...))`,
-  `enumerate`, `getattr`), and a closure cell a lambda or nested function reads, until a true
-  test of an ordinary class that leaves only its instances decides its class
+  at its position, also of what `zip` yields), a list it is appended to (as a comprehension's
+  elements are), what a call outside the project gives back when handed it, an object of a
+  class it is or holds (`next(iter(...))`, `enumerate`, the default of `dict.get`, and
+  `getattr`, which reads an attribute of it), and a closure cell a lambda or nested function
+  reads, until a true test of an ordinary class that leaves only its instances decides its class
   (`if not isinstance(p, Provider): p = Provider()` too). Class patterns of several classes
-  (`case Fast() | Live():`) decide only that it is one of them. A receiver
+  (`case Fast() | Live():`, also bound with `as`) decide only that it is one of them. A receiver
   that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
   iterating the subject yields: a stored item of a builtin container, also of a subclass that
   defines `__getitem__`, what `__getitem__` gives where the class takes `__iter__` from
