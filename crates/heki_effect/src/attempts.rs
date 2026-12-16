@@ -30,6 +30,7 @@
 //! between two places spend a budget of their own ([`Values::attr_stored_between`]): past it an
 //! attribute read twice holds no object both reads share, and the rest of the rule goes on.
 
+use crate::exc_classes::on_some_paths;
 use crate::handlers::{Clause, clause_chain, dispatch_blocks, with_exit};
 use crate::infer::Inferred;
 use crate::types::Ty;
@@ -1155,13 +1156,15 @@ fn instance_outcome(tcx: &TypeCtx<'_>, mro: &[String], classes: &[String]) -> Op
 /// (by fqn). It surely is not when the MRO alone decides an `isinstance` test of `class` (a
 /// project class with no metaclass, ABC or protocol on its MRO,
 /// [`crate::ProjectDecls::nominal_classes`], whose name holds no other class on some path,
-/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, and `class` does not
-/// derive from the exception's class, whose raise may make an instance of a subclass
+/// [`crate::ProjectDecls::holds_class_alone`]), `class` is not on `mro`, not even on some of the
+/// paths the module may take ([`on_some_paths`]), and `class` does not derive from the
+/// exception's class, whose raise may make an instance of a subclass
 /// (`OSError(errno.ETIMEDOUT, ...)` makes a `TimeoutError`). A library class decides nothing:
 /// on some Python versions it is another class's alias (`asyncio.TimeoutError`).
 fn may_be_instance(tcx: &TypeCtx<'_>, mro: &[String], class: &str) -> bool {
     let project = tcx.project;
     mro.iter().any(|c| c == class)
+        || on_some_paths(mro, class)
         || !project.nominal_classes(&[class.to_owned()])
         || !project.holds_class_alone(class, tcx.asker())
         || mro

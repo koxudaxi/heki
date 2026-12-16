@@ -32,11 +32,17 @@ pub fn mro_takes(clause: &str, mro: Option<&[String]>) -> Takes {
     let entries = || mro.into_iter().flatten();
     if clause == BASE_EXCEPTION || entries().any(|c| c == clause) {
         Takes::Yes
-    } else if mro.is_some() && !entries().any(|c| c.strip_prefix(ON_SOME_PATHS) == Some(clause)) {
+    } else if mro.is_some_and(|mro| !on_some_paths(mro, clause)) {
         Takes::No
     } else {
         Takes::Unknown
     }
+}
+
+/// Whether `class` is on the MRO `mro` ([`ExcClasses::mro`]) on some of the paths only.
+pub(crate) fn on_some_paths(mro: &[String], class: &str) -> bool {
+    mro.iter()
+        .any(|c| c.strip_prefix(ON_SOME_PATHS) == Some(class))
 }
 
 /// The exception classes heki can place: those of the project and those of the stubs it reads.
