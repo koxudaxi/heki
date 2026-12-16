@@ -37,7 +37,7 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, ModuleDecls, Recv,
+    self, AttrStore, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, ModuleDecls, Recv,
     SubscriptRead, TypeCtx, Val, func_qualname, is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
@@ -342,6 +342,7 @@ fn extract_module(
         }
     }
     let mut cell_aliases = CellAliases::default();
+    prepare_binding_tests(&cx, &input.path, contracts, opt_in, &cell_aliases);
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
     let mut loads_dynamically = false;
     // What the module's own lookups above rest on, every function's facts may rest on.
@@ -1473,11 +1474,15 @@ pub(crate) struct BindingTests {
     /// By class and attribute: [`Extractor::bound_once`].
     bound_once: RefCell<FxHashMap<(String, String), bool>>,
     /// The stores of the module's code by the attribute they name, those that may name any
-    /// under `None` ([`Extractor::module_stores`]).
+    /// under `None` ([`prepare_binding_tests`]).
     stores: OnceCell<FxHashMap<Option<String>, Vec<AttrBinding>>>,
+    /// The input tests holding at each store a method makes through `self` in an attribute
+    /// whose stores bind values of several classes, by function and block
+    /// ([`prepare_binding_tests`]).
+    at_stores: OnceCell<FxHashMap<(usize, BlockId), Vec<InputGuard>>>,
 }
 
-/// A store or deletion of an attribute in the module's code ([`Extractor::module_stores`]).
+/// A store or deletion of an attribute in the module's code ([`prepare_binding_tests`]).
 struct AttrBinding {
     /// The function, by its position among the module's functions, and the block of the store.
     function: usize,
@@ -1502,8 +1507,64 @@ fn known_classes(value: Option<Val>) -> Option<Vec<String>> {
     classes.filter(|c| !c.is_empty())
 }
 
+/// Index what [`Extractor::binding_guards`] reads of the module before its functions are
+/// summarized ([`BindingTests`]): its stores of attributes, and the input tests at each store a
+/// method makes through `self` in an attribute whose stores bind values of several classes, one
+/// guard analysis per such method. A module whose classes hold no such attribute indexes nothing.
+fn prepare_binding_tests(
+    cx: &TypeCtx<'_>,
+    path: &Path,
+    contracts: Option<&dyn Contracts>,
+    opt_in: OptInFacts,
+    cell_aliases: &CellAliases,
+) {
+    let several = |s: &AttrStore| match s {
+        AttrStore::Established(t) | AttrStore::Of(t) => {
+            known_classes(t.val()).is_some_and(|classes| classes.len() > 1)
+        }
+        AttrStore::Open => false,
+    };
+    let united: FxHashSet<&str> = (cx.module.classes.values())
+        .flat_map(|c| c.attr_stores.iter())
+        .filter(|(_, s)| several(s))
+        .map(|(a, _)| &**a)
+        .collect();
+    let mut stores: FxHashMap<Option<String>, Vec<AttrBinding>> = FxHashMap::default();
+    let mut at_stores: FxHashMap<(usize, BlockId), Vec<InputGuard>> = FxHashMap::default();
+    let functions = cx.ir().functions.iter().enumerate();
+    for (function, f) in functions.filter(|_| !united.is_empty()) {
+        let found = function_stores(cx, function, f);
+        let united_store = |(n, s): &&(Option<String>, AttrBinding)| {
+            s.own.is_some() && !s.init && n.as_deref().is_some_and(|n| united.contains(n))
+        };
+        let bound: Vec<BlockId> = found
+            .iter()
+            .filter(united_store)
+            .map(|(_, s)| s.block)
+            .collect();
+        if !bound.is_empty() {
+            let shape = FnShape::new(f);
+            let key = FuncKey {
+                module: cx.module_name().to_owned(),
+                qualname: func_qualname(f).to_owned(),
+            };
+            let binder = Extractor::new(&shape, &key, cx, path, contracts, opt_in, cell_aliases);
+            let inputs = binder.guard_inputs();
+            for block in bound {
+                let facts = || binder.guards.facts_at(&inputs, block);
+                at_stores.entry((function, block)).or_insert_with(facts);
+            }
+        }
+        for (name, store) in found {
+            stores.entry(name).or_default().push(store);
+        }
+    }
+    let _ = cx.binding_tests.stores.set(stores);
+    let _ = cx.binding_tests.at_stores.set(at_stores);
+}
+
 /// The stores and deletions of attributes the function `f` (the `function`-th of its module)
-/// makes ([`Extractor::module_stores`]), each with the attribute it names, `None` for one that
+/// makes ([`prepare_binding_tests`]), each with the attribute it names, `None` for one that
 /// may name any: a name heki cannot read, or a write through a namespace the function loads.
 fn function_stores(
     cx: &TypeCtx<'_>,
@@ -1544,20 +1605,17 @@ fn function_stores(
             uses.entry(v).or_default().push(&i.kind);
         }
     }
-    // The namespace a load gives, through the copies holding it (`state = vars(obj)`).
+    // The namespace a load gives, and the copies holding it (`state = vars(obj)`).
     let namespace = |dst: VarId| {
-        let mut ns = FxHashSet::default();
-        let mut next = vec![dst];
-        while let Some(v) = next.pop() {
-            if ns.insert(v) {
-                let copies = uses.get(&v).into_iter().flatten().filter_map(|k| match k {
-                    InstKind::Copy { dst, .. } => Some(*dst),
-                    _ => None,
-                });
-                next.extend(copies);
-            }
-        }
-        ns
+        let copies = uses
+            .get(&dst)
+            .into_iter()
+            .flatten()
+            .filter_map(|k| match k {
+                InstKind::Copy { dst, .. } => Some(*dst),
+                _ => None,
+            });
+        copies.chain([dst]).collect::<FxHashSet<VarId>>()
     };
     let writes_through = |dst: VarId| {
         let ns = namespace(dst);
@@ -1727,10 +1785,6 @@ struct Extractor<'a> {
     alternative_calls: FxHashSet<Position>,
     /// While [`Self::one_of_calls`] records a call's target: which one it is.
     one_of: Option<crate::OneOfTarget>,
-    /// While [`Self::one_of_calls`] records a call's target: the tests of the function's inputs
-    /// under which the receiver holds an instance of the target's classes at all
-    /// ([`Self::binding_guards`]).
-    one_of_tests: Vec<InputGuard>,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -2352,7 +2406,6 @@ impl<'a> Extractor<'a> {
             call_classes: FxHashMap::default(),
             alternative_calls: FxHashSet::default(),
             one_of: None,
-            one_of_tests: Vec::new(),
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -8791,9 +8844,10 @@ impl<'a> Extractor<'a> {
     /// of an instance of one of several classes, no one callee covers, by the targets of each
     /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
     /// sites are the call's, none complete, each marked with the target it is of
-    /// ([`CallSite::one_of`]). A method's target comes with the classes whose method it is, and
-    /// runs only under the tests that the receiver `recv` holds an instance of one of them
-    /// needs ([`Self::binding_guards`]).
+    /// ([`CallSite::one_of`]). A method's target comes with the classes whose method it is. One
+    /// whose classes the receiver `recv` holds only under tests the call's own block does not
+    /// establish ([`Self::binding_guards`]) is left out, and a target heki does not follow
+    /// stands for it, as for a target it cannot resolve.
     fn one_of_calls(
         &mut self,
         (bb, index): Position,
@@ -8803,14 +8857,19 @@ impl<'a> Extractor<'a> {
         recv: Option<VarId>,
     ) {
         self.alternative_calls.insert((bb, index));
+        let facts = self.guards.facts_at(&self.guard_inputs(), bb);
+        let held = |tests: Vec<InputGuard>| tests.iter().all(|t| facts.contains(t));
+        let (mut alternatives, left_out): (Vec<_>, Vec<_>) = (alternatives.into_iter())
+            .partition(|(_, classes)| recv.is_none_or(|r| held(self.binding_guards(r, classes))));
+        let unresolved = alternatives.iter().any(|(c, _)| *c == Callee::Unresolved);
+        let stand_in = !left_out.is_empty() && !unresolved;
+        alternatives.extend(stand_in.then(|| (Callee::Unresolved, Vec::new())));
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
-        for (at, (alternative, classes)) in (0..=u16::MAX).zip(alternatives) {
+        for (at, (alternative, _)) in (0..=u16::MAX).zip(alternatives) {
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
-            self.one_of_tests = recv.map_or_else(Vec::new, |r| self.binding_guards(r, &classes));
             self.call_inst((bb, index), name, alternative, call);
             self.one_of = None;
-            self.one_of_tests.clear();
             // The call's own sites, not those of a callable it hands on.
             for site in &mut self.sites[before..] {
                 if site.runs_targets_here() && site.handed_callable.is_none() {
@@ -8823,25 +8882,46 @@ impl<'a> Extractor<'a> {
         self.held_calls_complete.insert((bb, index), false);
     }
 
-    /// The tests `tests` of the function's inputs at a call, with those the target of a call
-    /// running one of several needs of its receiver ([`Self::one_of_tests`]).
-    fn with_one_of_tests(&self, mut tests: Vec<InputGuard>) -> Vec<InputGuard> {
-        for g in &self.one_of_tests {
-            if !tests.contains(g) {
-                tests.push(g.clone());
-            }
-        }
-        tests
-    }
-
     /// The tests of the function's inputs under which the attribute of a parameter's object that
     /// `recv` reads (`self._file`) holds an instance of one of `classes`: the tests of another
     /// attribute of the same object, one only its constructor binds, that every store that may
     /// bind such an instance there has passed, so they hold wherever it is read. With
     /// `self._file = Path(p).open("rb")` stored only under `isinstance(self._input, PathLike)`,
     /// and `_input` bound in `__init__` alone, a method of the file runs only where that test
-    /// holds, and a caller that made it false runs those of its other values.
+    /// holds.
     fn binding_guards(&self, recv: VarId, classes: &[String]) -> Vec<InputGuard> {
+        // An item a target takes from a tuple display (`file, self._file = self._file, None`)
+        // is the display's item.
+        let shape = self.shape;
+        let item = |inst: &Inst| {
+            if let InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice: false,
+                ..
+            } = &inst.kind
+                && let Some(InstKind::Const {
+                    literal: ConstLiteral::Int(at),
+                    ..
+                }) = shape.inst(*index).map(|i| &i.kind)
+                && let Some(InstKind::AllocBuiltin {
+                    kind: BuiltinKind::Tuple | BuiltinKind::List,
+                    elems,
+                    ..
+                }) = shape.inst(shape.copy_root(*obj)).map(|i| &i.kind)
+                && crate::consumption::is_unpacking(shape, *index, inst.span)
+                && shape.first_starred(shape.copy_root(*obj)).is_none()
+            {
+                return usize::try_from(*at)
+                    .ok()
+                    .and_then(|at| elems.get(at).copied());
+            }
+            None
+        };
+        let recv = shape
+            .inst(shape.copy_root(recv))
+            .and_then(item)
+            .unwrap_or(recv);
         let read = match self.param_slot_alias.get(&recv) {
             Some((param, Slot::Attr(attr))) => (self.f.params.get(usize::from(*param)))
                 .filter(|p| !p.is_vararg && !p.is_kwarg)
@@ -8894,23 +8974,23 @@ impl<'a> Extractor<'a> {
                     && (g.subject.attr.as_deref())
                         .is_some_and(|b| b != attr && self.bound_once(holder, b))
             };
-            let mut stores = (self
+            let stores = self
                 .module_bindings(holder, attr, Some(class))
-                .unwrap_or_default())
-            .into_iter()
-            .filter(|s| (self.cx.project).may_be_instance(s.classes.as_deref(), class))
-            .collect::<Vec<_>>();
-            stores.sort_by_key(|s| s.function);
+                .unwrap_or_default();
+            let at_stores = self.cx.binding_tests.at_stores.get();
             let mut common: Option<Vec<InputGuard>> = None;
-            // One guard analysis per method, and none past the first store without a test.
-            'methods: for method in stores.chunk_by(|a, b| a.function == b.function) {
-                for tests in self.store_tests(method[0].function, method) {
-                    let tests: Vec<InputGuard> = tests.into_iter().filter(stable).collect();
-                    let kept = common.take().unwrap_or_else(|| tests.clone());
-                    common = Some(kept.into_iter().filter(|g| tests.contains(g)).collect());
-                    if common.as_ref().is_some_and(Vec::is_empty) {
-                        break 'methods;
-                    }
+            let binding =
+                |s: &&&AttrBinding| (self.cx.project).may_be_instance(s.classes.as_deref(), class);
+            for store in stores.iter().filter(binding) {
+                let tests = at_stores.and_then(|t| t.get(&(store.function, store.block)));
+                let tests: Vec<InputGuard> = (tests.into_iter().flatten())
+                    .filter(|g| stable(g))
+                    .cloned()
+                    .collect();
+                let kept = common.take().unwrap_or_else(|| tests.clone());
+                common = Some(kept.into_iter().filter(|g| tests.contains(g)).collect());
+                if common.as_ref().is_some_and(Vec::is_empty) {
+                    break;
                 }
             }
             let found: Rc<[InputGuard]> = common.unwrap_or_default().into();
@@ -8933,30 +9013,6 @@ impl<'a> Extractor<'a> {
         })
     }
 
-    /// The input tests holding at each of the stores `stores`, all made in the module's
-    /// `function`-th function.
-    fn store_tests(&self, function: usize, stores: &[&AttrBinding]) -> Vec<Vec<InputGuard>> {
-        let f = &self.cx.ir().functions[function];
-        let shape = FnShape::new(f);
-        let key = FuncKey {
-            module: self.key.module.clone(),
-            qualname: func_qualname(f).to_owned(),
-        };
-        let binder = Extractor::new(
-            &shape,
-            &key,
-            self.cx,
-            self.path,
-            self.contracts,
-            self.opt_in,
-            self.cell_aliases,
-        );
-        let inputs = binder.guard_inputs();
-        (stores.iter())
-            .map(|s| binder.guards.facts_at(&inputs, s.block))
-            .collect()
-    }
-
     /// Every binding or deletion of the attribute `attr` on an instance of the project class
     /// `holder`, when the module's methods of the classes of its family make each through
     /// `self` ([`ProjectDecls::attr_bound_in_module`], with `value` as it takes it): `None`
@@ -8970,10 +9026,14 @@ impl<'a> Extractor<'a> {
     ) -> Option<Vec<&'a AttrBinding>> {
         let module = self.cx.module_name();
         let family = (self.cx.project).attr_bound_in_module(holder, attr, module, value)?;
-        let stores = self.module_stores();
+        let stores = self.cx.binding_tests.stores.get();
         let named = [Some(attr.to_owned()), None];
         let mut out = Vec::new();
-        for store in named.iter().filter_map(|n| stores.get(n)).flatten() {
+        for store in named
+            .iter()
+            .filter_map(|n| stores.and_then(|s| s.get(n)))
+            .flatten()
+        {
             let own = store.own.as_ref().map(|c| family.contains(c));
             let foreign = (store.receiver.as_ref())
                 .is_none_or(|classes| classes.iter().any(|c| family.contains(c)));
@@ -8984,22 +9044,6 @@ impl<'a> Extractor<'a> {
             }
         }
         Some(out)
-    }
-
-    /// The stores and deletions of attributes the module's code makes, however it spells them,
-    /// by the attribute they name ([`BindingTests::stores`]): a write through a namespace
-    /// (`vars(obj).update(path=p)`) may name any. Built once per module.
-    fn module_stores(&self) -> &'a FxHashMap<Option<String>, Vec<AttrBinding>> {
-        let cx: &'a TypeCtx<'a> = self.cx;
-        cx.binding_tests.stores.get_or_init(|| {
-            let mut out: FxHashMap<Option<String>, Vec<AttrBinding>> = FxHashMap::default();
-            for (function, f) in cx.ir().functions.iter().enumerate() {
-                for (name, store) in function_stores(cx, function, f) {
-                    out.entry(name).or_default().push(store);
-                }
-            }
-            out
-        })
     }
 
     /// A non-reentrant lock `kind` takes (`LockFacts::acquires`), with the guards on the
@@ -13542,7 +13586,7 @@ impl<'a> Extractor<'a> {
             returned_flows: None,
             gives: None,
             flow: None,
-            guards: self.with_one_of_tests(self.guards.facts_at(&cx, bb)),
+            guards: self.guards.facts_at(&cx, bb),
             once_per: lazy.as_ref().map(|(m, _)| *m),
             forced: lazy.map(|(_, forced)| forced).unwrap_or_default(),
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
@@ -14811,8 +14855,7 @@ impl<'a> Extractor<'a> {
         if effects.is_empty() && entry.offloads_blocking_arg.is_none() && while_full.is_none() {
             return;
         }
-        let mut occurrence = self.guards.occurrence(&self.guard_inputs(), bb);
-        occurrence.inputs.extend(self.one_of_tests.iter().cloned());
+        let occurrence = self.guards.occurrence(&self.guard_inputs(), bb);
         // Reports and contracts name the library API a catalog class's method is.
         let api = entry.api.clone().unwrap_or_else(|| symbol.clone());
         let flagged = match case {

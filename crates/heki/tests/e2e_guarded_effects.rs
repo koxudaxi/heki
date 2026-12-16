@@ -4787,14 +4787,15 @@ fn correlated_isinstance_guards() {
 
 /// An attribute holding the caller's file or a file opened from a path, the second stored only
 /// under `isinstance(self._input, PathLike)` with `_input` bound in `__init__` alone: a method
-/// called on it runs the opened file's method only where that test holds, so a caller that
-/// made it false (in a method or a function given the object) runs it on the caller's file.
-/// The same holds for a project class's method beside a buffer's.
-/// Where the test holds, where the caller made none, where another method binds `_input` again,
-/// where another store opens a file under no test (also on another instance), where the
-/// constructor binds the tested attribute twice or a copy's namespace (also through a local
-/// holding it) takes another value of it,
-/// and where a dataclass field declares the file's class, the call on the opened file stays.
+/// called on it runs the opened file's method only where the call's own block establishes that
+/// test, wherever the caller calls it from, as 0.31.0 read such a call: also behind a flag
+/// stored beside the file (`elif self._owned:`) and on the file a tuple assignment takes out
+/// (`file, self._file = self._file, None`). The same holds for a project class's method beside
+/// a buffer's. Where another method binds `_input` again, where
+/// another store opens a file under no test (also on another instance), where the constructor
+/// binds the tested attribute twice or a copy's namespace (also through a local holding it)
+/// takes another value of it, and where a dataclass field declares the file's class, the call
+/// may run the opened file's method wherever it is made.
 const BOUND: &str = r#"import asyncio
 import io
 from copy import copy
@@ -4827,7 +4828,9 @@ class Source:
             self._file.seek(0)
 
     def close(self):
-        self._file = None
+        file, self._file = self._file, None
+        if file is not None:
+            file.close()
 
     async def aopen(self):
         return await asyncio.to_thread(self.open) if isinstance(self._input, PathLike) else self.open()
@@ -4840,10 +4843,17 @@ class Source:
 
     async def arewind_path(self):
         if isinstance(self._input, PathLike):
-            self.rewind()  # EFF105
+            self.rewind()
 
     async def arewind_any(self):
-        self.rewind()  # EFF105
+        self.rewind()
+
+    async def aseek_path(self):
+        if isinstance(self._input, PathLike) and self._file is not None:
+            self._file.seek(0)  # EFF105
+
+    async def aclose(self):
+        self.close()
 
 
 async def arewind_of(s: Source):
@@ -4944,7 +4954,11 @@ class Buffered:
             self.rewind()
 
     async def arewind_any(self):
-        self.rewind()  # EFF105
+        self.rewind()
+
+    async def aseek_path(self):
+        if isinstance(self._input, PathLike):
+            self._file.seek(0)  # EFF105
 
 
 class Consumed:
@@ -4992,6 +5006,49 @@ class Cloned:
     async def reset(self):
         if self.path is None:
             self.rewind()  # EFF105
+
+
+class Owned:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+        self._owned = False
+
+    def open(self):
+        if isinstance(self._input, PathLike) and self._file is None:
+            self._file, self._owned = Path(self._input).open("rb"), True
+
+    def read(self) -> bytes:
+        return self._file.read() if self._file is not None else b""
+
+    def close(self):
+        if self._owned and self._file is not None:
+            file, self._file = self._file, None
+            self._owned = False
+            file.close()
+
+    @property
+    def owned(self) -> bool:
+        return self._owned
+
+    async def aread(self) -> bytes:
+        if self._owned:
+            return await asyncio.to_thread(self.read)
+        return self.read()
+
+
+class Sources:
+    def __init__(self) -> None:
+        self._all: list[Owned] = []
+
+    def close(self):
+        for s in self._all:
+            s.close()
+
+    async def aclose(self):
+        if any(s.owned for s in self._all):
+            return await asyncio.to_thread(self.close)
+        return self.close()
 
 
 @dataclass
