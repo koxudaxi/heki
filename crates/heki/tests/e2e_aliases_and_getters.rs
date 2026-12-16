@@ -613,6 +613,161 @@ fn a_getter_hands_out_its_attribute_only_where_every_read_runs_it() {
     );
 }
 
+const ENTRY_GETTERS: &str = r#"import functools
+
+
+class BaseOrder:
+    def __init__(self) -> None:
+        self.data: dict[str, list[int]] = {"options": [], "other": []}
+
+    @property
+    def inherited(self) -> list[int]:
+        return self.data["options"]
+
+
+class Order(BaseOrder):
+    @property
+    def opts(self) -> list[int]:
+        return self.data["options"]
+
+    @property
+    def copied(self) -> list[int]:
+        return list(self.data["options"])
+
+    @functools.cached_property
+    def kept(self) -> list[int]:
+        return self.data["options"]
+
+    @property
+    def whole(self) -> dict[str, list[int]]:
+        return self.data
+
+    @property
+    def swapped(self) -> list[int]:
+        options = self.data["options"]
+        self.data["options"] = []
+        return options
+
+    def options(self) -> list[int]:
+        return self.data["options"]
+
+    def default_options(self) -> list[int]:
+        table: dict[str, list[int]] = {"options": []}
+        return table["options"]
+
+
+def same(order: Order) -> Order:
+    return order
+"#;
+
+const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order, same
+
+
+def via_property(o: Order) -> None:
+    o.opts.append(1)
+
+
+def direct(o: Order) -> None:
+    o.data["options"].append(1)
+
+
+def via_base(o: Order) -> None:
+    o.inherited.append(1)
+
+
+def via_method(o: Order) -> None:
+    o.options().append(1)
+
+
+def via_alias(o: Order) -> None:
+    opts = o.opts
+    opts.append(1)
+
+
+def via_store(o: Order) -> None:
+    o.opts[0] = 1
+
+
+def via_whole(o: Order) -> None:
+    o.whole["options"].append(1)
+
+
+def via_copy(o: Order) -> None:
+    o.copied.append(1)
+
+
+def via_cached(o: Order) -> None:
+    o.kept.append(1)
+
+
+def via_swapped(o: Order) -> None:
+    o.swapped.append(1)
+
+
+def via_same(o: Order) -> None:
+    same(o).opts.append(1)
+
+
+def via_default(o: Order) -> None:
+    o.default_options().append(1)
+"#;
+
+/// A getter returning the entry under a constant key of the container an attribute holds
+/// (`return self.data["options"]`) hands out that entry: a change of what it returns is a write
+/// inside an item of the attribute, as the direct change is, with its certainty and under the
+/// entry's target, also on an object a function hands back (`same(o).opts`). Not a getter
+/// returning a copy, a `cached_property` (its value can be replaced on the instance), one
+/// storing an entry before it returns what it read, nor one returning an entry of a dictionary
+/// it builds.
+#[test]
+fn a_getter_hands_out_an_entry_of_its_attribute() {
+    let p = Project::new("getters_entry");
+    let config = |targets: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = [{targets}]\nallowed-writers = [\"pkg.model\"]\n"
+        )
+    };
+    p.write("pyproject.toml", &config(r#""pkg.model.Order.data""#))
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", ENTRY_GETTERS)
+        .write("pkg/views.py", ENTRY_GETTER_USES);
+    let v = "pkg/views.py";
+    let item = |line: u64| d(v, line, "MUT201", "pkg.model.Order.data");
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            item(5),
+            item(9),
+            item(13),
+            item(17),
+            item(22),
+            item(26),
+            item(30),
+            item(46)
+        ]
+    );
+    for d in &diags {
+        assert_eq!(d["certainty"], diags[1]["certainty"], "{d:#?}");
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains("(in place inside an item)"), "{message}");
+    }
+    // An entry target names the entry the getter returns, not the other entries.
+    p.write(
+        "pyproject.toml",
+        &config(r#"'pkg.model.Order.data["options"]'"#),
+    );
+    let lines: Vec<u64> = (diagnostics(&p, &[]).iter())
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, vec![5, 9, 13, 17, 22, 26, 30, 46]);
+    p.write(
+        "pyproject.toml",
+        &config(r#"'pkg.model.Order.data["other"]'"#),
+    );
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+}
+
 const BASES: &str = r#"import requests
 from vendor import CacheMixin
 

@@ -344,10 +344,13 @@ other object, is reported, at that call.
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
 writes `children`, and the report names `children`), also when a helper that never sees the
-class makes it. The getters are those the writing code may run: a subclass in a test module
-that overrides the property changes nothing for production code. When heki cannot
-tell what the getter returns (`return self.data["options"]`, an abstract getter, a generator
-property whose objects a helper changes in a loop), the change is a write it cannot tie to an
+class makes it. A getter returning an entry under a constant key of the container an
+attribute holds (`return self.data["options"]`) hands out that entry: `order.options.append(1)`
+writes `data` inside an item, as `order.data["options"].append(1)` does, and matches a
+`Class.data["options"]` target. The getters are those the writing code may run: a subclass in a
+test module that overrides the property changes nothing for production code. When heki cannot
+tell what the getter returns (an abstract getter, a generator property whose objects a helper
+changes in a loop), the change is a write it cannot tie to an
 attribute, which no table reports as a write of the property. Assigning a property with a
 setter runs the setter, whose own writes are judged where it runs, so a target naming such a
 property keeps judging its assignments. Other rules that judge properties, such as `MUT120`,

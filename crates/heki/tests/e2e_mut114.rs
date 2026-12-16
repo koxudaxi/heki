@@ -959,6 +959,338 @@ fn mut114_leaves_a_declared_memo_producer_to_its_contract() {
     assert_eq!(rule_at(8), "MUT114");
 }
 
+const DECLARED_CACHES: &str = r#"import functools
+from functools import cache, lru_cache
+
+_MEMO: dict[str, dict[str, list[str]]] = {}
+
+
+@functools.lru_cache
+def settings() -> dict[str, str]:
+    return {"currency": "EUR"}
+
+
+@lru_cache(maxsize=None)
+def by_name(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+@cache
+def deep_by_name(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+def memo(key: str) -> dict[str, list[str]]:
+    if key in _MEMO:
+        return _MEMO[key]
+    value: dict[str, list[str]] = {key: []}
+    _MEMO[key] = value
+    return value
+
+
+class Tables:
+    @classmethod
+    @functools.lru_cache
+    def rows(cls, n: int) -> list[int]:
+        return [n]
+
+
+def wrapped() -> dict[str, str]:
+    return settings()
+"#;
+
+const DECLARED_CACHE_USES: &str = r#"from caches import Tables, by_name, deep_by_name, memo, settings, wrapped
+
+
+def set_currency(code: str) -> None:
+    settings()["currency"] = code
+
+
+def add_name(name: str) -> None:
+    by_name(name)["other"] = []
+
+
+def add_below(name: str) -> None:
+    by_name(name)[name].append("x")
+
+
+def add_deep_below(name: str) -> None:
+    deep_by_name(name)[name].append("x")
+
+
+def add_memo_below(key: str) -> None:
+    memo(key)[key].append("x")
+
+
+def add_row() -> None:
+    Tables.rows(1).append(2)
+
+
+def through_wrapper() -> None:
+    wrapped()["currency"] = "USD"
+"#;
+
+/// A cached function named as a `readonly-returns` producer, whatever caches it, reports under
+/// the contract, as a memo function does. A change below its result that a contract without
+/// `deep` leaves out stays `MUT114`'s.
+#[test]
+fn a_declared_cached_producer_reports_under_its_contract() {
+    let p = Project::new("mut114_declared_cache");
+    p.write("caches.py", DECLARED_CACHES)
+        .write("uses.py", DECLARED_CACHE_USES)
+        .write(
+            "pyproject.toml",
+            "[[tool.heki.readonly-returns]]\nname = \"shallow\"\nproducers = [\"caches.settings\", \"caches.by_name\", \"caches.memo\", \"caches.Tables.rows\"]\n\n[[tool.heki.readonly-returns]]\nname = \"deep\"\nproducers = [\"caches.deep_by_name\"]\ndeep = true\n",
+        );
+    let rules = |args: &[&str]| -> Vec<(u64, String)> {
+        (diagnostics(&p, args).iter())
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["rule_code"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let at = |line: u64, rule: &str| (line, rule.to_owned());
+    let expected = vec![
+        at(5, "MUT202"),
+        at(9, "MUT202"),
+        at(13, "MUT114"),
+        at(17, "MUT202"),
+        at(21, "MUT114"),
+        at(25, "MUT202"),
+        at(29, "MUT202"),
+    ];
+    assert_eq!(rules(&["--select", "MUT114,MUT202"]), expected);
+    // A contract that fails the run makes the report an error in a run with no option.
+    let (code, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains(
+            "uses.py:5:5: MUT202 [error, heuristic] `set_currency` mutates the shared object returned by read-only producer `caches.settings`"
+        ),
+        "{stdout}"
+    );
+}
+
+const TAKEN_CACHES: &str = r#"import functools
+
+_MEMO: dict[str, dict[str, list[str]]] = {}
+
+
+@functools.lru_cache(maxsize=None)
+def load_shallow(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+@functools.lru_cache(maxsize=None)
+def load_deep(name: str) -> dict[str, list[str]]:
+    return {name: []}
+
+
+def memo_shallow(key: str) -> dict[str, list[str]]:
+    if key in _MEMO:
+        return _MEMO[key]
+    value: dict[str, list[str]] = {key: []}
+    _MEMO[key] = value
+    return value
+"#;
+
+const TAKEN_USES: &str = r#"from app.settings import load_deep, load_shallow, memo_shallow
+
+
+def top_shallow() -> None:
+    load_shallow("a")["b"] = []
+
+
+def below_shallow() -> None:
+    load_shallow("a")["a"].append("x")
+
+
+def top_deep() -> None:
+    load_deep("a")["b"] = []
+
+
+def below_deep() -> None:
+    load_deep("a")["a"].append("x")
+
+
+def below_memo() -> None:
+    memo_shallow("a")["a"].append("x")
+
+
+def top_memo() -> None:
+    memo_shallow("a")["b"] = []
+"#;
+
+/// A contract naming a cached or memo function takes `MUT114`'s report of a change of what it
+/// returns only where `MUT202` runs on the file, and then with that report's tier, severity, and
+/// failing of the run, also under `fail = false`: adding a contract weakens and drops nothing
+/// the default rule reports. Where `MUT202` does not run (not selected, ignored, ignored for the
+/// file), `MUT114` reports as with no contract.
+#[test]
+fn a_contract_takes_a_cached_report_only_where_it_runs_and_as_strong() {
+    let p = Project::new("mut114_taken_by_contract");
+    let config = |lint: &str, deep_fail: &str| {
+        format!(
+            "[project]\nname = \"app\"\n{lint}\n[[tool.heki.readonly-returns]]\nname = \"shallow\"\nfail = false\nproducers = [\"app.settings.load_shallow\", \"app.settings.memo_shallow\"]\n\n[[tool.heki.readonly-returns]]\nname = \"deep\"\nproducers = [\"app.settings.load_deep\"]\ndeep = true\n{deep_fail}"
+        )
+    };
+    p.write("app/__init__.py", "")
+        .write("app/settings.py", TAKEN_CACHES)
+        .write("app/use.py", TAKEN_USES)
+        .write("pyproject.toml", &config("", ""));
+    let found = |args: &[&str]| -> Vec<(u64, String, String, String)> {
+        (diagnostics(&p, args).iter())
+            .map(|d| {
+                let text = |k: &str| d[k].as_str().unwrap().to_owned();
+                let line = d["line"].as_u64().unwrap();
+                (line, text("rule_code"), text("certainty"), text("severity"))
+            })
+            .collect()
+    };
+    let r = |line: u64, rule: &str, certainty: &str, severity: &str| {
+        (
+            line,
+            rule.to_owned(),
+            certainty.to_owned(),
+            severity.to_owned(),
+        )
+    };
+    // As with no contract.
+    let default_rule = vec![
+        r(5, "MUT114", "exact", "error"),
+        r(9, "MUT114", "heuristic", "warning"),
+        r(13, "MUT114", "exact", "error"),
+        r(17, "MUT114", "heuristic", "warning"),
+        r(21, "MUT114", "heuristic", "warning"),
+        r(25, "MUT114", "exact", "error"),
+    ];
+    assert_eq!(
+        found(&["--select", "MUT114,MUT202"]),
+        vec![
+            r(5, "MUT202", "exact", "error"),
+            r(9, "MUT114", "heuristic", "warning"),
+            r(13, "MUT202", "exact", "error"),
+            r(17, "MUT202", "heuristic", "error"),
+            r(21, "MUT114", "heuristic", "warning"),
+            r(25, "MUT202", "exact", "error"),
+        ]
+    );
+    assert_eq!(found(&["--select", "MUT114"]), default_rule);
+    assert_eq!(
+        found(&["--select", "MUT114,MUT202", "--ignore", "MUT202"]),
+        default_rule
+    );
+    // Without `MUT114`, the contract's report is its own.
+    assert_eq!(
+        found(&["--select", "MUT202"]),
+        vec![
+            r(5, "MUT202", "heuristic", "warning"),
+            r(13, "MUT202", "heuristic", "error"),
+            r(17, "MUT202", "heuristic", "error"),
+            r(25, "MUT202", "heuristic", "warning"),
+        ]
+    );
+    // A run with no option fails on the exact error `fail = false` does not take away.
+    let (code, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("app/use.py:5:5: MUT202 [error] `top_shallow`"),
+        "{stdout}"
+    );
+    p.write(
+        "pyproject.toml",
+        &config(
+            "\n[tool.heki.lint]\nper-file-ignores = { \"app/use.py\" = [\"MUT202\"] }\n",
+            "",
+        ),
+    );
+    assert_eq!(found(&["--select", "MUT114,MUT202"]), default_rule);
+    // `lint.fail` naming `MUT114` makes the heuristic report the contract takes fail the run.
+    for (lint, severity) in [
+        ("", "warning"),
+        ("\n[tool.heki.lint]\nfail = [\"MUT114\"]\n", "error"),
+    ] {
+        p.write("pyproject.toml", &config(lint, "fail = false\n"));
+        let below_deep = found(&["--select", "MUT114,MUT202"])
+            .into_iter()
+            .find(|d| d.0 == 17);
+        assert_eq!(below_deep, Some(r(17, "MUT202", "heuristic", severity)));
+    }
+}
+
+/// A comment suppressing the contract's report of a change of what a cached function returned
+/// shows the `MUT114` report it took the place of, as with no contract, unless it suppresses
+/// `MUT114` too. The comment counts as used, and `--report-suppressed` lists the contract's
+/// report it hid.
+#[test]
+fn a_comment_suppressing_the_contract_report_shows_the_cached_report() {
+    let p = Project::new("mut114_taken_suppressed");
+    p.write("app/__init__.py", "")
+        .write("app/settings.py", TAKEN_CACHES)
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"app\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n[[tool.heki.readonly-returns]]\nname = \"shallow\"\nfail = false\nproducers = [\"app.settings.load_shallow\"]\n",
+        );
+    let top = "    load_shallow(\"a\")[\"b\"] = []\n";
+    // The last: the contract's report stands, and the comment hides nothing it shows.
+    for (comment, shown, unused) in [
+        (
+            "  # heki: ignore[MUT202]",
+            Some(("MUT114", "exact", "error")),
+            false,
+        ),
+        ("  # heki: ignore[MUT202, MUT114]", None, false),
+        (
+            "  # heki: ignore[MUT114]",
+            Some(("MUT202", "exact", "error")),
+            true,
+        ),
+    ] {
+        let uses = TAKEN_USES.replacen(top, &format!("{}{comment}\n", top.trim_end()), 1);
+        assert_ne!(uses, TAKEN_USES);
+        p.write("app/use.py", &uses);
+        let diags = diagnostics(&p, &["--select", "MUT114,MUT202"]);
+        let at_top: Vec<(&str, &str, &str)> = (diags.iter())
+            .filter(|d| d["line"] == 5 && d["rule_code"] != "unused-suppression")
+            .map(|d| {
+                let text = |k: &str| d[k].as_str().unwrap();
+                (text("rule_code"), text("certainty"), text("severity"))
+            })
+            .collect();
+        assert_eq!(at_top, Vec::from_iter(shown), "{comment}: {diags:#?}");
+        let reported_unused = (diags.iter()).any(|d| d["rule_code"] == "unused-suppression");
+        assert_eq!(reported_unused, unused, "{comment}: {diags:#?}");
+    }
+    p.write(
+        "app/use.py",
+        &TAKEN_USES.replacen(
+            top,
+            &format!("{}  # heki: ignore[MUT202]\n", top.trim_end()),
+            1,
+        ),
+    );
+    let (code, stdout, stderr) = p.heki(&[
+        "check",
+        "--output-format",
+        "concise",
+        "--report-suppressed",
+        "out.json",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/use.py:5:5: MUT114 [error] `top_shallow` changes in place"),
+        "{stdout}"
+    );
+    let doc: Value = serde_json::from_str(&p.read("out.json")).unwrap();
+    let hidden: Vec<(u64, &str)> = (doc["suppressed"].as_array().unwrap().iter())
+        .map(|e| (e["line"].as_u64().unwrap(), e["code"].as_str().unwrap()))
+        .collect();
+    assert_eq!(hidden, [(5, "MUT202")]);
+}
+
 const MEMO_OR_DECLARED: &str = r#"_CACHE = {}
 
 

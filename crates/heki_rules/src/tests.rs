@@ -204,7 +204,12 @@ fn expectations(src: &str) -> (Vec<Expect>, Vec<Expect>) {
 
 #[test]
 fn semantic_fixtures_all_tp_detected_and_no_tn() {
-    let mut config = owners(&["Model.fields"], &["Store.*"]);
+    let mut config = owners(&["Model.fields", "Model.meta"], &["Store.*"]);
+    config.readonly_returns.push(ReadOnlyReturnRule {
+        name: "schemas".into(),
+        producers: vec!["tests.semantic.fixtures.get_declared_schema".into()],
+        ..ReadOnlyReturnRule::default()
+    });
     // The fixtures live under `tests/`: turn the test-code relaxation off for them.
     config.lint.relax_async_in_tests = Some(false);
     config.lint.relax_slowdown_in_tests = Some(false);
@@ -242,8 +247,8 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 85, "{tp:?}");
-    assert_eq!(tn.len(), 82, "{tn:?}");
+    assert_eq!(tp.len(), 88, "{tp:?}");
+    assert_eq!(tn.len(), 84, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(

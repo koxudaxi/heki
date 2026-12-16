@@ -378,7 +378,9 @@ Missed findings close as heki learns more:
   method in its body, and a plain `dict`, may hold any key: the name is computed.
 - A write-owners contract sees a container change through what a method or a property returns
   when it returns the attribute itself on every `return` (`node.members().append(x)` with
-  `return self.items`) and every class the object may be runs it. A `cached_property` hands out
+  `return self.items`), or the entry under one constant key of its container
+  (`return self.data["options"]`), and every class the object may be runs it. A
+  `cached_property` hands out
   nothing: what the instance keeps can be replaced.
 - A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
   class ([`MUT205`](rules/unresolved-guarded-write.md)). With `"unique"` it leaves out a write of

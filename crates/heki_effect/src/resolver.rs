@@ -1771,6 +1771,28 @@ pub struct RestoreStores {
     pub defaults: Box<[Box<str>]>,
 }
 
+/// The entry under `key` of the container attribute `attr` of parameter `param` holds
+/// ([`FunctionDecl::returns_entry`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedEntry {
+    pub param: u8,
+    pub attr: String,
+    pub key: String,
+}
+
+/// What a call of a function, or a read of its property, gives of the argument bound to one of
+/// its parameters ([`FunctionDecl::hands_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandedPart<'d> {
+    Itself,
+    Attr(&'d str),
+    /// The entry under `key` of the container the attribute `attr` holds.
+    Entry {
+        attr: &'d str,
+        key: &'d str,
+    },
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionDecl {
     pub is_async: bool,
@@ -1892,6 +1914,12 @@ pub struct FunctionDecl {
     /// function, or reading the property, gives the argument, or that object of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_param: Option<(u8, Option<String>)>,
+    /// When every `return` of every definition returns the entry under one constant key of the
+    /// container an attribute of the same parameter holds (`return self.data["options"]`), as
+    /// [`Self::returns_param`] decides an attribute ([`returned_param`]): calling the function,
+    /// or reading the property, gives that entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns_entry: Option<Box<ReturnedEntry>>,
     /// What every `return` of every definition gives when some return gives the result of a
     /// call (`return same(x)`) and the others a parameter or an attribute of one
     /// ([`returned_param`]): the calls, from which completing the declarations decides
@@ -2019,6 +2047,21 @@ impl CapturedParams {
 }
 
 impl FunctionDecl {
+    /// The parameter whose argument a call gives back, and what of it
+    /// ([`Self::returns_param`], [`Self::returns_entry`]).
+    pub(crate) fn hands_back(&self) -> Option<(u8, HandedPart<'_>)> {
+        if let Some((param, attr)) = &self.returns_param {
+            let part = attr.as_deref().map_or(HandedPart::Itself, HandedPart::Attr);
+            return Some((*param, part));
+        }
+        let entry = self.returns_entry.as_deref()?;
+        let part = HandedPart::Entry {
+            attr: &entry.attr,
+            key: &entry.key,
+        };
+        Some((entry.param, part))
+    }
+
     /// A property's getter, with or without a setter: reading its name on an instance gives
     /// what the getter returns, and a call of the name calls that value.
     pub(crate) fn reads_as_property(&self) -> bool {
@@ -5730,7 +5773,7 @@ impl ProjectDecls {
                 // A function returning what calls return is listed in pass 1 too, before its
                 // completion decides what it returns: a name the completion adds to the index
                 // would change no key pass 1's changes name.
-                if f.returns_param.is_some() || f.forwards.is_some() {
+                if f.returns_param.is_some() || f.returns_entry.is_some() || f.forwards.is_some() {
                     returning_names.insert(name.clone().into_owned());
                 }
                 if callers_bind_params(&m.module_name, qualname, f) != 0 {
@@ -13053,6 +13096,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 Some(HandedBack::Param(param, attr)) => Some((*param, attr.clone())),
                 _ => None,
             },
+            returns_entry: match &returned_params[f.qualname.as_str()] {
+                Some(HandedBack::Entry(entry)) => Some(Box::new(entry.clone())),
+                _ => None,
+            },
             forwards: match &returned_params[f.qualname.as_str()] {
                 Some(HandedBack::Forwarded(forwards)) => Some(forwards.clone()),
                 _ => None,
@@ -14484,6 +14531,9 @@ fn external_defines(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
 enum HandedBack {
     /// The same parameter, or the same attribute of it ([`FunctionDecl::returns_param`]).
     Param(u8, Option<String>),
+    /// The same entry of the container an attribute of the same parameter holds
+    /// ([`FunctionDecl::returns_entry`]).
+    Entry(ReturnedEntry),
     /// That, or the result of calls ([`FunctionDecl::forwards`]).
     Forwarded(Box<ForwardedReturn>),
 }
@@ -14496,7 +14546,9 @@ enum HandedBack {
 /// `typing.cast`, [`ownership::handed_back`]), and which stores or deletes no attribute of that
 /// name; or some return the result of a call passing parameters ([`ForwardingCall`]). A
 /// `cached_property` is none: a read after the first returns what the instance holds, which an
-/// assignment can replace.
+/// assignment can replace. Every `return` may also return the same entry under a constant key
+/// of the container that attribute holds ([`HandedBack::Entry`]), in a function that stores or
+/// deletes no entry either.
 fn returned_param(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
     (f.kind == FunctionKind::Sync)
         .then(|| handed_back(f, decls))
@@ -14509,7 +14561,7 @@ fn returned_param(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
 fn handed_back_param(f: &IrFunction, decls: &ModuleDecls) -> Option<(u8, Option<String>)> {
     match handed_back(f, decls)? {
         HandedBack::Param(param, attr) => Some((param, attr)),
-        HandedBack::Forwarded(_) => None,
+        HandedBack::Entry(_) | HandedBack::Forwarded(_) => None,
     }
 }
 
@@ -14581,7 +14633,22 @@ fn handed_back(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
             Some(InstKind::AttrLoad { obj, attr, .. }) => {
                 let param = param_of(handed_back_from(*obj))?;
                 attr_reads.push((root, bb.id));
-                (param, Some(attr.clone()))
+                (param, Some((attr.clone(), None)))
+            }
+            // The entry is the attribute's from the attribute's load on.
+            Some(InstKind::SubscriptLoad {
+                obj,
+                key_const: Some(key),
+                is_slice: false,
+                ..
+            }) => {
+                let container = handed_back_from(*obj);
+                let Some(InstKind::AttrLoad { obj, attr, .. }) = defs.get(&container) else {
+                    return None;
+                };
+                let param = param_of(handed_back_from(*obj))?;
+                attr_reads.push((container, bb.id));
+                (param, Some((attr.clone(), Some(key.clone()))))
             }
             _ => (param_of(root)?, None),
         };
@@ -14608,17 +14675,34 @@ fn handed_back(f: &IrFunction, decls: &ModuleDecls) -> Option<HandedBack> {
     let after_read = OnceCell::new();
     let rebinds_after_read =
         || *after_read.get_or_init(|| rebinds_after_reads(f, &defs, decls, &attr_reads));
-    let returned_attr = returned.as_ref().and_then(|(_, attr)| attr.as_deref());
+    let returned_attr = (returned.as_ref())
+        .and_then(|(_, attr)| attr.as_ref())
+        .map(|(attr, _)| attr.as_str());
     if returned_attr.is_some_and(|a| stores(Some(a)) || rebinds_after_read()) {
         return None;
     }
+    let direct = match returned {
+        Some((param, Some((attr, Some(key))))) => {
+            // So may one storing or deleting an entry (`options = self.data["options"];
+            // self.data["options"] = []; return options`).
+            let stores_entries = (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| {
+                matches!(
+                    i.kind,
+                    InstKind::SubscriptStore { .. } | InstKind::SubscriptDelete { .. }
+                )
+            });
+            let entry = ReturnedEntry { param, attr, key };
+            return (calls.is_empty() && !stores_entries).then_some(HandedBack::Entry(entry));
+        }
+        returned => returned.map(|(param, attr)| (param, attr.map(|(attr, _)| attr))),
+    };
     if calls.is_empty() {
-        let (param, attr) = returned?;
+        let (param, attr) = direct?;
         return Some(HandedBack::Param(param, attr));
     }
     let rebinds_attrs = stores(None) || rebinds_after_read();
     Some(HandedBack::Forwarded(Box::new(ForwardedReturn {
-        direct: returned,
+        direct,
         calls: calls.into_iter().collect(),
         rebinds_attrs,
     })))
