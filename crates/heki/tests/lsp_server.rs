@@ -1525,6 +1525,53 @@ fn lsp_reloads_when_an_included_file_is_named_through_a_parent_component() {
     lsp.stop(true);
 }
 
+/// The `config` initialization option names the configuration file of every folder, as
+/// `heki check --config` does: a file the folder's own discovery never finds.
+#[test]
+fn lsp_takes_the_configuration_file_the_config_option_names() {
+    let text = "class Model:\n    def __init__(self) -> None:\n        self.fields: list[int] = []\n\n\ndef bad_write(m: Model) -> None:\n    m.fields = [2]\n";
+    let config = "extend-exclude = [\"pkg/skipped.py\"]\n\n[[write-owners]]\nname = \"w\"\ntargets = [\"pkg.m.Model.fields\"]\nallowed-writers = [\"pkg.m.ok_write\"]\n";
+    let p = Project::new("lsp_config_option");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/m.py", text)
+        .write(
+            "pkg/skipped.py",
+            "import time\n\n\nasync def h():\n    time.sleep(1)\n",
+        )
+        .write("scripts/heki.toml", config);
+    let (m, skipped) = (
+        uri(&p.dir.join("pkg/m.py")),
+        uri(&p.dir.join("pkg/skipped.py")),
+    );
+    let start = |options: Value| {
+        let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+        lsp.request(
+            "initialize",
+            json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}, "initializationOptions": options}),
+        );
+        lsp.notify("initialized", json!({}));
+        lsp.ready();
+        lsp.open(&m, text);
+        lsp.open(
+            &skipped,
+            "import time\n\n\nasync def h():\n    time.sleep(1)\n",
+        );
+        lsp.settle();
+        lsp
+    };
+    let mut lsp = start(json!({"config": "scripts/heki.toml"}));
+    assert_eq!(
+        codes(&lsp.diagnostics(&m, |d| !d.is_empty())),
+        vec!["MUT201"]
+    );
+    assert_eq!(lsp.latest[&skipped], Vec::<Value>::new());
+    lsp.stop(true);
+    let lsp = start(json!({}));
+    assert_eq!(lsp.latest[&m], Vec::<Value>::new());
+    assert_eq!(codes(&lsp.latest[&skipped]), vec!["EFF101"]);
+    lsp.stop(true);
+}
+
 /// An `import-boundaries` contract whose walks stop at their budget before every importer is
 /// judged is logged as a warning when the folder loads, as `heki check` warns about it.
 #[test]

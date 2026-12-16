@@ -71,6 +71,15 @@ environment, which is the editor's and often has no `VIRTUAL_ENV`. Problems with
 are logged as warnings. A path that names no environment is a configuration error, so the project
 is not loaded, as for any other configuration error.
 
+### The configuration file
+
+The server takes the `config` initialization option, a path relative to each workspace folder or
+absolute, and loads that file for every folder as `heki check --config` does: its `include` files,
+contract files and baseline resolve as on the command line. Without the option, the server finds
+`pyproject.toml`, `heki.toml` or `.heki.toml` in the folder, as `heki check` does without
+`--config`. A missing or invalid file is a configuration error, so the project is not loaded. A
+change of the file loads the folder again.
+
 ## What the server provides
 
 - Diagnostics for open files, with every hop of a call chain (for example the path from an

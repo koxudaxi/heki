@@ -189,12 +189,17 @@ struct Folder {
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
+    /// The file of the `config` initialization option, at its resolved path: the configuration
+    /// of the folder, as `heki check --config` takes it.
+    config: Option<PathBuf>,
 }
 
 impl Folder {
-    fn new(named: PathBuf) -> Self {
+    fn new(named: PathBuf, config: Option<&Path>) -> Self {
+        let root = folder_path(&named);
         Self {
-            root: folder_path(&named),
+            config: config.map(|c| root.join(c)),
+            root,
             named,
             workspace: None,
             loaded_root: None,
@@ -214,7 +219,8 @@ impl Folder {
     /// resolved paths, from the file on the disk.
     fn included_config_files(&self) -> Vec<PathBuf> {
         let config_root = find_root(&self.root, &self.root);
-        heki_env::HekiConfig::file_in(&config_root)
+        (self.config.clone())
+            .or_else(|| heki_env::HekiConfig::file_in(&config_root))
             .map(|main| heki_env::included_files(&main))
             .unwrap_or_default()
             .iter()
@@ -231,6 +237,7 @@ impl Folder {
         configures(&find_root(&self.root, &self.root))
             || self.loaded_root.as_deref().is_some_and(configures)
             || included.iter().any(|i| i == path)
+            || self.config.as_deref() == Some(path)
             || (path.file_name()).is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
                 && (path.parent())
                     .is_some_and(|d| d.starts_with(&self.root) || self.root.starts_with(d))
@@ -255,6 +262,9 @@ struct State {
     /// The `python` initialization option: the interpreter the editor selected, taken for the
     /// library types of a project that reads them.
     python: Option<PathBuf>,
+    /// The `config` initialization option: the configuration file of every folder, relative to
+    /// the folder or absolute, as `--config` names it.
+    config: Option<PathBuf>,
     /// The workspace folders, each checked as a project of its own. A file shows the
     /// diagnostics of the innermost folder whose project has it ([`State::owner`]); every
     /// folder whose project has it analyzes its changes.
@@ -340,11 +350,13 @@ impl State {
             .cloned()
             .collect();
         let paths = [self.folders[i].root.clone()];
+        let config = self.folders[i].config.clone();
         // The root the load below finds, as `ProjectOptions` searches from the folder.
         let loaded_root = find_root(&paths[0], &paths[0]);
         let opts = ProjectOptions {
             paths: &paths,
             working_dir: Some(&paths[0]),
+            config: config.as_deref(),
             overrides: Some(&overrides),
             removed: Some(&removed),
             python: heki_env::environment::Choices {
@@ -676,7 +688,8 @@ impl State {
         self.last_edited = None;
         let mut pubs = self.republish(orphaned);
         let mut errors = Vec::new();
-        for folder in added.into_iter().map(Folder::new) {
+        let config = self.config.clone();
+        for folder in added.into_iter().map(|f| Folder::new(f, config.as_deref())) {
             if self.folders.iter().all(|f| f.root != folder.root) {
                 self.folders.push(folder);
                 let (p, e, _) = self.load(self.folders.len() - 1);
@@ -1131,14 +1144,19 @@ impl LanguageServer for Backend {
                 .into_iter()
                 .collect(),
         };
+        let option = |key: &str| {
+            let options = params.initialization_options.as_ref();
+            options.and_then(|options| options.get(key)?.as_str().map(PathBuf::from))
+        };
+        let (python, config) = (option("python"), option("config"));
         let mut folders: Vec<Folder> = Vec::new();
-        for folder in named.into_iter().map(Folder::new) {
+        for folder in named.into_iter().map(|f| Folder::new(f, config.as_deref())) {
             if folders.iter().all(|f| f.root != folder.root) {
                 folders.push(folder);
             }
         }
         if folders.is_empty() {
-            folders.push(Folder::new(PathBuf::from(".")));
+            folders.push(Folder::new(PathBuf::from("."), config.as_deref()));
         }
         let workspace = params.capabilities.workspace;
         let watch_files = workspace
@@ -1150,10 +1168,9 @@ impl LanguageServer for Backend {
             .and_then(|w| w.workspace_edit)
             .and_then(|e| e.document_changes)
             .unwrap_or(false);
-        let python = (params.initialization_options.as_ref())
-            .and_then(|options| options.get("python")?.as_str().map(PathBuf::from));
         let mut st = lock(&self.state);
         st.python = python;
+        st.config = config;
         st.folders = folders;
         st.watch_files = watch_files;
         st.versioned_edits = versioned_edits;
