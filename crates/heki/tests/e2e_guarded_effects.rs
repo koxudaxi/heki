@@ -4789,10 +4789,12 @@ fn correlated_isinstance_guards() {
 /// under `isinstance(self._input, PathLike)` with `_input` bound in `__init__` alone: a method
 /// called on it runs the opened file's method only where that test holds, so a caller that
 /// made it false (in a method or a function given the object) runs it on the caller's file.
+/// The same holds for a project class's method beside a buffer's.
 /// Where the test holds, where the caller made none, where another method binds `_input` again,
 /// where another store opens a file under no test (also on another instance), and where a
 /// dataclass field declares the file's class, the call on the opened file stays.
 const BOUND: &str = r#"import asyncio
+import io
 from dataclasses import dataclass
 from io import BufferedReader
 from os import PathLike
@@ -4909,6 +4911,34 @@ class Copied:
     async def arewind(self):
         if not isinstance(self._input, PathLike):
             self.rewind()  # EFF105
+
+
+class Opened:
+    def __init__(self, name: object) -> None:
+        self._path = Path(name)
+
+    def seek(self, at: int) -> int:
+        return len(self._path.read_bytes()) + at
+
+
+class Buffered:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = io.BytesIO()
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Opened(self._input)
+
+    def rewind(self):
+        self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()
+
+    async def arewind_any(self):
+        self.rewind()  # EFF105
 
 
 @dataclass

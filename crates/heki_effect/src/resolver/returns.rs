@@ -640,9 +640,7 @@ impl ProjectDecls {
         value: Option<&str>,
     ) -> Option<Vec<String>> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
-        if self.property_names.contains(attr) || self.attr_stored_untyped_by_name(attr) {
-            return None;
-        }
+        let open = self.property_names.contains(attr) || self.attr_stored_untyped_by_name(attr);
         let names = |list: &[Box<str>]| list.binary_search_by(|a| (**a).cmp(attr)).is_ok();
         let declares = |t: &Ty, value: &str| {
             let classes = t.val().map(|v| v.instance_classes().to_vec());
@@ -652,23 +650,22 @@ impl ProjectDecls {
         for c in self.instance_family(&self.canonical(class)) {
             let decl = self.class(&c)?;
             let declared = decl.attr_types.get(attr);
-            if self.stores_any_attr(&c, decl)
+            let here = (self.split_module(&c)).is_some_and(|(m, _)| m.module_name == module);
+            let stored_elsewhere = !here
+                && (decl.stored(attr).is_some()
+                    || names(&decl.unowned_attrs)
+                    || names(&decl.annotated_stores));
+            if open
+                || stored_elsewhere
+                || self.stores_any_attr(&c, decl)
                 || self.attr_stored_elsewhere(&c, attr)
                 || self.class_binding(&c, attr) != super::ClassBinding::None
                 || value.is_some_and(|v| declared.is_some_and(|t| declares(t, v)))
             {
                 return None;
             }
-            if self
-                .split_module(&c)
-                .is_some_and(|(m, _)| m.module_name == module)
-            {
+            if here {
                 own.push(c);
-            } else if decl.stored(attr).is_some()
-                || names(&decl.unowned_attrs)
-                || names(&decl.annotated_stores)
-            {
-                return None;
             }
         }
         Some(own)
