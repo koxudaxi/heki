@@ -1061,6 +1061,14 @@ fn definition_class(decls: &ModuleDecls, f: &IrFunction) -> Option<ConstClass> {
     crate::guards::agreed_class(&FnShape::new(f), &returned_values(decls, f)?)
 }
 
+/// Whether a `return` of `f`, whose types are `inferred`, gives a value open there
+/// ([`Inferred::open_in`]): a class an `isinstance` test lets through may give what a call
+/// returns, whatever the declarations say.
+fn returns_open(inferred: &Inferred, f: &IrFunction) -> bool {
+    (f.blocks.iter())
+        .any(|b| matches!(b.terminator, Terminator::Return(Some(v)) if inferred.open_in(b.id, v)))
+}
+
 /// The value of every `return` of `f`, when calling it runs its body and gives what it returns
 /// and each `return` gives a value.
 fn returned_values(decls: &ModuleDecls, f: &IrFunction) -> Option<Vec<VarId>> {
@@ -1228,7 +1236,15 @@ impl<'f> ReturnFacts<'_, 'f> {
     /// narrower than the annotation, or the instance of one class where the annotation names
     /// none, that they agree on, or the named objects they are, when each is one
     /// ([`Returned::Named`]: a function returning one of two functions returns one of them).
+    /// Open where a definition returns an open value ([`returns_open`]).
     fn returned_type(&self, definitions: &[TypedReturns<'_>]) -> Option<Ty> {
+        let open = (definitions.iter()).any(|d| returns_open(&self.inferred(d.f), d.f));
+        let ty = self.agreed_type(definitions)?;
+        Some(if open { ty.opened() } else { ty })
+    }
+
+    /// [`Self::returned_type`] before it is opened.
+    fn agreed_type(&self, definitions: &[TypedReturns<'_>]) -> Option<Ty> {
         let project = self.cx.project;
         let mut each = definitions.iter().flat_map(|d| {
             let inferred = self.inferred(d.f);
@@ -1276,7 +1292,7 @@ impl<'f> ReturnFacts<'_, 'f> {
     /// other class. Those parameters are the [`ReturnFact::forwarded`] ones: a call of the
     /// function gives the instance joined with what it passes them. A parameter the value holds
     /// otherwise (an item of a list it makes, the result of calling one of its methods) leaves
-    /// the value open.
+    /// the value open, and so does a value an open test leaves open ([`returns_open`]).
     fn forwarding_type(&self, definitions: &[TypedReturns<'_>]) -> Option<(Ty, u64)> {
         let [d] = definitions else {
             return None;
@@ -1312,7 +1328,9 @@ impl<'f> ReturnFacts<'_, 'f> {
             agreed = Some(ty.clone());
         }
         (forwarded != 0).then_some(())?;
-        Some((agreed?, forwarded))
+        let agreed = agreed?;
+        let open = returns_open(&none, d.f) || returns_open(&own, d.f);
+        Some((if open { agreed.opened() } else { agreed }, forwarded))
     }
 
     /// The module globals `definitions` read, by the fqn each name reads ([`ReturnFact::ty_globals`]):

@@ -10,7 +10,7 @@ use crate::types::{Change, Container, Elem, Operands};
 /// The owner of the steps of [`open_values`].
 const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 
-/// A call an instruction makes ([`Typed::gives_back`]).
+/// A call an instruction makes ([`Typed::runs`]).
 pub(super) struct Call<'i> {
     /// The value called, or the receiver of the method called.
     pub(super) callee: VarId,
@@ -18,6 +18,32 @@ pub(super) struct Call<'i> {
     pub(super) method: Option<&'i str>,
     /// The positional arguments.
     pub(super) args: &'i [VarId],
+    /// The keyword arguments, `None` for an unpacked mapping (`**kw`).
+    pub(super) kwargs: &'i [(Option<String>, VarId)],
+}
+
+impl Call<'_> {
+    /// Each argument the call is handed, by position or by keyword.
+    fn handed(&self) -> impl Iterator<Item = VarId> + '_ {
+        (self.args.iter().copied()).chain(self.kwargs.iter().map(|(_, v)| *v))
+    }
+}
+
+/// What a call runs, as far as what it gives back of what it is handed goes ([`Typed::runs`]).
+/// Each but [`Runs::Scalar`] may give back what it reads of each argument, by position or by
+/// keyword: a library function as the builtins heki types do (`next(it, default)`,
+/// `found.get(key, default)`), a function of the project as what it returns may be what it is
+/// handed (`return store`).
+#[derive(PartialEq, Eq)]
+pub(super) enum Runs {
+    /// Code outside the project.
+    Outside,
+    /// Code outside the project that fixes the class of what it gives to a builtin scalar,
+    /// whatever it is handed.
+    Scalar,
+    /// Code of the project, or code heki does not resolve: it may also add what it is handed to
+    /// a container it is handed too.
+    Other,
 }
 
 /// What [`open_values`] reads of the function's values and calls, as its inference types them.
@@ -25,8 +51,8 @@ pub(super) trait Typed {
     /// Whether `var` is of a builtin scalar class (`str`, `int`, ...), or holds only values of
     /// them: no call through what it gives runs code of the project, so it passes no class on.
     fn inert(&self, var: VarId) -> bool;
-    /// Whether `call` gives back what it reads of its argument `arg`.
-    fn gives_back(&self, call: &Call<'_>, arg: VarId) -> bool;
+    /// What `call` runs.
+    fn runs(&self, call: &Call<'_>) -> Runs;
     /// Whether calling `callee` calls `zip`, whose items are tuples of an item of each argument,
     /// by position.
     fn zips(&self, callee: VarId) -> bool;
@@ -36,20 +62,22 @@ pub(super) trait Typed {
 /// `var` names open) flows into: a phi joining one, typed as the checks guarding the phi's block
 /// narrow its inputs, and a value made from one ([`made_from`]). A class the test lets through
 /// need not define a method or an attribute as the tested class declares it, so what is made so
-/// is of a class known no better than the open value's, whatever the declarations say. A read of
-/// a closure cell an enclosing function binds to such a value is one too (`open_read`), and so is
-/// a display the function adds one to ([`added_to`]: `display_of(var)` is the display built in
-/// the function that `var` holds, with its kind). Where a true test decides the class of such a
-/// value (`decided_at(bb, var)`), what is read from it there rests on that test alone, and so
-/// does a phi's input a test decides on the edge it comes in by (`decided_input(phi, pred)`). An
-/// open value of a builtin scalar class passes nothing on ([`Typed::inert`]).
+/// is of a class known no better than the open value's, whatever the declarations say. The values
+/// the function receives open are ones too (`received`: what it reads of a closure cell an
+/// enclosing function binds to such a value, and the iterable such a function hands it), and so
+/// is a display the function adds one to ([`added_to`]: `display_of(var)` is the display built in
+/// the function that `var` holds, with its kind), or hands to a call of code that may add one to
+/// it ([`handed_with`]). Where a true test decides the class of such a value (`decided_at(bb,
+/// var)`), what is read from it there rests on that test alone, and so does a phi's input a test
+/// decides on the edge it comes in by (`decided_input(phi, pred)`). An open value of a builtin
+/// scalar class passes nothing on ([`Typed::inert`]).
 pub(super) fn open_values(
     shape: &FnShape<'_>,
     open_at: impl Fn(BlockId, VarId) -> bool,
     decided_at: impl Fn(BlockId, VarId) -> bool,
     decided_input: impl Fn(VarId, BlockId) -> bool,
     calls: &impl Typed,
-    open_read: impl Fn(&InstKind) -> bool,
+    received: &[VarId],
     display_of: impl Fn(VarId) -> Option<(VarId, BuiltinKind)>,
 ) -> FxHashSet<VarId> {
     let f = shape.f;
@@ -84,23 +112,27 @@ pub(super) fn open_values(
     let flows = |made: &MadeOf<'_>, v: VarId| match made {
         MadeOf::One(from) => *from == v,
         MadeOf::Every => true,
-        MadeOf::Called(call) => call.callee == v || calls.gives_back(call, v),
+        MadeOf::Called(call) => call.callee == v || calls.runs(call) != Runs::Scalar,
     };
     // The values `kind` makes of its operand `v`.
     let into = |kind: &InstKind, v: VarId, out: &mut Vec<VarId>| {
+        let made = made_from(kind);
         if position(shape, kind, &zipped).is_none()
-            && let Some((dst, made)) = made_from(kind)
-            && flows(&made, v)
+            && let Some((dst, made)) = &made
+            && flows(made, v)
         {
-            out.push(dst);
+            out.push(*dst);
         }
         if let Some(dst) = kind.dst() {
             out.extend(item_reads.get(&(dst, v)).into_iter().flatten());
         }
         let added = added_to(kind, &display_of).filter(|(_, changed)| *changed != v);
         out.extend(added.map(|(display, _)| display));
+        if let Some((_, MadeOf::Called(call))) = &made {
+            out.extend(handed_with(call, v, calls, &display_of));
+        }
     };
-    let mut starts = Vec::new();
+    let mut starts = received.to_vec();
     for b in &f.blocks {
         let joined = (b.phis.iter()).filter(|p| {
             (p.incoming.iter())
@@ -108,9 +140,6 @@ pub(super) fn open_values(
         });
         starts.extend(joined.map(|p| p.dst));
         for inst in &b.insts {
-            if open_read(&inst.kind) {
-                starts.extend(inst.kind.dst());
-            }
             let mut open = inst.kind.operands();
             open.retain(|v| open_at(b.id, *v) && !calls.inert(*v));
             for v in open {
@@ -154,8 +183,8 @@ enum MadeOf<'i> {
     Every,
     /// This operand.
     One(VarId),
-    /// The callee or receiver of the call, and each argument the call gives back
-    /// ([`Typed::gives_back`]).
+    /// The callee or receiver of the call, and each argument unless the call fixes the class of
+    /// what it gives to a builtin scalar ([`Runs`]).
     Called(Call<'i>),
 }
 
@@ -182,21 +211,24 @@ fn made_from(kind: &InstKind) -> Option<(VarId, MadeOf<'_>)> {
             dst,
             callee_var: Some(callee),
             args,
+            kwargs,
             ..
-        } => (*dst, *callee, None, args),
+        } => (*dst, *callee, None, (args, kwargs)),
         InstKind::MethodCall {
             dst,
             recv,
             method,
             args,
+            kwargs,
             ..
-        } => (*dst, *recv, Some(method.as_str()), args),
+        } => (*dst, *recv, Some(method.as_str()), (args, kwargs)),
         _ => return read_through_class(kind).map(|(dst, from)| (dst, MadeOf::One(from))),
     };
     let call = Call {
         callee,
         method,
-        args,
+        args: args.0,
+        kwargs: args.1,
     };
     Some((dst, MadeOf::Called(call)))
 }
@@ -213,6 +245,25 @@ fn added_to(
     let (display, built) = display_of(changed)?;
     Container::of_display(built)?.added(&change, &Untyped)?;
     Some((display, changed))
+}
+
+/// The displays built in the function (`display_of`) that `call`, handed the open value `v`
+/// (as its callee, its receiver or an argument), is handed as arguments, where it runs code that
+/// may add `v` to them ([`Runs::Other`]: `register(found, item=source.store)` appending its
+/// `item` to `found`).
+fn handed_with(
+    call: &Call<'_>,
+    v: VarId,
+    calls: &impl Typed,
+    display_of: &impl Fn(VarId) -> Option<(VarId, BuiltinKind)>,
+) -> Vec<VarId> {
+    let displays: Vec<VarId> = (call.handed().filter(|a| *a != v))
+        .filter_map(|a| Some(display_of(a)?.0))
+        .collect();
+    match calls.runs(call) {
+        Runs::Other => displays,
+        Runs::Outside | Runs::Scalar => Vec::new(),
+    }
 }
 
 /// Operands of no known type: [`added_to`] asks only whether a change adds anything.

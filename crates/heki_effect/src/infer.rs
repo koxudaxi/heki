@@ -467,6 +467,9 @@ pub(crate) struct Inferred {
     /// The closure cells of `cells` the function binds to one of `open_values`: a scope nested
     /// in it reads an open value from them ([`Seed::open_cells`]).
     open_cells: FxHashSet<String>,
+    /// The child scopes the function hands an iterable that is open where it makes them
+    /// ([`Seed::iterated_open`]).
+    open_children: FxHashSet<FunctionId>,
     /// By block, the values whose class a true test decides ([`Certainty`]), also where the
     /// value already has the class.
     decided: Vec<VarMap<()>>,
@@ -540,6 +543,22 @@ impl Inferred {
             Fact::Unset => None,
             Fact::Known(t) => Some(Some(t)),
             Fact::Unknown => Some(None),
+        }
+    }
+
+    /// Whether `var` holds a value open in block `bb`: one a true `isinstance` test of a class
+    /// another class may pass narrows on a path reaching `bb`, or one such a value flows into
+    /// ([`Self::open_values`]) that no true test decides there, as
+    /// [`NarrowedVals::certain_val_at`] reads it.
+    pub(crate) fn open_in(&self, bb: BlockId, var: VarId) -> bool {
+        let value = self.value_of.get(&var).copied().unwrap_or(var);
+        let at = |m: Option<&Narrowed>| m.and_then(|m| m.get(value)).map(|(_, c)| *c);
+        match at(self.narrowed.get(bb.0 as usize)) {
+            Some(Certainty::Open) => true,
+            _ => {
+                self.open_values.contains(&var)
+                    && !(self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some())
+            }
         }
     }
 
@@ -1605,6 +1624,10 @@ struct Seed {
     /// The type of the value a comprehension or generator expression with a scope of its own
     /// iterates (`None` inside when unknown).
     iterated: Option<Option<Ty>>,
+    /// Whether that value is open where the function creating the scope makes it
+    /// ([`Inferred::open_children`]): what the scope reads of it is open
+    /// ([`open_values::open_values`]).
+    iterated_open: bool,
     /// The facts of the closure cells its inference reads, by the name it reads each with: every
     /// value the function binding a cell binds to it, a cell read being a phi of them all.
     cells: FxHashMap<String, Fact>,
@@ -1732,11 +1755,15 @@ impl<'a> TypeCtx<'a> {
     /// What the functions enclosing `f` hand it: the type of the value a child scope iterates,
     /// and the facts of the cells a nested scope reads, from their final types.
     fn seed_of(&self, f: &IrFunction) -> Seed {
-        let iterated = f.passed_from.map(|(creator, var)| {
-            self.infer_types(self.ir().function(creator))
-                .ty(var)
-                .cloned()
+        let creator = f.passed_from.map(|(creator, var)| {
+            let creator = self.infer_types(self.ir().function(creator));
+            (
+                creator.ty(var).cloned(),
+                creator.open_children.contains(&f.id),
+            )
         });
+        let iterated = creator.as_ref().map(|(t, _)| t.clone());
+        let iterated_open = creator.is_some_and(|(_, open)| open);
         let nesting = self.nesting();
         let mut open_cells = FxHashSet::default();
         let cells = nesting
@@ -1772,6 +1799,7 @@ impl<'a> TypeCtx<'a> {
         };
         Seed {
             iterated,
+            iterated_open,
             cells,
             open_cells,
             params,
@@ -1901,6 +1929,7 @@ impl<'a> TypeCtx<'a> {
         let child = self.ir().function(id);
         let seed = Seed {
             iterated: child.passed_from.map(|_| key.1.clone()),
+            iterated_open: false,
             cells: key.2.iter().cloned().collect(),
             open_cells: FxHashSet::default(),
             params: Vec::new(),
@@ -2184,12 +2213,12 @@ impl open_values::Typed for TypedCalls<'_, '_, '_> {
     }
 
     /// A call of a function or class outside the project's modules, also through its module
-    /// (`itertools.chain(...)`), gives back what it reads of the objects it is handed by position
-    /// (`iter(xs)`, `next(it, default)`, `enumerate(xs)`, `getattr(obj, name)`, `chain(a, b)`,
-    /// `zip(a, b)`), as the builtins heki types do, unless the callee fixes the class of what it
-    /// gives to a builtin scalar. A method of an instance gives back what it reads of the
-    /// instance.
-    fn gives_back(&self, call: &open_values::Call<'_>, arg: VarId) -> bool {
+    /// (`itertools.chain(...)`), or of a method a library class defines, also on an instance of
+    /// a project class deriving from it (`registry.pop(key, default)` of a `dict` subclass), runs
+    /// code outside the project (`iter(xs)`, `next(it, default)`, `zip(a, b)`,
+    /// `found.get(key, default)`, `kept.intersection(xs)`, `dict(main=x)`), unless the callee
+    /// fixes the class of what it gives to a builtin scalar.
+    fn runs(&self, call: &open_values::Call<'_>) -> open_values::Runs {
         let cx = self.engine.cx;
         // A builtin scalar whatever the call is handed (`str(x)`, `len(x)`): the callee fixes
         // the class of what it gives.
@@ -2199,15 +2228,24 @@ impl open_values::Typed for TypedCalls<'_, '_, '_> {
                     && (t.members().iter()).all(|o| invokes::SCALARS.contains(&o.class.as_str()))
             })
         };
-        let gives = |fqn: &str| !cx.project.in_project_module(fqn) && !fixes_scalar(fqn);
         let callee = self.ty(call.callee);
-        call.args.contains(&arg)
-            && match call.method {
-                None => matches!(callee.map(Ty::named), Some([fqn]) if gives(fqn)),
-                Some(method) => {
-                    (self.engine.module_member(callee, method)).is_some_and(|f| gives(&f))
+        let outside = match call.method {
+            None => match callee.map(Ty::named) {
+                Some([fqn]) => Some(fqn.clone()),
+                _ => None,
+            },
+            Some(method) => (self.engine.module_member(callee, method)).or_else(|| {
+                match cx.resolve_method(callee.and_then(Ty::val).as_ref(), method) {
+                    Callee::External(fqn) => Some(fqn),
+                    _ => None,
                 }
-            }
+            }),
+        };
+        match outside.filter(|fqn| !cx.project.in_project_module(fqn)) {
+            Some(fqn) if fixes_scalar(&fqn) => open_values::Runs::Scalar,
+            Some(_) => open_values::Runs::Outside,
+            None => open_values::Runs::Other,
+        }
     }
 
     fn zips(&self, callee: VarId) -> bool {
@@ -2334,6 +2372,9 @@ struct Engine<'e, 'a> {
     cells: FxHashMap<String, Fact>,
     /// [`Seed::open_cells`].
     open_cells: FxHashSet<String>,
+    /// The variable a child scope reads its iterated value from, where it is open
+    /// ([`Seed::iterated_open`]).
+    open_iterated: Option<VarId>,
     /// The closure cells the function binds, by name.
     own_cells: FxHashMap<String, OwnCell>,
     /// The position of each variable binding one of those cells (the cell it is named after)
@@ -2568,6 +2609,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             added: FxHashMap::default(),
             cells: seed.cells,
             open_cells: seed.open_cells,
+            open_iterated: None,
             own_cells: FxHashMap::default(),
             bound_at: FxHashMap::default(),
             nested_read: false,
@@ -2598,6 +2640,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 engine.facts[var] = t.map_or(Fact::Unset, Fact::Known);
             }
         }
+        let iterated_open = seed.iterated_open;
         if let Some(seed) = seed.iterated {
             // The iterated value a child scope receives.
             let outer = (0u32..)
@@ -2606,6 +2649,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 .map(|(i, _)| VarId(i))
                 .expect("child scopes read their iterated value from `.0`");
             engine.facts[outer.0 as usize] = seed.map_or(Fact::Unknown, Fact::Known);
+            engine.open_iterated = iterated_open.then_some(outer);
         }
         engine.collect();
         engine
@@ -3050,21 +3094,42 @@ impl<'e, 'a> Engine<'e, 'a> {
         let opened = VarMap::filter_map_each(&narrowed, |_, (_, certainty)| {
             (*certainty == Certainty::Open).then_some(())
         });
-        let open_values = if opened.iter().all(VarMap::is_empty) && self.open_cells.is_empty() {
+        let value = |v| value_of.get(&v).copied().unwrap_or(v);
+        let opened_at =
+            |bb: BlockId, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some());
+        let decided_at = |bb: BlockId, v| {
+            (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some())
+        };
+        let f = self.f;
+        let insts = || (f.blocks.iter()).flat_map(|b| b.insts.iter().map(|i| (b.id, i)));
+        let open_values = if opened.iter().all(VarMap::is_empty)
+            && self.open_cells.is_empty()
+            && self.open_iterated.is_none()
+        {
             FxHashSet::default()
         } else {
-            let value = |v| value_of.get(&v).copied().unwrap_or(v);
             let calls = TypedCalls {
                 engine: &self,
                 facts: &facts,
             };
+            // What the function reads of an open closure cell, and the open iterable it is
+            // handed.
+            let read = insts().filter_map(|(_, i)| match &i.kind {
+                InstKind::LoadDeref { dst, name }
+                    if self.open_cells.contains(name) && !self.store_read.contains_key(dst) =>
+                {
+                    Some(*dst)
+                }
+                _ => None,
+            });
+            let received: Vec<VarId> = self.open_iterated.into_iter().chain(read).collect();
             open_values::open_values(
                 shape,
-                |bb, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
-                |bb, v| (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
+                opened_at,
+                decided_at,
                 |phi, p| decided_inputs.contains(&(phi, p)),
                 &calls,
-                |kind| matches!(kind, InstKind::LoadDeref { dst, name } if self.open_cells.contains(name) && !self.store_read.contains_key(dst)),
+                &received,
                 |v| self.display_of(v),
             )
         };
@@ -3072,6 +3137,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             .filter(|(_, cell)| cell.vars.iter().any(|v| open_values.contains(v)))
             .map(|(name, _)| name.clone())
             .collect();
+        let some_open = !open_values.is_empty() || opened.iter().any(|m| !m.is_empty());
         let ExactInstances {
             vars: exact,
             members: exact_members,
@@ -3086,7 +3152,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     && facts[v.0 as usize] == facts[root.0 as usize]
             })
             .collect();
-        Inferred {
+        let mut inferred = Inferred {
             facts,
             declared: self.names,
             nested_read: self.nested_read,
@@ -3096,11 +3162,19 @@ impl<'e, 'a> Engine<'e, 'a> {
             tested,
             open_values,
             open_cells,
+            open_children: FxHashSet::default(),
             decided,
             exact,
             exact_members,
             guessed,
-        }
+        };
+        // The child scopes handed an iterable that is open there.
+        inferred.open_children = (insts().filter(|_| some_open))
+            .filter_map(|(bb, i)| Some((bb, heki_ir::passed_iterable(&i.kind)?)))
+            .filter(|&(bb, (_, v))| inferred.open_in(bb, v))
+            .map(|(_, (child, _))| child)
+            .collect();
+        inferred
     }
 
     /// The fact of `var` (see [`Self::need`]).

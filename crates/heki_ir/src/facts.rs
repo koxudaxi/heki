@@ -4603,31 +4603,34 @@ fn passed_iterables(functions: &[IrFunction]) -> FxHashMap<FunctionId, (Function
     let mut out = FxHashMap::default();
     for f in functions {
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            match &inst.kind {
-                InstKind::MakeGenExpr {
-                    func_id: Some(child),
-                    outer_iter,
-                    ..
-                } => {
-                    out.insert(*child, (f.id, *outer_iter));
-                }
-                InstKind::Call {
-                    callee_var,
-                    callee,
-                    args,
-                    ..
-                } => {
-                    if let (Some(id), Some(first)) =
-                        (comprehension_id(*callee_var, callee), args.first())
-                    {
-                        out.insert(FunctionId(id), (f.id, *first));
-                    }
-                }
-                _ => {}
+            if let Some((child, iterable)) = passed_iterable(&inst.kind) {
+                out.insert(child, (f.id, iterable));
             }
         }
     }
     out
+}
+
+/// The child scope `kind` makes that receives its first iterable from the function making it
+/// (a generator expression, a comprehension before 3.12), and that iterable.
+pub fn passed_iterable(kind: &InstKind) -> Option<(FunctionId, VarId)> {
+    match kind {
+        InstKind::MakeGenExpr {
+            func_id: Some(child),
+            outer_iter,
+            ..
+        } => Some((*child, *outer_iter)),
+        InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            ..
+        } => Some((
+            FunctionId(comprehension_id(*callee_var, callee)?),
+            *args.first()?,
+        )),
+        _ => None,
+    }
 }
 
 /// How many rounds [`refine_loops`] takes at most: what a comprehension function returns can
