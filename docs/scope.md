@@ -311,13 +311,14 @@ no exact claim. Each MRO a subclass may have counts, also one another `class` st
 A call also keeps its method as a candidate only, with no exact claim, where the lookup meets a step
 heki does not follow. A base outside the project before the class defining the method may define
 it first: `dict.get` runs on a `class Store(dict, Base)`, while a name the standard library's stubs
-do not declare on a builtin base (`Store().load()`) finds `Base.load`. A function or a class stored
+do not declare on a builtin or standard-library base (`Store().load()`) finds `Base.load`. A function or a class stored
 under the name through a receiver of no class (`cls.get = quiet` in a class decorator,
 `obj.save = fake` in a helper) may be bound on any class or instance. A name a module binds past a
 class body (`Local.value = 1`) holds that object on every MRO through the class, also one another
 `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
-names a metaclass that binds `__call__` (a singleton that hands back its cached instance), one heki
-cannot read, or one on another `class` statement.
+names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
+than a `def` calling `super().__call__(...)` on every path, one heki cannot read, or one on another
+`class` statement.
 
 Two more cases stay quiet by design:
 
