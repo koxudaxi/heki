@@ -5195,7 +5195,7 @@ pub struct ProjectDecls {
     super_lookups: KeptAnswers<(String, String, Chase, Asker), Arc<[SuperLookup]>>,
     /// The answers of [`Self::super_tails`] so far, by owner, how the MROs chase bases, and
     /// asker, cleared with the indexes.
-    super_tails: KeptAnswers<(String, Chase, Asker), SuperTails>,
+    super_tails: KeptAnswers<(String, Chase, Asker), Arc<SuperTails>>,
     /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
     copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
@@ -5581,8 +5581,20 @@ impl ReadLog for ProjectDecls {
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
 
-/// The parts of MROs past a class ([`ProjectDecls::super_tails`]): `None` for an MRO without it.
-type SuperTails = Arc<[Option<Arc<[String]>>]>;
+/// The parts past a class of the MROs of its subclasses ([`ProjectDecls::super_tails`]).
+#[derive(Debug, Default)]
+struct SuperTails {
+    /// Each part once: `None` for an MRO without the class.
+    tails: Box<[Option<Arc<[String]>>]>,
+    /// By name, the parts along which a class the class's own MRO does not have may bind it: in
+    /// its body ([`ClassDecl::members`]), by a store of its module ([`ClassDecl::rebound_attrs`]),
+    /// or as the `__init__` a decorator generates.
+    by_name: FxHashMap<String, Vec<usize>>,
+    /// The parts along which such a class may bind any name: a base outside the project, a class
+    /// other modules bind names on ([`ProjectDecls::rebound_owner`]) or whose instances may change
+    /// class, and an MRO without the class.
+    any_name: Vec<usize>,
+}
 
 /// The first subclasses of a class that are instances of a tested class too
 /// ([`ProjectDecls::first_subclasses_of_both`]).
@@ -12183,6 +12195,14 @@ impl ProjectDecls {
         self.kept(&self.super_lookups, key, || {
             let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
             let tails = self.super_tails(&owner, how, asker);
+            // A part where no class the owner's own MRO lacks may bind the name finds what the
+            // owner's own lookup finds.
+            let binding = tails.by_name.get(name).into_iter().flatten();
+            let parts = tails
+                .any_name
+                .iter()
+                .chain(binding)
+                .map(|&i| &tails.tails[i]);
             let lookup = |past: &Option<Arc<[String]>>| {
                 let mut passed = Vec::new();
                 let classes = past.iter().flat_map(|p| p.iter()).inspect(|c| {
@@ -12200,7 +12220,7 @@ impl ProjectDecls {
             };
             // Many tails find the same: each answer is kept once.
             let mut seen = FxHashSet::default();
-            (tails.iter().map(lookup))
+            (parts.map(lookup))
                 .filter(|found| seen.insert(found.clone()))
                 .collect()
         })
@@ -12209,12 +12229,12 @@ impl ProjectDecls {
     /// The parts past the project class `owner` of the MROs, with the bases chased as `how` says,
     /// of its project subclasses whose instances the code `asker` names may hold, where they
     /// differ from the part of the owner's own MRO (R2: `Store(Wrapper, Offline)` puts `Offline`
-    /// between `Wrapper` and its base `Remote`), each once: `None` for an MRO without the owner
-    /// ([`after_owner`]). A class with one base has the part its base has: only the subclasses
-    /// with more bases are read. The answer is kept for the life of the indexes, as
+    /// between `Wrapper` and its base `Remote`), each once, by the names the classes they add may
+    /// bind ([`SuperTails`]). A class with one base has the part its base has: only the
+    /// subclasses with more bases are read. The answer is kept for the life of the indexes, as
     /// [`Self::class_str_constant`]'s: the `super()` calls of a class with many subclasses walk
-    /// them once, whatever names they look up.
-    fn super_tails(&self, owner: &str, how: Chase, asker: Asker) -> SuperTails {
+    /// them once, and each name is looked up only along the parts that may bind it.
+    fn super_tails(&self, owner: &str, how: Chase, asker: Asker) -> Arc<SuperTails> {
         let owner = self.canonical(owner);
         let key = (owner.clone(), how, asker);
         self.kept(&self.super_tails, key, || {
@@ -12234,7 +12254,40 @@ impl ProjectDecls {
             }
             tails.sort_unstable();
             tails.dedup();
-            tails.into()
+            let own: FxHashSet<&str> = past_owner.iter().map(String::as_str).collect();
+            let mut found = SuperTails::default();
+            for (i, tail) in tails.iter().enumerate() {
+                let mut added = (tail.iter().flat_map(|t: &Arc<[String]>| t.iter()))
+                    .filter(|c| !own.contains(c.as_str()));
+                let mut names: FxHashSet<&str> = FxHashSet::from_iter(["__init__"]);
+                let any = tail.is_none()
+                    || added.any(|c| {
+                        self.read(|k| k.note(KeyKind::ClassFact, c));
+                        let Some(decl) = self.class(c).filter(|_| self.is_project_class(c)) else {
+                            return true;
+                        };
+                        let stored = |n: &str| decl.rebound_attrs.contains(n);
+                        names.extend(
+                            decl.members
+                                .iter()
+                                .chain(&decl.rebound_attrs)
+                                .map(String::as_str),
+                        );
+                        self.rebound_owner(c)
+                            || !decl.own_class_swaps.is_empty()
+                            || stored("__bases__")
+                            || stored("__class__")
+                    });
+                if any {
+                    found.any_name.push(i);
+                } else {
+                    for name in names {
+                        found.by_name.entry(name.to_owned()).or_default().push(i);
+                    }
+                }
+            }
+            found.tails = tails.into();
+            Arc::new(found)
         })
     }
 
