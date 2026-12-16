@@ -4607,8 +4607,9 @@ fn mut114_names_no_cache_a_name_bound_on_several_paths() {
 /// last statement only), and a class defined once keeps it. A branch whose base heki knows nothing
 /// of (a library imported in a `try` block, the MROs past those heki lists) or whose library
 /// method the catalog says nothing of (`dict.get` through `super()`) adds no target, and the
-/// cached method of the others is a heuristic claim. A value the last statement's class binds of
-/// its own is no method heki follows: no report.
+/// cached method of the others is a heuristic claim. Beside a library method the catalog
+/// describes (`ftplib.FTP.nlst`), the call runs the last statement's, the cached one: heuristic.
+/// A value the last statement's class binds of its own is no method heki follows: no report.
 #[test]
 fn mut114_resolves_a_method_on_each_definition_of_a_class() {
     let p = Project::new("mut114_class_on_paths");
@@ -4668,6 +4669,12 @@ fn mut114_resolves_a_method_on_each_definition_of_a_class() {
         "fallback.py",
         "from base import Cached\n\ntry:\n    from fastparser import NativeParser\n\n    class Parser(NativeParser):\n        pass\n\nexcept ImportError:\n\n    class Parser(Cached):\n        pass\n\n\ndef update(p: Parser):\n    p.parts(\"a\").append(\"b\")\n",
     );
+    // The other branch takes `nlst` from `ftplib.FTP`: the call runs the last statement's, the
+    // cached one.
+    p.write(
+        "ftp.py",
+        "import ftplib\nimport os\nfrom functools import cache\n\n\nclass CachedFTP(ftplib.FTP):\n    @cache\n    def nlst(self) -> list[str]:\n        return super().nlst()\n\n\nif os.getenv(\"NO_CACHE\"):\n\n    class Client(ftplib.FTP):\n        pass\n\nelse:\n\n    class Client(CachedFTP):\n        pass\n\n\ndef files(client: Client):\n    names = client.nlst()\n    names.sort()\n    return names\n",
+    );
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let reports: Vec<(&str, &str)> = diags
         .iter()
@@ -4684,6 +4691,7 @@ fn mut114_resolves_a_method_on_each_definition_of_a_class() {
             ("deep.py", "heuristic"),
             ("exact.py", "heuristic"),
             ("fallback.py", "heuristic"),
+            ("ftp.py", "heuristic"),
             ("same.py", "heuristic"),
             ("single.py", "exact"),
             ("sub.py", "heuristic"),

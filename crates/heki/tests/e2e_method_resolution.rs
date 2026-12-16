@@ -1377,7 +1377,8 @@ async def direct(lock: Lock):
 /// statement's body binds the name there, to a value heki does not follow: no report, as on a
 /// class defined once. A value of a class defined once keeps its claim where the other branch's
 /// class derives from another class (`client: Remote`). A class defined twice reaching a
-/// blocking alias or an annotated name on one branch is heuristic.
+/// blocking alias or an annotated name on one branch is heuristic, and so is one taking a library
+/// base on the other branch, entered and its method called through a stored bound method.
 const BRANCH_FACTS: &[(&str, &str)] = &[
     (
         "pkg/stored.py",
@@ -1544,6 +1545,42 @@ else:
 
 async def connect():
     Client()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/stdlib_base.py",
+        r#"import io
+import sys
+import time
+
+
+class RemoteFile:
+    def __enter__(self):
+        time.sleep(1)
+        return self
+
+    def flush(self):
+        time.sleep(1)
+
+    def __exit__(self, *args):
+        pass
+
+
+if sys.platform == "win32":
+
+    class LogFile(io.FileIO):
+        pass
+
+else:
+
+    class LogFile(RemoteFile):
+        pass
+
+
+async def process(log: LogFile):
+    with log:  # EFF101 [heuristic]
+        flush = log.flush
+        flush()  # EFF101 [heuristic]
 "#,
     ),
     (
