@@ -994,14 +994,29 @@ def handed_back_kept_first() -> None:
     o = Order()
     QUEUE.append(o)
     list.append(same_list(options_of(o)), 1)
+
+
+def unbound_directly() -> None:
+    o = Order()
+    list.append(o.data["options"], 1)
+    QUEUE.append(o)
+
+
+def bound_twice_param(o: Order) -> None:
+    options = o.options()
+    read_alias = options
+    n = len(read_alias)
+    write_alias = options
+    write_alias.append(n)
 "#;
 
 /// A change of an entry a getter hands out of an object the function makes, in any form the
 /// function's visit reads as a change of that entry: through a call handing its argument back,
-/// as the first argument of a builtin container's method looked up on the class, or by an
-/// in-place operator a type test narrows the receiver for. It constructs the object
-/// (`fresh-objects = "allow"`) while nothing else holds it, and is reported on an object the
-/// function is handed or one it kept before the change.
+/// as the first argument of a builtin container's method looked up on the class (also of the
+/// entry read directly), or by an in-place operator a type test narrows the receiver for. It
+/// constructs the object (`fresh-objects = "allow"`) while nothing else holds it, and is
+/// reported on an object the function is handed (also under a second name for the getter's
+/// result) or one it kept before the change.
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1014,7 +1029,10 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     .write("pkg/views.py", RECEIVED_USES);
     let v = "pkg/views.py";
     let entry = |line: u64| d(v, line, "MUT201", r#"pkg.model.Order.data["options"]"#);
-    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![entry(35), entry(39), entry(45), entry(51), entry(65)]
+    );
 }
 
 const ENTRY_GETTER_HELPERS: &str = r#"from pkg.model import Order
