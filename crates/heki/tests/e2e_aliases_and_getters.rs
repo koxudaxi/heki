@@ -848,12 +848,37 @@ def emptied() -> None:
     o.options().append(1)
     del o.options()[0]
     QUEUE.append(o)
+
+
+def extended() -> None:
+    o = Order()
+    options = options_of(o)
+    options += [1]
+    QUEUE.append(o)
+
+
+def chosen(flag: bool) -> None:
+    o = Order()
+    options = options_of(o) if flag else o.options()
+    options.append(1)
+    QUEUE.append(o)
+
+
+def extended_param(o: Order) -> None:
+    options = options_of(o)
+    options += [1]
+
+
+def chosen_param(o: Order, flag: bool) -> None:
+    options = options_of(o) if flag else o.options()
+    options.append(1)
 "#;
 
 /// A change through a getter of an entry of an object the function makes (a method or a function
-/// returning the entry, changed as returned or under any name it is bound to), while nothing else
-/// holds the object yet, constructs it (`fresh-objects = "allow"`), as the direct change and the
-/// property read do. Once the object is kept, the change through the getter is reported.
+/// returning the entry, changed as returned, under any name it is bound to, through an in-place
+/// operator, or joined with another getter's result), while nothing else holds the object yet,
+/// constructs it (`fresh-objects = "allow"`), as the direct change and the property read do.
+/// Once the object is kept, or on an object the function is handed, the change is reported.
 #[test]
 fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     let p = Project::new("getters_entry_new_object");
@@ -876,6 +901,18 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
             d(
                 "pkg/views.py",
                 39,
+                "MUT201",
+                r#"pkg.model.Order.data["options"]"#
+            ),
+            d(
+                "pkg/views.py",
+                89,
+                "MUT201",
+                r#"pkg.model.Order.data["options"]"#
+            ),
+            d(
+                "pkg/views.py",
+                94,
                 "MUT201",
                 r#"pkg.model.Order.data["options"]"#
             ),
