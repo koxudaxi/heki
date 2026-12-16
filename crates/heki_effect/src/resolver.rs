@@ -13199,27 +13199,27 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 })
                 .map(|b| b.name.clone())
         }));
-        if let Some(c) = decls.classes.get_mut(&class.qualname) {
-            // A class statement under `if TYPE_CHECKING:` never runs.
-            let runs = !semantic.in_type_checking(class.span.start);
-            if runs && !stated.insert(class.qualname.as_str()) && c.bases != bases {
-                c.other_bases.push(std::mem::replace(&mut c.bases, bases));
-            } else {
-                c.bases = bases;
-            }
-            c.metaclass = metaclass;
-            c.custom_metaclass = custom_metaclass;
-            c.unpacks_keywords = unpacks_keywords;
-            c.frozen_keyword = frozen_keyword;
-            c.kw_only_keyword = kw_only_keyword;
-            c.init_keyword = init_keyword;
-            c.passes_keywords = passes_keywords;
-            c.regex_engine = regex_engine;
-            c.model_frozen = model_frozen;
-            c.closed_keyword = closed_keyword;
-            c.opens_typed_dict_keys = opens_typed_dict_keys;
-            c.members = members;
+        // The entry the first pass made for every class statement.
+        let c = decls.classes.entry(class.qualname.clone()).or_default();
+        // A class statement under `if TYPE_CHECKING:` never runs.
+        let runs = !semantic.in_type_checking(class.span.start);
+        if runs && !stated.insert(class.qualname.as_str()) && c.bases != bases {
+            c.other_bases.push(std::mem::replace(&mut c.bases, bases));
+        } else {
+            c.bases = bases;
         }
+        c.metaclass = metaclass;
+        c.custom_metaclass = custom_metaclass;
+        c.unpacks_keywords = unpacks_keywords;
+        c.frozen_keyword = frozen_keyword;
+        c.kw_only_keyword = kw_only_keyword;
+        c.init_keyword = init_keyword;
+        c.passes_keywords = passes_keywords;
+        c.regex_engine = regex_engine;
+        c.model_frozen = model_frozen;
+        c.closed_keyword = closed_keyword;
+        c.opens_typed_dict_keys = opens_typed_dict_keys;
+        c.members = members;
     }
     // Class-body annotations without a value, and what methods set or annotate on `self`.
     let mut param_attrs: FxHashMap<&str, BTreeMap<Box<str>, Option<u8>>> = FxHashMap::default();
