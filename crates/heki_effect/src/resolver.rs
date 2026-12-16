@@ -12265,15 +12265,17 @@ impl ProjectDecls {
     }
 
     /// The targets of calling `method` on an instance of the canonical project class `class`
-    /// (past `class` itself with `skip_self`) on each MRO it may have at run time, from the
-    /// lookup along it ([`Self::lookups_on_paths`], the bases a type checker reads): the methods
-    /// the lookup may find, else, unless a subclass overrides the method (`overridden`), the base
-    /// outside the project the MRO takes it from. An MRO no class of which has the method adds
-    /// none: the call raises there. Along the last `class` statements' MRO the methods are the
+    /// (past `class` itself with `skip_self`) on each MRO it may have at run time that gives one
+    /// heki resolves, from the lookup along it ([`Self::lookups_on_paths`], the bases a type
+    /// checker reads): the methods the lookup may find, else, unless a subclass overrides the
+    /// method (`overridden`), the library method the MRO takes it from
+    /// ([`Self::inherited_external`]). Along the last `class` statements' MRO the methods are the
     /// candidates of the lookup, also past a binding heki does not name ([`Lookup::candidates`]),
-    /// which the class alias lookup and [`Self::runs_a_target`] read there. Along another, heki
-    /// follows no binding but a method ([`Lookup::methods`]): another one is a target it does
-    /// not resolve.
+    /// which the class alias lookup and [`Self::runs_a_target`] read there; along another, heki
+    /// follows no binding but a method ([`Lookup::methods`]). An MRO no class of which has the
+    /// method adds no target (the call raises there), nor does one along which a class binds the
+    /// name to another value or a base heki knows nothing of may define it: a call on a class with
+    /// several MROs is never complete ([`Self::known_by_last_statements`]).
     fn path_targets<'s>(
         &'s self,
         class: &'s str,
@@ -12290,15 +12292,12 @@ impl ProjectDecls {
                     0 => lookup.candidates().cloned().collect(),
                     _ => lookup.methods().cloned().collect(),
                 };
-                match found.is_empty() {
-                    false => Some(Callee::Project(found, true)),
-                    true if overridden => None,
-                    true if at > 0 && !lookup.unbound() => Some(Callee::Unresolved),
-                    true => match self.inherited_external(&order, method, skip_self, kb) {
-                        Inherited::Absent => None,
-                        inherited => Some(inherited.callee(self)),
-                    },
-                }
+                let target = match found.is_empty() {
+                    false => Callee::Project(found, true),
+                    true if overridden || (at > 0 && !lookup.unbound()) => return None,
+                    true => (self.inherited_external(&order, method, skip_self, kb)).callee(self),
+                };
+                (!matches!(target, Callee::Unresolved)).then_some(target)
             })
     }
 

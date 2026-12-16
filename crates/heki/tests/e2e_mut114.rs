@@ -4604,10 +4604,11 @@ fn mut114_names_no_cache_a_name_bound_on_several_paths() {
 /// cached method is one target among two, through an annotated parameter, an instance of exactly
 /// the class, and a subclass of it in another module. Both branches reaching the cached method
 /// are a heuristic claim too, also through `super()` in a subclass (heki reads the body of the
-/// last statement only), and a class defined once keeps it. Where the branches' methods join into
-/// no one callee (a value the class binds of its own, a library method, a base heki knows nothing
-/// of past the MROs it lists), the call runs one of several targets, which names no cached
-/// result: no report, as for such a call on a union.
+/// last statement only), and a class defined once keeps it. A branch whose base heki knows nothing
+/// of (a library imported in a `try` block, the MROs past those heki lists) adds no target, and
+/// the cached method of the others is a heuristic claim. Where the branches' methods join into no
+/// one callee (a value the class binds of its own, a library method), the call runs one of
+/// several targets, which names no cached result: no report, as for such a call on a union.
 #[test]
 fn mut114_resolves_a_method_on_each_definition_of_a_class() {
     let p = Project::new("mut114_class_on_paths");
@@ -4663,6 +4664,10 @@ fn mut114_resolves_a_method_on_each_definition_of_a_class() {
     }
     deep.push_str("\n\ndef update(p: L5):\n    p.parts(\"a\").append(\"b\")\n");
     p.write("deep.py", &deep);
+    p.write(
+        "fallback.py",
+        "from base import Cached\n\ntry:\n    from fastparser import NativeParser\n\n    class Parser(NativeParser):\n        pass\n\nexcept ImportError:\n\n    class Parser(Cached):\n        pass\n\n\ndef update(p: Parser):\n    p.parts(\"a\").append(\"b\")\n",
+    );
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let reports: Vec<(&str, &str)> = diags
         .iter()
@@ -4676,7 +4681,9 @@ fn mut114_resolves_a_method_on_each_definition_of_a_class() {
     assert_eq!(
         reports,
         [
+            ("deep.py", "heuristic"),
             ("exact.py", "heuristic"),
+            ("fallback.py", "heuristic"),
             ("same.py", "heuristic"),
             ("single.py", "exact"),
             ("sub.py", "heuristic"),

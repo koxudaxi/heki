@@ -1311,6 +1311,63 @@ async def connect(client: Client):
     client.login("guest")  # EFF101 [heuristic]
 "#;
 
+/// A class taking a library base heki knows nothing of in a `try` block and a project base in the
+/// `ImportError` fallback runs the fallback's methods on one branch: constructing it, calling an
+/// instance, entering it, and a method, also read first and called later, each a heuristic claim.
+const BRANCH_FALLBACK: &str = r#"import time
+
+
+class PollingLock:
+    def __init__(self):
+        time.sleep(1)
+
+    def __call__(self):
+        time.sleep(1)
+
+    def acquire(self):
+        time.sleep(1)
+
+    def __enter__(self):
+        time.sleep(1)
+
+    def __exit__(self, *args):
+        time.sleep(1)
+
+
+try:
+    from fastlocks import NativeLock
+
+    class Lock(NativeLock):
+        pass
+
+except ImportError:
+
+    class Lock(PollingLock):
+        pass
+
+
+async def create():
+    return Lock()  # EFF101 [heuristic]
+
+
+async def invoke(lock: Lock):
+    lock()  # EFF101 [heuristic]
+
+
+async def use(lock: Lock):
+    with lock:  # EFF101 [heuristic]
+        pass
+
+
+async def run(lock: Lock):
+    acquire = lock.acquire
+    acquire()  # EFF101 [heuristic]
+
+
+async def direct(lock: Lock):
+    lock.acquire()  # EFF101 [heuristic]
+"#;
+
 /// What heki reads of the last `class` statement only (its body, an instance store, a store after
 /// a base's body) gives no exact claim on a class defined in both branches of an `if`: an
 /// instance store, a rebinding after a base's body reached through `super()` and the class
@@ -1558,6 +1615,11 @@ fn a_class_defined_in_both_branches_of_an_if_runs_the_method_of_each() {
         &["EFF101"],
     );
     check_marks("mro_branches_facts", BRANCH_FACTS, &["EFF101"]);
+    check_marks(
+        "mro_branches_fallback",
+        &[("pkg/fallback.py", BRANCH_FALLBACK)],
+        &["EFF101"],
+    );
 }
 
 /// A class deriving from 64 classes each defined in both branches of an `if` has more MROs than
