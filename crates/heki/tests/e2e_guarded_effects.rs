@@ -4785,6 +4785,160 @@ fn correlated_isinstance_guards() {
     );
 }
 
+/// An attribute holding the caller's file or a file opened from a path, the second stored only
+/// under `isinstance(self._input, PathLike)` with `_input` bound in `__init__` alone: a method
+/// called on it runs the opened file's method only where that test holds, so a caller that
+/// made it false (in a method or a function given the object) runs it on the caller's file.
+/// Where the test holds, where the caller made none, where another method binds `_input` again,
+/// where another store opens a file under no test (also on another instance), and where a
+/// dataclass field declares the file's class, the call on the opened file stays.
+const BOUND: &str = r#"import asyncio
+from dataclasses import dataclass
+from io import BufferedReader
+from os import PathLike
+from pathlib import Path
+from typing import IO, cast
+
+
+class Source:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+        self._owned = False
+
+    def open(self):
+        if isinstance(self._input, PathLike) and self._file is None:
+            try:
+                file = Path(self._input).open("rb")
+            except OSError:
+                raise
+            self._file, self._owned = file, True
+        if self._file is not None:
+            self._file.seek(0)
+        return self
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    def close(self):
+        self._file = None
+
+    async def aopen(self):
+        return await asyncio.to_thread(self.open) if isinstance(self._input, PathLike) else self.open()
+
+    async def arewind(self):
+        if isinstance(self._input, PathLike):
+            await asyncio.to_thread(self.rewind)
+        else:
+            self.rewind()
+
+    async def arewind_path(self):
+        if isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+    async def arewind_any(self):
+        self.rewind()  # EFF105
+
+
+async def arewind_of(s: Source):
+    if not isinstance(s._input, PathLike):
+        s.rewind()
+
+
+class Retargeted:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Path(self._input).open("rb")
+
+    def retarget(self, src: object):
+        self._input = src
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+class Unguarded:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Path(self._input).open("rb")
+
+    def reopen(self, name: str):
+        self._file = Path(name).open("rb")
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+class Copied:
+    def __init__(self, src: object) -> None:
+        self._input = src
+        self._file = cast("IO[bytes]", src) if hasattr(src, "read") else None
+
+    def open(self):
+        if isinstance(self._input, PathLike):
+            self._file = Path(self._input).open("rb")
+
+    def copy(self, name: str):
+        other = Copied(self._input)
+        other._file = Path(name).open("rb")
+        return other
+
+    def rewind(self):
+        if self._file is not None:
+            self._file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self._input, PathLike):
+            self.rewind()  # EFF105
+
+
+@dataclass
+class Field:
+    src: object
+    file: IO[bytes] | BufferedReader | None = None
+
+    def open(self):
+        if isinstance(self.src, PathLike):
+            self.file = Path(self.src).open("rb")
+
+    def rewind(self):
+        if self.file is not None:
+            self.file.seek(0)
+
+    async def arewind(self):
+        if not isinstance(self.src, PathLike):
+            self.rewind()  # EFF105
+"#;
+
+#[test]
+fn a_class_an_attribute_holds_only_under_a_test_of_a_fixed_attribute() {
+    check_marks(
+        "guards_bound_attribute",
+        &[("pkg/__init__.py", ""), ("pkg/bound.py", BOUND)],
+        &["--extend-select", "EFF105", "--heuristic"],
+        &["EFF105"],
+    );
+}
+
 // =============================================================== paths or buffers
 
 /// Helpers taking a path or a buffer: the file is opened (or the URL fetched) only on the path

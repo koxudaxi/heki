@@ -48,7 +48,7 @@ use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
     CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, Construction,
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
-    FileSummary, FuncKey, GuardSubject, HandedBy, HandedCallable, HandedOn, HandedState,
+    FileSummary, FuncKey, GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState,
     HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
     MustExec, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
     ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
@@ -72,6 +72,7 @@ use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 mod entries;
@@ -1459,6 +1460,37 @@ struct PendingSite {
     rebinds: bool,
 }
 
+/// What the stores of a module into the attributes of its classes' instances tell of the values
+/// a read of those attributes finds, kept in the module's [`TypeCtx`] as the calls on such
+/// values ask for it ([`Extractor::binding_guards`]).
+#[derive(Default)]
+pub(crate) struct BindingTests {
+    /// By class, attribute, and class of the value there: [`Extractor::bound_tests`].
+    tests: RefCell<FxHashMap<(String, String, String), Rc<[InputGuard]>>>,
+    /// By class and attribute: [`Extractor::bound_once`].
+    bound_once: RefCell<FxHashMap<(String, String), bool>>,
+}
+
+/// A store or deletion of an attribute through `self` in a method ([`Extractor::module_bindings`]).
+struct AttrBinding {
+    /// The method, by its position among the module's functions, and the block of the store.
+    function: usize,
+    block: BlockId,
+    /// The classes of the value stored, `None` where heki does not know them, none for a value
+    /// that never arrives (`None`) and for a deletion.
+    classes: Option<Vec<String>>,
+    /// The method is the constructor (`__init__`, `__post_init__`).
+    init: bool,
+    deletes: bool,
+}
+
+/// The classes of the instances a value of `value` may be, `None` where heki does not know
+/// them.
+fn known_classes(value: Option<Val>) -> Option<Vec<String>> {
+    let classes = value.map(|v| v.instance_classes().to_vec());
+    classes.filter(|c| !c.is_empty())
+}
+
 struct Extractor<'a> {
     f: &'a IrFunction,
     shape: &'a FnShape<'a>,
@@ -1583,6 +1615,10 @@ struct Extractor<'a> {
     alternative_calls: FxHashSet<Position>,
     /// While [`Self::one_of_calls`] records a call's target: which one it is.
     one_of: Option<crate::OneOfTarget>,
+    /// While [`Self::one_of_calls`] records a call's target: the tests of the function's inputs
+    /// under which the receiver holds an instance of the target's classes at all
+    /// ([`Self::binding_guards`]).
+    one_of_tests: Vec<InputGuard>,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -2204,6 +2240,7 @@ impl<'a> Extractor<'a> {
             call_classes: FxHashMap::default(),
             alternative_calls: FxHashSet::default(),
             one_of: None,
+            one_of_tests: Vec::new(),
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -8364,7 +8401,7 @@ impl<'a> Extractor<'a> {
                 };
                 match alternatives {
                     Some(alternatives) => {
-                        self.one_of_calls((bb, index), method, alternatives, &call);
+                        self.one_of_calls((bb, index), method, alternatives, &call, Some(*recv));
                     }
                     None => self.call_inst((bb, index), method, callee, &call),
                 }
@@ -8538,7 +8575,10 @@ impl<'a> Extractor<'a> {
                 _ => None,
             };
             match alternatives {
-                Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+                Some(alternatives) => {
+                    let alternatives = alternatives.into_iter().map(|c| (c, Vec::new())).collect();
+                    self.one_of_calls((bb, index), callee, alternatives, &call, None);
+                }
                 None => self.call_inst((bb, index), callee, target, &call),
             }
             return;
@@ -8627,7 +8667,10 @@ impl<'a> Extractor<'a> {
         };
         self.deep_copy(&target, call.passed(), span);
         match alternatives {
-            Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+            Some(alternatives) => {
+                let alternatives = alternatives.into_iter().map(|c| (c, Vec::new())).collect();
+                self.one_of_calls((bb, index), callee, alternatives, &call, None);
+            }
             None => self.call_inst((bb, index), callee, target, &call),
         }
     }
@@ -8636,21 +8679,26 @@ impl<'a> Extractor<'a> {
     /// of an instance of one of several classes, no one callee covers, by the targets of each
     /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
     /// sites are the call's, none complete, each marked with the target it is of
-    /// ([`CallSite::one_of`]).
+    /// ([`CallSite::one_of`]). A method's target comes with the classes whose method it is, and
+    /// runs only under the tests that the receiver `recv` holds an instance of one of them
+    /// needs ([`Self::binding_guards`]).
     fn one_of_calls(
         &mut self,
         (bb, index): Position,
         name: &str,
-        alternatives: Vec<Callee>,
+        alternatives: Vec<(Callee, Vec<String>)>,
         call: &Call<'_>,
+        recv: Option<VarId>,
     ) {
         self.alternative_calls.insert((bb, index));
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
-        for (at, alternative) in (0..=u16::MAX).zip(alternatives) {
+        for (at, (alternative, classes)) in (0..=u16::MAX).zip(alternatives) {
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
+            self.one_of_tests = recv.map_or_else(Vec::new, |r| self.binding_guards(r, &classes));
             self.call_inst((bb, index), name, alternative, call);
             self.one_of = None;
+            self.one_of_tests.clear();
             // The call's own sites, not those of a callable it hands on.
             for site in &mut self.sites[before..] {
                 if site.runs_targets_here() && site.handed_callable.is_none() {
@@ -8661,6 +8709,214 @@ impl<'a> Extractor<'a> {
         // Each alternative recorded its own targets: no one of them is the call's.
         self.callees.insert((bb, index), Callee::Unresolved);
         self.held_calls_complete.insert((bb, index), false);
+    }
+
+    /// The tests `tests` of the function's inputs at a call, with those the target of a call
+    /// running one of several needs of its receiver ([`Self::one_of_tests`]).
+    fn with_one_of_tests(&self, mut tests: Vec<InputGuard>) -> Vec<InputGuard> {
+        for g in &self.one_of_tests {
+            if !tests.contains(g) {
+                tests.push(g.clone());
+            }
+        }
+        tests
+    }
+
+    /// The tests of the function's inputs under which the attribute of a parameter's object that
+    /// `recv` reads (`self._file`) holds an instance of one of `classes`: the tests of another
+    /// attribute of the same object, one only its constructor binds, that every store that may
+    /// bind such an instance there has passed, so they hold wherever it is read. With
+    /// `self._file = Path(p).open("rb")` stored only under `isinstance(self._input, PathLike)`,
+    /// and `_input` bound in `__init__` alone, a method of the file runs only where that test
+    /// holds, and a caller that made it false runs those of its other values.
+    fn binding_guards(&self, recv: VarId, classes: &[String]) -> Vec<InputGuard> {
+        let read = match self.param_slot_alias.get(&recv) {
+            Some((param, Slot::Attr(attr))) => (self.f.params.get(usize::from(*param)))
+                .filter(|p| !p.is_vararg && !p.is_kwarg)
+                .and_then(|p| self.val(p.var))
+                .and_then(|v| {
+                    v.instance_classes()
+                        .first()
+                        .filter(|_| matches!(v, Val::Inst(..)))
+                })
+                .map(|holder| (*param, attr, holder.clone())),
+            _ => None,
+        };
+        let Some((param, attr, holder)) = read else {
+            return Vec::new();
+        };
+        let each: Vec<Rc<[InputGuard]>> = (classes.iter())
+            .map(|c| self.bound_tests(&holder, attr, c))
+            .collect();
+        let common = each.first().into_iter().flat_map(|first| first.iter());
+        (common.filter(|g| each.iter().all(|tests| tests.contains(g))))
+            .filter(|g| {
+                (g.subject.attr.as_deref()).is_some_and(|a| !self.stored_attrs.contains(&a))
+            })
+            .map(|g| InputGuard {
+                subject: GuardSubject {
+                    param,
+                    attr: g.subject.attr.clone(),
+                },
+                ..g.clone()
+            })
+            .collect()
+    }
+
+    /// The tests of the attributes of an instance of the project class `holder` (as parameter
+    /// 0) that hold wherever its attribute `attr` holds an instance of `class`
+    /// ([`Self::binding_guards`]): the tests of another attribute that only the constructor
+    /// binds, of its identity with `None`, its class or its equality to literals, that hold at
+    /// every store that may bind such an instance there, each one a method makes through
+    /// `self`. Kept for the module ([`BindingTests::tests`]).
+    fn bound_tests(&self, holder: &str, attr: &str, class: &str) -> Rc<[InputGuard]> {
+        let key = (holder.to_owned(), attr.to_owned(), class.to_owned());
+        let kept = self.cx.binding_tests.tests.borrow().get(&key).cloned();
+        kept.unwrap_or_else(|| {
+            let stable = |g: &InputGuard| {
+                g.subject.param == 0
+                    && matches!(
+                        g.test,
+                        GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::Equals(_)
+                    )
+                    && (g.subject.attr.as_deref())
+                        .is_some_and(|b| b != attr && self.bound_once(holder, b))
+            };
+            let stores = self
+                .module_bindings(holder, attr, Some(class))
+                .unwrap_or_default();
+            let each: Vec<Vec<InputGuard>> = (stores.iter())
+                .filter(|s| (self.cx.project).may_be_instance(s.classes.as_deref(), class))
+                .map(|s| self.store_tests(s).into_iter().filter(stable).collect())
+                .collect();
+            let common = each.first().into_iter().flatten();
+            let found: Rc<[InputGuard]> = (common.filter(|g| each.iter().all(|t| t.contains(g))))
+                .cloned()
+                .collect();
+            (self.cx.binding_tests.tests.borrow_mut()).insert(key, Rc::clone(&found));
+            found
+        })
+    }
+
+    /// Whether only the constructor (`__init__`, `__post_init__`) binds the attribute `attr` of
+    /// an instance of the project class `holder`, kept for the module
+    /// ([`BindingTests::bound_once`]).
+    fn bound_once(&self, holder: &str, attr: &str) -> bool {
+        let key = (holder.to_owned(), attr.to_owned());
+        let kept = self.cx.binding_tests.bound_once.borrow().get(&key).copied();
+        kept.unwrap_or_else(|| {
+            let found = (self.module_bindings(holder, attr, None))
+                .is_some_and(|stores| stores.iter().all(|s| s.init && !s.deletes));
+            (self.cx.binding_tests.bound_once.borrow_mut()).insert(key, found);
+            found
+        })
+    }
+
+    /// The input tests holding at the store `store` in its method.
+    fn store_tests(&self, store: &AttrBinding) -> Vec<InputGuard> {
+        let f = &self.cx.ir().functions[store.function];
+        let shape = FnShape::new(f);
+        let key = FuncKey {
+            module: self.key.module.clone(),
+            qualname: func_qualname(f).to_owned(),
+        };
+        let binder = Extractor::new(
+            &shape,
+            &key,
+            self.cx,
+            self.path,
+            self.contracts,
+            self.opt_in,
+            self.cell_aliases,
+        );
+        (binder.guards).facts_at(&binder.guard_inputs(), store.block)
+    }
+
+    /// Every binding or deletion of the attribute `attr` on an instance of the project class
+    /// `holder`, when the module's methods of the classes of its family make each through
+    /// `self` ([`ProjectDecls::attr_bound_in_module`], with `value` as it takes it): `None`
+    /// where other code may bind it, a store or deletion of the module through another receiver
+    /// that may be such an instance included.
+    fn module_bindings(
+        &self,
+        holder: &str,
+        attr: &str,
+        value: Option<&str>,
+    ) -> Option<Vec<AttrBinding>> {
+        let module = self.cx.module_name();
+        let family = (self.cx.project).attr_bound_in_module(holder, attr, module, value)?;
+        let names_attr = |n: &AttrName<'_>| {
+            !matches!(n, AttrName::Named(n) if n != attr)
+                && !matches!(n, AttrName::OneOf(names) if !names.iter().any(|n| n == attr))
+        };
+        let may_store = |kind: &InstKind| match kind {
+            InstKind::AttrStore { attr: a, .. } | InstKind::AttrDelete { attr: a, .. } => a == attr,
+            InstKind::Call { callee, .. } => {
+                callee.ends_with("setattr") || callee.ends_with("delattr")
+            }
+            InstKind::MethodCall { method, .. } => {
+                matches!(method.as_str(), "__setattr__" | "__delattr__")
+            }
+            _ => false,
+        };
+        let mut out = Vec::new();
+        for (function, f) in self.cx.ir().functions.iter().enumerate() {
+            let insts = || {
+                f.blocks
+                    .iter()
+                    .flat_map(|b| b.insts.iter().map(move |i| (b.id, i)))
+            };
+            if !insts().any(|(_, i)| may_store(&i.kind)) {
+                continue;
+            }
+            let inferred = self.cx.infer_types(f);
+            let vals = inferred.vals();
+            let defs: FxHashMap<VarId, &Inst> = insts()
+                .filter_map(|(_, i)| Some((i.kind.dst()?, i)))
+                .collect();
+            let def = |v: VarId| defs.get(&v).copied();
+            let key = |v: VarId| stores::key_name(self.cx, f, v, &def, &vals);
+            let method = (self.cx.owner_fqn(f)).filter(|_| {
+                !f.has_decorator(&["staticmethod", "classmethod"], heki_ast::Branches::Any)
+            });
+            let own = method.as_ref().is_some_and(|c| family.contains(c));
+            let selfs = match (&method, f.params.first()) {
+                (Some(_), Some(p)) => self_aliases(f, p.var),
+                _ => FxHashSet::default(),
+            };
+            let of_family = |v: VarId| {
+                known_classes(vals.get(&v).cloned())
+                    .is_none_or(|classes| classes.iter().any(|c| family.contains(c)))
+            };
+            for (block, inst) in insts() {
+                let (obj, name, value) = match stores::attr_op(&inst.kind, |v| vals.get(&v), key) {
+                    Some(stores::AttrOp::Store {
+                        obj, name, value, ..
+                    }) => (obj, name, Some(value)),
+                    Some(stores::AttrOp::Delete { obj, name }) => (obj, name, None),
+                    _ => continue,
+                };
+                let through_self = selfs.contains(&obj);
+                if !names_attr(&name) || !(through_self && own) && !of_family(obj) {
+                    continue;
+                }
+                if !through_self {
+                    return None;
+                }
+                let classes = match value.map(|v| inferred.stored(v)) {
+                    None | Some(None) => Some(Vec::new()),
+                    Some(Some(t)) => known_classes(t.and_then(Ty::val)),
+                };
+                out.push(AttrBinding {
+                    function,
+                    block,
+                    classes,
+                    init: matches!(f.name.as_str(), "__init__" | "__post_init__"),
+                    deletes: value.is_none(),
+                });
+            }
+        }
+        Some(out)
     }
 
     /// A non-reentrant lock `kind` takes (`LockFacts::acquires`), with the guards on the
@@ -13203,7 +13459,7 @@ impl<'a> Extractor<'a> {
             returned_flows: None,
             gives: None,
             flow: None,
-            guards: self.guards.facts_at(&cx, bb),
+            guards: self.with_one_of_tests(self.guards.facts_at(&cx, bb)),
             once_per: lazy.as_ref().map(|(m, _)| *m),
             forced: lazy.map(|(_, forced)| forced).unwrap_or_default(),
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
@@ -14472,7 +14728,8 @@ impl<'a> Extractor<'a> {
         if effects.is_empty() && entry.offloads_blocking_arg.is_none() && while_full.is_none() {
             return;
         }
-        let occurrence = self.guards.occurrence(&self.guard_inputs(), bb);
+        let mut occurrence = self.guards.occurrence(&self.guard_inputs(), bb);
+        occurrence.inputs.extend(self.one_of_tests.iter().cloned());
         // Reports and contracts name the library API a catalog class's method is.
         let api = entry.api.clone().unwrap_or_else(|| symbol.clone());
         let flagged = match case {
