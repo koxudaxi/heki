@@ -355,12 +355,13 @@ def helper() -> None:
 
 def scope() -> None:
     helper()
+    other()
     time.sleep(1)
 ";
 
-/// An effect boundary report points at the call target the call matched by its glob (a call
-/// matching two targets is a report of each), and at the `forbid` token forbidding the effect
-/// it reaches.
+/// An effect boundary report points at the call target the call matched, by its glob or its
+/// name (a call matching two targets is one report, at the first), and at the `forbid` token
+/// forbidding the effect it reaches.
 #[test]
 fn an_effect_boundary_report_points_at_the_entry_it_matched() {
     let boundary = "\
@@ -384,8 +385,8 @@ forbid-calls = [\"pkg.m.other\", \"pkg.m.help*\", \"pkg.m.helper\"]
             vec![at(
                 "pyproject.toml",
                 8,
-                47,
-                "`forbid-calls` entry `pkg.m.helper`"
+                17,
+                "`forbid-calls` entry `pkg.m.other`"
             )],
             vec![at("pyproject.toml", 7, 11, "`forbid` entry `blocking`")],
         ]
@@ -407,8 +408,8 @@ forbid-calls = [\"pkg.m.other\", \"pkg.m.help*\", \"pkg.m.helper\"]
             vec![at(
                 "contracts/rules.toml",
                 8,
-                44,
-                "`forbid-calls` entry `pkg.m.helper`"
+                17,
+                "`forbid-calls` entry `pkg.m.other`"
             )],
             vec![at(
                 "contracts/rules.toml",
