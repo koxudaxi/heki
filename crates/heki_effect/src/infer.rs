@@ -552,14 +552,10 @@ impl Inferred {
     /// [`NarrowedVals::certain_val_at`] reads it.
     pub(crate) fn open_in(&self, bb: BlockId, var: VarId) -> bool {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        let at = |m: Option<&Narrowed>| m.and_then(|m| m.get(value)).map(|(_, c)| *c);
-        match at(self.narrowed.get(bb.0 as usize)) {
-            Some(Certainty::Open) => true,
-            _ => {
-                self.open_values.contains(&var)
-                    && !(self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some())
-            }
-        }
+        let narrowed = (self.narrowed.get(bb.0 as usize)).and_then(|m| m.get(value));
+        let decided = (self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some());
+        narrowed.is_some_and(|(_, c)| *c == Certainty::Open)
+            || (self.open_values.contains(&var) && !decided)
     }
 
     /// The values consumers see of the variables `isinstance` checks narrow, by block.
