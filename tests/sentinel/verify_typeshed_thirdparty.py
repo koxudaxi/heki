@@ -36,7 +36,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 TABLE = REPO / "kb" / "ecosystem" / "typeshed_thirdparty.tsv"
 BUILDER = REPO / "scripts" / "build_typeshed_kb.py"
-ROW_TAGS = {"A", "C", "F", "R", "V", "P"}
+ROW_TAGS = {"A", "C", "F", "M", "R", "V", "P"}
 LARGE = {"tensorflow"}
 # Names the stubs declare that a library binds only on another platform.
 OTHER_PLATFORM = {
