@@ -12236,10 +12236,11 @@ impl ProjectDecls {
     /// (past `class` itself with `skip_self`) that overrides `overriding` of its subclasses may
     /// run as well: those of each MRO the class may have at run time ([`Self::path_targets`]),
     /// joined as the targets of a value of one of several classes are ([`join_all`]), with the
-    /// overrides. A library method beside project ones, or another library method, joins none:
-    /// the call runs one of them ([`Self::alternative_path_targets`]). Beside an override, a
-    /// library method is no target heki lists, and [`Self::runs_a_target`] finds the targets
-    /// incomplete.
+    /// overrides. Where they join into none (a library method beside project ones, or another
+    /// library method), the call runs the target of the last `class` statements' MRO, as a type
+    /// checker reads it; a call on a class with several MROs is never complete
+    /// ([`Self::known_by_last_statements`]). Beside an override, a library method is no target
+    /// heki lists, and [`Self::runs_a_target`] finds the targets incomplete.
     fn targets_on_paths(
         &self,
         class: &str,
@@ -12248,8 +12249,18 @@ impl ProjectDecls {
         overriding: Vec<FuncKey>,
         kb: &EffectiveEcosystemKb,
     ) -> Callee {
+        let mut last = None;
         let paths = self.path_targets(class, method, skip_self, !overriding.is_empty(), kb);
-        let mut keys = match join_all(None, paths) {
+        let paths = paths.inspect(|(at, target)| {
+            if *at == 0 {
+                last = Some(target.clone());
+            }
+        });
+        let joined = join_all(None, paths.map(|(_, target)| target));
+        let mut keys = match joined.map(|joined| match (joined, last) {
+            (Callee::Unresolved, Some(last)) => last,
+            (joined, _) => joined,
+        }) {
             Some(Callee::Project(keys, _)) => keys,
             None => Vec::new(),
             Some(other) => return other,
@@ -12266,18 +12277,18 @@ impl ProjectDecls {
 
     /// The targets of calling `method` on an instance of the canonical project class `class`
     /// (past `class` itself with `skip_self`) on each MRO it may have at run time that gives one
-    /// heki resolves, from the lookup along it ([`Self::lookups_on_paths`], the bases a type
-    /// checker reads): the methods the lookup may find, else, unless a subclass overrides the
-    /// method (`overridden`), the library method the MRO takes it from
-    /// ([`Self::inherited_external`]). Along the last `class` statements' MRO the methods are the
-    /// candidates of the lookup, also past a binding heki does not name ([`Lookup::candidates`]),
-    /// which the class alias lookup and [`Self::runs_a_target`] read there; along another, heki
-    /// follows no binding but a method ([`Lookup::methods`]). An MRO no class of which has the
-    /// method adds no target (the call raises there), nor does one along which a class binds the
-    /// name to another value or a base heki knows nothing of may define it. Of a class with
-    /// several MROs, neither does a library method the catalog says nothing of (a special method
-    /// any class has, such as the `__init__` of a class an optional dependency defines): it gives
-    /// the call no fact. A call on such a class is never complete
+    /// heki resolves, by the MRO's position (the last `class` statements' first), from the lookup
+    /// along it ([`Self::lookups_on_paths`], the bases a type checker reads): the methods the
+    /// lookup may find, else, unless a subclass overrides the method (`overridden`), the library
+    /// method the MRO takes it from ([`Self::inherited_external`]). Along the last `class`
+    /// statements' MRO the methods are the candidates of the lookup, also past a binding heki does
+    /// not name ([`Lookup::candidates`]), which the class alias lookup and [`Self::runs_a_target`]
+    /// read there; along another, heki follows no binding but a method ([`Lookup::methods`]). An
+    /// MRO no class of which has the method adds no target (the call raises there), nor does one
+    /// along which a class binds the name to another value or a base heki knows nothing of may
+    /// define it. Of a class with several MROs, neither does a library method the catalog says
+    /// nothing of (a special method any class has, such as the `__init__` of a class an optional
+    /// dependency defines): it gives the call no fact. A call on such a class is never complete
     /// ([`Self::known_by_last_statements`]).
     fn path_targets<'s>(
         &'s self,
@@ -12286,7 +12297,7 @@ impl ProjectDecls {
         skip_self: bool,
         overridden: bool,
         kb: &'s EffectiveEcosystemKb,
-    ) -> impl Iterator<Item = Callee> + 's {
+    ) -> impl Iterator<Item = (usize, Callee)> + 's {
         let several = matches!(self.mros_on_paths(class, Chase::Bases), OnPaths::Many(_));
         let paths = self.lookups_on_paths(class, method, skip_self, Chase::Bases);
         paths
@@ -12305,25 +12316,8 @@ impl ProjectDecls {
                     Callee::External(symbol) => !several || self.catalog(kb, symbol).is_some(),
                     other => !matches!(other, Callee::Unresolved),
                 };
-                known.then_some(target)
+                known.then_some((at, target))
             })
-    }
-
-    /// The targets a call of `method` on an instance of the project class `class` (past `class`
-    /// itself with `skip_self`) runs one of when the MROs it may have at run time give targets
-    /// that join into no one callee ([`Self::targets_on_paths`]): each MRO's
-    /// ([`Self::path_targets`]). `None` for a class with one MRO.
-    pub(crate) fn alternative_path_targets(
-        &self,
-        class: &str,
-        method: &str,
-        skip_self: bool,
-        kb: &EffectiveEcosystemKb,
-    ) -> Option<Vec<Callee>> {
-        let class = self.canonical(class);
-        let several = self.is_project_class(&class)
-            && matches!(self.mros_on_paths(&class, Chase::Bases), OnPaths::Many(_));
-        several.then(|| (self.path_targets(&class, method, skip_self, false, kb)).collect())
     }
 
     /// Whether `callee`, the targets of calling `method` on an instance of `class`, are every
@@ -19611,11 +19605,9 @@ impl<'a> TypeCtx<'a> {
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
     /// named objects (`_http.get(url)`, where `_http` is `curl_cffi.requests` or, in the
-    /// `ImportError` fallback, `requests`), an instance of one of several classes (what
-    /// `_http.Session()` makes) no one callee covers ([`union_targets`]), or of a class with
-    /// several MROs whose methods no one callee covers (a class defined in both branches of an
-    /// `if`, [`ProjectDecls::alternative_path_targets`]). An object or a class with no such
-    /// member adds no target, as in [`Self::resolve_method`]. The targets are every
+    /// `ImportError` fallback, `requests`) or an instance of one of several classes (what
+    /// `_http.Session()` makes) no one callee covers ([`union_targets`]). An object or a class
+    /// with no such member adds no target, as in [`Self::resolve_method`]. The targets are every
     /// implementation the call can run as [`Self::method_targets_complete`] judges each object
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
@@ -19637,14 +19629,9 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
             _ => {
-                // A class with several MROs: what another `class` statement's class runs is no
-                // exact claim ([`ProjectDecls::known_by_last_statements`]).
-                let Some(classes) = self.dispatch_classes(Some(recv)) else {
-                    let callees = self.path_alternatives(recv.recv()?, method)?;
-                    return alternatives(callees.into_iter(), false);
-                };
+                let classes = self.dispatch_classes(Some(recv))?;
                 let callees: Vec<Callee> = (classes.iter().filter(has))
-                    .flat_map(|c| self.targets_each(c, method))
+                    .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
                     .collect();
                 // An instance of a library class whose catalog tells states apart (a client's
                 // transport, a connection's database), or of a project class deriving from one,
@@ -19660,46 +19647,6 @@ impl<'a> TypeCtx<'a> {
             }
         };
         alternatives(callees.into_iter(), complete)
-    }
-
-    /// [`Self::alternative_method_callees`] of `recv.method(...)` on a receiver of one class with
-    /// several MROs at run time whose methods no one callee covers (a class defined in both
-    /// branches of an `if`): each MRO's targets ([`ProjectDecls::alternative_path_targets`]),
-    /// the receiver read as [`Self::method_call_targets`] reads it (a name holding an instance,
-    /// a class object).
-    fn path_alternatives(&self, recv: Recv<'_>, method: &str) -> Option<Vec<Callee>> {
-        let declared = match recv {
-            Recv::Ref(fqn) => self.followed_class(fqn, method),
-            _ => None,
-        };
-        let on = (declared.as_deref()).map_or(recv, |c| Recv::Inst(c, Excluded::NONE));
-        let (Recv::Inst(class, _)
-        | Recv::Exact(class)
-        | Recv::Class(class)
-        | Recv::Super(class)
-        | Recv::Ref(class)) = on;
-        let class_object = matches!(on, Recv::Class(_) | Recv::Ref(_));
-        let skip_self = matches!(on, Recv::Super(_));
-        let callees = (self.project).alternative_path_targets(class, method, skip_self, self.kb)?;
-        let through = |c| match class_object {
-            true => self.through_class(c),
-            false => c,
-        };
-        Some(callees.into_iter().map(through).collect())
-    }
-
-    /// The targets a call of `method` on an instance of `class` runs one of: the callee
-    /// [`Self::method_call_targets`] resolves it to, or, resolving none, those of each MRO the
-    /// class may have at run time ([`ProjectDecls::alternative_path_targets`]).
-    fn targets_each(&self, class: &str, method: &str) -> Vec<Callee> {
-        let own = self.method_call_targets(Some(Recv::Inst(class, Excluded::NONE)), method);
-        let on_paths = match own {
-            Callee::Unresolved => {
-                (self.project).alternative_path_targets(class, method, false, self.kb)
-            }
-            _ => None,
-        };
-        on_paths.unwrap_or(vec![own])
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the

@@ -1037,14 +1037,16 @@ fn super_finds_what_the_mro_of_each_subclass_puts_after_the_class() {
 }
 
 /// A class the module defines in both branches of an `if` (a platform switch) runs the method
-/// the bases of each `class` statement give: the call runs one of them, each a heuristic
-/// target, whichever branch comes last, through an annotated parameter, an instance of exactly
-/// the class, a module global holding one, and the class object (also `type(box)` and `cls`).
-/// Heki reads the body of the last statement only, so no exact claim rests on the class, also
-/// where every branch waits. A class defined without the method on the last branch has it on
-/// the other, also in a union whose methods join into no one callee. A union of the library
-/// classes the switched class derives from keeps its claim: on each branch the instance runs a
-/// method of the union.
+/// the bases of each `class` statement give: project methods are each a heuristic target,
+/// whichever branch comes last, through an annotated parameter, an instance of exactly the
+/// class, a module global holding one, and the class object (also `type(box)` and `cls`). Where
+/// a library method stands beside another method, the call runs the last statement's, a
+/// heuristic target too: a blocking `Queue.get` on the other branch of `Outbox`, whose last
+/// statement's base defines `get`, gives no report. Heki reads the body of the last statement
+/// only, so no exact claim rests on the class, also where every branch waits. A class defined
+/// without the method on the last branch has it on the other, also in a union whose methods join
+/// into no one callee. A union of the library classes the switched class derives from keeps its
+/// claim: on each branch the instance runs a method of the union.
 const BRANCHES: &str = r#"import ftplib
 import sys
 import time
@@ -1146,7 +1148,7 @@ async def receive(inbox: Inbox):
 
 
 async def send(outbox: Outbox):
-    return outbox.get()  # EFF101 [heuristic]
+    return outbox.get()
 
 
 async def drain(pipe: Pipe):
@@ -1166,7 +1168,7 @@ async def built():
 
 
 async def either(inbox: Outbox | Local):
-    inbox.get()  # EFF101 [heuristic]
+    inbox.get()
 
 
 async def look_up(shelf: Shelf | dict):
