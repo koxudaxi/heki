@@ -1458,11 +1458,9 @@ fn mut108_parameter_access() {
 #[test]
 fn mut108_dataclass_decorators() {
     use crate::resolver::dataclass_args;
-    // The `frozen` and `slots` flags a decorator passes, when it is a dataclass one.
-    let f = |d: &str| {
-        dataclass_args(d, &mut108_resolve)
-            .map(|a| (a.flag("frozen", false), a.flag("slots", false)))
-    };
+    // The `frozen` flag and whether `slots=True` is passed, when it is a dataclass decorator.
+    let f =
+        |d: &str| dataclass_args(d, &mut108_resolve).map(|a| (a.flag("frozen", false), a.slots()));
     let flags = |frozen: Option<bool>, slots: Option<bool>| Some((frozen, slots));
     assert_eq!(f("dataclass"), flags(Some(false), Some(false)));
     assert_eq!(f("dataclass()"), flags(Some(false), Some(false)));
@@ -1480,11 +1478,15 @@ fn mut108_dataclass_decorators() {
         flags(Some(true), Some(false))
     );
     assert_eq!(f("dataclass(frozen=FROZEN)"), flags(None, Some(false)));
-    assert_eq!(f("dataclass(frozen=True, **opts)"), flags(Some(true), None));
+    assert_eq!(
+        f("dataclass(frozen=True, **opts)"),
+        flags(Some(true), Some(false))
+    );
+    assert_eq!(f("dataclass(slots=SLOTS)"), flags(Some(false), Some(false)));
     // A keyword written inside a string passes nothing.
     assert_eq!(
         f("dataclass(**{'repr': 'x, frozen=True, z'})"),
-        flags(None, None)
+        flags(None, Some(false))
     );
     assert_eq!(f("attrs.frozen"), None);
     assert_eq!(f("unknown(frozen=True)"), None);
@@ -1502,7 +1504,9 @@ fn mut108_dataclass_decorators() {
     let default = "dataclass if C else dataclass(frozen=False)";
     assert_eq!(f(default), flags(Some(false), Some(false)));
     let mapping = "dataclass(frozen=True, **opts) if C else dataclass(frozen=True)";
-    assert_eq!(f(mapping), flags(Some(true), None));
+    assert_eq!(f(mapping), flags(Some(true), Some(false)));
+    let mapping_slots = "dataclass(**opts) if C else dataclass(slots=True)";
+    assert_eq!(f(mapping_slots), flags(None, None));
     let nested = "dataclass(frozen=True) if C else (dataclass(frozen=True) if D else dataclass)";
     assert_eq!(f(nested), flags(None, Some(false)));
     assert_eq!(f("dataclass(frozen=True) if C else attrs.frozen"), None);

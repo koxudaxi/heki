@@ -1641,9 +1641,8 @@ pub enum Dataclass {
     /// `slots=True`: a slot descriptor replaces the class attribute of every field, the class's
     /// own and those of its dataclass bases.
     Slots,
-    /// A `slots=` heki does not read (a value that is no literal, a `**` mapping that may pass
-    /// it, branches of a conditional decorator that do not agree): a slot descriptor may replace
-    /// the class attributes.
+    /// Branches of a conditional decorator that do not agree on `slots=True`: a slot descriptor
+    /// may replace the class attribute of every field.
     Unread,
 }
 
@@ -4620,7 +4619,7 @@ const DATACLASS_PARAMS: &[&str] = &[
 pub(crate) struct DataclassArgs(Vec<Vec<heki_ast::Argument>>);
 
 impl DataclassArgs {
-    /// The boolean flag `name` (`frozen`, `slots`), `default` where it is not passed: `None`
+    /// The boolean flag `name` (`frozen`, `init`), `default` where it is not passed: `None`
     /// when a branch passes a value that is no `True` / `False` literal, or a `**` mapping that
     /// may pass it, or when the branches do not all give the same flag.
     pub(crate) fn flag(&self, name: &str, default: bool) -> Option<bool> {
@@ -4632,6 +4631,15 @@ impl DataclassArgs {
         });
         let first = flags.next().flatten();
         flags.all(|flag| flag == first).then_some(first).flatten()
+    }
+
+    /// Whether the decorator passes `slots=True`: a branch that passes no `True` literal there
+    /// is read as not passing it, as a plain decorator is, and `None` when the branches differ.
+    pub(crate) fn slots(&self) -> Option<bool> {
+        let at = DATACLASS_PARAMS.iter().position(|p| *p == "slots")?;
+        let mut each = (self.0.iter()).map(|passed| passed[at] == heki_ast::Argument::Bool(true));
+        let first = each.next()?;
+        each.all(|slots| slots == first).then_some(first)
     }
 }
 
@@ -5005,9 +5013,9 @@ enum FieldDefaults {
     NoFields,
     /// A dataclass: each field's default stays the class attribute.
     Kept,
-    /// A dataclass with `slots=True`, whose slot descriptors replace the defaults, or one
-    /// whose `slots=` heki does not read, or a class a `dataclass_transform` builds, whose
-    /// runtime decides.
+    /// A dataclass with `slots=True`, whose slot descriptors replace the defaults (or may, where
+    /// the branches of its decorator do not agree), or a class a `dataclass_transform` builds,
+    /// whose runtime decides.
     Replaced,
 }
 
@@ -17322,7 +17330,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         found.push(Found {
             qualname: body.qualname.clone(),
             is_frozen: named_tuple || dataclass == Some(true),
-            dataclass: dataclass_call.map(|args| match args.flag("slots", false) {
+            dataclass: dataclass_call.map(|args| match args.slots() {
                 Some(false) => Dataclass::Defaults,
                 Some(true) => Dataclass::Slots,
                 None => Dataclass::Unread,
