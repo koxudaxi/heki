@@ -2259,18 +2259,22 @@ impl open_values::Typed for TypedCalls<'_, '_, '_> {
             .and_then(|i| u8::try_from(i).ok())
             .filter(|i| call.star_from.is_none_or(|s| *i < s));
         let keyword = (call.kwargs.iter()).find_map(|(k, a)| (*a == arg).then_some(k.as_deref()));
-        // The parameter `arg` binds in `d`, the receiver first where the call binds it.
-        let param = |d: &resolver::FunctionDecl, first: u8| match position {
-            Some(i) => Some(i.saturating_add(first)).filter(|p| *p < d.positional_params),
-            None => (keyword.flatten())
-                .and_then(|name| d.param_names.iter().position(|n| n == name))
-                .and_then(|p| u8::try_from(p).ok())
-                .filter(|p| *p >= d.positional_only && *p < d.named_params),
+        // The parameter `arg` binds in `d`, the receiver first where the call binds it to `d`
+        // (no static method of a subclass overriding an instance method).
+        let param = |d: &resolver::FunctionDecl, binds: bool| {
+            let first = u8::from(binds && !d.is_staticmethod);
+            match position {
+                Some(i) => Some(i.saturating_add(first)).filter(|p| *p < d.positional_params),
+                None => (keyword.flatten())
+                    .and_then(|name| d.param_names.iter().position(|n| n == name))
+                    .and_then(|p| u8::try_from(p).ok())
+                    .filter(|p| *p >= d.positional_only && *p < d.named_params),
+            }
         };
         resolved.into_project().is_none_or(|(keys, binds)| {
             keys.iter().any(|key| {
                 cx.project.function_decl(key).is_none_or(|d| {
-                    param(d, u8::from(binds)).is_none_or(|p| {
+                    param(d, binds).is_none_or(|p| {
                         (d.passes_params.checked_shr(p.into())).is_none_or(|m| m & 1 == 1)
                     })
                 })

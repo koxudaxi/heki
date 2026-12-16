@@ -4388,6 +4388,24 @@ def replaced_plain(source):
         local = [Fast()]
         local[0] = Fast()
         local[0].items(source.name).append("v")
+
+
+class Sink:
+    def add(self, found, store, first=True):
+        pass
+
+
+class LocalSink(Sink):
+    @staticmethod
+    def add(found, store, first=True):
+        found.insert(0, store)
+
+
+def overridden(source, local: Fast, sink: Sink):
+    if isinstance(source, Catalog):
+        found = [local]
+        sink.add(found, source.store)
+        found[0].items("k").append("v")
 "#;
 
 const OPEN_VALUE_HANDED_CALLER: &str = r#"from handed import chosen, chosen_plain
@@ -4407,12 +4425,13 @@ def elsewhere_plain(source):
 /// inherits (`registry.pop(key, default)`), a library class (`dict(main=...)`). It stays open in
 /// the scope of a generator expression iterating it, in a display handed beside it to a project
 /// function that appends or inserts it (also where that function then raises and the caller
-/// catches it), to a callable of unknown class, or to a method of the open value itself, and in
-/// what a function returns of a value its own test left open, for a caller in the same module or
-/// in another one. The same flows keep the claim exact for a value of an ordinary class, an open
-/// value of a builtin scalar class (a key, a label) beside one, a display handed beside an open
-/// value to a project function that only reads what it is handed, and a true test of an ordinary
-/// class inside the generator expression.
+/// catches it, and through a static method a subclass overrides an instance method with), to a
+/// callable of unknown class, or to a method of the open value itself, and in what a function
+/// returns of a value its own test left open, for a caller in the same module or in another one.
+/// The same flows keep the claim exact for a value of an ordinary class, an open value of a
+/// builtin scalar class (a key, a label) beside one, a display handed beside an open value to a
+/// project function that only reads what it is handed, and a true test of an ordinary class
+/// inside the generator expression.
 #[test]
 fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() {
     let p = Project::new("mut114_open_value_handed");
@@ -4447,6 +4466,7 @@ fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() 
         ("handed.py", "indirect_plain", 172, "exact"),
         ("handed.py", "recovered_plain", 181, "exact"),
         ("handed.py", "replaced_plain", 188, "exact"),
+        ("handed.py", "overridden", 206, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let mut reports: Vec<(&str, &str, u64, &str)> = diags

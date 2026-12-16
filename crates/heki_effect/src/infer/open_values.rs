@@ -185,8 +185,8 @@ enum MadeOf<'i> {
     Every,
     /// This operand.
     One(VarId),
-    /// The callee or receiver of the call, and each argument unless the call fixes the class of
-    /// what it gives to a builtin scalar ([`Runs`]).
+    /// The callee or receiver of the call, and each argument where the call runs code outside
+    /// the project that gives back what it reads of them ([`Runs::Outside`]).
     Called(Call<'i>),
 }
 
