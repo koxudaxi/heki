@@ -95,12 +95,12 @@ pub(crate) struct Recorder {
     /// The writes of an attribute (`None`: of any) of the object a variable holds: a store, a
     /// delete, `setattr`, a write through its `__dict__`.
     writes: Vec<(Pos, VarId, Option<Box<str>>)>,
-    /// The attribute reads a store into a container names ([`Escape::Added`]): the read, the
-    /// object read, and the attribute.
+    /// The attribute reads a store into a container ([`Escape::Added`]) or a question names:
+    /// the read, the object read, and the attribute.
     reads: Vec<(VarId, VarId, Box<str>)>,
-    /// The reads [`Recorder::resolve`] decides give a container the constructor of the object
-    /// read made: the container roots each gives, and their kind.
-    owned: FxHashMap<VarId, (u64, ContainerKind)>,
+    /// The reads [`Recorder::resolve`] decides give a part the constructor of the object read
+    /// made: the roots each gives, and the kind of a container (`None`: an instance).
+    owned: FxHashMap<VarId, (u64, Option<ContainerKind>)>,
 }
 
 /// The escape state before a point: allocation roots and parameters that may be kept, and the
@@ -121,10 +121,18 @@ pub(crate) type ReadsOf<'a> = dyn Fn(VarId, &mut Vec<VarId>) + 'a;
 /// call's tests.
 pub(crate) type HandedTo<'a> = dyn Fn(u32, u16, &[InputGuard]) -> (FuncKey, CallTests) + 'a;
 
-/// The kind of the builtin container an attribute of a new instance of a project class holds,
-/// one its constructor made and nothing else holds (`ProjectDecls::constructor`), for a call of
-/// the class by name or not.
-pub(crate) type MadeContainer<'a> = dyn Fn(&str, bool, &str) -> Option<ContainerKind> + 'a;
+/// What an attribute of a new instance of a project class holds that its constructor made and
+/// nothing else holds (`ProjectDecls::constructor`), for a call of the class by name or not.
+pub(crate) type MadeContainer<'a> = dyn Fn(&str, bool, &str) -> Option<Made> + 'a;
+
+/// A part of a new instance its constructor made ([`MadeContainer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Made {
+    /// A builtin container of this kind.
+    Container(ContainerKind),
+    /// An instance of exactly this project class, whose construction keeps nothing of it.
+    Instance(Box<str>),
+}
 
 /// What may be kept on some path: the union of the states joined.
 impl Join for State {
@@ -299,8 +307,9 @@ impl Recorder {
     }
 
     /// The read `read` of the attribute `attr` of the object `obj` holds gives a container that
-    /// a store names ([`Escape::Added`]).
-    pub(crate) fn container_read(&mut self, read: VarId, obj: VarId, attr: &str) {
+    /// a store names ([`Escape::Added`]), or an object a question names, which may be a part the
+    /// constructor of a new object made.
+    pub(crate) fn part_read(&mut self, read: VarId, obj: VarId, attr: &str) {
         self.reads.push((read, obj, attr.into()));
     }
 
@@ -425,7 +434,7 @@ impl Recorder {
         let owned = |c: VarId, kind: ContainerKind| {
             holds(c)
                 && roots.masks(c).0 & !containers == 0
-                && self.owned.get(&shape.copy_root(c)).map(|o| o.1) == Some(kind)
+                && self.owned.get(&shape.copy_root(c)).and_then(|o| o.1) == Some(kind)
         };
         let linking = |var: VarId, how: &Escape| match how {
             Escape::Into(h) => holds(*h),
@@ -797,18 +806,21 @@ impl Recorder {
         own
     }
 
-    /// The roots of the containers the constructors of the function's objects made.
+    /// The roots of the containers the constructors of the function's objects made (not the
+    /// instances they made, which are new objects of their own).
     fn container_roots(&self) -> u64 {
         (self.allocs.iter().enumerate())
-            .filter(|(_, a)| a.of.is_some())
+            .filter(|(_, a)| a.of.is_some() && a.class.is_none())
             .fold(0, |mask, (r, _)| mask | (1u64 << r))
     }
 
-    /// Decide which attribute reads a store into a container names ([`Self::reads`]) give the
-    /// container the constructor of the object read made for it ([`Self::owned`]): every root
-    /// the object may hold, on every path, is an object the function made by calling a project
-    /// class whose constructor makes the attribute such a container (`made`), of one kind. Each
-    /// object root and attribute gets one container root, among the 64 roots. Whether any does.
+    /// Decide which attribute reads a store into a container or a question names
+    /// ([`Self::reads`]) give the part the constructor of the object read made for it
+    /// ([`Self::owned`]): every root the object may hold, on every path, is an object the function
+    /// made by calling a project class whose constructor makes the attribute such a part (`made`),
+    /// a container of one kind or an instance of one class. Each object root and attribute gets
+    /// one root, among the 64 roots: a container root, or for an instance an allocation of exactly
+    /// its class. Whether any does.
     fn decide_owned(&mut self, roots: &Roots<'_>, made: &MadeContainer<'_>) -> bool {
         let reads = std::mem::take(&mut self.reads);
         let mut made_for: FxHashMap<(usize, &str), usize> = FxHashMap::default();
@@ -821,7 +833,7 @@ impl Recorder {
             {
                 continue;
             }
-            let kinds: Option<Vec<ContainerKind>> = roots_in(a)
+            let kinds: Option<Vec<Made>> = roots_in(a)
                 .map(|r| {
                     let alloc = &self.allocs[r];
                     (alloc.kind == NewKind::Own).then_some(()).and_then(|()| {
@@ -832,12 +844,16 @@ impl Recorder {
                 .collect();
             let kind = (kinds.as_deref())
                 .and_then(|ks| ks.first().filter(|k| ks.iter().all(|x| x == *k)))
-                .copied();
+                .cloned();
             let missing = roots_in(a)
                 .filter(|r| !made_for.contains_key(&(*r, &**attr)))
                 .count();
             let (Some(kind), true) = (kind, self.allocs.len() + missing <= 64) else {
                 continue;
+            };
+            let (class, container) = match kind {
+                Made::Container(kind) => (None, Some(kind)),
+                Made::Instance(class) => (Some((class, true)), None),
             };
             let mut bits = 0u64;
             for r in roots_in(a) {
@@ -848,14 +864,14 @@ impl Recorder {
                         dst: *t,
                         kind: NewKind::Own,
                         returns: Vec::new(),
-                        class: None,
+                        class: class.clone(),
                         of: Some((r, attr.clone())),
                     });
                     self.allocs.len() - 1
                 });
                 bits |= 1u64 << id;
             }
-            self.owned.insert(*t, (bits, kind));
+            self.owned.insert(*t, (bits, container));
         }
         !self.owned.is_empty()
     }

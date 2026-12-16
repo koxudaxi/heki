@@ -1181,6 +1181,12 @@ pub struct PlainInit {
     /// The attributes it binds to a builtin container it makes there, with the container's
     /// kind, sorted: when it returns, the attribute holds that container and nothing else does.
     pub containers: Box<[(Box<str>, ContainerKind)]>,
+    /// The attributes it binds to what a call without arguments of a global name of its module
+    /// gives (`self.reg = Registry()`), with the object the name is bound to, sorted: when the
+    /// name is a project class whose construction keeps nothing of its instance
+    /// ([`ProjectDecls::constructor`]), the attribute holds that instance and nothing else does.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub instances: Box<[(Box<str>, Box<str>)]>,
     /// The global names it reads as builtins, since its module binds them no other way
     /// (`super`, the container classes it calls), sorted: a star import may still bind one.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
@@ -1193,9 +1199,11 @@ pub struct PlainInit {
 pub(crate) enum Constructor<'d> {
     /// Nothing beyond stores into the instance's own attributes: the object is new when the
     /// call returns. `containers`: the builtin containers it holds by attribute that the call
-    /// made and nothing else holds ([`PlainInit::containers`]).
+    /// made and nothing else holds ([`PlainInit::containers`]); `instances`: the attributes
+    /// bound to what calling a name gives ([`PlainInit::instances`]).
     KeepsNothing {
         containers: &'d [(Box<str>, ContainerKind)],
+        instances: &'d [(Box<str>, Box<str>)],
     },
     /// The `__init__` the call runs uses the instance otherwise: the call hands the instance to
     /// that `__init__`'s first parameter, which keeps it when the `__init__` keeps that
@@ -9134,9 +9142,9 @@ impl ProjectDecls {
     ///   is what the first one does with its first parameter.
     /// - [`Constructor::KeepsNothing`] otherwise: every one is a [`PlainInit`], `object`'s, or
     ///   that of a class outside the project, which keeps nothing of the instance (a dataclass's
-    ///   or a pydantic model's construction runs only such an `__init__`). Its containers are
-    ///   those of the first one, when every one is a [`PlainInit`], no later one stores an
-    ///   attribute the first makes a container for (it may rebind it), and no class along the MRO
+    ///   or a pydantic model's construction runs only such an `__init__`). Its containers and
+    ///   instances are those of the first one, when every one is a [`PlainInit`], no later one
+    ///   stores an attribute the first binds one to (it may rebind it), and no class along the MRO
     ///   has a class decorator (which may generate another `__init__`), `__init_subclass__`, or a
     ///   `dataclass_transform`. A base's `__init__` replacing the instance's namespace makes every
     ///   attribute shared. A read of one of the attributes finds its container when reading it
@@ -9221,8 +9229,10 @@ impl ProjectDecls {
                 return Constructor::Unknown;
             }
             if let Some(first) = first {
-                let rebinds = |(a, _): &(Box<str>, _)| init.stores.binary_search(a).is_ok();
-                all_plain &= !first.containers.iter().any(rebinds);
+                let rebinds = |a: &Box<str>| init.stores.binary_search(a).is_ok();
+                all_plain &= !(first.containers.iter().map(|(a, _)| a))
+                    .chain(first.instances.iter().map(|(a, _)| a))
+                    .any(rebinds);
             }
             first = first.or(Some(init));
             stores.extend(init.stores.iter().map(|a| &**a));
@@ -9250,15 +9260,18 @@ impl ProjectDecls {
                 || d.transform.is_some()
                 || d.members.contains("__init_subclass__")
         };
-        let containers = match first {
+        let (containers, instances) = match first {
             Some(first)
                 if all_plain && !decls.iter().flatten().any(|d| changes_construction(d)) =>
             {
-                &*first.containers
+                (&*first.containers, &*first.instances)
             }
-            _ => &[],
+            _ => (&[][..], &[][..]),
         };
-        Constructor::KeepsNothing { containers }
+        Constructor::KeepsNothing {
+            containers,
+            instances,
+        }
     }
 
     /// [`Self::value_classes_for`] the code of a test module, which may hold an instance of any

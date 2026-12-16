@@ -1869,3 +1869,133 @@ fn constructors_keeping_the_instance_they_make() {
     expected.sort();
     assert_eq!(found, expected);
 }
+
+/// Instances a class's constructor makes for each instance by calling a class by name without
+/// arguments (`self.reg = Registry()`): a write into one read from an object the function made
+/// constructs it, directly, through a second name, or in a private helper handed it, as a write
+/// into the object itself does. Not when the function is handed the holder, keeps the holder or
+/// the instance first, rebinds the attribute first, when the constructor binds the attribute to
+/// a shared object, or when the instance's own constructor keeps it.
+const PART_MODEL: &str = r#"KEPT: list = []
+
+
+class Registry:
+    def __init__(self):
+        self.entries = []
+
+
+class Listed:
+    def __init__(self):
+        self.entries = []
+        KEPT.append(self)
+
+
+REG = Registry()
+
+
+class Holder:
+    def __init__(self):
+        self.reg = Registry()
+
+
+class SharedHolder:
+    def __init__(self):
+        self.reg = REG
+
+
+class ListedHolder:
+    def __init__(self):
+        self.reg = Listed()
+
+
+def _fill(r: Registry):
+    r.entries.append(1)
+"#;
+
+const PART_USES: &str = r#"from pkg.model import KEPT, Holder, ListedHolder, Registry, SharedHolder, _fill
+
+
+def direct():
+    h = Holder()
+    h.reg.entries.append(1)
+
+
+def through_a_second_name():
+    h = Holder()
+    r = h.reg
+    r.entries.append(1)
+
+
+def rebinding_its_list():
+    h = Holder()
+    h.reg.entries = []
+
+
+def through_a_private_helper():
+    h = Holder()
+    _fill(h.reg)
+
+
+def handed_kept(h: Holder):
+    h.reg.entries.append(1)
+
+
+def part_kept_first_kept():
+    h = Holder()
+    KEPT.append(h.reg)
+    h.reg.entries.append(1)
+
+
+def holder_kept_first_kept():
+    h = Holder()
+    KEPT.append(h)
+    h.reg.entries.append(1)
+
+
+def shared_part_kept():
+    h = SharedHolder()
+    h.reg.entries.append(1)
+
+
+def listed_part_kept():
+    h = ListedHolder()
+    h.reg.entries.append(1)
+
+
+def rebound_first_kept(other: Registry):
+    h = Holder()
+    h.reg = other
+    h.reg.entries.append(1)
+"#;
+
+#[test]
+fn instances_the_constructor_made_are_new_with_their_holder() {
+    let p = Project::new("fresh_links_parts");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"reg\"\ntargets = [\"pkg.model.Registry.entries\"]\nallowed-writers = [\"pkg.model\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", PART_MODEL)
+    .write("pkg/use.py", PART_USES);
+    let mut found: Vec<(String, u64)> = (diagnostics(&p).iter())
+        .filter(|d| d["path"] == "pkg/use.py")
+        .map(|d| {
+            let func = d["qualname"].as_str().unwrap().to_owned();
+            (func, d["line"].as_u64().unwrap())
+        })
+        .collect();
+    found.sort();
+    let lines: Vec<&str> = PART_USES.lines().collect();
+    let mut expected: Vec<(String, u64)> = (lines.iter().enumerate())
+        .filter_map(|(i, l)| {
+            let (func, _) = l.strip_prefix("def ")?.split_once('(')?;
+            let last = (lines[i..].iter()).take_while(|l| !l.is_empty()).count();
+            Some((func, u64::try_from(i + last).ok()?))
+        })
+        .filter(|(func, _)| func.ends_with("_kept"))
+        .map(|(func, line)| (func.to_owned(), line))
+        .collect();
+    expected.sort();
+    assert_eq!(found, expected);
+}

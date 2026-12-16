@@ -8,7 +8,7 @@ use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
 use crate::cli_boundary;
-use crate::construction::{Escape, Pos, Recorder};
+use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
 use crate::decorators::keeps_returned_value;
@@ -7711,16 +7711,31 @@ impl<'a> Extractor<'a> {
                 self.specials_run_project_code(&specials)
             }
         });
+        // An instance the constructor made is new when its own construction keeps nothing of
+        // it.
         let made = |class: &str, exact: bool, attr: &str| {
-            let Constructor::KeepsNothing { containers } = self.constructor(class, exact) else {
+            let Constructor::KeepsNothing {
+                containers,
+                instances,
+            } = self.constructor(class, exact)
+            else {
                 return None;
             };
-            let kind = containers
-                .iter()
-                .find_map(|(a, k)| (&**a == attr).then_some(*k))?;
+            let named = |a: &str| a == attr;
+            let new_instance = |c: &str| {
+                self.cx.project.is_project_class(c)
+                    && matches!(self.constructor(c, true), Constructor::KeepsNothing { .. })
+            };
+            let part = (containers.iter())
+                .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
+                .or_else(|| {
+                    (instances.iter())
+                        .find(|(a, c)| named(a) && new_instance(c))
+                        .map(|(_, c)| Made::Instance(c.clone()))
+                })?;
             (self.cx.project)
                 .attr_read_finds_stored(class, attr, |base| self.catalog_stores(base))
-                .then_some(kind)
+                .then_some(part)
         };
         let (answers, returned) = rec.resolve(
             self.shape,
@@ -8052,7 +8067,7 @@ impl<'a> Extractor<'a> {
         if NAMESPACE_ATTRS.contains(&attr.as_str()) || !self.may_be_new(*obj) {
             return None;
         }
-        self.rec.container_read(read, *obj, attr);
+        self.rec.part_read(read, *obj, attr);
         self.added.insert(self.at(), how.1);
         Some(Escape::Added(var, how.0))
     }
@@ -8064,6 +8079,29 @@ impl<'a> Extractor<'a> {
             let attr = attr.filter(|a| !NAMESPACE_ATTRS.contains(a));
             self.rec.write(self.at(), obj, attr);
         }
+    }
+
+    /// Ask about the object `var` holds just before the current instruction, when the answer
+    /// can be anything but "no" ([`Self::trackable`]), or `var` is what a read of an attribute of
+    /// an object that may be new gives, which may be a part its constructor made
+    /// (`Recorder::part_read`). The query id.
+    fn ask(&mut self, var: VarId) -> Option<usize> {
+        if !self.track {
+            return None;
+        }
+        if !self.trackable(var) {
+            let shape = self.shape;
+            let read = shape.copy_root(var);
+            let Some(InstKind::AttrLoad { obj, attr, .. }) = shape.inst(read).map(|i| &i.kind)
+            else {
+                return None;
+            };
+            if NAMESPACE_ATTRS.contains(&attr.as_str()) || !self.may_be_new(*obj) {
+                return None;
+            }
+            self.rec.part_read(read, *obj, attr);
+        }
+        Some(self.rec.query(self.at(), var))
     }
 
     /// Whether a query about `var` can be answered with anything but "no".
@@ -9586,8 +9624,7 @@ impl<'a> Extractor<'a> {
             passed: false,
         };
         // A site waiting for its answer joins the summary once the function is visited.
-        if let Some(holder) = obj.holder.filter(|h| self.track && self.trackable(*h)) {
-            let query = self.rec.query(self.at(), holder);
+        if let Some(query) = obj.holder.and_then(|h| self.ask(h)) {
             self.pending_sites.push(PendingSite {
                 site,
                 query,
@@ -9966,8 +10003,7 @@ impl<'a> Extractor<'a> {
             name_param,
             entry: entry.map(Box::new),
         };
-        if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
-            let query = self.rec.query(self.at(), obj);
+        if let Some(query) = obj.and_then(|o| self.ask(o)) {
             self.pending_unresolved.push((site, query));
             return;
         }
@@ -11090,8 +11126,7 @@ impl<'a> Extractor<'a> {
             && blind.receiver_params.is_power_of_two()
         {
             blind.member_receiver = Some(Box::default());
-            if self.track && self.trackable(recv) {
-                let query = self.rec.query(self.at(), recv);
+            if let Some(query) = self.ask(recv) {
                 self.pending_receivers.push((i, query));
             }
         }
@@ -14250,8 +14285,7 @@ impl<'a> Extractor<'a> {
         let site = self.sites.len();
         let deferred = decl.is_generator || decl.is_async && !call.is_awaited;
         for &(pos, var) in handed {
-            if self.track && self.trackable(var) {
-                let query = self.rec.query(self.at(), var);
+            if let Some(query) = self.ask(var) {
                 self.pending_args
                     .push((site, callee, usize::from(pos), query));
             }

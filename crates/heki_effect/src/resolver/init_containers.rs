@@ -74,7 +74,12 @@ pub(super) fn init_containers(input: &ModuleInput<'_>, decls: &mut ModuleDecls) 
             }
             found
         };
-        let found = plain_init(f, this.var, &builtin).map(|mut init| {
+        // The object a global name of the module is bound to, other than a builtin.
+        let global = |name: &str| match decls.lookup(name, false, &LocalNames::default()) {
+            NameBinding::Object(fqn) if !fqn.starts_with("builtins.") => Some(fqn),
+            _ => None,
+        };
+        let found = plain_init(f, this.var, (&builtin, &global)).map(|mut init| {
             init.builtins = read.take().into_iter().collect();
             init
         });
@@ -99,11 +104,16 @@ pub(super) fn init_containers(input: &ModuleInput<'_>, decls: &mut ModuleDecls) 
 /// its only use and the only store of the attribute, and every path to a `return` passes the
 /// store. Nothing else may reach the instance, so nothing `f` runs may keep the container or
 /// rebind the attribute but the stores and the `__init__` it calls, of which
-/// [`super::ProjectDecls::constructor`] establishes the same. `None` past the budget.
+/// [`super::ProjectDecls::constructor`] establishes the same. Its instances are the attributes
+/// bound the same way to what a call without arguments of a global name (`global`: the object
+/// the module binds it to) gives. `None` past the budget.
 fn plain_init(
     f: &IrFunction,
     this: VarId,
-    builtin: &dyn Fn(&str) -> Option<String>,
+    (builtin, global): (
+        &dyn Fn(&str) -> Option<String>,
+        &dyn Fn(&str) -> Option<String>,
+    ),
 ) -> Option<Box<PlainInit>> {
     let shape = FnShape::new(f);
     let selfs = self_aliases(f, this);
@@ -112,7 +122,7 @@ fn plain_init(
         let Some((stores, calls_next)) = instance_uses(&shape, &selfs, &holding, builtin) else {
             return Answer::Known(None);
         };
-        let containers = Paths::of(&shape, &budget).and_then(|paths| {
+        let made = Paths::of(&shape, &budget).and_then(|paths| {
             (stores.iter())
                 .map(|(attr, stored)| {
                     let [(at, value)] = stored[..] else {
@@ -121,16 +131,29 @@ fn plain_init(
                     if !paths.on_every_return(at) {
                         return Answer::Known(None);
                     }
-                    let kind = made_container(&shape, &budget, value, builtin);
-                    kind.map(|kind| kind.map(|kind| (Box::<str>::from(*attr), kind)))
+                    let attr = Box::<str>::from(*attr);
+                    let made = made_container(&shape, &budget, value, builtin);
+                    made.map(|kind| match kind {
+                        Some(kind) => Some(Made::Container(attr, kind)),
+                        None => made_instance(&shape, value, global)
+                            .map(|class| Made::Instance(attr, class.into())),
+                    })
                 })
                 .collect::<Answer<Vec<_>>>()
         });
-        containers.map(|containers| {
+        made.map(|made| {
+            let (mut containers, mut instances) = (Vec::new(), Vec::new());
+            for m in made.into_iter().flatten() {
+                match m {
+                    Made::Container(attr, kind) => containers.push((attr, kind)),
+                    Made::Instance(attr, class) => instances.push((attr, class)),
+                }
+            }
             Some(Box::new(PlainInit {
                 stores: stores.keys().map(|a| (*a).into()).collect(),
                 calls_next,
-                containers: containers.into_iter().flatten().collect(),
+                containers: containers.into(),
+                instances: instances.into(),
                 builtins: Box::default(),
             }))
         })
@@ -303,6 +326,26 @@ fn made_container(
         }
     });
     walked.map(Option::flatten)
+}
+
+/// What a store of the instance's `__init__` binds an attribute to ([`plain_init`]).
+enum Made {
+    Container(Box<str>, ContainerKind),
+    Instance(Box<str>, String),
+}
+
+/// The object a global name is bound to (`global`) that the stored `value` is a call of without
+/// arguments, when the store is the value's only use (`self.reg = Registry()`).
+fn made_instance(
+    shape: &FnShape<'_>,
+    value: VarId,
+    global: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let kind = (shape.readers(value).len() == 1)
+        .then(|| shape.inst(value))
+        .flatten()
+        .map(|i| &i.kind)?;
+    global_call(shape, kind).and_then(global)
 }
 
 /// The name `kind` calls when it is a call without arguments of the global the name reads.
