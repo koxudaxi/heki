@@ -604,7 +604,7 @@ impl NarrowedVals {
             }
             // What the value holds before the tests rests on the open value it was read from.
             Some(Some(narrowed))
-                if self.open_values.contains(&var)
+                if (self.open_values.contains(&var) || self.open_values.contains(&value))
                     && own.is_some_and(|own| own != narrowed && own.within(narrowed)) =>
             {
                 None
@@ -2032,6 +2032,76 @@ impl Certainty {
     }
 }
 
+/// The calls of a function, as its inference types them ([`open_values::Calls`]).
+struct TypedCalls<'r, 'e, 'a> {
+    engine: &'r Engine<'e, 'a>,
+    facts: &'r [Fact],
+}
+
+impl TypedCalls<'_, '_, '_> {
+    fn ty(&self, v: VarId) -> Option<&Ty> {
+        match &self.facts[v.0 as usize] {
+            Fact::Known(t) => Some(t),
+            Fact::Unset | Fact::Unknown => None,
+        }
+    }
+}
+
+impl open_values::Calls for TypedCalls<'_, '_, '_> {
+    /// A call of a function or class outside the project's modules, also through its module
+    /// (`itertools.chain(...)`), or of a method of an instance of classes outside them, gives
+    /// back what it reads of what it is handed: `getattr` an attribute of its first argument,
+    /// read through that argument's class, and any other call objects of the classes an
+    /// argument is or holds, where its result is or holds objects of them.
+    fn gives_back(&self, call: &open_values::Call<'_>, arg: VarId) -> bool {
+        let project = &self.engine.cx.project;
+        let callee = self.ty(call.callee);
+        let called: Vec<String> = match call.method {
+            None => callee.map_or(Vec::new(), |t| t.named().to_vec()),
+            Some(method) => match self.engine.module_member(callee, method) {
+                Some(fqn) => vec![fqn],
+                None => callee.map_or(Vec::new(), |t| {
+                    t.members().iter().map(|o| o.class.clone()).collect()
+                }),
+            },
+        };
+        if called.is_empty() || called.iter().any(|fqn| project.in_project_module(fqn)) {
+            return false;
+        }
+        if called == ["builtins.getattr"] && call.args.first() == Some(&arg) {
+            return true;
+        }
+        let result = held_classes(self.ty(call.dst));
+        held_classes(self.ty(arg))
+            .iter()
+            .any(|c| result.contains(c))
+    }
+
+    fn zips(&self, callee: VarId) -> bool {
+        matches!(self.ty(callee), Some(Ty::Ref(fqn)) if fqn == "builtins.zip")
+    }
+}
+
+/// The classes of the instances a value of type `t` is, and of those it holds through the
+/// arguments its type tracks (items, keys and values, positions, a held value, fields).
+fn held_classes(t: Option<&Ty>) -> Vec<String> {
+    let held = RefCell::new(t.into_iter().cloned().collect::<Vec<Ty>>());
+    let mut classes = Vec::new();
+    loop {
+        let next = held.borrow_mut().pop();
+        let Some(t) = next else {
+            break classes;
+        };
+        for o in t.through_open().members() {
+            classes.push(o.class.clone());
+            let _ = o.args.map_elems(|t| {
+                held.borrow_mut().push(t.clone());
+                None
+            });
+        }
+    }
+}
+
 /// The catalog APIs handing back what a callable returns (`asyncio.to_thread(f, x)`) that one
 /// call is followed through, each running the next (`to_thread(run_in_threadpool, f)`).
 pub(crate) const MAX_HANDED_CALLS: usize = 4;
@@ -2863,16 +2933,16 @@ impl<'e, 'a> Engine<'e, 'a> {
             FxHashSet::default()
         } else {
             let value = |v| value_of.get(&v).copied().unwrap_or(v);
-            let ty = |v: VarId| match &facts[v.0 as usize] {
-                Fact::Known(t) => Some(t),
-                Fact::Unset | Fact::Unknown => None,
+            let calls = TypedCalls {
+                engine: &self,
+                facts: &facts,
             };
             open_values::open_values(
                 shape,
                 |bb, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |bb, v| (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |phi, p| decided_inputs.contains(&(phi, p)),
-                |var, method| self.runs_outside(var, method, ty),
+                &calls,
                 |kind| matches!(kind, InstKind::LoadDeref { dst, name } if self.open_cells.contains(name) && !self.store_read.contains_key(dst)),
                 |v| self.display_of(v),
             )
@@ -2905,24 +2975,6 @@ impl<'e, 'a> Engine<'e, 'a> {
             decided,
             exact,
             guessed,
-        }
-    }
-
-    /// Whether a call of `var`, or of its method `method`, is a call of a function or class outside
-    /// the project's modules, also through its module (`itertools.chain(...)`), `ty` giving the
-    /// types of the variables: such a call gives what it reads of what it is handed
-    /// ([`open_values::open_values`]). A method of an instance gives what it reads of the instance.
-    fn runs_outside<'t>(
-        &self,
-        var: VarId,
-        method: Option<&str>,
-        ty: impl Fn(VarId) -> Option<&'t Ty>,
-    ) -> bool {
-        let outside = |fqn: &str| !self.cx.project.in_project_module(fqn);
-        match method {
-            None => (ty(var).map(Ty::named))
-                .is_some_and(|named| !named.is_empty() && named.iter().all(|fqn| outside(fqn))),
-            Some(method) => (self.module_member(ty(var), method)).is_some_and(|fqn| outside(&fqn)),
         }
     }
 
