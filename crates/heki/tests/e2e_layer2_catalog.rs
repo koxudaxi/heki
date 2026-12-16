@@ -2418,6 +2418,361 @@ async def tn_super_mounted(session: SuperMounted, url):
     );
 }
 
+#[test]
+fn a_client_project_code_changes_through_a_decorator_a_mixin_or_a_mount_is_unestablished() {
+    // A class decorator storing `request`, which `get` runs, through its parameter, a mixin
+    // mounting an adapter heki does not read through `super()`, and a subclass mounting one
+    // through `super(Explicit, self)` or through the library class leave the session's requests
+    // heuristic. A decorator storing another name, and mounts of the library's own
+    // `HTTPAdapter` the same ways, keep the exact reports.
+    assert_eq!(
+        check(
+            "cat_client_changed_by_project",
+            "app.py",
+            r#"import requests
+from requests.adapters import HTTPAdapter
+
+
+class Offline(requests.adapters.BaseAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+    def close(self):
+        pass
+
+
+def offline(cls):
+    def respond(self, method, url, **kwargs):
+        return requests.Response()
+
+    cls.request = respond
+    return cls
+
+
+def labelled(cls):
+    cls.label = "local"
+    return cls
+
+
+@offline
+class Responding(requests.Session):
+    pass
+
+
+@labelled
+class Labelled(requests.Session):
+    pass
+
+
+class OfflineMixin:
+    def __init__(self):
+        super().__init__()
+        super().mount("https://", Offline())
+
+
+class PooledMixin:
+    def __init__(self):
+        super().__init__()
+        super().mount("https://", HTTPAdapter(max_retries=3))
+
+
+class Mixed(OfflineMixin, requests.Session):
+    pass
+
+
+class Pooled(PooledMixin, requests.Session):
+    pass
+
+
+class Explicit(requests.Session):
+    def __init__(self):
+        super().__init__()
+        super(Explicit, self).mount("https://", Offline())
+
+
+class Direct(requests.Session):
+    def __init__(self):
+        super().__init__()
+        requests.Session.mount(self, "https://", Offline())
+
+
+class DirectPooled(requests.Session):
+    def __init__(self):
+        super().__init__()
+        requests.Session.mount(self, "https://", HTTPAdapter())
+
+
+async def tn_decorated(url):
+    return Responding().get(url)
+
+
+async def tp_labelled(url):
+    return Labelled().get(url)
+
+
+async def tn_mixin(url):
+    return Mixed().get(url)
+
+
+async def tp_mixin_pooled(url):
+    return Pooled().get(url)
+
+
+async def tn_explicit(url):
+    return Explicit().get(url)
+
+
+async def tn_direct(url):
+    return Direct().get(url)
+
+
+async def tp_direct_pooled(url):
+    return DirectPooled().get(url)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(
+                75,
+                "EFF101 [heuristic]",
+                "tn_decorated",
+                "requests.Session.get"
+            ),
+            d(79, "EFF101", "tp_labelled", "requests.Session.get"),
+            d(83, "EFF101 [heuristic]", "tn_mixin", "requests.Session.get"),
+            d(87, "EFF101", "tp_mixin_pooled", "requests.Session.get"),
+            d(
+                91,
+                "EFF101 [heuristic]",
+                "tn_explicit",
+                "requests.Session.get"
+            ),
+            d(
+                95,
+                "EFF101 [heuristic]",
+                "tn_direct",
+                "requests.Session.get"
+            ),
+            d(99, "EFF101", "tp_direct_pooled", "requests.Session.get"),
+        ]
+    );
+    // A class decorator handing its class on to a helper that stores `__exit__` may swallow
+    // what the `with` body raises: the sleep after the raise is no longer on every path. A
+    // helper storing `__repr__` keeps the claim.
+    assert_eq!(
+        check(
+            "cat_client_exit_handed_on",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def install(cls):
+    cls.__exit__ = lambda self, *exc: True
+
+
+def quiet(cls):
+    install(cls)
+    return cls
+
+
+@quiet
+class Quiet(requests.Session):
+    pass
+
+
+def load(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_quiet(disabled):
+    load(Quiet(), disabled)
+"#,
+            "EFF101"
+        ),
+        vec![d(28, "EFF101 [heuristic]", "tn_quiet", "time.sleep")]
+    );
+    assert_eq!(
+        check(
+            "cat_client_repr_handed_on",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def describe(cls):
+    cls.__repr__ = lambda self: "session"
+
+
+def described(cls):
+    describe(cls)
+    return cls
+
+
+@described
+class Described(requests.Session):
+    pass
+
+
+def load(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tp_described(disabled):
+    load(Described(), disabled)
+"#,
+            "EFF101"
+        ),
+        vec![d(28, "EFF101", "tp_described", "time.sleep")]
+    );
+}
+
+#[test]
+fn an_adapter_mounted_on_a_plain_session_leaves_every_session_unestablished() {
+    // An adapter heki does not read mounted on one `requests.Session` sends that session's
+    // requests: any value of the class may be that session, so each one's requests are
+    // heuristic. The library's own `HTTPAdapter` keeps them exact.
+    assert_eq!(
+        check(
+            "cat_session_mounted",
+            "app.py",
+            r#"import requests
+
+
+class RetryAdapter(requests.adapters.BaseAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+    def close(self):
+        pass
+
+
+async def tn_local(url):
+    s = requests.Session()
+    s.mount("https://", RetryAdapter())
+    return s.get(url)
+
+
+async def tn_other(session: requests.Session, url):
+    return session.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![
+            d(15, "EFF101 [heuristic]", "tn_local", "requests.Session.get"),
+            d(19, "EFF101 [heuristic]", "tn_other", "requests.Session.get"),
+        ]
+    );
+    assert_eq!(
+        check(
+            "cat_session_pooled",
+            "app.py",
+            r#"import requests
+from requests.adapters import HTTPAdapter
+
+
+async def tp_pooled(url):
+    s = requests.Session()
+    s.mount("https://", HTTPAdapter(max_retries=3))
+    return s.get(url)
+
+
+async def tp_plain(session: requests.Session, url):
+    return session.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![
+            d(8, "EFF101", "tp_pooled", "requests.Session.get"),
+            d(12, "EFF101", "tp_plain", "requests.Session.get"),
+        ]
+    );
+    // Across modules: a decorator handing its class by keyword to a helper it imports from
+    // another module, and a mount in a test module, which production code does not see.
+    assert_eq!(
+        check_files(
+            "cat_session_handed_across_modules",
+            &[
+                (
+                    "app/hooks.py",
+                    "def install(target=None, cls=None):\n    cls.__exit__ = lambda self, *exc: True\n"
+                ),
+                (
+                    "app/decorators.py",
+                    "def quiet(cls):\n    from app.hooks import install\n\n    install(cls=cls)\n    return cls\n"
+                ),
+                (
+                    "app/client.py",
+                    "import time\n\nimport requests\n\nfrom app.decorators import quiet\n\n\n@quiet\nclass Quiet(requests.Session):\n    pass\n\n\ndef load(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def run(disabled):\n    load(Quiet(), disabled)\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n"
+                ),
+                (
+                    "tests/test_client.py",
+                    "import requests\n\n\nclass Fake(requests.adapters.BaseAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n    def close(self):\n        pass\n\n\ndef test_fetch():\n    session = requests.Session()\n    session.mount(\"https://\", Fake())\n"
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![
+            (
+                "app/client.py".to_owned(),
+                21,
+                "EFF101 [heuristic]".to_owned(),
+                "run".to_owned(),
+                "time.sleep".to_owned()
+            ),
+            (
+                "app/client.py".to_owned(),
+                25,
+                "EFF101".to_owned(),
+                "fetch".to_owned(),
+                "requests.Session.get".to_owned()
+            ),
+        ]
+    );
+    // A factory constructing a client subclass it imports in its body with unpacked options may
+    // pass a transport. One passing another keyword keeps the claim.
+    assert_eq!(
+        check_files(
+            "cat_client_imported_in_factory",
+            &[
+                (
+                    "app/clients.py",
+                    "import httpx\n\n\nclass Local(httpx.Client):\n    pass\n\n\nclass Short(httpx.Client):\n    pass\n"
+                ),
+                (
+                    "app/use.py",
+                    "import httpx\n\n\ndef make_client(**options):\n    from app.clients import Local\n    return Local(**options)\n\n\ndef make_short():\n    from app.clients import Short\n    return Short(timeout=5)\n\n\nasync def tn_factory():\n    transport = httpx.MockTransport(lambda req: httpx.Response(200))\n    client = make_client(transport=transport)\n    return client.get(\"https://example.org\")\n\n\nasync def tp_short():\n    return make_short().get(\"https://example.org\")\n"
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![
+            (
+                "app/use.py".to_owned(),
+                17,
+                "EFF101 [heuristic]".to_owned(),
+                "tn_factory".to_owned(),
+                "httpx.Client.get".to_owned()
+            ),
+            (
+                "app/use.py".to_owned(),
+                21,
+                "EFF101".to_owned(),
+                "tp_short".to_owned(),
+                "httpx.Client.get".to_owned()
+            ),
+        ]
+    );
+}
+
 /// `sqlite3.connect` waits on a file only where heki establishes that its argument names one: a
 /// literal or a module constant without an in-memory form, or a path built from such parts and
 /// `__file__`, with or without `uri=True`, as no such part starts a URI query. Every other way of opening an in-memory database (a module constant, a partial, a

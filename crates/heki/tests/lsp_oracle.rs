@@ -5672,6 +5672,58 @@ fn steps_library_state_set() -> Vec<Step> {
     ]
 }
 
+/// What other modules do to library clients through handovers and plain instances
+/// (`StoresElsewhere::handed_params`, `StoresElsewhere::state_set_on` of a library class): a
+/// class decorator handing its class on to a helper in a third module that stores `__exit__`
+/// leaves the caller's `with` claim open, an adapter heki does not read mounted on a plain
+/// `requests.Session` leaves every session's request open, and both claims hold again once the
+/// decorator keeps its class and the mount uses the library's own adapter.
+fn steps_library_state_handed() -> Vec<Step> {
+    const HOOKS: &str = "def install(cls):\n    cls.__exit__ = lambda self, *exc: True\n";
+    const KEEPS: &str = "def quiet(cls):\n    return cls\n";
+    const HANDS: &str = "from pkg.handst_hooks import install\n\n\ndef quiet(cls):\n    install(cls)\n    return cls\n";
+    const CLASSES: &str = "import requests\n\nfrom pkg.handst_deco import quiet\n\n\n@quiet\nclass Quiet(requests.Session):\n    pass\n";
+    const USE: &str = "import time\n\nimport requests\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def pause(session, disabled):\n    wait(session, disabled)\n";
+    const MOUNT: &str = "import requests\n\n\nclass Fake(requests.adapters.BaseAdapter):\n    pass\n\n\ndef prepare(session: requests.Session):\n    session.mount(\"https://\", Fake())\n";
+    let pooled = MOUNT.replace("Fake()", "requests.adapters.HTTPAdapter()");
+    vec![
+        Step::new(
+            "the decorator keeps its class and no module mounts an adapter",
+            vec![
+                Action::Create("pkg/handst_hooks.py", HOOKS.to_owned()),
+                Action::Create("pkg/handst_deco.py", KEEPS.to_owned()),
+                Action::Create("pkg/handst_classes.py", CLASSES.to_owned()),
+                Action::Create("pkg/handst_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/handst_use.py", &[(14, "EFF101"), (18, "EFF101")]),
+        Step::new(
+            "the decorator hands its class to the helper storing `__exit__`",
+            vec![save("pkg/handst_deco.py", HANDS)],
+        )
+        .reported(
+            "pkg/handst_use.py",
+            &[(14, "EFF101"), (18, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "another module mounts an adapter heki does not read on a plain session",
+            vec![Action::Create("pkg/handst_mount.py", MOUNT.to_owned())],
+        )
+        .reported(
+            "pkg/handst_use.py",
+            &[(14, "EFF101 [heuristic]"), (18, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the decorator keeps its class and the mount uses the library's adapter",
+            vec![
+                save("pkg/handst_deco.py", KEEPS),
+                save("pkg/handst_mount.py", &pooled),
+            ],
+        )
+        .reported("pkg/handst_use.py", &[(14, "EFF101"), (18, "EFF101")]),
+    ]
+}
+
 fn steps_library_subclass_state() -> Vec<Step> {
     const SUBS: &str = "import httpx\nimport requests\n\n\nclass Offline(httpx.Client):\n    def describe(self):\n        return \"offline\"\n\n\nclass Lenient(requests.Session):\n    def describe(self):\n        return \"lenient\"\n";
     const USE: &str = "import time\n\nimport requests\n\nfrom pkg.libsub_classes import Offline\n\n\ndef read(client: Offline, url):\n    return client.get(url)\n\n\ndef wait(session: requests.Session, disabled):\n    with session:\n        if disabled:\n            raise ValueError()\n        time.sleep(1)\n\n\nasync def fetch(url):\n    read(Offline(), url)\n\n\nasync def pause(disabled):\n    wait(requests.Session(), disabled)\n";
@@ -17997,6 +18049,7 @@ sessions!(editing, Session::start, {
     stdlib_inherited_members: steps_stdlib_inherited_members,
     library_subclass_state: steps_library_subclass_state,
     library_state_set: steps_library_state_set,
+    library_state_handed: steps_library_state_handed,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
     subscript_memos: steps_subscript_memos,
