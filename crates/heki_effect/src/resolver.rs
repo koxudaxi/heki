@@ -5996,6 +5996,19 @@ impl ProjectDecls {
         self.rebinding(&self.canonical(fqn), asker) == Rebinding::None
     }
 
+    /// Whether the name of the project class `class` holds that class on every path: nothing
+    /// binds it again ([`Self::holds_definition`]), and its module binds it to no other object
+    /// on some path ([`ModuleDecls::aliases`], [`ModuleDecls::alias_paths`]: `Timeout =
+    /// TimeoutError` on Python 3.11 and later, `class Timeout(Exception)` before). An
+    /// annotation names the class statement, while the code reads what the path bound.
+    pub(crate) fn holds_class_alone(&self, class: &str, asker: Asker) -> bool {
+        let class = self.canonical(class);
+        self.holds_definition(&class, asker)
+            && self.split_module(&class).is_some_and(|(m, rest)| {
+                !m.aliases.contains_key(rest) && !m.alias_paths.contains_key(rest)
+            })
+    }
+
     /// What binds the project name `fqn` (canonical) again, past its definition
     /// ([`Self::global_rebinding`]). A member read on a class through its name (`C.m`,
     /// `Outer.Inner.m`) is another object when the module global its qualname starts with is,

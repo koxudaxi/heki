@@ -1750,6 +1750,9 @@ const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef lo
 // whose `__len__` could keep the first list (`EFF124`).
 const RETRY_MEASURED: &str = "from pkg.retry_parse import parse\n\n\ndef measured(names: list[str]) -> list[str]:\n    models = parse(names, strict=False)\n    if len(models) == 0:\n        models = parse(names, strict=False)\n    return models\n";
 const RETRY_ROWS: &str = "class Rows(list):\n    def __len__(self) -> int:\n        return 1\n";
+// A retry loop that goes round only for the class a type guard of another module names.
+const RETRY_GUARD: &str = "from typing import TypeGuard\n\nfrom pkg.retry_parse import Refused\n\n\nclass Stale(Exception):\n    pass\n\n\ndef retryable(error: BaseException) -> TypeGuard[Refused]:\n    return isinstance(error, Refused)\n";
+const RETRY_GUARDED: &str = "from pkg.retry_guard import retryable\nfrom pkg.retry_parse import parse\n\n\ndef guarded(names: list[str]) -> list[str]:\n    while True:\n        try:\n            return parse(names)\n        except Exception as error:\n            if not retryable(error):\n                raise\n";
 
 // `MUT115`: the declarations of a copied class and of the builtin containers' subclasses in
 // other modules, and a helper in another module, decide whether a change below a copy states
@@ -13263,10 +13266,12 @@ fn steps_eff121() -> Vec<Step> {
 /// `EFF124`: whether the second attempt repeats the first one's output comes from the parser, in
 /// another module, which stops and starts warning before its raise. Whether `len` of the first
 /// list of a redo runs no `__len__` of the project comes from the subclasses of `list` that other
-/// modules declare.
+/// modules declare. Which classes a retry loop goes round for comes from a type guard of another
+/// module.
 fn steps_eff124() -> Vec<Step> {
     let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
     let rows_plain = RETRY_ROWS.replace("Rows(list)", "Rows");
+    let guard_other = RETRY_GUARD.replace("TypeGuard[Refused]", "TypeGuard[Stale]");
     vec![
         Step::new(
             "a function calls a parser of another module again after it raised",
@@ -13314,6 +13319,24 @@ fn steps_eff124() -> Vec<Step> {
             vec![Action::Delete("pkg/retry_rows.py")],
         )
         .present(&[("pkg/retry_measured.py", "EFF124")]),
+        Step::new(
+            "a retry loop goes round after the class a guard of another module names",
+            vec![
+                Action::Create("pkg/retry_guard.py", RETRY_GUARD.to_owned()),
+                Action::Create("pkg/retry_guarded.py", RETRY_GUARDED.to_owned()),
+            ],
+        )
+        .present(&[("pkg/retry_guarded.py", "EFF124")]),
+        Step::new(
+            "the guard names a class the parser does not raise",
+            vec![save("pkg/retry_guard.py", &guard_other)],
+        )
+        .absent(&[("pkg/retry_guarded.py", "EFF124")]),
+        Step::new(
+            "the guard names the parser's class again",
+            vec![save("pkg/retry_guard.py", RETRY_GUARD)],
+        )
+        .present(&[("pkg/retry_guarded.py", "EFF124")]),
     ]
 }
 

@@ -790,6 +790,317 @@ fn a_clause_raising_into_an_enclosing_try_retries_through_its_clause() {
     assert_eq!(reports(&p), expected);
 }
 
+/// A clause that runs the call again only for some classes: checks of the exception it binds
+/// (`isinstance`, a class pattern, a `TypeGuard` function, a test joined with `or`) send the
+/// other classes out of it. `_read` raises `Interrupted` before it changes anything and
+/// `KeyError` after it moved on.
+const BY_CLASS: &str = r#"from typing import TypeGuard
+
+
+class Interrupted(Exception):
+    pass
+
+
+def is_interrupted(error: BaseException) -> TypeGuard[Interrupted]:
+    return isinstance(error, Interrupted)
+
+
+class Stream:
+    def __init__(self, frames: list[dict[str, str]]) -> None:
+        self.frames = frames
+        self.position = 0
+        self.sequence = 0
+        self.handlers: dict[str, str] = {"a": "A"}
+
+    def _next_frame(self) -> dict[str, str]:
+        if self.position >= len(self.frames):
+            raise Interrupted
+        frame = self.frames[self.position]
+        self.position += 1
+        return frame
+
+    def _read(self) -> str:
+        frame = self._next_frame()
+        self.sequence += 1
+        handler = self.handlers.get(frame["type"])
+        if handler is None:
+            raise KeyError(frame["type"])
+        return handler
+
+    def reopen(self) -> None:
+        self.position = 0
+
+    def step_direct(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_continue(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if isinstance(error, Interrupted):
+                    self.reopen()
+                    continue
+                raise
+
+    def step_matched(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                match error:
+                    case Interrupted():
+                        self.reopen()
+                    case _:
+                        raise
+
+    def step_guarded(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not is_interrupted(error):
+                    raise
+            self.reopen()
+
+    def step_counted(self) -> str:
+        tries = 0
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                tries += 1
+                if tries > 3 or not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_lookup(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not isinstance(error, LookupError):
+                    raise
+            self.reopen()
+
+    def read_twice(self) -> str:
+        try:
+            return self._read()
+        except Exception as error:
+            if not isinstance(error, Interrupted):
+                raise
+            self.reopen()
+            return self._read()
+
+    def read_twice_lookup(self) -> str:
+        try:
+            return self._read()
+        except Exception as error:
+            if not isinstance(error, LookupError):
+                raise
+            return self._read()
+"#;
+
+#[test]
+fn a_clause_running_the_call_again_for_some_classes_counts_those() {
+    let p = Project::new("eff124_by_class");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/stream.py", BY_CLASS);
+    // No report: `step_direct`, `step_continue`, `step_matched`, `step_guarded`, `step_counted`
+    // and `read_twice` raise `KeyError` again and run the call again only after `Interrupted`,
+    // raised before any change.
+    let expected = [
+        "pkg/stream.py:111: This second attempt of `_read` over the same input may repeat what the call at line 107 changed before it raised `KeyError`: `self.position`, `self.sequence`",
+        "pkg/stream.py:90: This retried call of `_read` may repeat in its next iteration what it changed before it raised `KeyError`: `self.position`, `self.sequence`",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
+/// Checks that do not rule the class out: a retry in a `try` inside the clause, which a failed
+/// lookup enters, library classes (`socket.timeout` and `asyncio.TimeoutError` name
+/// `TimeoutError`), a subclass of a library class a call may raise (`OSError(errno.ETIMEDOUT,
+/// ...)` is a `TimeoutError`), a guard of a protocol, an ABC a class is registered with, a
+/// builtin class a class defined on one platform derives from, and a guard of a project class
+/// whose name holds `TimeoutError` on newer Python versions.
+const OPEN_CHECKS: &str = r#"import asyncio
+import socket
+import sys
+from abc import ABC
+from typing import Protocol, TypeGuard
+
+
+def fetch(key: str, offline: bool = False) -> str:
+    print("fetch", key)
+    if not offline:
+        raise ConnectionError(key)
+    return key
+
+
+def load(key: str, cache: dict[str, str]) -> str:
+    try:
+        return fetch(key)
+    except ConnectionError as error:
+        try:
+            return cache[key]
+        except KeyError:
+            print(error)
+            return fetch(key, offline=True)
+
+
+def send(data: str, backup: bool = False) -> None:
+    print("sending", data)
+    if not backup:
+        raise TimeoutError("primary timed out")
+
+
+def post(data: str) -> None:
+    try:
+        send(data)
+    except OSError as error:
+        match error:
+            case socket.timeout():
+                send(data, backup=True)
+            case _:
+                raise
+
+
+def connect(host: str, status: int, backup: bool = False) -> None:
+    print("connecting", host)
+    if status and not backup:
+        raise OSError(status, host)
+
+
+def open_host(host: str, status: int) -> None:
+    try:
+        connect(host, status)
+    except OSError as error:
+        if not isinstance(error, TimeoutError):
+            raise
+        connect(host, status, backup=True)
+
+
+class Retryable(Protocol):
+    retry_after: int
+
+
+class Busy(Exception):
+    def __init__(self, seconds: int) -> None:
+        self.retry_after = seconds
+
+
+def can_retry(error: Exception) -> TypeGuard[Retryable]:
+    return isinstance(error, Busy)
+
+
+def submit(job: str, busy: bool) -> None:
+    print("submit", job)
+    if busy:
+        raise Busy(1)
+
+
+def enqueue(job: str, busy: bool) -> None:
+    while True:
+        try:
+            return submit(job, busy)
+        except Exception as error:
+            if not can_retry(error):
+                raise
+
+
+def wait(data: str) -> None:
+    try:
+        send(data)
+    except Exception as error:
+        if isinstance(error, asyncio.TimeoutError):
+            send(data, backup=True)
+
+
+class Transient(ABC):
+    pass
+
+
+Transient.register(TimeoutError)
+
+
+def push(data: str) -> None:
+    try:
+        send(data)
+    except OSError as error:
+        if not isinstance(error, Transient):
+            raise
+        send(data, backup=True)
+
+
+if sys.platform == "linux":
+
+    class Stalled(TimeoutError):
+        pass
+
+else:
+
+    class Stalled(Exception):
+        pass
+
+
+def write(data: str, backup: bool = False) -> None:
+    print("writing", data)
+    if not backup:
+        raise Stalled(data)
+
+
+def save(data: str) -> None:
+    try:
+        write(data)
+    except Exception as error:
+        if isinstance(error, TimeoutError):
+            write(data, backup=True)
+
+if sys.version_info >= (3, 11):
+    RequestTimeout = TimeoutError
+else:
+
+    class RequestTimeout(Exception):
+        pass
+
+
+def is_timeout(error: Exception) -> TypeGuard[RequestTimeout]:
+    return isinstance(error, RequestTimeout)
+
+
+def resend(data: str) -> None:
+    try:
+        send(data)
+    except Exception as error:
+        if is_timeout(error):
+            send(data, backup=True)
+"#;
+
+#[test]
+fn checks_that_do_not_rule_the_class_out_keep_the_report() {
+    let p = Project::new("eff124_open_checks");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/checks.py", OPEN_CHECKS);
+    let expected = [
+        "pkg/checks.py:107: This second attempt of `send` over the same input may repeat what the call at line 103 changed before it raised `TimeoutError`: the output",
+        "pkg/checks.py:132: This second attempt of `write` over the same input may repeat what the call at line 129 changed before it raised `Stalled`: the output",
+        "pkg/checks.py:151: This second attempt of `send` over the same input may repeat what the call at line 148 changed before it raised `TimeoutError`: the output",
+        "pkg/checks.py:23: This second attempt of `fetch` over the same input may repeat what the call at line 17 changed before it raised `ConnectionError`: the output",
+        "pkg/checks.py:38: This second attempt of `send` over the same input may repeat what the call at line 34 changed before it raised `TimeoutError`: the output",
+        "pkg/checks.py:55: This second attempt of `connect` over the same input may repeat what the call at line 51 changed before it raised `OSError`: the output",
+        "pkg/checks.py:80: This retried call of `submit` may repeat in its next iteration what it changed before it raised `Busy`: the output",
+        "pkg/checks.py:91: This second attempt of `send` over the same input may repeat what the call at line 88 changed before it raised `TimeoutError`: the output",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");
