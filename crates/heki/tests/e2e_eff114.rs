@@ -1303,8 +1303,10 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
 /// keyword too), or of a function nested beside it, a helper returning a call of a partial
 /// object or a nested function it makes, and a reporting helper returning a status through one.
 /// A text handed back, a helper returning another value, a closure returning a call of a nested
-/// function returning another value, and a closure over a name bound to two partial objects or
-/// two functions, or one another scope binds with `nonlocal`, keep the report.
+/// function returning another value, of a decorated one, or of a lambda (the lambdas of a
+/// function share one declaration, here with the other lambda's parameter names), and a closure
+/// over a name bound to two partial objects or two functions, or one another scope binds with
+/// `nonlocal`, keep the report.
 const HANDED_BACK: &str = r#"import functools
 import traceback
 from functools import partial
@@ -1576,6 +1578,44 @@ def through_a_closure_over_two_nested_helpers(children, lock, quiet):
         return Exit.OK
     except Exception:
         return cleanup_and_return(_error_with_traceback())
+
+
+def _as_text(function):
+    @functools.wraps(function)
+    def wrapper(result):
+        return str(function(result))
+
+    return wrapper
+
+
+def through_a_closure_over_a_decorated_nested_helper(children, lock):
+    @_as_text
+    def settle(result):
+        lock.release()
+        return result
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_a_lambda_called_by_keyword(children, lock):
+    describe = lambda text, result: text
+    keep = lambda result, text: result
+
+    def cleanup_and_return(result):
+        return describe(text=str(result), result=result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
 "#;
 
 #[test]
@@ -1601,6 +1641,8 @@ fn a_status_handed_back_through_a_call_makes_a_cli_boundary() {
             "through_a_closure_over_a_nested_helper_returning_another_value",
             "through_a_closure_over_a_nested_helper_another_scope_rebinds",
             "through_a_closure_over_two_nested_helpers",
+            "through_a_closure_over_a_decorated_nested_helper",
+            "through_a_closure_over_a_lambda_called_by_keyword",
         ]
     );
 }

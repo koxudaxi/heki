@@ -93,7 +93,7 @@ impl ForwardingCall {
         Self::binding(callee, Vec::new(), args, kwargs, star_from, param)
     }
 
-    /// The call `kind` of a function a `def` or `lambda` of the module makes (`settle(value)`
+    /// The call `kind` of a function an undecorated `def` of the module makes (`settle(value)`
     /// calling the `def settle` of the function around a nested `finish`), named by its qualname
     /// as a global of the module, or of a `functools.partial` object holding a module global and
     /// no `*` unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of
@@ -142,8 +142,13 @@ impl ForwardingCall {
             InstKind::MakeClosure {
                 func_id: Some(id), ..
             } => {
-                // Calling a class statement's object makes another object.
-                let made = Some(ir.function(*id)).filter(|g| !g.is_class_body)?;
+                // Calling a class statement's object makes another object. The lambdas of a
+                // function share one declaration, whose parameter names are one lambda's. A
+                // decorator of a nested `def` is a name of the function around it, which
+                // `decorators::keeps_returned_value` does not read.
+                let made = Some(ir.function(*id)).filter(|g| {
+                    !g.is_class_body && g.name != "<lambda>" && g.decorators.is_empty()
+                })?;
                 let callee = format!("{}.{}", decls.module_name, made.qualname);
                 return Self::binding(callee, Vec::new(), args, kwargs, *star_from, param);
             }
