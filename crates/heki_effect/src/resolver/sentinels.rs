@@ -4,8 +4,8 @@
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, const_literal, dataclass_args, is_summarized_function,
-    literal_value, qualifiers, split_top_level,
+    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, const_literal, dataclass_args,
+    is_summarized_function, literal_value, qualifiers,
 };
 use crate::ModuleInput;
 use crate::types::{Getter, HeldKeywords};
@@ -628,14 +628,9 @@ pub(super) fn field_default(
 }
 
 /// Whether the arguments of a `@dataclass(...)` decorator leave `init` on: no `init=` other than
-/// `True`.
+/// `True`, and no `**` mapping, which may pass `init=False`.
 pub(super) fn init_left_on(args: &str) -> bool {
-    split_top_level(args, ',')
-        .iter()
-        .all(|arg| match arg.split_once('=') {
-            Some((k, v)) if k.trim() == "init" => v.trim() == "True",
-            _ => true,
-        })
+    PassedFlag::of_args(args, "init").or(Some(true)) == Some(true)
 }
 
 /// [`ModuleDecls::copy_registrations`]: the classes `copyreg.pickle(C, ...)` and
