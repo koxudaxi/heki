@@ -69,7 +69,7 @@ use heki_kb::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -1451,6 +1451,19 @@ struct SelfReadPoints<'a> {
 }
 
 /// A typed write site waiting for the answer of its construction query.
+/// The container `kind` changes in place (`x.append(v)`, `x[k] = v`, `del x[k]`) or reads an
+/// item of to change it (`x[k].append(v)`), as [`Extractor::constructs_something`] counts a
+/// change of an object that may be new.
+fn changed_container(kind: &InstKind) -> Option<VarId> {
+    match kind {
+        InstKind::MethodCall { recv, method, .. } if container_mutator(method) => Some(*recv),
+        InstKind::SubscriptStore { obj, .. }
+        | InstKind::SubscriptDelete { obj, .. }
+        | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
+        _ => None,
+    }
+}
+
 struct PendingSite {
     site: TypedFieldWriteSite,
     query: usize,
@@ -7787,33 +7800,24 @@ impl<'a> Extractor<'a> {
                 .any(|a| self.may_be_new(*a))
         };
         let mutated = |var: &VarId| {
-            self.uses.get(var).into_iter().flatten().any(|u| match u {
-                InstKind::MethodCall { recv, method, .. } => {
-                    recv == var && container_mutator(method)
-                }
-                InstKind::SubscriptStore { obj, .. }
-                | InstKind::SubscriptDelete { obj, .. }
-                | InstKind::SubscriptLoad { obj, .. } => obj == var,
-                _ => false,
-            })
+            (self.uses.get(var).into_iter().flatten()).any(|u| changed_container(u) == Some(*var))
         };
         let returned = self.f.blocks.iter().any(
             |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
         );
         // A call or property read giving back an entry of a container of an object that may be
-        // new ([`Self::part_handed_back`]), changed here as given back or under a name it is
-        // bound to: the change a read of the entry makes, as below.
-        let copied_to = |v: &VarId| {
-            (self.uses.get(v).into_iter().flatten()).find_map(|u| match u {
-                InstKind::Copy { dst, src } if src == v => Some(*dst),
-                _ => None,
-            })
-        };
-        let changed = |dst: VarId| {
-            (std::iter::successors(Some(dst), copied_to).take(16)).any(|v| mutated(&v))
-        };
+        // new ([`Self::part_handed_back`]), changed here under any name it is bound to: the
+        // change a read of the entry makes, as below. The changed values are found by their
+        // copy roots, in one pass.
+        let changed_roots: LazyCell<FxHashSet<VarId>, _> = LazyCell::new(|| {
+            (self.f.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| changed_container(&i.kind))
+                .map(|v| self.shape.copy_root(v))
+                .collect()
+        });
         let changes_part_handed_back = |kind: &InstKind| {
-            kind.dst().is_some_and(changed)
+            kind.dst()
+                .is_some_and(|dst| changed_roots.contains(&self.shape.copy_root(dst)))
                 && matches!(
                     self.part_handed_back(kind),
                     Some((_, holder, HandedPart::Entry { .. })) if self.may_be_new(holder)
