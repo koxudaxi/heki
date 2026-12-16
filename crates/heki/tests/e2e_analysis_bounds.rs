@@ -168,9 +168,10 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
             "index ProjectDecls::modules",
             "index ProjectDecls::rebound_owners",
             "index ProjectDecls::subclasses",
+            "index ProjectDecls::production_subclasses",
             "index ProjectDecls::elsewhere.hooked_classes",
         ],
-        "the MRO of each class of the chain walks its bases (`depth_first_bases`), and each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain, asking whether a special method (`__bases__`, `__class__`) is stored on it (`bound_on_class`)",
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain, asking whether a special method (`__bases__`, `__class__`) is stored on it (`bound_on_class`), and the `super()` call of each class reads its subclasses, as many as the classes below it, for those with more than one base (`super_tails`)",
     ),
     (
         "calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once",
