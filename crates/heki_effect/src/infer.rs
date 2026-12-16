@@ -4954,19 +4954,22 @@ impl TypeCtx<'_> {
             }
             _ => self.member_on_one(recv, attr),
         };
-        match self.alike_on_paths(recv, attr) {
+        match self.alike_on_paths(recv, attr, false) {
             true => step,
             false => step.map(|t| t.map(|t| t.opened())),
         }
     }
 
-    /// Whether reading or calling `name` on `recv` (on each member of a union) finds the member
-    /// on every MRO its class may have through another `class` statement
-    /// ([`ProjectDecls::found_alike_on_paths`]): the facts heki keeps of a class defined in more
+    /// Whether reading `name` on `recv` (on each member of a union), or calling the method of
+    /// the name with `call`, finds the member on every MRO its class may have through another
+    /// `class` statement ([`ProjectDecls::found_alike_on_paths`],
+    /// [`ProjectDecls::method_alike_on_paths`]): the facts heki keeps of a class defined in more
     /// than one statement are its last one's.
-    fn alike_on_paths(&self, recv: &Ty, name: &str) -> bool {
-        let alike = |class: &str, past| {
-            (self.project).found_alike_on_paths(class, name, past, self.asker())
+    fn alike_on_paths(&self, recv: &Ty, name: &str, call: bool) -> bool {
+        let project = self.project;
+        let alike = |class: &str, past| match call {
+            true => project.method_alike_on_paths(class, name, past, self.asker()),
+            false => project.found_alike_on_paths(class, name, past),
         };
         match recv {
             Ty::Union(os) => os.iter().all(|o| alike(&o.class, None)),
@@ -5117,7 +5120,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// candidate ([`TypeCtx::alike_on_paths`]).
     fn member_result(&self, recv: &Ty, method: &str, call: Passed<'_>) -> Option<Ty> {
         let result = self.member_call(recv, method, call);
-        match self.cx.alike_on_paths(recv.through_open(), method) {
+        match self.cx.alike_on_paths(recv.through_open(), method, true) {
             true => result,
             false => result.map(|t| t.opened()),
         }

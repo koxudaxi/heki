@@ -11936,7 +11936,7 @@ impl ProjectDecls {
         name: &str,
         asker: Asker,
     ) -> Option<FuncKey> {
-        (self.found_alike_on_paths(class, name, None, asker))
+        (self.found_alike_on_paths(class, name, None))
             .then(|| self.function_taken(class, name, asker))
             .flatten()
     }
@@ -12454,7 +12454,7 @@ impl ProjectDecls {
         self.every_class_finds(&owner, keys, asker, |c| {
             let mro = self.mro(c);
             (after_owner(&mro, &owner))
-                .filter(|_| self.found_alike_on_paths(c, attr, Some(&owner), asker))
+                .filter(|_| self.found_alike_on_paths(c, attr, Some(&owner)))
                 .and_then(|at| self.function_taken_along(&mro[at..], attr, asker))
         })
     }
@@ -12732,10 +12732,11 @@ impl ProjectDecls {
         }
     }
 
-    /// Whether what `name` finds on an instance of `class` that is one of `through` (past the
-    /// class `past`) is a fact of every `class` statement it may come from: no statement but the
-    /// last ones makes such an instance ([`Self::known_by_last_statements`]), or every MRO finds
-    /// the name alike ([`Self::found_alike_on_paths`]). For a call in the code `asker` names.
+    /// Whether what calling `name` on an instance of `class` that is one of `through` (past the
+    /// class `past`) runs is a fact of every `class` statement it may come from: no statement
+    /// but the last ones makes such an instance ([`Self::known_by_last_statements`]), or every
+    /// MRO finds the method alike ([`Self::method_alike_on_paths`]). For a call in the code
+    /// `asker` names.
     pub(crate) fn finds_on_every_path(
         &self,
         (class, through): (&str, &str),
@@ -12744,7 +12745,75 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         self.known_by_last_statements(class, through)
-            || self.found_alike_on_paths(class, name, past, asker)
+            || self.method_alike_on_paths(class, name, past, asker)
+    }
+
+    /// [`Self::found_alike_on_paths`] for a method looked up on an instance (on the class past
+    /// `past` for `super()`): also no code binds the name again past the bodies of the classes
+    /// along an MRO, or on an instance it may be, which the lookup then finds
+    /// ([`Self::instance_lookup_rebound`], [`Self::lookup_rebound`]). An attribute the class's
+    /// methods store is what those stores bind. For a call in the code `asker` names.
+    pub(crate) fn method_alike_on_paths(
+        &self,
+        class: &str,
+        name: &str,
+        past: Option<&str>,
+        asker: Asker,
+    ) -> bool {
+        self.found_alike_on_paths(class, name, past)
+            && self.paths_past(class, past).is_none_or(|paths| {
+                let found = (paths.first()).and_then(|(order, from)| {
+                    (order[*from..].iter()).find(|c| self.decides(c, name))
+                });
+                found.is_some_and(|c| self.holds_on_instances(c, name))
+                    || !(paths.iter()).any(|(order, from)| {
+                        let along = &order[*from..];
+                        match past {
+                            Some(_) => self.lookup_rebound(along, name, asker),
+                            None => self.instance_lookup_rebound(along, name, asker),
+                        }
+                    })
+            })
+    }
+
+    /// The MROs an instance of `class` may have at run time when another `class` statement makes
+    /// one ([`Self::mros_on_paths`]), each with where a lookup past the class `past` starts
+    /// there: an MRO without `past` is left out. `None` when only the last statements make it.
+    fn paths_past(&self, class: &str, past: Option<&str>) -> Option<Vec<(Arc<[String]>, usize)>> {
+        let OnPaths::Many(orders) = self.mros_on_paths(class, Chase::Reexports) else {
+            return None;
+        };
+        let past = past.map(|p| self.canonical(p));
+        let from = |order: &Arc<[String]>| match &past {
+            Some(p) => Some(order.iter().position(|c| c == p)? + 1),
+            None => Some(0),
+        };
+        Some(
+            (orders.iter())
+                .filter_map(|o| Some((Arc::clone(o), from(o)?)))
+                .collect(),
+        )
+    }
+
+    /// Whether `class` decides what looking `name` up along an MRO finds
+    /// ([`Self::found_alike_on_paths`]): its body or methods bind the name, or it has other
+    /// `class` statements (whose bodies heki does not keep), or it is outside the project.
+    fn decides(&self, class: &str, name: &str) -> bool {
+        self.read(|k| k.note(KeyKind::ClassFact, class));
+        self.own_method(class, name).is_some()
+            || self
+                .class(class)
+                .is_none_or(|d| !d.other_bases.is_empty() || d.members.contains(name))
+            || self.holds_on_instances(class, name)
+    }
+
+    /// Whether the project class `class` declares `name` as an attribute of its instances: its
+    /// methods store it, or its annotations declare it.
+    fn holds_on_instances(&self, class: &str, name: &str) -> bool {
+        self.class(class).is_some_and(|d| {
+            d.attr_types.contains_key(name)
+                || (d.attr_stores.binary_search_by(|(a, _)| (**a).cmp(name))).is_ok()
+        })
     }
 
     /// Whether every MRO an instance of `class` may have at run time ([`Self::mros_on_paths`])
@@ -12752,61 +12821,19 @@ impl ProjectDecls {
     /// the class `past` where it holds it (`super()` in `past`; an MRO without it never runs
     /// that code): along each, the first class whose body or methods bind the name, or that
     /// has other `class` statements, is the same class, one with a single statement or outside
-    /// the project, and no code binds the name on a class along it past its body, or on an
-    /// instance it may be ([`Self::instance_lookup_rebound`], [`Self::lookup_rebound`] past
-    /// `past`). Of a class defined in more than one statement heki keeps the body of the last
-    /// statement only (and finds a method by its name in any of them), so what reading or
-    /// calling the name runs and gives through such a class is no fact of every statement. For
-    /// a read or a call in the code `asker` names.
-    pub(crate) fn found_alike_on_paths(
-        &self,
-        class: &str,
-        name: &str,
-        past: Option<&str>,
-        asker: Asker,
-    ) -> bool {
-        let OnPaths::Many(orders) = self.mros_on_paths(class, Chase::Reexports) else {
+    /// the project. Of a class defined in more than one statement heki keeps the body of the
+    /// last statement only (and finds a method by its name in any of them), so what reading or
+    /// calling the name runs and gives through such a class is no fact of every statement.
+    pub(crate) fn found_alike_on_paths(&self, class: &str, name: &str, past: Option<&str>) -> bool {
+        let Some(paths) = self.paths_past(class, past) else {
             return true;
         };
-        // An attribute the class's methods store on its instances or its annotations declare.
-        let instance_data = |c: &String| {
-            self.class(c).is_some_and(|d| {
-                d.attr_types.contains_key(name)
-                    || (d.attr_stores.binary_search_by(|(a, _)| (**a).cmp(name))).is_ok()
-            })
-        };
-        // A class binding the name in its body or methods, or one heki keeps no body of.
-        let decides = |c: &&String| {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-            self.own_method(c, name).is_some()
-                || self
-                    .class(c)
-                    .is_none_or(|d| !d.other_bases.is_empty() || d.members.contains(name))
-                || instance_data(c)
-        };
-        let past = past.map(|p| self.canonical(p));
-        let paths: Vec<&[String]> = (orders.iter())
-            .filter_map(|order| {
-                let from = match &past {
-                    Some(p) => order.iter().position(|c| c == p)? + 1,
-                    None => 0,
-                };
-                Some(&order[from..])
-            })
-            .collect();
-        let first = paths.first().and_then(|along| along.iter().find(decides));
-        // A name the class level binds may be bound again past the bodies, or on an instance
-        // (which a read finds first); an instance attribute is what the stores bind.
-        let rebound = |along: &[String]| match past {
-            Some(_) => self.lookup_rebound(along, name, asker),
-            None => self.instance_lookup_rebound(along, name, asker),
-        };
-        let on_class = first.is_some_and(|c| !instance_data(c));
-        paths.is_empty()
-            || (first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
-                && paths.iter().all(|along| {
-                    along.iter().find(decides) == first && !(on_class && rebound(along))
-                }))
+        let mut found = (paths.iter())
+            .map(|(order, from)| (order[*from..].iter()).find(|c| self.decides(c, name)));
+        found.next().is_none_or(|first| {
+            first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
+                && found.all(|other| other == first)
+        })
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
@@ -12904,7 +12931,7 @@ impl ProjectDecls {
     /// `__init__` meets no binding heki does not name and no `def` only type checkers see (a
     /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
     /// `def` on some paths a `def` of a later class. The class takes `__init__` alike on every MRO
-    /// another `class` statement may give it ([`Self::found_alike_on_paths`]). For a call in the
+    /// another `class` statement may give it ([`Self::method_alike_on_paths`]). For a call in the
     /// code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
@@ -12913,7 +12940,7 @@ impl ProjectDecls {
         };
         !self.is_project_class(class) || {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
-            self.found_alike_on_paths(class, "__init__", None, asker)
+            self.method_alike_on_paths(class, "__init__", None, asker)
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
@@ -21014,7 +21041,7 @@ impl<'a> TypeCtx<'a> {
         };
         let declared = self.project.declared_property(class, attr, skip_self)?;
         let past = skip_self.then_some(class);
-        let alike = (self.project).found_alike_on_paths(class, attr, past, self.asker());
+        let alike = (self.project).found_alike_on_paths(class, attr, past);
         Some(
             declared
                 .and_then(|t| self.project.declared_ty(t))

@@ -523,7 +523,7 @@ impl TypeCtx<'_> {
     /// override of every project subclass ([`ProjectDecls::method_targets`]), when they are every
     /// definition an instance may run ([`ProjectDecls::instance_targets_complete`]), or the
     /// class may find another one through another `class` statement, which leaves the result
-    /// one candidate ([`ProjectDecls::found_alike_on_paths`]). Each gives
+    /// one candidate ([`ProjectDecls::method_alike_on_paths`]). Each gives
     /// its fact ([`FunctionDecl::inferred_return`], or the class of the attribute it returns,
     /// [`ProjectDecls::held_attr`]) or else its annotation, `Self` bound to `self_ty`; the call
     /// gives what they agree on. A type checker holds every override to the annotation of the
@@ -555,7 +555,7 @@ impl TypeCtx<'_> {
         // Built once for every reader of the declarations: asks as production code. Where
         // another `class` statement's class may run another definition, the call's result is
         // one candidate whatever they agree on (`infer::Engine::member_result` opens it).
-        if project.found_alike_on_paths(class, method, None, Asker::Production)
+        if project.method_alike_on_paths(class, method, None, Asker::Production)
             && !project.instance_targets_complete(
                 (class, LookupOn::Instance),
                 method,
