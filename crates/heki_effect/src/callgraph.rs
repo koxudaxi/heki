@@ -3853,7 +3853,10 @@ pub(crate) fn arrival_of<'w, T: Copy>(
 /// without `P` on its MRO (a subclass inheriting `P`'s implementation has `P` on its MRO), nor,
 /// for the receiver of a call binding it to `self` (of class `receiver`), when the receiver's
 /// class and `P` derive not one from the other; when it is a parameter of the caller as itself,
-/// the caller's callers decide.
+/// the caller's callers decide, unless the class the caller types it with (a method's `self`, an
+/// annotated parameter: [`crate::ArgBinding::param_class`]) and `P` derive not one from the
+/// other, as for a receiver. A protocol types it with no such class: a class implementing the
+/// protocol need not derive from it.
 pub(crate) fn needs_at_call(
     needs: &[Need],
     receiver: Option<&ClassLine>,
@@ -3884,7 +3887,10 @@ pub(crate) fn needs_at_call(
             if !exact.derives_from(&need.provider) {
                 return None;
             }
-        } else if need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)) {
+        } else if (need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)))
+            || (arg.and_then(|a| a.binding.as_ref()?.param_class.as_deref()))
+                .is_some_and(|typed| !need.provider.related(typed) && !typed.has_protocol_base())
+        {
             return None;
         } else if let Some((param, field)) = arg.and_then(|a| a.param.as_ref()) {
             out.push(Need {

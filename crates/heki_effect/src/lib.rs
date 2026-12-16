@@ -275,6 +275,12 @@ impl ClassLine {
     pub fn derives_from(&self, other: &ClassLine) -> bool {
         self.mro.iter().any(|c| c == other.class())
     }
+
+    /// Whether `typing.Protocol` is on the MRO: the class is a protocol, or derives from one
+    /// by name.
+    pub fn has_protocol_base(&self) -> bool {
+        (self.mro.iter()).any(|c| crate::resolver::PROTOCOL_BASES.contains(&c.as_str()))
+    }
 }
 
 pub type SharedLine = Arc<ClassLine>;

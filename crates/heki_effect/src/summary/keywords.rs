@@ -5,7 +5,7 @@
 
 use super::{Bindings, Call, Extractor};
 use crate::FuncKey;
-use crate::resolver::{self, Callee, FunctionDecl, Val};
+use crate::resolver::{self, Alternative, Callee, FunctionDecl, Val};
 use heki_ir::walk::{Answer, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BinOpKind, DictEntry, InstKind, VarId};
 use heki_kb::FieldValues;
@@ -284,31 +284,64 @@ impl<'a> Extractor<'a> {
             return Callee::Project(keys, binds_recv);
         }
         let passed = self.passed_keywords(call);
-        let awaited = call.is_awaited;
-        let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
-        let takes = |key: &FuncKey| {
-            project.function_decl(key).is_none_or(|decl| {
-                if awaited && decl.result_never_awaitable(project, asker, kb) {
-                    return false;
-                }
-                let offset = usize::from(binds_recv && !decl.is_staticmethod);
-                let judged = decl.called_as_defined
-                    && !decl.definitions_differ
-                    && key.qualname.rsplit('.').next() != Some("__init__");
-                if !judged {
-                    return true;
-                }
-                let bindings = self.bind(call, decl, offset, passed.clone());
-                !bindings.raises(decl, offset)
-            })
-        };
-        let kept: Vec<bool> = keys.iter().map(takes).collect();
+        let kept: Vec<bool> = (keys.iter())
+            .map(|key| self.takes(call, key, binds_recv, &passed))
+            .collect();
         if kept.iter().all(|&k| k) || !kept.contains(&true) {
             return Callee::Project(keys, binds_recv);
         }
         let mut kept = kept.into_iter();
         let keys = keys.into_iter().filter(|_| kept.next() == Some(true));
         Callee::Project(keys.collect(), binds_recv)
+    }
+
+    /// Whether `call`, passing the keywords `passed`, can run the project function `key`
+    /// ([`Self::callable_targets`]).
+    fn takes(&self, call: &Call<'_>, key: &FuncKey, binds_recv: bool, passed: &Keywords) -> bool {
+        let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
+        project.function_decl(key).is_none_or(|decl| {
+            if call.is_awaited && decl.result_never_awaitable(project, asker, kb) {
+                return false;
+            }
+            let offset = usize::from(binds_recv && !decl.is_staticmethod);
+            let judged = decl.called_as_defined
+                && !decl.definitions_differ
+                && key.qualname.rsplit('.').next() != Some("__init__");
+            if !judged {
+                return true;
+            }
+            let bindings = self.bind(call, decl, offset, passed.clone());
+            !bindings.raises(decl, offset)
+        })
+    }
+
+    /// The alternatives of a call running one of several ([`Self::one_of_calls`]) without
+    /// those whose every project target the call cannot take ([`Self::callable_targets`]), as
+    /// a call of all their targets drops them: a call no alternative can take keeps them all.
+    pub(super) fn callable_alternatives(
+        &self,
+        alternatives: Vec<Alternative>,
+        call: &Call<'_>,
+    ) -> Vec<Alternative> {
+        let passed = self.passed_keywords(call);
+        let kept: Vec<bool> = (alternatives.iter())
+            .map(|a| match &a.callee {
+                Callee::Project(keys, binds_recv) => {
+                    (keys.iter()).any(|k| self.takes(call, k, *binds_recv, &passed))
+                }
+                _ => true,
+            })
+            .collect();
+        let resolved =
+            |(a, kept): (&Alternative, &bool)| *kept && !matches!(a.callee, Callee::Unresolved);
+        if !alternatives.iter().zip(&kept).any(resolved) {
+            return alternatives;
+        }
+        let mut kept = kept.into_iter();
+        alternatives
+            .into_iter()
+            .filter(|_| kept.next() == Some(true))
+            .collect()
     }
 
     /// [`Self::bindings`] with the keywords `passed`.

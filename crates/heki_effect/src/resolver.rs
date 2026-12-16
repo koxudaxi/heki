@@ -18468,12 +18468,16 @@ pub enum Val {
 
 /// The members of a [`Val::Union`]: it reads as their classes (sorted), and keeps the classes
 /// each member rules out ([`crate::types::Obj::excluded`]), which a call on a protocol member
-/// honours as on a lone instance of the protocol ([`TypeCtx::dispatch_classes`]).
+/// honours as on a lone instance of the protocol ([`TypeCtx::dispatch_classes`]), and the
+/// members the value holds an instance of exactly (`Inferred::exact_members`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnionMembers {
     classes: Vec<String>,
     /// What each class rules out, by position. `None` when no member rules out a class.
     excluded: Option<Box<[Excluded]>>,
+    /// Whether the value is an instance of exactly each class, never a subclass's, by position.
+    /// `None` when no member is.
+    exact: Option<Box<[bool]>>,
 }
 
 impl UnionMembers {
@@ -18481,6 +18485,21 @@ impl UnionMembers {
     pub(crate) fn with_excluded(&self) -> impl Iterator<Item = (&String, &Excluded)> {
         let excluded = |i: usize| self.excluded.as_ref().map_or(Excluded::NONE, |e| &e[i]);
         (self.classes.iter().enumerate()).map(move |(i, class)| (class, excluded(i)))
+    }
+
+    /// The members with those of `exact` read as instances of exactly their class.
+    pub(crate) fn with_exact(self, exact: &[String]) -> Self {
+        let marks: Box<[bool]> = self.classes.iter().map(|c| exact.contains(c)).collect();
+        UnionMembers {
+            exact: marks.contains(&true).then_some(marks),
+            ..self
+        }
+    }
+
+    /// Whether the value is an instance of exactly `class` when it is one of it.
+    pub(crate) fn is_exact(&self, class: &str) -> bool {
+        let at = self.classes.iter().position(|c| c == class);
+        (self.exact.as_deref()).is_some_and(|e| at.is_some_and(|i| e[i]))
     }
 }
 
@@ -18490,6 +18509,7 @@ impl From<Vec<String>> for UnionMembers {
         UnionMembers {
             classes,
             excluded: None,
+            exact: None,
         }
     }
 }
@@ -18738,19 +18758,46 @@ fn named_targets(fqns: &[String], each: impl Fn(&str) -> Callee) -> Callee {
     join_all(None, fqns.iter().map(|f| each(f))).unwrap_or(Callee::Unresolved)
 }
 
-/// The distinct `callees` of the objects a call runs one of, when there are several and heki
-/// resolves one of them ([`TypeCtx::alternative_callees`]). Unless they are every
-/// implementation the call can run (`complete`), one more target heki does not resolve stands
-/// for the others: it has no site, so no must-fact holds for the call.
-fn alternatives(callees: impl Iterator<Item = Callee>, complete: bool) -> Option<Vec<Callee>> {
-    let mut out: Vec<Callee> = Vec::new();
-    let others = (!complete).then_some(Callee::Unresolved);
-    for callee in callees.chain(others) {
-        if !out.contains(&callee) {
-            out.push(callee);
-        }
-    }
-    let resolved = out.iter().any(|c| !matches!(c, Callee::Unresolved));
+/// One of the targets of a call running one of several ([`TypeCtx::alternative_callees`],
+/// [`TypeCtx::alternative_method_callees`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Alternative {
+    pub(crate) callee: Callee,
+    /// The member of a union receiver whose call it is, when no other member gives the same
+    /// targets: the call runs them only on an instance of that member.
+    pub(crate) member: Option<UnionMember>,
+}
+
+/// A member of a union a call's receiver may be an instance of ([`Alternative::member`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnionMember {
+    pub(crate) class: String,
+    /// The receiver is an instance of exactly the class when it is one of it
+    /// ([`UnionMembers::is_exact`]).
+    pub(crate) exact: bool,
+}
+
+/// The distinct `callees` of the objects a call runs one of, each with the member of a union it
+/// is the call on, when there are several and heki resolves one of them
+/// ([`TypeCtx::alternative_callees`]). Unless they are every implementation the call can run
+/// (`complete`), one more target heki does not resolve stands for the others: it has no site, so
+/// no must-fact holds for the call.
+fn alternatives(
+    callees: impl Iterator<Item = (Callee, Option<UnionMember>)>,
+    complete: bool,
+) -> Option<Vec<Alternative>> {
+    let others = (!complete).then_some((Callee::Unresolved, None));
+    let all: Vec<(Callee, Option<UnionMember>)> = callees.chain(others).collect();
+    // Two members giving the same targets run them on an instance of either.
+    let once = |callee: &Callee| all.iter().filter(|(c, _)| c == callee).count() == 1;
+    let out: Vec<Alternative> = (all.iter().enumerate())
+        .filter(|(i, (callee, _))| !all[..*i].iter().any(|(c, _)| c == callee))
+        .map(|(_, (callee, member))| Alternative {
+            callee: callee.clone(),
+            member: member.clone().filter(|_| once(callee)),
+        })
+        .collect();
+    let resolved = out.iter().any(|a| !matches!(a.callee, Callee::Unresolved));
     (out.len() > 1 && resolved).then_some(out)
 }
 
@@ -18842,6 +18889,7 @@ impl Ty {
                 classes: os.iter().map(|o| o.class.clone()).collect(),
                 excluded: (os.iter().any(|o| !o.excluded.is_empty()))
                     .then(|| os.iter().map(|o| o.excluded.clone()).collect()),
+                exact: None,
             })),
             Ty::OneOf(fqns) => Some(Val::OneOf(fqns.clone())),
             // Neither getter class can be subclassed.
@@ -19753,7 +19801,7 @@ impl<'a> TypeCtx<'a> {
     /// from requests import post`, `except ImportError: def post(...)`). Each object's own, as
     /// a call of it alone resolves (`Callee::Unresolved` for one heki does not resolve). `None`
     /// when it is not such a value or heki resolves none of them.
-    pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Callee>> {
+    pub(crate) fn alternative_callees(&self, value: &Val) -> Option<Vec<Alternative>> {
         let Val::OneOf(fqns) = value else {
             return None;
         };
@@ -19761,7 +19809,7 @@ impl<'a> TypeCtx<'a> {
             .map(|f| self.call_targets(Some(Recv::Ref(f))))
             .collect();
         let complete = (fqns.iter().zip(&callees)).all(|(f, c)| self.name_targets_complete(f, c));
-        alternatives(callees.into_iter(), complete)
+        alternatives(callees.into_iter().map(|c| (c, None)), complete)
     }
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
@@ -19777,9 +19825,9 @@ impl<'a> TypeCtx<'a> {
         &self,
         recv: &Val,
         method: &str,
-    ) -> Option<Vec<Callee>> {
+    ) -> Option<Vec<Alternative>> {
         let has = |owner: &&String| !self.project.lacks_member(owner, method, self.kb);
-        let (callees, complete): (Vec<Callee>, bool) = match recv {
+        let (callees, complete): (Vec<(Callee, Option<UnionMember>)>, bool) = match recv {
             Val::OneOf(fqns) => {
                 let owners: Vec<&String> = fqns.iter().filter(has).collect();
                 let callees: Vec<Callee> = (owners.iter())
@@ -19787,13 +19835,25 @@ impl<'a> TypeCtx<'a> {
                     .collect();
                 let complete = (owners.iter().zip(&callees))
                     .all(|(f, callee)| self.targets_complete_on(Recv::Ref(f), method, callee));
-                (callees, complete)
+                (callees.into_iter().map(|c| (c, None)).collect(), complete)
             }
             _ => {
                 let classes = self.dispatch_classes(Some(recv))?;
-                let callees: Vec<Callee> = (classes.iter().filter(has))
-                    .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
-                    .collect();
+                // A member the value holds an instance of exactly runs what its class's MRO finds,
+                // no subclass's override.
+                let exact = |c: &str| matches!(recv, Val::Union(members) if members.is_exact(c));
+                let callees = (classes.iter().filter(has)).map(|c| {
+                    let on = match exact(c) {
+                        true => Recv::Exact(c),
+                        false => Recv::Inst(c, Excluded::NONE),
+                    };
+                    let member = UnionMember {
+                        class: c.clone(),
+                        exact: exact(c),
+                    };
+                    (self.method_call_targets(Some(on), method), Some(member))
+                });
+                let callees: Vec<(Callee, Option<UnionMember>)> = callees.collect();
                 // An instance of a library class whose catalog tells states apart (a client's
                 // transport, a connection's database), or of a project class deriving from one,
                 // runs what its state runs, also through an override calling the library's
