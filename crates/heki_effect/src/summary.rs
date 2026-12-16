@@ -8894,17 +8894,26 @@ impl<'a> Extractor<'a> {
                     && (g.subject.attr.as_deref())
                         .is_some_and(|b| b != attr && self.bound_once(holder, b))
             };
-            let stores = self
+            let mut stores = (self
                 .module_bindings(holder, attr, Some(class))
-                .unwrap_or_default();
-            let each: Vec<Vec<InputGuard>> = (stores.iter())
-                .filter(|s| (self.cx.project).may_be_instance(s.classes.as_deref(), class))
-                .map(|s| self.store_tests(s).into_iter().filter(stable).collect())
-                .collect();
-            let common = each.first().into_iter().flatten();
-            let found: Rc<[InputGuard]> = (common.filter(|g| each.iter().all(|t| t.contains(g))))
-                .cloned()
-                .collect();
+                .unwrap_or_default())
+            .into_iter()
+            .filter(|s| (self.cx.project).may_be_instance(s.classes.as_deref(), class))
+            .collect::<Vec<_>>();
+            stores.sort_by_key(|s| s.function);
+            let mut common: Option<Vec<InputGuard>> = None;
+            // One guard analysis per method, and none past the first store without a test.
+            'methods: for method in stores.chunk_by(|a, b| a.function == b.function) {
+                for tests in self.store_tests(method[0].function, method) {
+                    let tests: Vec<InputGuard> = tests.into_iter().filter(stable).collect();
+                    let kept = common.take().unwrap_or_else(|| tests.clone());
+                    common = Some(kept.into_iter().filter(|g| tests.contains(g)).collect());
+                    if common.as_ref().is_some_and(Vec::is_empty) {
+                        break 'methods;
+                    }
+                }
+            }
+            let found: Rc<[InputGuard]> = common.unwrap_or_default().into();
             (self.cx.binding_tests.tests.borrow_mut()).insert(key, Rc::clone(&found));
             found
         })
@@ -8924,9 +8933,10 @@ impl<'a> Extractor<'a> {
         })
     }
 
-    /// The input tests holding at the store `store` in its method.
-    fn store_tests(&self, store: &AttrBinding) -> Vec<InputGuard> {
-        let f = &self.cx.ir().functions[store.function];
+    /// The input tests holding at each of the stores `stores`, all made in the module's
+    /// `function`-th function.
+    fn store_tests(&self, function: usize, stores: &[&AttrBinding]) -> Vec<Vec<InputGuard>> {
+        let f = &self.cx.ir().functions[function];
         let shape = FnShape::new(f);
         let key = FuncKey {
             module: self.key.module.clone(),
@@ -8941,7 +8951,10 @@ impl<'a> Extractor<'a> {
             self.opt_in,
             self.cell_aliases,
         );
-        (binder.guards).facts_at(&binder.guard_inputs(), store.block)
+        let inputs = binder.guard_inputs();
+        (stores.iter())
+            .map(|s| binder.guards.facts_at(&inputs, s.block))
+            .collect()
     }
 
     /// Every binding or deletion of the attribute `attr` on an instance of the project class
