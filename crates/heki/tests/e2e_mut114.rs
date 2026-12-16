@@ -4049,6 +4049,12 @@ def zipped_counted(source, local: list[Fast]):
     if isinstance(source, Catalog):
         for i, (store, other) in enumerate(zip(source.stores, local)):
             other.items(str(i)).append("v")
+
+
+def seeded(source, primary: Fast, backup: Fast):
+    if isinstance(source, Catalog):
+        for label, store in [(str(source.name), primary), ("backup", backup)]:
+            store.items(label).append("v")
 "#;
 
 /// A value read from one a true `isinstance` test of an ABC let through stays open where it is
@@ -4061,8 +4067,9 @@ def zipped_counted(source, local: list[Fast]):
 /// One class pattern decides the class, and a value of an ordinary class keeps the claim exact
 /// through the same flows: the patterns, the item beside an open one in a tuple display, also one
 /// bound to a name, or in what `zip` yields, also counted by `enumerate`, a builtin call, a lambda
-/// capturing a new instance, a comprehension, and a call handed the open value after another
-/// (`sorted(..., reverse=...)`) or a method looking it up (`registry.get(key, ...)`).
+/// capturing a new instance, a comprehension, a call handed the open value after another
+/// (`sorted(..., reverse=...)`) or a method looking it up (`registry.get(key, ...)`), and a call
+/// whose callee fixes a builtin scalar result (`str(...)`) beside an ordinary value in a display.
 #[test]
 fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
     let p = Project::new("mut114_open_value_derived");
@@ -4106,6 +4113,7 @@ fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open()
             ("ordered", 175, "exact"),
             ("looked_up", 180, "exact"),
             ("zipped_counted", 186, "exact"),
+            ("seeded", 192, "exact"),
         ],
         "{diags:#?}"
     );

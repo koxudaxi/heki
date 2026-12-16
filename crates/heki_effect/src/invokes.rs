@@ -716,7 +716,7 @@ fn items_of_class(
 
 /// The builtin types whose instances hold no values of other classes and compare, convert,
 /// and operate to builtin values of their exact classes.
-const SCALARS: &[&str] = &[
+pub(crate) const SCALARS: &[&str] = &[
     "builtins.str",
     "builtins.bytes",
     "builtins.int",

@@ -2051,18 +2051,29 @@ impl open_values::Calls for TypedCalls<'_, '_, '_> {
     /// A call of a function or class outside the project's modules, also through its module
     /// (`itertools.chain(...)`), gives back what it reads of the object it is first handed
     /// (`iter(xs)`, `next(it)`, `enumerate(xs)`, `getattr(obj, name)`, `copy.copy(x)`), as the
-    /// builtins heki types do. `zip` gives back its arguments' items by position only
-    /// ([`Self::zips`]), and a method of an instance what it reads of the instance.
+    /// builtins heki types do, unless the callee fixes the class of what it gives to a builtin
+    /// scalar. `zip` gives back its arguments' items by position only ([`Self::zips`]), and a
+    /// method of an instance what it reads of the instance.
     fn gives_back(&self, call: &open_values::Call<'_>, arg: VarId) -> bool {
-        let outside = |fqn: &str| !self.engine.cx.project.in_project_module(fqn) && fqn != ZIP;
-        let callee = self.ty(call.callee);
-        let reaches_outside = match call.method {
-            None => matches!(callee.map(Ty::named), Some([fqn]) if outside(fqn)),
-            Some(method) => {
-                (self.engine.module_member(callee, method)).is_some_and(|f| outside(&f))
-            }
+        let cx = self.engine.cx;
+        // A builtin scalar whatever the call is handed (`str(x)`, `len(x)`): the callee fixes
+        // the class of what it gives.
+        let fixes_scalar = |fqn: &str| {
+            (cx.call_result(fqn, CalledThrough::Name, |_, _| None)).is_some_and(|t| {
+                !t.members().is_empty()
+                    && (t.members().iter()).all(|o| invokes::SCALARS.contains(&o.class.as_str()))
+            })
         };
-        reaches_outside && call.args.first() == Some(&arg)
+        let gives =
+            |fqn: &str| !cx.project.in_project_module(fqn) && fqn != ZIP && !fixes_scalar(fqn);
+        let callee = self.ty(call.callee);
+        call.args.first() == Some(&arg)
+            && match call.method {
+                None => matches!(callee.map(Ty::named), Some([fqn]) if gives(fqn)),
+                Some(method) => {
+                    (self.engine.module_member(callee, method)).is_some_and(|f| gives(&f))
+                }
+            }
     }
 
     fn zips(&self, callee: VarId) -> bool {
