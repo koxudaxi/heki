@@ -3,7 +3,8 @@
 //!
 //! - **Same path** ([`PathTerm`]): a value names a path by its base and the literal parts below
 //!   it. The base is a name the function reaches the value by across calls (a parameter or its
-//!   attribute, a module global, a closure variable: [`ObjRef`]), a value of the function, or
+//!   attribute, a module global, a variable of the function its closures capture: [`ObjRef`]),
+//!   a value of the function, or
 //!   the path a handle holds by itself (`name` of a `tempfile.NamedTemporaryFile`). Copies,
 //!   `str()`, `os.fspath()`, `pathlib.Path()`, a handle's `name` and its `fileno()` keep the path;
 //!   `/`, `joinpath` and `os.path.join` with literal parts go below it. A literal is no base: two
@@ -325,7 +326,7 @@ impl<'f> PathCx<'_, '_, 'f> {
     fn base(&self, v: VarId) -> Step {
         let def = |x: VarId| self.shape.inst(x);
         let f = self.shape.f;
-        match locks::obj_ref(self.tcx, f, self.key, self.types, &def, v) {
+        match locks::obj_ref_in_scope(self.tcx, f, self.key, self.types, &def, v) {
             Some(obj) => Step::Base(PathBase::Obj(obj)),
             None => Step::Base(PathBase::Value(v)),
         }
