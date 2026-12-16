@@ -8566,7 +8566,9 @@ impl<'a> Extractor<'a> {
                 };
                 match alternatives {
                     Some(alternatives) => {
-                        self.one_of_calls((bb, index), method, alternatives, &call, Some(*recv));
+                        let facts = self.guards.facts_at(&self.guard_inputs(), bb);
+                        let alternatives = self.held_alternatives(alternatives, *recv, &facts);
+                        self.one_of_calls((bb, index), method, alternatives, &call);
                     }
                     None => self.call_inst((bb, index), method, callee, &call),
                 }
@@ -8740,10 +8742,7 @@ impl<'a> Extractor<'a> {
                 _ => None,
             };
             match alternatives {
-                Some(alternatives) => {
-                    let alternatives = alternatives.into_iter().map(|c| (c, Vec::new())).collect();
-                    self.one_of_calls((bb, index), callee, alternatives, &call, None);
-                }
+                Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
                 None => self.call_inst((bb, index), callee, target, &call),
             }
             return;
@@ -8832,10 +8831,7 @@ impl<'a> Extractor<'a> {
         };
         self.deep_copy(&target, call.passed(), span);
         match alternatives {
-            Some(alternatives) => {
-                let alternatives = alternatives.into_iter().map(|c| (c, Vec::new())).collect();
-                self.one_of_calls((bb, index), callee, alternatives, &call, None);
-            }
+            Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
             None => self.call_inst((bb, index), callee, target, &call),
         }
     }
@@ -8844,28 +8840,17 @@ impl<'a> Extractor<'a> {
     /// of an instance of one of several classes, no one callee covers, by the targets of each
     /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
     /// sites are the call's, none complete, each marked with the target it is of
-    /// ([`CallSite::one_of`]). A method's target comes with the classes whose method it is. One
-    /// whose classes the receiver `recv` holds only under tests the call's own block does not
-    /// establish ([`Self::binding_guards`]) is left out, and a target heki does not follow
-    /// stands for it, as for a target it cannot resolve.
+    /// ([`CallSite::one_of`]).
     fn one_of_calls(
         &mut self,
         (bb, index): Position,
         name: &str,
-        alternatives: Vec<(Callee, Vec<String>)>,
+        alternatives: Vec<Callee>,
         call: &Call<'_>,
-        recv: Option<VarId>,
     ) {
         self.alternative_calls.insert((bb, index));
-        let facts = self.guards.facts_at(&self.guard_inputs(), bb);
-        let held = |tests: Vec<InputGuard>| tests.iter().all(|t| facts.contains(t));
-        let (mut alternatives, left_out): (Vec<_>, Vec<_>) = (alternatives.into_iter())
-            .partition(|(_, classes)| recv.is_none_or(|r| held(self.binding_guards(r, classes))));
-        let unresolved = alternatives.iter().any(|(c, _)| *c == Callee::Unresolved);
-        let stand_in = !left_out.is_empty() && !unresolved;
-        alternatives.extend(stand_in.then(|| (Callee::Unresolved, Vec::new())));
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
-        for (at, (alternative, _)) in (0..=u16::MAX).zip(alternatives) {
+        for (at, alternative) in (0..=u16::MAX).zip(alternatives) {
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
             self.call_inst((bb, index), name, alternative, call);
@@ -8880,6 +8865,29 @@ impl<'a> Extractor<'a> {
         // Each alternative recorded its own targets: no one of them is the call's.
         self.callees.insert((bb, index), Callee::Unresolved);
         self.held_calls_complete.insert((bb, index), false);
+    }
+
+    /// The targets of a method call on `recv` running one of several, each with the classes
+    /// whose method it is (`TypeCtx::alternative_method_callees`), that the call runs where the
+    /// tests `facts` hold: one whose classes the receiver holds only under tests these do not
+    /// establish ([`Self::binding_guards`]) is left out, and a target heki does not follow
+    /// stands for it, as for a target it cannot resolve.
+    fn held_alternatives(
+        &self,
+        alternatives: Vec<(Callee, Vec<String>)>,
+        recv: VarId,
+        facts: &[InputGuard],
+    ) -> Vec<Callee> {
+        let held = |classes: &[String]| {
+            (self.binding_guards(recv, classes).iter()).all(|t| facts.contains(t))
+        };
+        let (mut kept, left_out): (Vec<_>, Vec<_>) = alternatives
+            .into_iter()
+            .partition(|(_, classes)| held(classes));
+        let unresolved = kept.iter().any(|(c, _)| *c == Callee::Unresolved);
+        let stand_in = !left_out.is_empty() && !unresolved;
+        kept.extend(stand_in.then(|| (Callee::Unresolved, Vec::new())));
+        kept.into_iter().map(|(c, _)| c).collect()
     }
 
     /// The tests of the function's inputs under which the attribute of a parameter's object that
