@@ -184,6 +184,12 @@ fn untyped_key(attr: &str) -> String {
     format!(".{attr}")
 }
 
+/// The key an answer of [`ProjectDecls::callable_stored_untyped`] notes: the attribute after a
+/// caret and a dot, which no fqn starts with.
+fn untyped_callable_key(attr: &str) -> String {
+    format!("^.{attr}")
+}
+
 /// The same key for the stores under a name heki cannot read through such a receiver
 /// ([`StoresElsewhere::untyped_unnamed`]): no attribute is named `.` after the dot.
 const UNTYPED_UNNAMED_KEY: &str = "..";
@@ -806,6 +812,7 @@ struct Foreign {
     attrs: BTreeMap<String, BTreeMap<String, ForeignStore>>,
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
+    untyped_callables: BTreeSet<String>,
     through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
@@ -891,6 +898,7 @@ impl Foreign {
                 .collect(),
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
+            untyped_callables: self.untyped_callables,
             through_globals: self.through_globals,
             untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
@@ -4099,6 +4107,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
+    /// Whether inference gives the receiver `obj` no class (a parameter without an annotation),
+    /// or one any object is of (`object`, `Any`): it may be any class or any instance.
+    fn of_no_class(&self, obj: VarId) -> bool {
+        (self.types.ty(obj)).is_none_or(|t| t.obj().is_some_and(|o| of_any_class(&o.class)))
+    }
+
     /// The fqn of the global of a project module the receiver `obj` reads, which inference
     /// types as no value: what the global holds is not known before every module's stores are
     /// ([`StoresElsewhere::through_globals`]).
@@ -4237,6 +4251,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             out.foreign.untyped.insert(attr.to_owned());
             if guarded == Guard::Skipped {
                 out.foreign.untyped_past_guard.insert(attr.to_owned());
+            }
+            if value.names_object() && self.of_no_class(obj) {
+                out.foreign.untyped_callables.insert(attr.to_owned());
             }
             if let Some(global) = self.global_receiver(obj) {
                 let attrs = out.foreign.through_globals.entry(global).or_default();
@@ -4659,6 +4676,19 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
+}
+
+impl StoredValue<'_> {
+    /// Whether the value is an object heki names, a function or a class among them, or a
+    /// partial or getter object: one a call of the attribute runs.
+    fn names_object(&self) -> bool {
+        self.ty.flatten().is_some_and(|t| {
+            matches!(
+                t.through_open(),
+                Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+            )
+        })
+    }
 }
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
@@ -5639,6 +5669,9 @@ pub(super) struct Elsewhere {
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
     untyped_attrs: Metered<FxHashSet<String>, tables::ElsewhereUntypedAttrs>,
+    /// The attributes some module stores a named object to through a receiver of no class
+    /// ([`StoresElsewhere::untyped_callables`]), with the code that sees the store ([`seen_by`]).
+    untyped_callables: Metered<FxHashMap<String, Asker>, tables::ElsewhereUntypedCallables>,
     /// Those of them some module stores past the guard of a frozen class
     /// ([`StoresElsewhere::untyped_past_guard`]).
     untyped_past_guard: Metered<FxHashSet<String>, tables::ElsewhereUntypedPastGuard>,
@@ -5799,6 +5832,8 @@ impl Elsewhere {
         out.extend(names_in_one(&self.unnamed_in_tests, &after.unnamed_in_tests).cloned());
         let untyped = names_in_one(&self.untyped_attrs, &after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
+        let callables = changed_keys(&self.untyped_callables, &after.untyped_callables);
+        out.extend(callables.into_iter().map(|attr| untyped_callable_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
@@ -5900,6 +5935,12 @@ impl ProjectDecls {
             };
             out.untyped_attrs
                 .extend(stores.untyped_attrs.iter().cloned());
+            for attr in &stores.untyped_callables {
+                seen_by(
+                    out.untyped_callables.entry(attr.clone()),
+                    Asker::of(m.test_module),
+                );
+            }
             out.untyped_unnamed |= stores.untyped_unnamed;
             out.untyped_past_guard
                 .extend(stores.untyped_past_guard.iter().cloned());
@@ -6280,6 +6321,14 @@ impl ProjectDecls {
     pub(super) fn attr_stored_untyped(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, UNTYPED_UNNAMED_KEY));
         self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed
+    }
+
+    /// Whether a module whose stores the code `asker` names sees stores a named object (a
+    /// function, a class) under `attr` through a receiver of no class
+    /// ([`StoresElsewhere::untyped_callables`]): any class or instance may then hold it.
+    pub(super) fn callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
+        self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_callable_key(attr)));
+        (self.elsewhere.untyped_callables.get(attr)).is_some_and(|by| sees(*by, asker))
     }
 
     /// Whether some module stores `attr` by name through a receiver of no class heki knows

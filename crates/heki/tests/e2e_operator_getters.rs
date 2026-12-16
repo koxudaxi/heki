@@ -1140,7 +1140,7 @@ def several_getter():
 /// `__iter__` when the class has one, not the cached `__getitem__`. A getter a class attribute
 /// holds has the subscript's tier too, called on the class or on an instance, unless a subclass
 /// binds the name to a method or a function stores another callable on an instance of a
-/// subclass inheriting it, which leaves the call unresolved.
+/// subclass inheriting it, or on a receiver of no class, which leaves the call unresolved.
 #[test]
 fn an_itemgetter_has_the_tier_of_the_subscript() {
     let p = Project::new("itemgetter-tier");
@@ -1242,6 +1242,15 @@ def restock(kiosk: Kiosk):
 
 def by_restocked_getter(kiosk: Kiosk):
     kiosk.SHELF(Catalog()).append("sale")
+
+class Booth:
+    TABLE = itemgetter("books")
+
+def clear(booth):
+    booth.TABLE = lambda catalog: []
+
+def by_untyped_restock(booth: Booth):
+    booth.TABLE(Catalog()).append("sale")
 "#,
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT114", "--output-format", "json"]);
