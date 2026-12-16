@@ -2181,9 +2181,9 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
 
 /// A base outside the project before a project class may define the name the lookup asks for:
 /// `dict.get` runs on a `Store(dict, Base)`, and so it does through `super()`. A builtin type
-/// whose stubs lack the name (also a standard-library class), a private name, and a project base
-/// first leave the project method the one that runs. A base heki reads no members of may define any
-/// name, a property's name too.
+/// whose stubs lack the name (also a standard-library class), a private name of a builtin, and a
+/// project base first leave the project method the one that runs. A base heki reads no members of
+/// may define any name, a property's name too, and a standard-library class a private name.
 const LIBRARY_BASES: &str = r#"import threading
 import time
 
@@ -2214,6 +2214,10 @@ class Worker(VendorClient, Base):
 
 
 class Threaded(threading.Thread, Base):
+    pass
+
+
+class Lease(threading.Condition, Base):
     pass
 
 
@@ -2259,6 +2263,10 @@ async def unread_library_base():
 
 async def standard_library_base_without_the_name():
     Threaded().load()  # EFF101
+
+
+async def private_name_of_a_standard_library_base():
+    Lease()._sync()  # EFF101 [heuristic]
 
 
 async def property_past_a_builtin():
@@ -2358,6 +2366,7 @@ async def alias_of_a_stored_name():
 /// path, runs it.
 const METACLASSES: &str = r#"import sys
 import time
+from abc import ABCMeta
 
 
 def counted_call(cls):
@@ -2396,6 +2405,12 @@ class Logging(type):
     def __call__(cls, *args, **kwargs):
         print(cls.__name__)
         return super().__call__(*args, **kwargs)
+
+
+class Plugins(ABCMeta):
+    def __call__(cls, *args, **kwargs):
+        instance = super().__call__(*args, **kwargs)
+        return instance
 
 
 class Caching(type):
@@ -2476,6 +2491,11 @@ class Logged(metaclass=Logging):
         time.sleep(1)
 
 
+class Plugin(metaclass=Plugins):
+    def __init__(self):
+        time.sleep(1)
+
+
 class Built(metaclass=Switched):
     def __init__(self):
         time.sleep(1)
@@ -2515,6 +2535,10 @@ async def calls_the_next_call():
 
 async def metaclass_of_two_statements():
     Built()  # EFF101 [heuristic]
+
+
+async def abstract_metaclass_calling_the_next_call():
+    Plugin()  # EFF101
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,

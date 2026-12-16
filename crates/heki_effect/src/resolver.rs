@@ -12996,7 +12996,7 @@ impl ProjectDecls {
     /// project class each of whose MRO's classes is defined in one `class` statement, binds no
     /// `__call__` in its body or after it but a `def` calling `super().__call__(...)` on every path
     /// to a return ([`ClassDecl::chains_to_next`]), and is no class outside the project but
-    /// `type`. Any other metaclass may hand back an instance without running `__init__` (a
+    /// `type` and `abc.ABCMeta`. Any other metaclass may hand back an instance without running `__init__` (a
     /// singleton's cache). For a call in the code `asker` names.
     fn metaclass_runs_init(&self, class: &str, asker: Asker) -> bool {
         let calls_init = |c: &String| {
@@ -13021,7 +13021,10 @@ impl ProjectDecls {
                             && (!d.members.contains("__call__")
                                 || d.chains_to_next.contains("__call__"))
                     }
-                    None => matches!(m.as_str(), "builtins.type" | "builtins.object"),
+                    None => matches!(
+                        m.as_str(),
+                        "builtins.type" | "builtins.object" | "abc.ABCMeta"
+                    ),
                 };
                 mro.iter().all(passes_on) && !self.lookup_rebound(&mro, "__call__", asker)
             })
@@ -15081,13 +15084,18 @@ fn unread_base(base: &str) -> bool {
 /// Whether `base`, a class outside the project along an MRO, may define `name` for a lookup that
 /// reaches it: a plain base ([`PLAIN_BASES`]) defines none, any other base what
 /// [`library_base_may_bind`] says of it or of the builtin a `typing` base stands for
-/// ([`runtime_builtin`]): `dict.get` is there, `threading.Thread.load` is not.
+/// ([`runtime_builtin`]): `dict.get` is there, `threading.Thread.load` is not. A private name of
+/// a base other than a builtin type may be one its stubs leave out, or one its constructor sets on
+/// the instance (`threading.Condition` sets `_is_owned`).
 fn outside_may_define(base: &str, name: &str) -> bool {
     let stubs = heki_kb::StubTable::embedded();
+    let special = name.len() > 4 && name.starts_with("__") && name.ends_with("__");
+    let private = name.starts_with('_') && !special;
     !PLAIN_BASES.contains(&base)
-        && std::iter::once(base)
-            .chain(runtime_builtin(base))
-            .any(|c| stubs_may_bind(stubs, c, name))
+        && ((private && unread_base(base))
+            || std::iter::once(base)
+                .chain(runtime_builtin(base))
+                .any(|c| stubs_may_bind(stubs, c, name)))
 }
 
 /// Whether `base`, a class outside the project that a project class derives from
