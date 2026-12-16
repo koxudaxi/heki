@@ -354,6 +354,7 @@ const BUILTIN_TYPES: &[&str] = &[
     "object",
     "memoryview",
     "range",
+    "slice",
 ];
 
 /// The exception and warning classes of `builtins` (`IOError` and `EnvironmentError`, which name

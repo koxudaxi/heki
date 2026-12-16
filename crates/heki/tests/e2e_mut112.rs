@@ -2605,6 +2605,41 @@ def renamed_union(schema: dict[str, Any] | list[Any]) -> Any:
     );
 }
 
+/// A call of a builtin class types its result: a `slice(...)` argument decides the callee's
+/// `isinstance(index, slice)` test, so the callee returns the new list, never the held element.
+/// An argument of unknown class (a parameter) leaves both paths.
+#[test]
+fn mut112_decides_an_isinstance_test_by_the_builtin_class_a_call_constructs() {
+    let p = Project::new("mut112_builtin_constructor_argument");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/sorted_list.py",
+        r#"class SortedList:
+    def __init__(self):
+        self._lists = [[1, 2], [3, 4]]
+
+    def get(self, index):
+        if isinstance(index, slice):
+            return [1, 2]
+        return self._lists[index]
+
+    def by_slice(self, stop):
+        out = self.get(slice(0, stop))
+        out.reverse()
+        return out
+
+    def by_unknown(self, index):
+        out = self.get(index)
+        out.reverse()
+        return out
+"#,
+    );
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d("pkg/sorted_list.py", 17, "SortedList.by_unknown", "out")]
+    );
+}
+
 #[test]
 fn mut112_reads_the_callers_annotation_and_its_own_changes_of_the_parameter() {
     let p = Project::new("mut112_borrowed_views");
