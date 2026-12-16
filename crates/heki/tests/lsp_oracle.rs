@@ -10009,6 +10009,22 @@ fn steps_aliases_and_getters() -> Vec<Step> {
         )
         .present(&[("pkg/getter_use.py", "MUT201")]),
         Step::new(
+            "the caller changes through the getter a registry it makes",
+            vec![save(
+                "pkg/getter_use.py",
+                &GETTER_USE.replace(
+                    "def grow(r: Registry):\n",
+                    "def grow():\n    r = Registry()\n",
+                ),
+            )],
+        )
+        .absent(&[("pkg/getter_use.py", "MUT201")]),
+        Step::new(
+            "the caller changes a registry it is handed again",
+            vec![save("pkg/getter_use.py", GETTER_USE)],
+        )
+        .present(&[("pkg/getter_use.py", "MUT201")]),
+        Step::new(
             "the subclass binds the getter's name as a class attribute",
             vec![save(
                 "pkg/listing_cls.py",
