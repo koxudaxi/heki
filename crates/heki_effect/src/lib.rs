@@ -2124,7 +2124,7 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raises: Option<Box<raises::MayRaise>>,
     /// The modules the function may import when it runs, itself or in the functions its calls
-    /// run ([`imports::ImportedModules`]); `None` for none, and while no reader asks for it
+    /// run ([`imports::ImportedModules`]). `None` for none, and while no reader asks for it
     /// ([`OptInFacts::imported_modules`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<Box<imports::ImportedModules>>,

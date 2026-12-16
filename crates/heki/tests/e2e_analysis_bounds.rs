@@ -19174,4 +19174,12 @@ fn imported_modules_stop_at_sixteen_and_keep_one_way_down_a_long_chain() {
         (16, "toy_mod00000".to_owned(), json!(true), json!("toy_deep"), true)
     );
     assert_eq!(large, small);
+    let p = Project::new("bounds_imported_modules_text");
+    p.write("m.py", &source(SCALE * 3));
+    let text = String::from_utf8(run(&p, &["inspect", "m.fan", "."], &[0])).unwrap();
+    assert!(
+        text.contains("imports  toy_mod00000, toy_mod00001, ")
+            && text.contains(", toy_mod00015, maybe others\n"),
+        "{text}"
+    );
 }

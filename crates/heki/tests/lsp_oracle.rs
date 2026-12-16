@@ -14765,7 +14765,7 @@ const IMPORTS_TOP: &str =
 /// The modules a function may import (`EffectSummary::imported`), which no diagnostic shows: a
 /// loader in another file stops importing the module its caller names and imports one of its
 /// own, and the caller's fact follows after the save, in the server's index (it re-analyzes the
-/// caller's file) and in `heki inspect` alike; an edit that only moves the import stops at the
+/// caller's file) and in `heki inspect` alike. An edit that only moves the import stops at the
 /// file.
 fn steps_imported_modules() -> Vec<Step> {
     vec![

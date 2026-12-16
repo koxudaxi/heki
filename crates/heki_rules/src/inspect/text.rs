@@ -656,7 +656,7 @@ fn raises_section(s: &Stylesheet, r: &crate::inspect::Raises) -> Option<Section>
 }
 
 /// The modules the function may import, each with the `sys.modules` key it sets, the import,
-/// and the calls on the way to it; `None` for none.
+/// and the calls on the way to it. `None` for none.
 fn imports_section(s: &Stylesheet, r: &crate::inspect::Imports) -> Option<Section> {
     if r.modules.is_empty() && !r.more {
         return None;

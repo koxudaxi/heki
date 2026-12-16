@@ -535,7 +535,7 @@ pub struct Imports {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ImportedModuleInfo {
-    /// The module's absolute name, or a package and `*` for a module under it (`pkg.plugins.*` of `import_module(f"pkg.plugins.{name}")`); none when a parameter names it or heki cannot tell.
+    /// The module's absolute name, or a package and `*` for a module under it (`pkg.plugins.*` of `import_module(f"pkg.plugins.{name}")`). None when a parameter names it or heki cannot tell.
     pub module: Option<String>,
     /// The parameter whose value names the module, as each call passes it (`name` of `import_module(name)`).
     pub param: Option<String>,
@@ -545,7 +545,7 @@ pub struct ImportedModuleInfo {
     pub by: String,
     /// Where the import is.
     pub at: Location,
-    /// The calls from the function to the function holding the import; empty for its own.
+    /// The calls from the function to the function holding the import, empty for its own.
     pub chain: Vec<Hop>,
 }
 

@@ -6003,6 +6003,11 @@ def plugin():
 
 def defaulted():
     return run.load_default()
+
+
+def twice():
+    through("toy_twice")
+    return run.load("toy_twice")
 "#;
 
 /// Each module of `imports` as `name by at [chain] keys`, the name being the module, `<param>`,
@@ -6086,16 +6091,16 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
     // and one passing a computed value or a relative name leaves it unknown.
     assert_eq!(
         imported(&report(&p, "pkg.use.start")),
-        ["toy_pets by importlib.import_module at pkg/run.py:11 [8 pkg.run.load] toy_pets"]
+        ["toy_pets by importlib.import_module at pkg/run.py:11 [7 pkg.run.load] toy_pets"]
     );
     assert_eq!(
         imported(&report(&p, "pkg.use.through")),
-        ["<module_name> by importlib.import_module at pkg/run.py:11 [12 pkg.run.load] "]
+        ["<module_name> by importlib.import_module at pkg/run.py:11 [11 pkg.run.load] "]
     );
     assert_eq!(
         imported(&report(&p, "pkg.use.start_through")),
         [
-            "toy_cats by importlib.import_module at pkg/run.py:11 [16 pkg.use.through, 12 pkg.run.load] toy_cats"
+            "toy_cats by importlib.import_module at pkg/run.py:11 [15 pkg.use.through, 11 pkg.run.load] toy_cats"
         ]
     );
     for unknown in ["pkg.use.computed", "pkg.use.relative"] {
@@ -6103,22 +6108,27 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
             imported(&report(&p, unknown)),
             [format!(
                 "? by importlib.import_module at pkg/run.py:11 [{} pkg.run.load] ",
-                if unknown.ends_with("computed") { 20 } else { 24 }
+                if unknown.ends_with("computed") { 19 } else { 23 }
             )],
             "{unknown}"
         );
     }
     assert_eq!(
         imported(&report(&p, "pkg.use.plugin")),
-        ["pkg.plugins.* by importlib.import_module at pkg/run.py:15 [33 pkg.run.load_plugin] pkg pkg.plugins pkg.plugins.*"]
+        ["pkg.plugins.* by importlib.import_module at pkg/run.py:15 [32 pkg.run.load_plugin] pkg pkg.plugins pkg.plugins.*"]
     );
     assert_eq!(
         imported(&report(&p, "pkg.use.defaulted")),
-        ["toy_default by importlib.import_module at pkg/run.py:23 [37 pkg.run.load_default] toy_default"]
+        ["toy_default by importlib.import_module at pkg/run.py:23 [36 pkg.run.load_default] toy_default"]
+    );
+    // Of two ways to one module, the shorter one, also when it comes second.
+    assert_eq!(
+        imported(&report(&p, "pkg.use.twice")),
+        ["toy_twice by importlib.import_module at pkg/run.py:11 [41 pkg.run.load] toy_twice"]
     );
     let (_, out, _) = p.heki(&["inspect", "pkg.use.start_through"]);
     assert!(
-        out.contains("imports  toy_cats\n  sys.modules[\"toy_cats\"] by importlib.import_module at pkg/run.py:11, through pkg/use.py:16 use.through -> pkg/use.py:12 run.load\n"),
+        out.contains("imports  toy_cats\n  sys.modules[\"toy_cats\"] by importlib.import_module at pkg/run.py:11, through pkg/use.py:15 use.through -> pkg/use.py:11 run.load\n"),
         "{out}"
     );
     let (_, out, _) = p.heki(&["inspect", "pkg.run.load"]);

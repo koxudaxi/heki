@@ -1,7 +1,7 @@
 //! The modules a function may import when it runs ([`crate::EffectSummary::imported`]): its own
 //! import statements and calls importing a module by name, and those of the functions its calls
 //! run. An import sets `sys.modules` under the module's name and under the name of each package
-//! above it, and binds each module as an attribute of the package above it; the entries stay
+//! above it, and binds each module as an attribute of the package above it. The entries stay
 //! after the call. The fact is neither an effect nor a reason a function is impure, and no rule
 //! reads it: `heki inspect` shows it.
 
@@ -9,8 +9,8 @@ use crate::{CallHop, EntryKey, SharedChain, zero_hop_spans};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// The most modules one function's fact names, the first by [`ImportedName`]'s order; past it,
-/// [`ImportedModules::more`]. A function calling many importers would otherwise hold every
+/// The most modules one function's fact names, the first by [`ImportedName`]'s order. Past it,
+/// [`ImportedModules::more`] is set. A function calling many importers would otherwise hold every
 /// module of the code below it.
 pub const MAX_IMPORTED: usize = 16;
 
