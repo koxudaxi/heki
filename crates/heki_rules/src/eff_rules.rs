@@ -6579,10 +6579,6 @@ impl<'a> Reach<'a> {
         };
         // What the code reaches is the target without the boundary's name, which a baseline of
         // version 8 keys the report by.
-        let reaching = |d: &mut Diagnostic, name: String| {
-            let sites = d.sites.max(1);
-            d.reached = vec![Reached { name, sites }];
-        };
         // A blocking call's report names the effect and the call that has it, as `EFF101` and
         // `EFF105` name what they report ([`Diagnostic::finding`]).
         let mut emit = |found: &Found, target: String, message: String, entry, finding| {
@@ -6601,10 +6597,13 @@ impl<'a> Reach<'a> {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
                 d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
-                match found.called_reached() {
-                    Some(called) => d.reached = called,
-                    None => reaching(d, target),
-                }
+                let sites = d.sites.max(1);
+                d.reached = (found.called_reached()).unwrap_or_else(|| {
+                    vec![Reached {
+                        name: target,
+                        sites,
+                    }]
+                });
                 d.finding = finding;
             }
         };
