@@ -5,7 +5,7 @@
 
 use super::{
     ModuleDecls, NamedAttr, PartialAttr, PassedFlag, const_literal, dataclass_args,
-    is_summarized_function, literal_value, qualifiers,
+    is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
 use crate::types::{Getter, HeldKeywords};
@@ -672,9 +672,11 @@ pub(super) fn field_default(
 }
 
 /// Whether the arguments of a `@dataclass(...)` decorator leave `init` on: no `init=` other than
-/// `True`, and no `**` mapping, which may pass `init=False`.
+/// `True`, and without one no `**` mapping, which may pass `init=False` (beside `init=True` it
+/// cannot pass it again).
 pub(super) fn init_left_on(args: &str) -> bool {
-    PassedFlag::of_args(args, "init").or(Some(true)) == Some(true)
+    keyword_bool(args, "init")
+        .unwrap_or_else(|| PassedFlag::of_args(args, "init").or(Some(true)) == Some(true))
 }
 
 /// [`ModuleDecls::copy_registrations`]: the classes `copyreg.pickle(C, ...)` and
