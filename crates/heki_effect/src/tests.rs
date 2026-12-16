@@ -1455,18 +1455,41 @@ fn mut108_parameter_access() {
 
 #[test]
 fn mut108_dataclass_decorators() {
-    use crate::resolver::dataclass_decorator;
-    let f = |d: &str| dataclass_decorator(d, &mut108_resolve);
-    assert_eq!(f("dataclass"), Some(false));
-    assert_eq!(f("dataclass()"), Some(false));
-    assert_eq!(f("dataclass(frozen=True)"), Some(true));
-    assert_eq!(f("dataclass(slots=True, frozen = True)"), Some(true));
-    assert_eq!(f("dataclass(\n    frozen=True,\n)"), Some(true));
-    assert_eq!(f("dc.dataclass(frozen=True)"), Some(true));
-    assert_eq!(f("dataclass(frozen=False)"), Some(false));
-    assert_eq!(f("dataclass(frozen=FROZEN)"), Some(false));
+    use crate::resolver::dataclass_args;
+    let f = |d: &str| dataclass_args(d, &mut108_resolve).map(|args| args.trim().to_owned());
+    let args = |a: &str| Some(a.to_owned());
+    assert_eq!(f("dataclass"), args(""));
+    assert_eq!(f("dataclass()"), args(""));
+    assert_eq!(f("dataclass(frozen=True)"), args("frozen=True"));
+    assert_eq!(
+        f("dataclass(slots=True, frozen = True)"),
+        args("slots=True, frozen = True")
+    );
+    assert_eq!(f("dataclass(\n    frozen=True,\n)"), args("frozen=True,"));
+    assert_eq!(f("dc.dataclass(frozen=True)"), args("frozen=True"));
+    assert_eq!(f("dataclass(frozen=FROZEN)"), args("frozen=FROZEN"));
     assert_eq!(f("attrs.frozen"), None);
     assert_eq!(f("unknown(frozen=True)"), None);
+    // A conditional decorator is a dataclass one when every branch is, with the arguments every
+    // branch passes alike.
+    let same = "dataclass(frozen=True, slots=True) if C else dc.dataclass(slots=True, frozen=True)";
+    assert_eq!(f(same), args("frozen=True, slots=True"));
+    let one_more = "dataclass(frozen=True, slots=True) if C else dataclass(frozen=True)";
+    assert_eq!(f(one_more), args("frozen=True, slots=?"));
+    let other_text = "dataclass(frozen=True) if C else dataclass(frozen=False, eq=False)";
+    assert_eq!(f(other_text), args("eq=?, frozen=?"));
+    let bare = "dataclass if C else dataclass(frozen=True)";
+    assert_eq!(f(bare), args("frozen=?"));
+    let mapping = "dataclass(frozen=True, **opts) if C else dataclass(frozen=True)";
+    assert_eq!(f(mapping), args("**opts=?, frozen=True"));
+    let nested = "dataclass(frozen=True) if C else (dataclass(frozen=True) if D else dataclass)";
+    assert_eq!(f(nested), args("frozen=?"));
+    assert_eq!(f("dataclass(frozen=True) if C else attrs.frozen"), None);
+    assert_eq!(f("dataclass(frozen=True) if C else unknown"), None);
+    assert_eq!(
+        f("dataclass(frozen=True) if C else (lambda cls: cls)"),
+        None
+    );
 }
 
 #[test]

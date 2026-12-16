@@ -4,8 +4,8 @@
 //! it registers with an ABC ([`super::ProjectDecls::implementers`]).
 
 use super::{
-    ModuleDecls, NamedAttr, PartialAttr, const_literal, dataclass_decorator, decorator_parts,
-    is_summarized_function, literal_value, qualifiers, split_top_level,
+    ModuleDecls, NamedAttr, PartialAttr, PassedFlag, const_literal, dataclass_args,
+    is_summarized_function, keyword_bool, literal_value, qualifiers,
 };
 use crate::ModuleInput;
 use crate::types::{Getter, HeldKeywords};
@@ -335,13 +335,10 @@ fn class_body_names(
                 .push((bb.id, inst.span.start, binding));
         }
     }
-    let dataclass = body
-        .decorators
-        .iter()
-        .find(|d| dataclass_decorator(d, &resolve).is_some());
+    let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
     // The `__init__` a stdlib `@dataclass` generates stores each field it takes: `init` left on,
     // and no `__init__` of the class's own, which it would keep.
-    let generated_init = dataclass.is_some_and(|d| init_left_on(decorator_parts(d).1))
+    let generated_init = dataclass.as_deref().is_some_and(init_left_on)
         && !bindings.contains_key("__init__")
         && !decls
             .functions
@@ -631,14 +628,11 @@ pub(super) fn field_default(
 }
 
 /// Whether the arguments of a `@dataclass(...)` decorator leave `init` on: no `init=` other than
-/// `True`.
+/// `True`, and without one no `**` mapping, which may pass `init=False` (beside `init=True` it
+/// cannot pass it again).
 pub(super) fn init_left_on(args: &str) -> bool {
-    split_top_level(args, ',')
-        .iter()
-        .all(|arg| match arg.split_once('=') {
-            Some((k, v)) if k.trim() == "init" => v.trim() == "True",
-            _ => true,
-        })
+    keyword_bool(args, "init")
+        .unwrap_or_else(|| PassedFlag::of_args(args, "init").or(Some(true)) == Some(true))
 }
 
 /// [`ModuleDecls::copy_registrations`]: the classes `copyreg.pickle(C, ...)` and

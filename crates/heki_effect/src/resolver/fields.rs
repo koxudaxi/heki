@@ -13,7 +13,7 @@ use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
     Asker, CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl,
     KeyKind, ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind,
-    Symbol, TypeCtx, dataclass_decorator, decorator_parts, qualifiers, unquote,
+    Symbol, TypeCtx, dataclass_args, decorator_parts, keyword_bool, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -259,21 +259,17 @@ fn class_fields(
         .bases
         .iter()
         .any(|b| NAMED_TUPLE_BASES.contains(&b.as_str()));
-    let decorator = body
-        .decorators
-        .iter()
-        .find(|d| dataclass_decorator(d, &resolve).is_some());
+    let decorator = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
     let mut kw_only = false;
     let by = match (named_tuple, decorator) {
         (true, None) => Generated::NamedTuple,
-        (false, Some(d)) => {
-            let args = decorator_parts(d).1;
-            if !init_left_on(args) {
+        (false, Some(args)) => {
+            if !init_left_on(&args) {
                 return None;
             }
-            kw_only = PassedFlag::of_args(args, "kw_only").or(Some(false))?;
+            kw_only = PassedFlag::of_args(&args, "kw_only").or(Some(false))?;
             Generated::Dataclass {
-                frozen: dataclass_decorator(d, &resolve) == Some(true),
+                frozen: keyword_bool(&args, "frozen") == Some(true),
             }
         }
         // Which decorator, base or metaclass carries a transform, and so whether the fields are

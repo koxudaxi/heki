@@ -779,11 +779,14 @@ fn a_private_class_attribute_stays_unknown_where_a_store_is_not_seen() {
 
 const GENERATED_DEFS: &str = r#"from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, dataclass_transform
 
 from pkg.model import Field, noop, require
+
+SLOTS = sys.version_info >= (3, 10)
 
 
 @dataclass_transform()
@@ -807,6 +810,26 @@ class Loose:
 class _Loose:
     when: Callable[[Field], bool]
     other: Callable[[Field], bool] = field(default=noop)
+
+
+@(dataclass(slots=True) if SLOTS else dataclass)
+class _Conditional:
+    when: Callable[[Field], bool]
+
+
+@(dataclass(slots=True) if SLOTS else dataclass(init=False))
+class _ConditionalInit:
+    when: Callable[[Field], bool]
+
+
+@(dataclass(kw_only=True) if SLOTS else dataclass(kw_only=True, slots=True))
+class _ConditionalKeywords:
+    when: Callable[[Field], bool]
+
+
+@(dataclass(kw_only=True) if SLOTS else dataclass)
+class _ConditionalMixedKeywords:
+    when: Callable[[Field], bool]
 
 
 @model
@@ -848,7 +871,19 @@ DERIVED = _Derived(run=noop, extra=noop)
 
 const GENERATED_CALLS: &str = r#"from __future__ import annotations
 
-from pkg.defs import RECORDS, Loose, Modeled, _Based, _Derived, _Loose, _Modeled
+from pkg.defs import (
+    RECORDS,
+    Loose,
+    Modeled,
+    _Based,
+    _Conditional,
+    _ConditionalInit,
+    _ConditionalKeywords,
+    _ConditionalMixedKeywords,
+    _Derived,
+    _Loose,
+    _Modeled,
+)
 from pkg.model import Field, noop, require
 
 
@@ -890,13 +925,35 @@ def optional_through_a_table(field: Field) -> bool:
 
 def public_transform(item: Modeled, field: Field) -> None:
     item.run(field)  # unresolved
+
+
+def conditional_decorator(field: Field) -> bool:
+    return _Conditional(require).when(field)  # writes
+
+
+def conditional_decorator_quiet(field: Field) -> bool:
+    return _Conditional(noop).when(field)
+
+
+def conditional_decorator_keywords(field: Field) -> bool:
+    return _ConditionalKeywords(when=require).when(field)  # writes
+
+
+def conditional_decorator_without_init(field: Field) -> bool:
+    return _ConditionalInit(require).when(field)  # unresolved
+
+
+def conditional_decorator_mixed_keywords(field: Field) -> bool:
+    return _ConditionalMixedKeywords(when=require).when(field)  # unresolved
 "#;
 
 /// A field of a dataclass that is not frozen, or of a class a `dataclass_transform` of the
 /// project builds (through a decorator function, frozen by default or not, or a base class and
 /// its subclasses, the base's fields first), holds what the construction in view passed (also
 /// an optional field, through a table of instances), and, of a private class, what every
-/// construction passes, the field's default among them: no code of the project stores it.
+/// construction passes, the field's default among them: no code of the project stores it. A
+/// dataclass decorator written as a conditional expression is read as the arguments every branch
+/// passes alike: one that leaves `init` on or keyword-only fields in one branch only is not read.
 #[test]
 fn a_dataclass_or_transform_field_holds_what_its_constructions_pass() {
     check_marks("function_values_generated", GENERATED_DEFS, GENERATED_CALLS);

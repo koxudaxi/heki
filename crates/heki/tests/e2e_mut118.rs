@@ -345,8 +345,10 @@ def copies(
 }
 
 /// A sentinel the class never stores on an instance (a class attribute, a field `__init__` does
-/// not take, a `ClassVar`), a name bound twice or rebound by another module, a test with `==`,
-/// a test of an attribute of an unrelated class, and one on an object of no known class.
+/// not take, a `ClassVar`, the field of a `@dataclass` whose `init` a `**` mapping may turn off,
+/// also on both branches of a conditional decorator, unless `init=True` is passed beside it), a
+/// name bound twice or rebound by another module, a test with `==`, a test of an attribute of an
+/// unrelated class, and one on an object of no known class.
 #[test]
 fn values_that_are_no_sentinel_stored_on_the_instance() {
     let p = Project::new("mut118_negatives");
@@ -449,6 +451,61 @@ def copies(p: Plain, n: NotTaken, i: NoInit, t: Twice, c: Compared, k: Control):
     assert_eq!(
         reported(&diags),
         vec![("models.py".to_owned(), 81)],
+        "{diags:#?}"
+    );
+    p.write(
+        "pkg/unpacked.py",
+        r#"import copy
+import sys
+from dataclasses import dataclass
+
+from pkg.marks import MISSING
+
+FLAG = sys.version_info >= (3, 10)
+OPTIONS = {"init": False}
+
+
+@(dataclass(**OPTIONS) if FLAG else dataclass(**OPTIONS))
+class Branches:
+    mark: object = MISSING
+
+
+@dataclass(**OPTIONS)
+class Unpacked:
+    mark: object = MISSING
+
+
+@dataclass(init=True, **OPTIONS)
+class Explicit:
+    mark: object = MISSING
+
+
+@dataclass
+class Generated:
+    mark: object = MISSING
+
+
+def tests(b: Branches, u: Unpacked, e: Explicit, g: Generated) -> bool:
+    return b.mark is MISSING or u.mark is MISSING or e.mark is MISSING or g.mark is MISSING
+
+
+def copies(b: Branches, u: Unpacked, e: Explicit, g: Generated):
+    return (
+        copy.deepcopy(b),
+        copy.deepcopy(u),
+        copy.deepcopy(e),
+        copy.deepcopy(g),
+    )
+"#,
+    );
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        reported(&diags),
+        vec![
+            ("models.py".to_owned(), 81),
+            ("unpacked.py".to_owned(), 39),
+            ("unpacked.py".to_owned(), 40)
+        ],
         "{diags:#?}"
     );
 }

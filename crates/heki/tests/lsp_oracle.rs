@@ -7706,13 +7706,18 @@ fn steps_in_place_operators() -> Vec<Step> {
 /// changes the field (`heki_rules::ChainFacts`, as in [`steps_mut110`], for a slot of the
 /// argument). Last, the construction of another frozen class in another module switches the
 /// object it stores in a field between a `MappingProxyType`, which rejects the change, and a
-/// dict (`ModuleDecls::field_values`).
+/// dict (`ModuleDecls::field_values`). A dataclass decorator written as a conditional expression
+/// freezes the class only when it does on every branch.
 fn steps_mut108() -> Vec<Step> {
     let transform = RECORDS.replace(
         "@dataclass_transform()",
         "@dataclass_transform(frozen_default=True)",
     );
     let frozen = FROZEN_MODEL.replace("@dataclass\n", "@dataclass(frozen=True)\n");
+    let conditional = |branches: &str| {
+        let decorator = format!("SLOTS = True\n\n\n@({branches})\n");
+        FROZEN_MODEL.replace("@dataclass\n", &decorator)
+    };
     let trimming = |body: &str| {
         format!(
             "{}\n\ndef _trim(entry):\n    entry.names[1:] = []\n",
@@ -7754,6 +7759,22 @@ fn steps_mut108() -> Vec<Step> {
         Step::new(
             "a dataclass a helper in another module changes in place becomes frozen",
             vec![Action::Save("pkg/frozen/model.py", frozen)],
+        )
+        .present(&[("pkg/frozen/configure.py", "MUT108")]),
+        Step::new(
+            "a conditional decorator leaves the dataclass unfrozen on one branch",
+            vec![Action::Save(
+                "pkg/frozen/model.py",
+                conditional("dataclass(frozen=True) if SLOTS else dataclass"),
+            )],
+        )
+        .absent(&[("pkg/frozen/configure.py", "MUT108")]),
+        Step::new(
+            "a conditional decorator freezes the dataclass on every branch",
+            vec![Action::Save(
+                "pkg/frozen/model.py",
+                conditional("dataclass(frozen=True, slots=True) if SLOTS else dataclass(frozen=True)"),
+            )],
         )
         .present(&[("pkg/frozen/configure.py", "MUT108")]),
         Step::new(

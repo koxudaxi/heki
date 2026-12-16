@@ -492,6 +492,21 @@ class Unread:
     name: str
 
 
+@(dataclass(frozen=True, slots=True) if FLAG else dataclass(frozen=True))
+class CondKey:
+    name: str
+
+
+@(dataclass(slots=True) if FLAG else dataclass)
+class CondRow:
+    section: str
+
+
+@(dataclass(frozen=True) if FLAG else dataclass)
+class CondMixed:
+    name: str
+
+
 class Equal:
     def __eq__(self, other):
         return True
@@ -554,6 +569,21 @@ def after_project(xs: list[AfterProject], picked: list[AfterProject]):
 
 
 def unread(xs: list[Unread], picked: list[Unread]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def cond_keys(xs: list[CondKey], picked: list[CondKey]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def cond_rows(xs: list[CondRow], picked: list[CondRow]):
+    homes = [x for x in xs if x.section]
+    return [x for x in picked if x not in homes]
+
+
+def cond_mixed(xs: list[CondMixed], picked: list[CondMixed]):
     homes = [x for x in xs if x.name]
     return [x for x in picked if x not in homes]
 
@@ -688,6 +718,9 @@ fn opt110_help_reads_whether_the_elements_hash() {
     };
     assert_eq!(help("rows"), no_set("Row", removed));
     assert_eq!(help("equals"), no_set("Equal", removed));
+    // A conditional decorator takes what every branch gives: no `__hash__` when both branches
+    // leave `eq` on and the class unfrozen, a hash of the fields when both freeze it.
+    assert_eq!(help("cond_rows"), no_set("CondRow", removed));
     assert_eq!(help("lists"), no_set("list", "a mutable builtin container"));
     // A value that is one of two classes, one of which does not hash.
     assert_eq!(help("either"), no_set("Row", removed));
@@ -698,6 +731,7 @@ fn opt110_help_reads_whether_the_elements_hash() {
         ("hashing", "Hashing"),
         ("plains", "Plain"),
         ("after_project", "AfterProject"),
+        ("cond_keys", "CondKey"),
     ] {
         assert_eq!(help(q), set(class), "{q}");
     }
@@ -706,6 +740,8 @@ fn opt110_help_reads_whether_the_elements_hash() {
         "over_outside",
         "inherited",
         "unread",
+        // One branch freezes the class and the other does not.
+        "cond_mixed",
         "outers",
         "extended",
         "handed",
