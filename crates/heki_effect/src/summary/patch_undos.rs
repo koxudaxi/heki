@@ -4,9 +4,9 @@
 //! ([`crate::EffectSummary::patch_undos`]).
 
 use super::Extractor;
+use crate::PatchUndoSite;
 use crate::patches::{self, Holder, ItemContainer, Name, PatchWrite};
 use crate::resolver::Val;
-use crate::PatchUndoSite;
 use heki_ast::Span;
 use heki_ir::{ConstLiteral, VarId};
 use heki_kb::Patch;
@@ -35,7 +35,10 @@ impl Extractor<'_> {
                 };
                 (target, self.resolved_str(key))
             }
-            None => match patches::patch_writes(patch, args, kwargs, string).into_iter().next() {
+            None => match patches::patch_writes(patch, args, kwargs, string)
+                .into_iter()
+                .next()
+            {
                 Some(PatchWrite::Attr { holder, name, .. }) => {
                     let key = match name {
                         Name::Arg(v) => self.resolved_str(v),
@@ -47,8 +50,8 @@ impl Extractor<'_> {
             },
         };
         let raising = patches::argument_at(patch, args, kwargs, patch.raising);
-        let raising_false = raising
-            .is_some_and(|v| matches!(self.constant(v), Some(ConstLiteral::Bool(false))));
+        let raising_false =
+            raising.is_some_and(|v| matches!(self.constant(v), Some(ConstLiteral::Bool(false))));
         Some(PatchUndoSite {
             symbol: symbol.to_owned(),
             undo,

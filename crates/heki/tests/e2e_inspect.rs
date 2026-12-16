@@ -5766,7 +5766,7 @@ def test_environment_and_attributes(tmp_path, monkeypatch):
     monkeypatch.setenv("TOY_HOME", "x")
     monkeypatch.delenv("TOY_GONE", raising=False)
     monkeypatch.setattr("os.getcwd", None)
-    monkeypatch.delattr("os.getcwd", False)
+    monkeypatch.delattr("os.getcwd", raising=False)
     monkeypatch.chdir(tmp_path)
 
 
@@ -5795,7 +5795,13 @@ fn a_monkeypatch_call_names_what_pytest_undoes_of_it() {
             .map(|r| {
                 (
                     r["at"]["line"].as_u64().unwrap(),
-                    r["call"].as_str().unwrap().rsplit('.').next().unwrap().to_owned(),
+                    r["call"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit('.')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
                     r["target"].clone(),
                     r["key"].clone(),
                     r["undo"].as_str().unwrap().to_owned(),
@@ -5810,19 +5816,75 @@ fn a_monkeypatch_call_names_what_pytest_undoes_of_it() {
     assert_eq!(
         rows("test_delitem_absent"),
         [
-            row(5, "syspath_prepend", json!("sys.path"), json!(null), "whole", false),
-            row(6, "delitem", json!("sys.modules"), json!("toy_pets"), "if-present", true),
-            row(7, "setitem", json!("sys.modules"), json!("toy_other"), "old-value", false),
-            row(8, "delitem", json!("sys.modules"), json!("toy_other"), "if-present", false),
+            row(
+                5,
+                "syspath_prepend",
+                json!("sys.path"),
+                json!(null),
+                "whole",
+                false
+            ),
+            row(
+                6,
+                "delitem",
+                json!("sys.modules"),
+                json!("toy_pets"),
+                "if-present",
+                true
+            ),
+            row(
+                7,
+                "setitem",
+                json!("sys.modules"),
+                json!("toy_other"),
+                "old-value",
+                false
+            ),
+            row(
+                8,
+                "delitem",
+                json!("sys.modules"),
+                json!("toy_other"),
+                "if-present",
+                false
+            ),
         ]
     );
     assert_eq!(
         rows("test_environment_and_attributes"),
         [
-            row(12, "setenv", json!("os.environ"), json!("TOY_HOME"), "old-value", false),
-            row(13, "delenv", json!("os.environ"), json!("TOY_GONE"), "if-present", true),
-            row(14, "setattr", json!("os"), json!("getcwd"), "old-value", false),
-            row(15, "delattr", json!("os"), json!("getcwd"), "if-present", false),
+            row(
+                12,
+                "setenv",
+                json!("os.environ"),
+                json!("TOY_HOME"),
+                "old-value",
+                false
+            ),
+            row(
+                13,
+                "delenv",
+                json!("os.environ"),
+                json!("TOY_GONE"),
+                "if-present",
+                true
+            ),
+            row(
+                14,
+                "setattr",
+                json!("os"),
+                json!("getcwd"),
+                "old-value",
+                false
+            ),
+            row(
+                15,
+                "delattr",
+                json!("os"),
+                json!("getcwd"),
+                "if-present",
+                true
+            ),
             row(16, "chdir", json!("cwd"), json!(null), "old-value", false),
         ]
     );
@@ -5834,10 +5896,11 @@ fn a_monkeypatch_call_names_what_pytest_undoes_of_it() {
     assert_eq!(report(&p, "plain").get("patches"), None);
     let (_, text, _) = p.heki(&["inspect", "test_delitem_absent"]);
     assert!(
-        text.contains(
-            "delitem(sys.modules, \"toy_pets\", raising=False)  undo: only if present"
-        ),
+        text.contains("delitem(sys.modules, \"toy_pets\", raising=False)  undo: only if present"),
         "{text}"
     );
-    assert!(text.contains("syspath_prepend(sys.path)  undo: the whole container"), "{text}");
+    assert!(
+        text.contains("syspath_prepend(sys.path)  undo: the whole container"),
+        "{text}"
+    );
 }
