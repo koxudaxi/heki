@@ -12300,24 +12300,22 @@ impl ProjectDecls {
     ) -> impl Iterator<Item = (usize, Callee)> + 's {
         let several = matches!(self.mros_on_paths(class, Chase::Bases), OnPaths::Many(_));
         let paths = self.lookups_on_paths(class, method, skip_self, Chase::Bases);
-        paths
-            .enumerate()
-            .filter_map(move |(at, (order, lookup))| {
-                let found: Vec<FuncKey> = match at {
-                    0 => lookup.candidates().cloned().collect(),
-                    _ => lookup.methods().cloned().collect(),
-                };
-                let target = match found.is_empty() {
-                    false => Callee::Project(found, true),
-                    true if overridden || (at > 0 && !lookup.unbound()) => return None,
-                    true => (self.inherited_external(&order, method, skip_self, kb)).callee(self),
-                };
-                let known = match &target {
-                    Callee::External(symbol) => !several || self.catalog(kb, symbol).is_some(),
-                    other => !matches!(other, Callee::Unresolved),
-                };
-                known.then_some((at, target))
-            })
+        paths.enumerate().filter_map(move |(at, (order, lookup))| {
+            let found: Vec<FuncKey> = match at {
+                0 => lookup.candidates().cloned().collect(),
+                _ => lookup.methods().cloned().collect(),
+            };
+            let target = match found.is_empty() {
+                false => Callee::Project(found, true),
+                true if overridden || (at > 0 && !lookup.unbound()) => return None,
+                true => (self.inherited_external(&order, method, skip_self, kb)).callee(self),
+            };
+            let known = match &target {
+                Callee::External(symbol) => !several || self.catalog(kb, symbol).is_some(),
+                other => !matches!(other, Callee::Unresolved),
+            };
+            known.then_some((at, target))
+        })
     }
 
     /// Whether `callee`, the targets of calling `method` on an instance of `class`, are every
