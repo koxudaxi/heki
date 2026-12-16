@@ -811,6 +811,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF124.md"),
     },
     RuleMeta {
+        code: "EFF125",
+        slug: "path-changed-while-open",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "A path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through a call, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`): Windows refuses the change with `PermissionError`, which POSIX allows.",
+        doc: include_str!("../rule-docs/EFF125.md"),
+    },
+    RuleMeta {
         code: "EFF201",
         slug: "effect-boundary-violation",
         family: RuleFamily::Eff,
@@ -2281,6 +2295,7 @@ pub fn check_project(
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);
         eff_rules::eff124(&cx, u, &mut d);
+        eff_rules::eff125(&cx, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);
         opt_rules::opt(&cx, u, &opt_opts, &mut d);

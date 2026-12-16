@@ -18574,6 +18574,49 @@ fn eff124_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     (diags, walk_steps(&path))
 }
 
+/// A `with` holding a file open, thousands of tests of `sys.platform` against other names, then a
+/// deletion of the file (`EFF125`): the walk of the blocks a run on Windows reaches visits each
+/// block once, so its steps grow with the function. The deletion is reported.
+#[test]
+fn platform_tests_before_a_change_take_linear_steps() {
+    let shape = |n: usize| {
+        let mut src = String::from(
+            "import os\nimport sys\n\n\ndef clean(path):\n    with open(path) as handle:\n        handle.read()\n",
+        );
+        for i in 0..n {
+            src.push_str(&format!(
+                "        if sys.platform == \"p{i}\":\n            handle.read()\n"
+            ));
+        }
+        src.push_str("        os.remove(path)\n");
+        let p = Project::new(&format!("bounds_path_held_platform_{n}"));
+        p.write("m.py", &src);
+        p
+    };
+    let n = 2_000;
+    let diags = past_budgets(n, &[], shape, |p| counted_for(p, "EFF125"));
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(8 + 2 * n)], "{diags:#?}");
+}
+
+/// `heki check --select <code>` of `p`, with the steps of its walks.
+fn counted_for(p: &Project, code: &str) -> (Vec<Value>, StepsByOwner) {
+    let path = p.dir.join(".walk-steps.json");
+    let args = [
+        "check",
+        "--select",
+        code,
+        "--output-format",
+        "json",
+        "--walk-steps",
+        path.to_str().unwrap(),
+        ".",
+    ];
+    let out = run(p, &args, &[0, 1]);
+    let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
+    (diags, walk_steps(&path))
+}
+
 /// The head of a module whose `parse` prints and then may raise `Bad` (`EFF124`).
 const RETRIED_PARSE: &str = "class Bad(Exception):
     pass

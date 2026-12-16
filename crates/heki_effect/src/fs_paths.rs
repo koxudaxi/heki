@@ -12,7 +12,7 @@
 //! - **Held** ([`HandleSteps`]): a `with` over a call the catalog marks `holds_path` holds its
 //!   path until the `with` exits, unless the handle is closed first or handed to a call, which
 //!   may close it, or the name the path is reached by is bound again.
-//! - **Changed** ([`PathCx::changes`]): a call the catalog marks `changes_paths`, unless no run
+//! - **Changed** ([`PathCx::changed_paths`]): a call the catalog marks `changes_paths`, unless no run
 //!   on Windows reaches it (a test of `sys.platform` or `os.name`, [`PathCx::windows_blocks`]),
 //!   or a retry loop around it takes `PermissionError` ([`PathCx::retried`]). A function's own
 //!   changes, and those of the calls it makes whenever it returns, under its own names, are its
@@ -187,7 +187,7 @@ pub struct Held {
     pub opened_at: Span,
 }
 
-/// A change of a path at a call ([`PathCx::changes`]).
+/// A change of a path at a call ([`PathCx::changed_paths`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeAt {
     pub term: PathTerm,
@@ -219,7 +219,7 @@ impl<'f> PathCx<'_, '_, 'f> {
         let mut parts_rev: Vec<String> = Vec::new();
         let mut cur = self.shape.copy_root(v);
         for _ in 0..MAX_DERIVATION {
-            match self.step(cur) {
+            match self.derivation(cur) {
                 Step::Same(next) => cur = self.shape.copy_root(next),
                 Step::Below(next, parts) => {
                     parts_rev.extend(parts.into_iter().rev());
@@ -239,7 +239,7 @@ impl<'f> PathCx<'_, '_, 'f> {
     }
 
     /// One step from `v` (a root of copies) toward its base.
-    fn step(&self, v: VarId) -> Step {
+    fn derivation(&self, v: VarId) -> Step {
         let Some(inst) = self.shape.inst(v) else {
             return self.base(v);
         };
@@ -259,7 +259,7 @@ impl<'f> PathCx<'_, '_, 'f> {
                 kwargs,
                 star_from: None,
                 ..
-            } if kwargs.is_empty() => match (self.external(&inst.kind).as_deref(), args.split_first()) {
+            } if kwargs.is_empty() => match (self.catalog_symbol(&inst.kind).as_deref(), args.split_first()) {
                 (Some(symbol), Some((first, rest))) if SAME_PATH_CALLS.contains(&symbol) => {
                     let joined = symbol.starts_with("pathlib.") || rest.is_empty();
                     match self.all_literal_parts(rest) {
@@ -298,7 +298,7 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// The path a handle's `name` or `fileno()` (the value `v`) names: the path the handle
     /// holds; `v` itself when `handle` is no handle of the catalog.
     fn handle_path(&self, handle: VarId, v: VarId) -> Step {
-        let Some(holder) = self.holder(handle) else {
+        let Some(holder) = self.opened_by(handle) else {
             return self.base(v);
         };
         if holder.holds.attr.is_some() {
@@ -349,7 +349,7 @@ impl<'f> PathCx<'_, '_, 'f> {
     }
 
     /// The catalog symbol a call or a method call of `kind` runs, when it runs one.
-    fn external(&self, kind: &InstKind) -> Option<String> {
+    fn catalog_symbol(&self, kind: &InstKind) -> Option<String> {
         match resolve_inst(self.tcx, self.types, kind) {
             Callee::External(symbol) => Some(symbol),
             _ => None,
@@ -358,7 +358,7 @@ impl<'f> PathCx<'_, '_, 'f> {
 
     /// The handle `v` is (through copies, and the value a `with` over it binds): a call of the
     /// catalog marked `holds_path`.
-    pub fn holder(&self, v: VarId) -> Option<Holder<'f, '_>> {
+    pub fn opened_by(&self, v: VarId) -> Option<Holder<'f, '_>> {
         let mut root = self.shape.copy_root(v);
         if let Some(InstKind::EnterWith { mgr, .. }) = self.shape.inst(root).map(|i| &i.kind) {
             root = self.shape.copy_root(*mgr);
@@ -380,14 +380,15 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// path is no term.
     pub fn held_term(&self, holder: &Holder<'_, '_>) -> Option<PathTerm> {
         let holds = holder.holds;
+        // `delay` is false when left out, and `delete` and `delete_on_close` are true.
         if let Some(delay) = &holds.delayed_by
-            && self.passed_bool(holder.inst, delay) != Some(false)
+            && self.passed_bool(holder.inst, delay, false) != Some(false)
         {
             return None;
         }
         if !holds.shares_delete_unless_false.is_empty()
             && !(holds.shares_delete_unless_false.iter())
-                .any(|slot| self.passed_bool(holder.inst, slot) == Some(false))
+                .any(|slot| self.passed_bool(holder.inst, slot, true) == Some(false))
         {
             return None;
         }
@@ -400,12 +401,12 @@ impl<'f> PathCx<'_, '_, 'f> {
         self.term(self.slot_value(holder.inst, &holds.path)?)
     }
 
-    /// The boolean a call passes at `slot`, `false` when it leaves the argument out; `None`
+    /// The boolean a call passes at `slot`, `default` when it leaves the argument out; `None`
     /// when it passes another value or unpacking may pass it.
-    fn passed_bool(&self, inst: &Inst, slot: &ArgSlot) -> Option<bool> {
+    fn passed_bool(&self, inst: &Inst, slot: &ArgSlot, default: bool) -> Option<bool> {
         let (args, kwargs, star_from) = call_operands(&inst.kind)?;
         match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
-            BoundArg::Unbound => Some(false),
+            BoundArg::Unbound => Some(default),
             BoundArg::Unpacked => None,
             BoundArg::Var(v) => self.shape.bool_const(self.shape.copy_root(v)),
         }
@@ -430,7 +431,7 @@ impl<'f> PathCx<'_, '_, 'f> {
 
     /// The paths the call `inst` renames, replaces or deletes, by the catalog's
     /// `changes_paths`: each argument that names a path heki can compare.
-    pub fn changes(&self, inst: &Inst) -> Vec<ChangeAt> {
+    pub fn changed_paths(&self, inst: &Inst) -> Vec<ChangeAt> {
         let Callee::External(symbol) = resolve_inst(self.tcx, self.types, &inst.kind) else {
             return Vec::new();
         };
@@ -686,7 +687,7 @@ impl HandleSteps {
                 let InstKind::EnterWith { dst, mgr, .. } = &inst.kind else {
                     continue;
                 };
-                let Some(holder) = px.holder(*mgr) else {
+                let Some(holder) = px.opened_by(*mgr) else {
                     continue;
                 };
                 let Some(term) = px.held_term(&holder) else {
@@ -762,7 +763,7 @@ pub fn own_changes(
             if !every((bb.id, i)) {
                 continue;
             }
-            for change in px.changes(inst) {
+            for change in px.changed_paths(inst) {
                 if matches!(change.term.base, PathBase::Obj(_)) {
                     found.push(((bb.id, i), inst.span, change));
                 }
