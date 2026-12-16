@@ -24,7 +24,7 @@ use crate::{
     TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::{Place, Span};
-use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
+use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -51,7 +51,17 @@ const ROUTE_DECORATORS: &[&str] = &[
     "websocket",
 ];
 
-type OutSites = FxHashMap<FuncKey, Vec<(PathBuf, usize)>>;
+heki_ir::tally! {
+    /// The tally of the call sites of each function a propagation loads ([`OutSites`]).
+    OutSitesRead = "index call graph out sites";
+    /// The tally of the calls between the nodes of a propagation ([`CycleCalls`]).
+    CycleCallsRead = "index call graph cycle calls";
+    /// The tally of the callers of each member of a component of call cycles.
+    CycleCallersRead = "index call graph cycle callers";
+}
+
+/// The call sites of each function a propagation loads, as `(file, index)` pairs.
+type OutSites = Metered<FxHashMap<FuncKey, Vec<(PathBuf, usize)>>, OutSitesRead>;
 
 /// Add the outgoing call sites of every function of `path` (`caller -> [(file, index)]`; a
 /// function's call sites all live in its own file). `path` is a defining file of
@@ -405,7 +415,11 @@ enum Membership {
 }
 
 /// The calls a propagation node makes to nodes, each with its site, callee binding, and callee.
-type CycleCalls<'i> = Vec<Vec<(usize, &'i CallSite, &'i BoundCallee, &'i EffectSummary)>>;
+type CycleCalls<'i> =
+    Metered<Vec<Vec<(usize, &'i CallSite, &'i BoundCallee, &'i EffectSummary)>>, CycleCallsRead>;
+
+/// The callers of each member of a component of call cycles, numbered as its members.
+type CycleCallers = Metered<Vec<Vec<usize>>, CycleCallersRead>;
 
 /// The propagation nodes on a call cycle ([`CallCycle`]): the members of the components, over
 /// the calls whose targets are every implementation they can run ([`CallSite::complete`]) and
@@ -426,19 +440,22 @@ fn on_call_cycles(
     nodes: &[FuncKey],
     pos: &FxHashMap<&FuncKey, usize>,
 ) -> Vec<Membership> {
-    let mut calls: CycleCalls<'_> = vec![Vec::new(); nodes.len()];
-    for (i, f) in nodes.iter().enumerate() {
-        for (path, si) in out.get(f).into_iter().flatten() {
-            let site = &index.files[path].call_sites[*si];
-            for c in site.project_callees() {
-                let runs = (index.summary(&c.callee))
-                    .filter(|callee| body_runs_on_stack(site, callee) && site.complete);
-                if let (Some(callee), Some(&j)) = (runs, pos.get(&c.callee)) {
-                    calls[i].push((j, site, c, callee));
+    let calls: CycleCalls<'_> = (nodes.iter())
+        .map(|f| {
+            let mut to = Vec::new();
+            for (path, si) in out.get(f).into_iter().flatten() {
+                let site = &index.files[path].call_sites[*si];
+                for c in site.project_callees() {
+                    let runs = (index.summary(&c.callee))
+                        .filter(|callee| body_runs_on_stack(site, callee) && site.complete);
+                    if let (Some(callee), Some(&j)) = (runs, pos.get(&c.callee)) {
+                        to.push((j, site, c, callee));
+                    }
                 }
             }
-        }
-    }
+            to
+        })
+        .collect();
     let targets = |provided: bool| -> Vec<Vec<usize>> {
         (calls.iter())
             .map(|out| {
@@ -498,6 +515,7 @@ fn on_call_cycles(
         for c in &mut callers {
             c.dedup();
         }
+        let callers = CycleCallers::new(callers);
         let budget = Budget::of_graph(
             "call_cycle_members",
             member_calls.iter().map(Vec::len).sum::<usize>(),
@@ -521,7 +539,7 @@ fn on_call_cycles(
 /// component's: past it the member is on a cycle whatever its parameters are.
 fn returns_to(
     calls: &CycleCalls<'_>,
-    callers: &[Vec<usize>],
+    callers: &CycleCallers,
     most_calls: usize,
     f: usize,
     budget: &Budget,
@@ -660,7 +678,7 @@ fn drops_through_calls(
 /// `on_cycle`: whether `func` is on a call cycle ([`on_call_cycles`]).
 fn recompute(
     index: &ProjectIndex,
-    out: &FxHashMap<FuncKey, Vec<(PathBuf, usize)>>,
+    out: &OutSites,
     func: &FuncKey,
     in_scc: &dyn Fn(&FuncKey) -> bool,
     on_cycle: &Membership,

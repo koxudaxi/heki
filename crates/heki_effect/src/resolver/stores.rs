@@ -16,14 +16,15 @@ use super::{
     HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
     StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
     Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
-    kept_in_declarations, of_any_class, own_class_swap, self_aliases,
+    kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
 use crate::types::{Added, Change, Obj, Ty};
 
 use heki_ir::walk::{
-    Answer, Budget, Closure, Def, Facts, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
+    Answer, Budget, Closure, Def, Facts, FnShape, Join, Metered, Sparse, Tallied, Use, Visit,
+    fixpoint, reach,
 };
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, FunctionId, InPlaceChanges, Inst, InstKind, IrFunction,
@@ -5424,36 +5425,37 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
 /// names whose [`ModuleDecls::store_fallbacks`] hold, by module, in each module they store into.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Elsewhere {
-    globals: FxHashMap<String, StoredElsewhere>,
-    attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,
+    globals: Metered<FxHashMap<String, StoredElsewhere>, tables::ElsewhereGlobals>,
+    attrs: Metered<FxHashMap<String, FxHashMap<String, StoredElsewhere>>, tables::ElsewhereAttrs>,
     /// The attributes a module binds on the instances of a class of another module, by canonical
     /// class, with the code that sees the store ([`seen_by`]): through a receiver the module
     /// types with the class (`client = api.Service()`, `client.fetch = fake`), or through a
     /// global holding an instance of it (`api.service.fetch = fake`,
     /// [`ProjectDecls::file_stores_through_globals`]). A deletion or a change in place of the
     /// object leaves what the class binds ([`ProjectDecls::bound_on_instances`]).
-    on_instances: FxHashMap<String, FxHashMap<String, Asker>>,
-    unnamed: FxHashSet<String>,
+    on_instances:
+        Metered<FxHashMap<String, FxHashMap<String, Asker>>, tables::ElsewhereOnInstances>,
+    unnamed: Metered<FxHashSet<String>, tables::ElsewhereUnnamed>,
     /// The globals of other modules a test module stores into by name, or whose object it
     /// changes in place (`cfg.HANDLERS["run"] = f`), joined as [`Self::globals`] are: a store for
     /// the code of test modules alone ([`ProjectDecls::global_type`],
     /// [`ProjectDecls::global_stored_elsewhere`],
     /// [`ProjectDecls::global_rebound_by_store`]).
-    globals_in_tests: FxHashMap<String, StoredElsewhere>,
+    globals_in_tests: Metered<FxHashMap<String, StoredElsewhere>, tables::ElsewhereGlobalsInTests>,
     /// The modules a test module stores into under a name heki cannot read: a rebinding for the
     /// code of test modules alone ([`ProjectDecls::global_rebound_by_store`]).
-    unnamed_in_tests: FxHashSet<String>,
+    unnamed_in_tests: Metered<FxHashSet<String>, tables::ElsewhereUnnamedInTests>,
     /// The globals of other modules whose object a module hands to code that may change it
     /// ([`StoresElsewhere::handed_on`]), with the code that sees the change ([`seen_by`]):
     /// their tables are fixed no longer ([`ProjectDecls::table_changed_elsewhere`]).
-    handed_on: FxHashMap<String, Asker>,
-    held: FxHashMap<String, FxHashSet<StoreTarget>>,
+    handed_on: Metered<FxHashMap<String, Asker>, tables::ElsewhereHandedOn>,
+    held: Metered<FxHashMap<String, FxHashSet<StoreTarget>>, tables::ElsewhereHeld>,
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
-    untyped_attrs: FxHashSet<String>,
+    untyped_attrs: Metered<FxHashSet<String>, tables::ElsewhereUntypedAttrs>,
     /// Those of them some module stores past the guard of a frozen class
     /// ([`StoresElsewhere::untyped_past_guard`]).
-    untyped_past_guard: FxHashSet<String>,
+    untyped_past_guard: Metered<FxHashSet<String>, tables::ElsewhereUntypedPastGuard>,
     /// Some module stores under a name heki cannot read through such a receiver
     /// ([`StoresElsewhere::untyped_unnamed`]).
     untyped_unnamed: bool,
@@ -5461,38 +5463,42 @@ pub(super) struct Elsewhere {
     untyped_unnamed_past_guard: bool,
     /// The attributes some module deletes through such a receiver
     /// ([`StoresElsewhere::untyped_deleted`]).
-    untyped_deleted: FxHashSet<String>,
+    untyped_deleted: Metered<FxHashSet<String>, tables::ElsewhereUntypedDeleted>,
     /// By the canonical project class, the attributes some module deletes through a receiver
     /// of the class ([`StoresElsewhere::deleted_attrs`]).
-    deleted_attrs: FxHashMap<String, FxHashSet<String>>,
+    deleted_attrs: Metered<FxHashMap<String, FxHashSet<String>>, tables::ElsewhereDeletedAttrs>,
     /// The names some module stores by name through a value that may be any module
     /// ([`StoresElsewhere::any_module_globals`]).
-    any_module_globals: FxHashSet<String>,
+    any_module_globals: Metered<FxHashSet<String>, tables::ElsewhereAnyModuleGlobals>,
     /// The constant names some module stores under through a receiver that may be a class
     /// object ([`StoresElsewhere::on_classes`]), with the code that sees the store ([`seen_by`]).
-    on_classes: FxHashMap<String, Asker>,
+    on_classes: Metered<FxHashMap<String, Asker>, tables::ElsewhereOnClasses>,
     /// The `head` and `tail` of the names built at run time some module stores under through
     /// such a receiver ([`StoredName::Built`]).
-    on_classes_built: FxHashMap<(String, String), Asker>,
+    on_classes_built: Metered<FxHashMap<(String, String), Asker>, tables::ElsewhereOnClassesBuilt>,
     /// The canonical project classes some module stores into under a name heki cannot read
     /// through their class object ([`StoresElsewhere::unnamed_on_classes`]).
-    unnamed_on_classes: FxHashMap<String, Asker>,
+    unnamed_on_classes: Metered<FxHashMap<String, Asker>, tables::ElsewhereUnnamedOnClasses>,
     /// The canonical project classes a hook ([`ATTR_HOOKS`]) is stored on after their body
     /// ([`StoresElsewhere::hook_sites`]): through their class object, or through a parameter
     /// of a function a class decorator of theirs names or a call hands them to
     /// ([`StoresElsewhere::handed_classes`]).
-    hooked_classes: FxHashMap<String, Asker>,
+    hooked_classes: Metered<FxHashMap<String, Asker>, tables::ElsewhereHookedClasses>,
     /// The canonical project classes handed to each parameter a hook is stored through: as a
     /// class decorator's first parameter, or by a call, each with the code that sees the hook
     /// bound on it (as in [`Self::hooked_classes`], for this parameter's stores alone).
-    hook_param_classes: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
+    hook_param_classes:
+        Metered<FxHashMap<(String, u8), SeenBy<String>>, tables::ElsewhereHookParamClasses>,
 }
+
+/// The keys some module stores under, each with the code that sees the store ([`seen_by`]).
+type SeenBy<K> = FxHashMap<K, Asker>;
 
 /// Note that a module whose code `by` names stores under `key`. A test module's store runs only
 /// under the test runner: the code of test modules alone sees it, unless a module that is no
 /// test module stores there too.
-fn seen_by<K: Eq + std::hash::Hash>(seen: &mut FxHashMap<K, Asker>, key: K, by: Asker) {
-    let entry = seen.entry(key).or_insert(by);
+fn seen_by<K>(seen: std::collections::hash_map::Entry<'_, K, Asker>, by: Asker) {
+    let entry = seen.or_insert(by);
     if by == Asker::Production {
         *entry = Asker::Production;
     }
@@ -5505,9 +5511,9 @@ fn sees(stored_by: Asker, asker: Asker) -> bool {
 }
 
 /// The keys of `before` and `after` whose values differ.
-fn changed_keys<'a, K: Eq + std::hash::Hash, V: PartialEq>(
-    before: &'a FxHashMap<K, V>,
-    after: &'a FxHashMap<K, V>,
+fn changed_keys<'a, K: Eq + std::hash::Hash, V: PartialEq, T: Tallied>(
+    before: &'a Metered<FxHashMap<K, V>, T>,
+    after: &'a Metered<FxHashMap<K, V>, T>,
 ) -> Vec<&'a K> {
     (before.keys().chain(after.keys()))
         .filter(|k| before.get(*k) != after.get(*k))
@@ -5594,32 +5600,28 @@ impl Elsewhere {
                 .into_iter()
                 .cloned(),
         );
-        out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
+        out.extend(names_in_one(&self.unnamed, &after.unnamed).cloned());
         out.extend(
             changed_keys(&self.handed_on, &after.handed_on)
                 .into_iter()
                 .cloned(),
         );
-        out.extend(
-            (self.unnamed_in_tests)
-                .symmetric_difference(&after.unnamed_in_tests)
-                .cloned(),
-        );
-        let untyped = (self.untyped_attrs).symmetric_difference(&after.untyped_attrs);
+        out.extend(names_in_one(&self.unnamed_in_tests, &after.unnamed_in_tests).cloned());
+        let untyped = names_in_one(&self.untyped_attrs, &after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
             out.insert(UNTYPED_UNNAMED_KEY.to_owned());
         }
-        let past_guard = (self.untyped_past_guard).symmetric_difference(&after.untyped_past_guard);
+        let past_guard = names_in_one(&self.untyped_past_guard, &after.untyped_past_guard);
         out.extend(past_guard.map(|attr| past_guard_key(attr)));
         if self.untyped_unnamed_past_guard != after.untyped_unnamed_past_guard {
             out.insert(PAST_GUARD_UNNAMED_KEY.to_owned());
         }
-        let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
+        let deleted = names_in_one(&self.untyped_deleted, &after.untyped_deleted);
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
         let deleted_attrs = changed_keys(&self.deleted_attrs, &after.deleted_attrs);
         out.extend(deleted_attrs.into_iter().map(|c| deleted_attrs_key(c)));
-        let any_module = (self.any_module_globals).symmetric_difference(&after.any_module_globals);
+        let any_module = names_in_one(&self.any_module_globals, &after.any_module_globals);
         out.extend(any_module.map(|name| any_module_key(name)));
         let on_classes = changed_keys(&self.on_classes, &after.on_classes);
         out.extend(on_classes.iter().map(|name| on_classes_key(name)));
@@ -5720,26 +5722,29 @@ impl ProjectDecls {
             let by = Asker::of(m.test_module);
             for name in &stores.on_classes {
                 match name {
-                    StoredName::Named(n) => seen_by(&mut out.on_classes, n.clone(), by),
+                    StoredName::Named(n) => seen_by(out.on_classes.entry(n.clone()), by),
                     StoredName::Built { head, tail } => {
-                        seen_by(&mut out.on_classes_built, (head.clone(), tail.clone()), by)
+                        seen_by(out.on_classes_built.entry((head.clone(), tail.clone())), by)
                     }
                 };
             }
             for class in &stores.unnamed_on_classes {
-                seen_by(&mut out.unnamed_on_classes, self.canonical(class), by);
+                seen_by(out.unnamed_on_classes.entry(self.canonical(class)), by);
             }
             for site in &stores.hook_sites {
                 for class in &site.classes {
-                    seen_by(&mut out.hooked_classes, self.canonical(class), by);
+                    seen_by(out.hooked_classes.entry(self.canonical(class)), by);
                 }
                 if let Some((fqn, k)) = &site.through_param {
-                    seen_by(&mut hook_params, (self.canonical(fqn), *k), by);
+                    seen_by(hook_params.entry((self.canonical(fqn), *k)), by);
                 }
             }
             for (fqn, k, class) in &stores.handed_classes {
                 let key = (self.canonical(fqn), *k);
-                seen_by(handed.entry(key).or_default(), self.canonical(class), by);
+                seen_by(
+                    handed.entry(key).or_default().entry(self.canonical(class)),
+                    by,
+                );
             }
             // A module's own global counts too: an import in a function of the module binds it
             // without loading it (`from pkg.rows import ROWS` in `pkg.rows` itself), which the
@@ -5747,7 +5752,7 @@ impl ProjectDecls {
             for fqn in &stores.handed_on {
                 let fqn = self.canonical(fqn);
                 if self.split_module(&fqn).is_some() {
-                    seen_by(&mut out.handed_on, fqn, by);
+                    seen_by(out.handed_on.entry(fqn), by);
                 }
             }
             for (fqn, t) in &stores.globals {
@@ -5779,7 +5784,7 @@ impl ProjectDecls {
                     }
                     let on_instances = out.on_instances.entry(class.clone()).or_default();
                     for (attr, _) in attrs.iter().filter(|(_, t)| t.binds()) {
-                        seen_by(on_instances, attr.clone(), by);
+                        seen_by(on_instances.entry(attr.clone()), by);
                     }
                 }
             }
@@ -5831,9 +5836,9 @@ impl ProjectDecls {
         for (key, by) in hook_params {
             for (class, handed_by) in handed.get(key).into_iter().flatten() {
                 let seen = both(*by, *handed_by);
-                seen_by(&mut out.hooked_classes, class.clone(), seen);
+                seen_by(out.hooked_classes.entry(class.clone()), seen);
                 let on_param = out.hook_param_classes.entry(key.clone()).or_default();
-                seen_by(on_param, class.clone(), seen);
+                seen_by(on_param.entry(class.clone()), seen);
             }
         }
         for m in self.modules.values() {
@@ -5847,11 +5852,10 @@ impl ProjectDecls {
                     let key = (self.canonical(&d.head), 0);
                     let seen = both(*by, class_by);
                     seen_by(
-                        out.hook_param_classes.entry(key).or_default(),
-                        class.clone(),
+                        (out.hook_param_classes.entry(key).or_default()).entry(class.clone()),
                         seen,
                     );
-                    seen_by(&mut out.hooked_classes, class, seen);
+                    seen_by(out.hooked_classes.entry(class), seen);
                 }
             }
         }
@@ -6036,11 +6040,11 @@ impl ProjectDecls {
     /// gives (`get_lib().f = g`), which [`Self::rebound_elsewhere`] reads with the stores of
     /// dotted names. A change in place of the object leaves the name bound to it.
     pub(super) fn rebound_by_store(&self, fqn: &str, by: Asker) -> bool {
-        let stores = match by {
-            Asker::Production => &self.elsewhere.globals,
-            Asker::Tests => &self.elsewhere.globals_in_tests,
+        let stored = match by {
+            Asker::Production => self.elsewhere.globals.get(fqn),
+            Asker::Tests => self.elsewhere.globals_in_tests.get(fqn),
         };
-        stores.get(fqn).is_some_and(|s| s.binds() || s.deleted)
+        stored.is_some_and(|s| s.binds() || s.deleted)
     }
 
     /// The dotted prefixes of the names [`Self::rebound_by_store`] answers for.
@@ -6196,8 +6200,7 @@ impl ProjectDecls {
         }
         for (class, attr, by) in filed {
             seen_by(
-                self.elsewhere.on_instances.entry(class).or_default(),
-                attr,
+                (self.elsewhere.on_instances.entry(class).or_default()).entry(attr),
                 by,
             );
         }

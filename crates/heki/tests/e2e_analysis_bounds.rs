@@ -135,6 +135,207 @@ struct Steps {
     spent: bool,
 }
 
+/// The metered tables whose reads a shape is known to grow faster than the shape, by the name of
+/// its test and the size the test checks it at (a test may check several shapes), each with the
+/// loop that reads them (docs/development.md, "Analysis cost"): the steps of an owner named after
+/// a table count the entries the table handed out. The list only shrinks: a test fails on a
+/// listed table whose reads grow no faster than the shape.
+const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
+    (
+        "a_deletion_under_a_computed_name_stays_within_the_budget_of_its_function",
+        64,
+        &["index ProjectDecls kept answers"],
+        "per name and class, `deleted` asks the kept MRO of the class again (`class_may_bind`), past the steps its budget counts",
+    ),
+    (
+        "a_parameter_returned_across_a_long_chain_of_modules_stays_within_the_budgets",
+        2_000,
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::elsewhere.globals",
+            "index ProjectDecls::elsewhere.unnamed",
+            "index ProjectDecls::getattr_called",
+            "index ProjectDecls::rebound_elsewhere",
+        ],
+        "the walks of `forwarded` and `handed` from each module resolve the callee of every module they reach again (`call_rebound`), past the steps their budgets count",
+    ),
+    (
+        "a_parameter_stored_through_a_long_chain_of_super_calls_is_resolved",
+        400,
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::rebound_owners",
+            "index ProjectDecls::subclasses",
+        ],
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), and each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain",
+    ),
+    (
+        "calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once",
+        400,
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once",
+        400,
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::rebound_owners",
+            "index ProjectDecls::elsewhere.held",
+            "index ProjectDecls::elsewhere.on_instances",
+            "index ProjectDecls::elsewhere.unnamed_on_classes",
+        ],
+        "per call, the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain (`instance_lookup_rebound`)",
+    ),
+    (
+        "calls_ruling_out_different_subclasses_share_one_walk",
+        SCALE,
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls kept answers",
+        ],
+        "per definition along the receiver's MRO, `rules_out` asks the MRO of each subclass, and `method_read_runs_no_code` reads the methods of each class",
+    ),
+    (
+        "classes_passed_into_a_chain_share_one_graph_budget",
+        50,
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+        ],
+        "per class passed, `passed_classes` reads the summary of each helper of the chain again (`object_classes`)",
+    ),
+    (
+        "getters_returning_an_attribute_of_self_decide_its_class_once",
+        SCALE,
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "initializers_handing_self_down_a_helper_chain_reach_each_helper_at_most_twice",
+        1_000,
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+        ],
+        "per call site, `construction_at_call` follows the object through the parameters of every helper below it and reads each helper's summary (EFF201 `handed_objects`)",
+    ),
+    (
+        "keys_fixed_below_the_objects_pair_with_each_object",
+        600,
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+        ],
+        "per relay and object, `construction_at_call` follows the object through the parameters of every relay below it and reads each relay's summary (`passed_object`)",
+    ),
+    (
+        "loops_over_a_base_of_many_subclasses_scan_them_once",
+        400,
+        &["index ProjectDecls::subclasses"],
+        "per loop over the base, whether the `__getitem__` its next item runs is every implementation (`subscript_targets_complete`) reaches every subclass of the base (`instance_targets_complete`)",
+    ),
+    (
+        "members_inherited_from_a_stdlib_container_through_a_deep_hierarchy",
+        200,
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::subclasses",
+        ],
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), as deep as the chain",
+    ),
+    (
+        "modules_binding_a_fixture_stop_at_the_budget_of_its_module",
+        600,
+        &["index ProjectDecls::modules"],
+        "per test module, the fixture lookup reads the modules of every conftest it walks (`renamed_binding`)",
+    ),
+    (
+        "origins_through_calls_returning_their_argument_pass_the_budget",
+        1_000,
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+            "index ProjectIndex::reverse_call_graph",
+            "index call graph out sites",
+        ],
+        "propagation recomputes the functions of the chain again as each callee changes (`callgraph::recompute`), each time reading the summaries and call sites of the chain",
+    ),
+    (
+        "past_the_budget_a_module_may_read_any_private_name",
+        400,
+        &["index ProjectDecls::modules"],
+        "`split_module` tries each dotted prefix of a name, and each name of the chain of attributes is one part longer",
+    ),
+    (
+        "repeated_dict_lookups_through_a_deep_hierarchy_check_the_base_once",
+        512,
+        &[
+            "index ProjectDecls::modules",
+            "index ProjectDecls::elsewhere.held",
+        ],
+        "per lookup, `member_type` reads the stores of each class of the receiver's MRO (`attr_store`), as deep as the chain",
+    ),
+    (
+        "repeated_getter_calls_share_the_work_of_reading_names",
+        512,
+        &["index ProjectDecls::elsewhere.held"],
+        "per call of the getter, `global_type` reads the fallbacks of the stores again (`fallbacks_of`)",
+    ),
+    (
+        "returned_phis_of_calls_on_the_previous_value_are_walked_once",
+        1_000,
+        &[
+            "index ProjectIndex::files",
+            "index ProjectIndex::func_files",
+            "index ProjectIndex::reverse_call_graph",
+            "index call graph out sites",
+        ],
+        "propagation recomputes the functions of the chain again as each callee changes (`callgraph::recompute`), each time reading the summaries and call sites of the chain",
+    ),
+    (
+        "tests_after_a_ruled_out_common_base_read_a_bounded_part",
+        SCALE,
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "tests_of_one_class_on_one_declared_class_share_one_walk",
+        SCALE,
+        &["index ProjectDecls::subclasses"],
+        "per call, `instance_targets_complete` reaches every subclass of the receiver's class and asks each whether it runs a target",
+    ),
+    (
+        "the_attributes_a_module_reads_off_its_imports_are_followed_within_a_budget",
+        4_000,
+        &["index ProjectDecls::modules"],
+        "`split_module` tries each dotted prefix of a name, and each attribute read off the imports is one part longer",
+    ),
+    (
+        "the_family_of_a_class_swap_is_walked_once",
+        SCALE,
+        &["index ProjectDecls::subclasses"],
+        "per lookup of a rebound member, `swap_runs_code` reaches every subclass of the class",
+    ),
+    (
+        "the_names_a_chain_of_attributes_off_an_import_makes_stop_at_the_budget",
+        400,
+        &["index ProjectDecls::modules"],
+        "`split_module` tries each dotted prefix of a name, and each name of the chain of attributes is one part longer",
+    ),
+];
+
+/// The tables [`KNOWN_READS`] lists for the shape of size `n` of the running test, which the
+/// test harness runs on a thread named after it.
+fn known_reads(n: usize) -> &'static [&'static str] {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or_default();
+    let test = test.rsplit("::").next().unwrap_or(test);
+    (KNOWN_READS.iter())
+        .find(|(name, size, ..)| *name == test && *size == n)
+        .map_or(&[], |(_, _, tables, _)| tables)
+}
+
 /// The steps of each owner, of all its functions (`None`) and of each function by qualified name
 /// (an unmetered budget, over a whole rule run, under the empty name).
 type StepsByOwner = BTreeMap<(String, Option<String>), Steps>;
@@ -174,10 +375,10 @@ fn walk_steps(path: &Path) -> StepsByOwner {
 }
 
 /// The owners and functions whose walks take more than [`MAX_STEP_GROWTH`] times the steps from
-/// `small` to `large`. Where the large run spends a budget, its steps are those of the budget,
-/// proportional to the function: the limits are compared, which grow faster when an owner makes
-/// a budget per item of the function instead of one for all.
-fn step_growth(small: &StepsByOwner, large: &StepsByOwner) -> Vec<String> {
+/// `small` to `large`, each with its counts. Where the large run spends a budget, its steps are
+/// those of the budget, proportional to the function: the limits are compared, which grow faster
+/// when an owner makes a budget per item of the function instead of one for all.
+fn step_growth(small: &StepsByOwner, large: &StepsByOwner) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (key, l) in large {
         let Some(s) = small.get(key) else {
@@ -193,8 +394,11 @@ fn step_growth(small: &StepsByOwner, large: &StepsByOwner) -> Vec<String> {
         };
         let growth = after as f64 / before.max(1) as f64;
         if growth > MAX_STEP_GROWTH {
-            out.push(format!(
-                "{key:?}: {before} steps at size / {SCALE}, {after} at size ({growth:.1} times)"
+            out.push((
+                key.0.clone(),
+                format!(
+                    "{key:?}: {before} steps at size / {SCALE}, {after} at size ({growth:.1} times)"
+                ),
             ));
         }
     }
@@ -225,11 +429,29 @@ fn past_budgets<T>(
     let (small, large) = (shape(n / SCALE), shape(n));
     let (_, small_steps) = counted(&small);
     let (diags, large_steps) = counted(&large);
-    let grown = step_growth(&small_steps, &large_steps);
+    let known = known_reads(n);
+    let (listed, grown): (Vec<_>, Vec<_>) = (step_growth(&small_steps, &large_steps).into_iter())
+        .partition(|(owner, _)| known.contains(&owner.as_str()));
+    let grown: Vec<String> = grown.into_iter().map(|(_, growth)| growth).collect();
     assert!(
         grown.is_empty(),
-        "the walks take steps growing faster than the shape:\n{}",
+        "the walks take steps growing faster than the shape of size {n}:\n{}",
         grown.join("\n")
+    );
+    let taken = |steps: &StepsByOwner, table: &str| {
+        (steps.get(&(table.to_owned(), None))).map_or(0, |s| s.taken)
+    };
+    let linear: Vec<String> = (known.iter())
+        .filter(|table| !listed.iter().any(|(owner, _)| owner == **table))
+        .map(|table| {
+            let (before, after) = (taken(&small_steps, table), taken(&large_steps, table));
+            format!("{table}: {before} at size / {SCALE}, {after} at size")
+        })
+        .collect();
+    assert!(
+        linear.is_empty(),
+        "these reads grow no faster than the shape of size {n}, remove them from KNOWN_READS:\n{}",
+        linear.join("\n")
     );
     let spent: Vec<&str> = large_steps
         .iter()
@@ -11915,7 +12137,7 @@ fn an_upgrade_pairs_thousands_of_entries_with_their_reports_in_linear_steps() {
         pairing >= MIN_BOUNDED_STEPS,
         "{pairing} steps of the pairing at size {functions}"
     );
-    assert_eq!(step_growth(&small, &large), Vec::<String>::new());
+    assert_eq!(step_growth(&small, &large), Vec::<(String, String)>::new());
 }
 
 /// The modules of package `f` in a ring, each importing a name from the next before it binds

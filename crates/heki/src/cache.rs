@@ -808,17 +808,15 @@ fn readers_of(index: &heki_effect::ProjectIndex) -> FxHashMap<&str, u32> {
             (DeclKeys::hash_of(KeyKind::Module, module), module)
         })
         .collect();
-    (index.files.par_iter())
-        .fold(
-            FxHashMap::default,
-            |mut counts: FxHashMap<&str, u32>, (_, f)| {
-                let read = f.decl_reads.hashes().iter();
-                for module in read.filter_map(|hash| modules.get(hash)) {
-                    *counts.entry(*module).or_default() += 1;
-                }
-                counts
-            },
-        )
+    let files: Vec<&heki_effect::FileSummary> = index.files.values().collect();
+    (files.into_par_iter())
+        .fold(FxHashMap::default, |mut counts: FxHashMap<&str, u32>, f| {
+            let read = f.decl_reads.hashes().iter();
+            for module in read.filter_map(|hash| modules.get(hash)) {
+                *counts.entry(*module).or_default() += 1;
+            }
+            counts
+        })
         .reduce(FxHashMap::default, |mut all, counts| {
             for (module, n) in counts {
                 *all.entry(module).or_default() += n;

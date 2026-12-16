@@ -1158,3 +1158,220 @@ fn rules_start_parallel_work_only_through_their_judging_helpers() {
         elsewhere.join("\n")
     );
 }
+
+/// The project-wide indexes, and the tables of the call graph a propagation builds from the
+/// index: each table they hold is a `heki_ir::walk::Metered` one, so that a loop reading one of
+/// them once per item counts its reads, and the bounds shapes, which compare those counts at two
+/// sizes, see it (docs/development.md, "Analysis cost"). Each entry is a file and the structs
+/// and type aliases in it.
+const PROJECT_INDEXES: [(&str, &[&str]); 4] = [
+    ("crates/heki_effect/src/lib.rs", &["ProjectIndex"]),
+    (
+        "crates/heki_effect/src/resolver.rs",
+        &["ProjectDecls", "Indexes", "DerivedDecls"],
+    ),
+    ("crates/heki_effect/src/resolver/stores.rs", &["Elsewhere"]),
+    (
+        "crates/heki_effect/src/callgraph.rs",
+        &["OutSites", "CycleCalls", "CycleCallers"],
+    ),
+];
+
+/// The collections a table of a project-wide index would be held in without its tally.
+const RAW_TABLES: [&str; 9] = [
+    "HashMap",
+    "FxHashMap",
+    "BTreeMap",
+    "HashSet",
+    "FxHashSet",
+    "BTreeSet",
+    "Vec",
+    "VecDeque",
+    "IndexMap",
+];
+
+/// The types a table may be held through: locks, cells, options, and pointers.
+const HOLDERS: [&str; 10] = [
+    "RwLock", "Mutex", "Option", "Arc", "Box", "Rc", "Cell", "RefCell", "OnceLock", "OnceCell",
+];
+
+/// The raw collection `ty` holds, through [`HOLDERS`]: its name, or `[]` for a slice. A
+/// `Metered` table or a type of its own holds none.
+fn raw_table(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Slice(_) => Some("[]".to_owned()),
+        Type::Reference(r) => raw_table(&r.elem),
+        Type::Path(p) => {
+            let last = p.path.segments.last()?;
+            let name = last.ident.to_string();
+            if RAW_TABLES.contains(&name.as_str()) {
+                return Some(name);
+            }
+            if !HOLDERS.contains(&name.as_str()) {
+                return None;
+            }
+            let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+                return None;
+            };
+            args.args.iter().find_map(|arg| match arg {
+                syn::GenericArgument::Type(inner) => raw_table(inner),
+                _ => None,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn project_wide_indexes_hold_only_metered_tables() {
+    let mut found = Vec::new();
+    for (file, names) in PROJECT_INDEXES {
+        let path = repo_root().join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let parsed = syn::parse_file(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let mut seen = BTreeSet::new();
+        for item in &parsed.items {
+            let (name, types): (String, Vec<(String, &Type)>) = match item {
+                Item::Struct(s) => (
+                    s.ident.to_string(),
+                    (s.fields.iter())
+                        .map(|f| {
+                            let field =
+                                f.ident.as_ref().map_or_else(String::new, |i| i.to_string());
+                            (field, &f.ty)
+                        })
+                        .collect(),
+                ),
+                Item::Type(t) => (t.ident.to_string(), vec![(String::new(), &*t.ty)]),
+                _ => continue,
+            };
+            if !names.contains(&name.as_str()) {
+                continue;
+            }
+            seen.insert(name.clone());
+            for (field, ty) in types {
+                if let Some(raw) = raw_table(ty) {
+                    found.push(format!("{file}: {name} {field}: {raw}"));
+                }
+            }
+        }
+        let missing: Vec<&&str> = names.iter().filter(|n| !seen.contains(**n)).collect();
+        assert!(missing.is_empty(), "{file} defines no {missing:?}");
+    }
+    assert!(
+        found.is_empty(),
+        "keep the tables of the project-wide indexes in `heki_ir::walk::Metered`, whose reads \
+         count toward the shapes of e2e_analysis_bounds:\n{}",
+        found.join("\n")
+    );
+}
+
+/// The written form of `ty` by the names of its types, without paths and lifetimes:
+/// `Option<&[V]>`, `HashMap<K,V,S>`.
+fn type_text(ty: &Type) -> String {
+    match ty {
+        Type::Reference(r) => format!("&{}", type_text(&r.elem)),
+        Type::Slice(s) => format!("[{}]", type_text(&s.elem)),
+        Type::Tuple(t) => {
+            let elems: Vec<String> = t.elems.iter().map(type_text).collect();
+            format!("({})", elems.join(","))
+        }
+        Type::Path(p) => {
+            let Some(last) = p.path.segments.last() else {
+                return String::new();
+            };
+            let args: Vec<String> = match &last.arguments {
+                syn::PathArguments::AngleBracketed(args) => (args.args.iter())
+                    .filter_map(|arg| match arg {
+                        syn::GenericArgument::Type(inner) => Some(type_text(inner)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if args.is_empty() {
+                last.ident.to_string()
+            } else {
+                format!("{}<{}>", last.ident, args.join(","))
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// The types `ty` is written with: itself and the types inside it.
+fn types_in(ty: &Type, out: &mut Vec<String>) {
+    out.push(type_text(ty));
+    match ty {
+        Type::Reference(r) => types_in(&r.elem, out),
+        Type::Slice(s) => types_in(&s.elem, out),
+        Type::Tuple(t) => t.elems.iter().for_each(|e| types_in(e, out)),
+        Type::Path(p) => {
+            for segment in &p.path.segments {
+                if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
+                    for arg in &args.args {
+                        if let syn::GenericArgument::Type(inner) = arg {
+                            types_in(inner, out);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A `Metered` table hands out no way to its collection, so no code reads a table past its
+/// tally: no `Deref`, `AsRef`, or `Borrow` of it, and no public method whose result holds the
+/// collection of its impl (the `C` of `Metered<C, T>`).
+#[test]
+fn metered_tables_hand_out_no_collection() {
+    let file = "crates/heki_ir/src/walk/metered.rs";
+    let text = std::fs::read_to_string(repo_root().join(file)).unwrap();
+    let parsed = syn::parse_file(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let mut found = Vec::new();
+    let mut methods = 0;
+    for item in &parsed.items {
+        let Item::Impl(i) = item else {
+            continue;
+        };
+        let mut held = Vec::new();
+        types_in(&i.self_ty, &mut held);
+        let Some(collection) = held.get(1).filter(|_| held[0].starts_with("Metered<")) else {
+            continue;
+        };
+        if let Some((path, _)) = &i.trait_ {
+            let name = path.segments.last().unwrap().ident.to_string();
+            if ["Deref", "DerefMut", "AsRef", "AsMut", "Borrow", "BorrowMut"]
+                .contains(&name.as_str())
+            {
+                found.push(format!("impl {name}"));
+            }
+            continue;
+        }
+        for member in &i.items {
+            let ImplItem::Fn(m) = member else {
+                continue;
+            };
+            if !matches!(m.vis, syn::Visibility::Public(_)) {
+                continue;
+            }
+            methods += 1;
+            let mut returned = Vec::new();
+            if let syn::ReturnType::Type(_, ty) = &m.sig.output {
+                types_in(ty, &mut returned);
+            }
+            if returned.contains(collection) {
+                found.push(format!("fn {} of Metered<{collection}, _>", m.sig.ident));
+            }
+        }
+    }
+    assert!(
+        methods > 0,
+        "the scan finds the methods of `Metered` in {file}"
+    );
+    assert!(
+        found.is_empty(),
+        "`Metered` hands out its collection: {found:?}"
+    );
+}
