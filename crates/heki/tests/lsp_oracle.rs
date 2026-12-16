@@ -6188,8 +6188,9 @@ fn steps_sentinel_identity() -> Vec<Step> {
 /// and exact again once it does not, and so does it once the metaclass the class names, in a
 /// third module, derives from `ABCMeta`, unsaved and saved. A call on a value joined from the
 /// tested one and a new instance turns with it, and so does a call in a lambda on the value
-/// unpacked from a tuple holding the tested one. The server and the CLI are compared on certainty
-/// and message at each step.
+/// unpacked from a tuple holding the tested one, and a call in another module on what a helper
+/// returns of a value its own test of a class of its module left open. The server and the CLI are
+/// compared on certainty and message at each step.
 fn steps_abc_instance_test() -> Vec<Step> {
     const PLAIN: &str = "from functools import cache\n\nfrom pkg.catalog_meta import CatalogMeta\n\n\nclass Catalog:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n";
     const META: &str = "class CatalogMeta(type):\n    pass\n";
@@ -6200,6 +6201,11 @@ fn steps_abc_instance_test() -> Vec<Step> {
         .replace("class Catalog:", "class Catalog(ABC):");
     let with_meta = PLAIN.replace("class Catalog:", "class Catalog(metaclass=CatalogMeta):");
     let abc_meta = "from abc import ABCMeta\n\n\nclass CatalogMeta(ABCMeta):\n    pass\n";
+    const HELPER: &str = "from functools import cache\n\n\nclass Store:\n    @cache\n    def items(self, key: str) -> list[str]:\n        return [key]\n\n\nclass Source:\n    def store(self) -> Store:\n        return Store()\n\n\ndef chosen(source):\n    if isinstance(source, Source):\n        return source.store()\n    return Store()\n";
+    const CALLER: &str = "from pkg.catalog_helper import chosen\n\n\ndef indirect(source):\n    chosen(source).items(\"k\").append(\"x\")\n";
+    let abstract_source = HELPER
+        .replace("from functools", "from abc import ABC\nfrom functools")
+        .replace("class Source:", "class Source(ABC):");
     vec![
         Step::new(
             "a true isinstance test of a class another module defines leaves its instances",
@@ -6240,6 +6246,24 @@ fn steps_abc_instance_test() -> Vec<Step> {
             vec![save("pkg/catalog_meta.py", META)],
         )
         .reported("pkg/catalog_use.py", REPORTED),
+        Step::new(
+            "a helper returns what its test of a class of its module leaves",
+            vec![
+                Action::Create("pkg/catalog_helper.py", HELPER.to_owned()),
+                Action::Create("pkg/catalog_caller.py", CALLER.to_owned()),
+            ],
+        )
+        .reported("pkg/catalog_caller.py", &[(5, "MUT114")]),
+        Step::new(
+            "the tested class derives from ABC",
+            vec![save("pkg/catalog_helper.py", &abstract_source)],
+        )
+        .reported("pkg/catalog_caller.py", &[(5, "MUT114")]),
+        Step::new(
+            "it derives from nothing again",
+            vec![save("pkg/catalog_helper.py", HELPER)],
+        )
+        .reported("pkg/catalog_caller.py", &[(5, "MUT114")]),
     ]
 }
 
