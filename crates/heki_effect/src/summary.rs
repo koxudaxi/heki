@@ -7315,8 +7315,12 @@ impl<'a> Extractor<'a> {
             .filter(|b| live.block(b.id))
             .flat_map(|b| b.insts.iter().map(move |inst| (b.id, inst)))
             .flat_map(|(at, inst)| {
+                // `G.setdefault("k", v)` stores `v` in the item `G["k"]`, as `G["k"] = v` does.
                 let key = match &inst.kind {
                     InstKind::SubscriptStore { key_const, .. } => key_const.as_deref(),
+                    InstKind::MethodCall { method, args, .. } if method == "setdefault" => {
+                        (args.first()).and_then(|k| ownership::str_const(&self.defs, *k))
+                    }
                     _ => None,
                 };
                 ownership::stores(&inst.kind)
