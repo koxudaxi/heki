@@ -14,6 +14,10 @@ It does not report:
 
 - an attribute declared as a container (`enum: list[Any]`): its truthiness tests emptiness, as
   meant. Its items are not reported either.
+- a value that is a container or `None` at the test, as declared (`union: Sequence[Any]`) or
+  narrowed by `isinstance(v, list)`, a class pattern, or a sequence or mapping pattern
+  (`case [*_] as union: bool(union)`). A value narrowed to `str` is still reported: `""` is
+  falsy.
 - an `is None` test, and `in` on the mapping.
 - a value of a declared union of `bool` and a number that no row declares a JSON value.
 - the result of a call heki cannot resolve, handed a JSON value.
@@ -27,8 +31,9 @@ Its premises:
 
 - **JSON value**: the value is what a declared source gives, followed through copies, sequences,
   and project calls; a `data-key` function ends it. Established.
-- **Falsy scalar**: the declaration does not say the value is a container, so a falsy scalar is
-  a value it can hold, and the test is a truthiness test. Established.
+- **Falsy scalar**: neither the declaration nor a test before the site says the value is a
+  container, so a falsy scalar is a value it can hold, and the test is a truthiness test.
+  Established.
 
 Not part of the claim: whether the data ever holds a falsy value there.
 

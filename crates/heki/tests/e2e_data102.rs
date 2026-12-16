@@ -409,6 +409,204 @@ fn a_default_run_reports_nothing_of_the_pair() {
     assert!(found(&p, &["--select", "ALL"]).is_empty());
 }
 
+/// Values whose kind is fixed at the site: narrowed by a test or a pattern, declared, compared
+/// with a module's set of strings, or kept beside their type (also through a helper's return).
+/// `isinstance(v, int)` still takes a boolean, a list's items still merge, a float or a boolean
+/// still meets the other kind, `""` is falsy, `type(v) is not str` keeps the kinds apart only
+/// where it is false, `type(a) is type(b)` only where it is true, and a kind test of a list says
+/// nothing of its items.
+const NARROWED: &str = r#"import json
+
+VERSION = 1
+PRIMITIVE = frozenset({"null", "boolean", "int"})
+NAMES = ("null", "boolean")
+
+
+def version_of(path):
+    version = json.loads(path.read_text()).get("version")
+    if type(version) is not int or version != VERSION:
+        raise ValueError(path)
+    return version
+
+
+def unchanged(path, other):
+    value = json.loads(path.read_text())
+    if type(value) is not type(other):
+        return False
+    return value == other
+
+
+def same_kind(path, other):
+    value = json.loads(path.read_text())
+    return type(other) is type(value) and value == other
+
+
+def is_primitive(path):
+    match json.loads(path.read_text()):
+        case str() as name:
+            return name in PRIMITIVE
+    return False
+
+
+def is_name(path):
+    data = json.loads(path.read_text())
+    if isinstance(data, str):
+        return data in NAMES
+    return False
+
+
+def in_constant(path):
+    return json.loads(path.read_text()) in PRIMITIVE
+
+
+def keyed(name: str):
+    return {name}
+
+
+def passes_to_a_str_parameter(path):
+    return keyed(json.loads(path.read_text()))
+
+
+def tag_key(value):
+    return (type(value), value)
+
+
+def same_tag(a, b):
+    return tag_key(a) == tag_key(b)
+
+
+def distinct(path):
+    return len({tag_key(v) for v in json.loads(path.read_text())["enum"]})
+
+
+def matches(path, other):
+    return same_tag(json.loads(path.read_text())["const"], other)
+
+
+def members(path):
+    return {(type(v).__name__, v) for v in json.loads(path.read_text())["enum"]}
+
+
+def is_union(path):
+    match json.loads(path.read_text()):
+        case [*_] as union:
+            return bool(union) and all(isinstance(x, str) for x in union)
+        case {"type": _} as schema:
+            return bool(schema)
+    return False
+
+
+def is_list(path):
+    data = json.loads(path.read_text())
+    if isinstance(data, list):
+        return bool(data)
+    return False
+
+
+def a_float(path, limit):
+    value = json.loads(path.read_text())
+    if isinstance(value, float):
+        return value == limit  # DATA102
+    return False
+
+
+def blank(path):
+    return json.loads(path.read_text()) in (None, "")
+
+
+def known(path, names: dict[str, str]):
+    return json.loads(path.read_text()) in names
+
+
+def a_bool(path):
+    match json.loads(path.read_text()):
+        case bool() as flag:
+            return flag == 1  # DATA102
+    return False
+
+
+def differs(path, other):
+    value = json.loads(path.read_text())
+    return type(value) is not type(other)
+
+
+def logged(path):
+    value = json.loads(path.read_text())
+    if type(value) is not int:
+        print(value)
+    return str(value)
+
+
+def favorite(path):
+    flag = json.loads(path.read_text()).get("favorite")
+    return bool(flag) if isinstance(flag, bool) else None
+
+
+def all_flags(path):
+    flags = json.loads(path.read_text())
+    if type(flags) is not list:
+        raise ValueError(path)
+    return True in flags  # DATA102
+
+
+def equivalent(path, expected):
+    value = json.loads(path.read_text())
+    if type(expected) is type(value) and isinstance(value, str):
+        return value.casefold() == expected.casefold()
+    return value == expected  # DATA102
+
+
+def not_a_string(path):
+    value = json.loads(path.read_text())
+    if type(value) is not str:
+        return value == 1  # DATA102
+    return False
+
+
+def an_int(path):
+    value = json.loads(path.read_text())
+    if isinstance(value, int):
+        return value == 1  # DATA102
+    return False
+
+
+def a_list(path, other):
+    data = json.loads(path.read_text())
+    if isinstance(data, list):
+        return data == other  # DATA102
+    return False
+
+
+def a_string(path):
+    data = json.loads(path.read_text())
+    if isinstance(data, str):
+        return "set" if data else "empty"  # DATA103
+    return None
+
+
+def labelled(path):
+    return {("value", v) for v in json.loads(path.read_text())["enum"]}  # DATA102
+
+
+def whole(path):
+    data = json.loads(path.read_text())
+    if not data:  # DATA103
+        return False
+    return isinstance(data, dict)
+"#;
+
+#[test]
+fn a_value_narrowed_declared_or_kept_beside_its_type_is_no_site() {
+    let p = Project::new("data102_narrowed");
+    p.write("pyproject.toml", SELECTED)
+        .write("pkg/__init__.py", "")
+        .write("pkg/narrowed.py", NARROWED);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked("pkg/narrowed.py", NARROWED, &["DATA102", "DATA103"]))
+    );
+}
+
 /// Callees whose own JSON or typed value is independent of a parameter: `passes_on` hands its
 /// parameter only back, `tests_typed` tests only a typed value of its own, and `returns_typed`
 /// returns one. A JSON value passed to them reaches no site through them.
