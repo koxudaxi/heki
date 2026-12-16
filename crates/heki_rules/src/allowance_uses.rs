@@ -7,7 +7,7 @@
 
 use crate::selection::RuleSelection;
 use heki_env::{
-    EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, NameEntry, UnusedAllowances,
+    AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnusedAllowances,
 };
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
@@ -274,8 +274,8 @@ pub(crate) enum Allowing<'c> {
     Imports(&'c [String]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     Exclusions(&'c [ImportExclusion]),
-    /// Names of class attributes and module globals, by pattern or names table.
-    Names(&'c [NameEntry]),
+    /// Names of class attributes and module globals, by pattern, attribute table or names table.
+    Names(&'c [AttributeEntry]),
 }
 
 impl<'c> Allowing<'c> {
@@ -286,7 +286,7 @@ impl<'c> Allowing<'c> {
             Self::Classes(entries) => entries.iter().map(heki_env::ClassEntry::text).collect(),
             Self::Imports(entries) => entries.iter().map(String::as_str).collect(),
             Self::Exclusions(entries) => entries.iter().map(ImportExclusion::text).collect(),
-            Self::Names(entries) => entries.iter().map(NameEntry::text).collect(),
+            Self::Names(entries) => entries.iter().map(AttributeEntry::text).collect(),
         }
     }
 }

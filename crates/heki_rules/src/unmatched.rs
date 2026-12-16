@@ -35,8 +35,8 @@ use heki_effect::{
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
-    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NameEntry, NamesTable, PairTable,
-    PassedTo, Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
+    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
+    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -280,8 +280,6 @@ enum Listed<'c> {
     /// The targets of a `call-owners` contract: functions, and attribute tables naming methods.
     CallTargets(&'c [CallOwnerTarget]),
     Attributes(&'c [AttributeEntry]),
-    /// A read or write list of an effect boundary: patterns and tables of module names.
-    Names(&'c [NameEntry]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     ImportExclusions(&'c [ImportExclusion]),
     Scopes(&'c [ScopeEntry]),
@@ -385,12 +383,6 @@ impl<'c> Listed<'c> {
                     AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
                     AttributeEntry::Table(table) => (e.text(), Some(TableOf::Attribute(e, table))),
                     AttributeEntry::Names(table) => (e.text(), Some(TableOf::Names(table))),
-                })
-                .collect(),
-            Self::Names(entries) => (entries.iter())
-                .map(|e| match e {
-                    NameEntry::Pattern(pattern) => (pattern.as_str(), None),
-                    NameEntry::Names(table) => (e.text(), Some(TableOf::Names(table))),
                 })
                 .collect(),
             Self::ImportExclusions(entries) => (entries.iter())
@@ -617,22 +609,22 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             ),
             (
                 "effect-boundaries.forbid-writes",
-                Listed::Names(&r.forbid_writes),
+                Listed::Attributes(&r.forbid_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-writes",
-                Listed::Names(&r.allow_writes),
+                Listed::Attributes(&r.allow_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.forbid-reads",
-                Listed::Names(&r.forbid_reads),
+                Listed::Attributes(&r.forbid_reads),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-reads",
-                Listed::Names(&r.allow_reads),
+                Listed::Attributes(&r.allow_reads),
                 Attribute,
             ),
             (
@@ -1246,6 +1238,15 @@ fn two_readings<'e>(decls: &ProjectDecls, entry: &'e str) -> Option<(&'e str, &'
     None
 }
 
+/// Whether the entries of the key `context` guard reads: a read guards the reads of a key, so a
+/// key only read exists for them.
+fn guards_reads(context: &str) -> bool {
+    matches!(
+        context,
+        "read-owners.targets" | "effect-boundaries.forbid-reads"
+    )
+}
+
 /// The entries of the contracts that match nothing in the analyzed files, one per kind, key,
 /// text, and what the names of a `{...}` group that match nothing name none of, in
 /// configuration order.
@@ -1534,7 +1535,7 @@ fn unmatched_attributes<'a>(
         .expect("an attribute table names classes")
         .text();
     let attributes = table.attributes_glob().unwrap_or_default();
-    let with_dict_reads = context == "read-owners.targets";
+    let with_dict_reads = guards_reads(context);
     // The writes of the selection, one for each key a target tells apart, so an `exclude` entry
     // is matched with the key it or the table names.
     let mut writes: Vec<(&ContractTarget, &str, &str, Option<&str>)> = Vec::new();
@@ -2055,11 +2056,7 @@ fn judge_attribute<'a>(
     if let Some((class_part, _)) = items_target(entry, names_class) {
         return judge_items(cx, names, (section, context), entry, class_part);
     }
-    // A read target guards the reads of a key, so a key only read exists for it.
-    let with_dict_reads = matches!(
-        context,
-        "read-owners.targets" | "effect-boundaries.forbid-reads"
-    );
+    let with_dict_reads = guards_reads(context);
     let (base, item) = match split_item(entry) {
         Some((base, _)) => (base, &entry[base.len()..]),
         None => (entry, ""),

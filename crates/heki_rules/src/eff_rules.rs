@@ -7,9 +7,9 @@ use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
     call_verb, called_members, contract_places, counts_references, group_texts,
-    helper_changes_field, initializes_itself, parse_call_targets, parse_read_targets,
-    parse_targets, project_classes, reports_unresolved, site_callee, split_item, write_attribute,
-    write_hits,
+    helper_changes_field, initializes_itself, member_text, parse_call_targets, parse_read_targets,
+    parse_targets, project_classes, read_name, reports_unresolved, site_callee, split_item,
+    write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -35,7 +35,7 @@ use heki_effect::{
     initializes_own_self,
 };
 use heki_env::{
-    AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, NameEntry, PassedTo, ScopeEntry,
+    AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
@@ -2117,9 +2117,13 @@ impl Boundary {
         let ((key, position), entry) = self.write_entries().find(|(_, t)| {
             t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !own_init(t)
         })?;
-        // `Class.attr` of `Class.attr["key"]`, the class of `Class["key"]`.
-        let (container, _) = split_item(&entry.text)?;
-        (!allowed).then(|| (container.to_owned(), (key, position)))
+        // `Class.attr` of `Class.attr["key"]`, the class of `Class["key"]`, the member written
+        // of a table.
+        let container = match entry.is_table() {
+            true => member_text(&w.class_qualname, &w.attr, None),
+            false => split_item(&entry.text)?.0.to_owned(),
+        };
+        (!allowed).then_some((container, (key, position)))
     }
 
     /// Whether the boundary checks writes (`forbid-writes`).
@@ -2430,25 +2434,21 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
             return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
         }
-        let external_reads = b
-            .forbid_reads
-            .iter()
-            .map(|t| FunctionMatcher::named(t.pattern(), "effect-boundaries.forbid-reads"))
+        let external_reads = (b.forbid_reads.iter())
+            .map(|t| FunctionMatcher::named(read_name(t), "effect-boundaries.forbid-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let external_reads =
             FunctionMatchers::new(external_reads, "effect-boundaries.forbid-reads")?;
         let read_holders = (b.forbid_reads.iter())
-            .map(NameEntry::pattern)
             .map(|t| {
-                let holder = t.strip_suffix(".*");
+                let holder = t.pattern().and_then(|t| Some((t.strip_suffix(".*")?, t)));
                 holder
-                    .map(|h| NamePart::new(h, t, "effect-boundaries.forbid-reads"))
+                    .map(|(h, t)| NamePart::new(h, t, "effect-boundaries.forbid-reads"))
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let targets = |listed: &[NameEntry], context: &'static str| {
-            let entries: Vec<AttributeEntry> = listed.iter().map(AttributeEntry::from).collect();
-            parse_targets(cx, &all_classes, &entries, context, context)
+        let targets = |entries: &[AttributeEntry], context: &'static str| {
+            parse_targets(cx, &all_classes, entries, context, context)
         };
         let overrides = Overrides::Project(cx);
         let (passed_to, _) = split_scopes(&b.scopes);
@@ -2462,14 +2462,13 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         };
         let forbid_writes = targets(&b.forbid_writes, "effect-boundaries.forbid-writes")?;
         let allow_writes = targets(&b.allow_writes, "effect-boundaries.allow-writes")?;
-        let read_targets = |listed: &[NameEntry], context: &'static str| {
-            let entries: Vec<AttributeEntry> = listed.iter().map(AttributeEntry::from).collect();
-            parse_read_targets(cx, &all_classes, &entries, context, context)
+        let read_targets = |entries: &[AttributeEntry], context: &'static str| {
+            parse_read_targets(cx, &all_classes, entries, context, context)
         };
         let forbid_reads = read_targets(&b.forbid_reads, "effect-boundaries.forbid-reads")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
         let external_allow_reads = (b.allow_reads.iter())
-            .map(|t| FunctionMatcher::named(t.pattern(), "effect-boundaries.allow-reads"))
+            .map(|t| FunctionMatcher::named(read_name(t), "effect-boundaries.allow-reads"))
             .collect::<Result<Vec<_>, _>>()?;
         let call_texts: Vec<CallTargetText> = (b.forbid_calls.iter())
             .map(|t| CallTargetText::pattern(t))
@@ -3798,16 +3797,22 @@ fn note_environment(
     found.sites.insert(site);
 }
 
-/// The target of a reported write or read: the `forbid-writes` or `forbid-reads` entry it
-/// matches, with a glob attribute part replaced by the attribute (`DataModel.*` ->
-/// `DataModel.fields`), so accesses on a subclass instance keep the class the configuration
-/// names.
-fn forbidden_text(entry: &str, attr: &str) -> String {
-    match split_last_dot(entry) {
-        Some((class, pattern)) if has_glob_syntax(pattern) => {
-            format!("{class}.{attr}")
+/// The target of a reported write or read of the member `attr` of `class`: the `forbid-writes`
+/// or `forbid-reads` entry `t` it matches, with a glob attribute part replaced by the attribute
+/// (`DataModel.*` -> `DataModel.fields`), so accesses on a subclass instance keep the class the
+/// configuration names. An entry with a key and an items target name themselves, and an
+/// attribute table, whose text names no one member, names the member ([`member_text`]).
+fn forbidden_text(t: &ContractTarget, class: &str, attr: &str) -> String {
+    if t.is_table() {
+        return member_text(class, attr, t.key.as_deref());
+    }
+    match split_last_dot(&t.text) {
+        Some((holder, pattern))
+            if t.key.is_none() && !t.names_items() && has_glob_syntax(pattern) =>
+        {
+            format!("{holder}.{attr}")
         }
-        _ => entry.to_owned(),
+        _ => t.text.clone(),
     }
 }
 
@@ -5193,10 +5198,7 @@ impl<'a> Reach<'a> {
         // Named as the attribution charges the write.
         let (charged, forbidden) = write_hits(cx.decls, function, &b.forbid_writes, w);
         if let Some((position, t)) = forbidden.into_iter().find(|(_, t)| !own_init(t)) {
-            let text = match &t.key {
-                None if !t.names_items() => forbidden_text(&t.text, &charged.attr),
-                _ => t.text.clone(),
-            };
+            let text = forbidden_text(t, &charged.class_qualname, &charged.attr);
             buckets.push((
                 WriteBucket::Forbidden(text),
                 Some(("forbid-writes", position)),
@@ -5724,7 +5726,7 @@ impl<'a> Reach<'a> {
             allowing.for_each(|(position, _)| b.marks.reads.set(position));
             return;
         }
-        let text = forbidden_text(&b.forbid_reads[position].text, &r.attr);
+        let text = forbidden_text(&b.forbid_reads[position], &r.class_qualname, &r.attr);
         let (nodes, edges) = (&self.nodes, &self.edges);
         if let Some((len, chain)) = route
             && let Some(found) = self.reads.get_mut(&text)

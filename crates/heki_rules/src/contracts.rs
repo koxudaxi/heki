@@ -28,8 +28,7 @@ use heki_effect::{
     OverrideRoles, ProjectDecls, TypedWrites,
 };
 use heki_env::{
-    AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, NameEntry, PassedTo,
-    ScopeEntry,
+    AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
@@ -321,9 +320,10 @@ impl ExternalNames {
         let call_owners = (config.call_owners.iter())
             .flat_map(|r| r.targets.iter().filter_map(CallOwnerTarget::pattern));
         // A selector table names members of project classes only, no name outside the project.
-        let read_owners: Vec<String> = (config.read_owners.iter())
-            .flat_map(|r| r.targets.iter().filter_map(AttributeEntry::pattern))
-            .map(str::to_owned)
+        let read_names: Vec<&str> = (config.effect_boundaries.iter())
+            .flat_map(|b| &b.forbid_reads)
+            .chain(config.read_owners.iter().flat_map(|r| &r.targets))
+            .filter_map(AttributeEntry::pattern)
             .collect();
         let write_owners: Vec<String> = (config.write_owners.iter())
             .flat_map(|r| r.targets.iter().filter_map(AttributeEntry::pattern))
@@ -340,16 +340,7 @@ impl ExternalNames {
                 .collect(),
                 "effect-boundaries.forbid-calls",
             ),
-            reads: matchers(
-                (config
-                    .effect_boundaries
-                    .iter()
-                    .flat_map(|b| &b.forbid_reads))
-                .map(NameEntry::pattern)
-                .chain(read_owners.iter().map(String::as_str))
-                .collect(),
-                "effect-boundaries.forbid-reads",
-            ),
+            reads: matchers(read_names, "effect-boundaries.forbid-reads"),
             writes: matchers(
                 write_owners.iter().map(String::as_str).collect(),
                 "write-owners.targets",
@@ -488,7 +479,7 @@ impl ConfigContracts {
         let boundary_reads = |reporting: bool| -> Vec<MemberPattern> {
             (config.effect_boundaries.iter())
                 .filter(|b| !reporting || b.unresolved.as_deref() == Some("report"))
-                .flat_map(|b| b.forbid_reads.iter().map(NameEntry::pattern))
+                .flat_map(|b| b.forbid_reads.iter().map(AttributeEntry::member_text))
                 .filter_map(|t| {
                     last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok()
                 })
@@ -518,12 +509,12 @@ impl ConfigContracts {
         let reads = namespace_patterns(
             (config.effect_boundaries.iter())
                 .flat_map(|b| b.forbid_reads.iter().chain(&b.allow_reads))
-                .map(|t| t.pattern()),
+                .filter_map(AttributeEntry::pattern),
         );
         let writes = namespace_patterns(
             (config.effect_boundaries.iter())
                 .flat_map(|b| b.forbid_writes.iter().chain(&b.allow_writes))
-                .map(|t| t.pattern()),
+                .filter_map(AttributeEntry::pattern),
         );
         Ok(Self {
             ownership: declares_ownership(config),
@@ -1166,7 +1157,7 @@ pub(crate) struct ConfiguredName<'c> {
 /// by (effects and messages are no names).
 pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     /// An entry as written, with the pattern it reads as: a table of module names reads as
-    /// its module glob and its name ([`NameEntry::pattern`]).
+    /// its module glob and its name ([`AttributeEntry::pattern`]).
     type Named<'c> = (&'c str, &'c str);
     fn add<'c>(
         out: &mut Vec<ConfiguredName<'c>>,
@@ -1196,9 +1187,6 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     fn texts(entries: &[String]) -> Vec<Named<'_>> {
         entries.iter().map(|t| (t.as_str(), t.as_str())).collect()
-    }
-    fn names(entries: &[NameEntry]) -> Vec<Named<'_>> {
-        entries.iter().map(|e| (e.text(), e.pattern())).collect()
     }
     fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
         (entries.iter())
@@ -1262,11 +1250,11 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         let lists = [
             ("scopes", scopes(&r.scopes)),
             ("exclude", functions(&r.exclude)),
-            ("forbid-writes", names(&r.forbid_writes)),
-            ("forbid-reads", names(&r.forbid_reads)),
+            ("forbid-writes", targets(&r.forbid_writes)),
+            ("forbid-reads", targets(&r.forbid_reads)),
             ("forbid-calls", texts(&r.forbid_calls)),
-            ("allow-writes", names(&r.allow_writes)),
-            ("allow-reads", names(&r.allow_reads)),
+            ("allow-writes", targets(&r.allow_writes)),
+            ("allow-reads", targets(&r.allow_reads)),
             ("allow-calls", functions(&r.allow_calls)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);
