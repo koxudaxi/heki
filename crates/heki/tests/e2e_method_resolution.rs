@@ -337,6 +337,167 @@ fn a_name_a_class_body_binds_hides_the_methods_of_its_bases() {
     );
 }
 
+const QUIET: &str = r#"class Quiet:
+    def flush(self):
+        return None
+"#;
+
+/// Subclasses, in another module, of `Quiet` (whose `flush` does not wait) and of `Backend`
+/// (whose `flush` waits), defining `flush` on some paths through their bodies.
+const DEFINED_ON_SOME_PATHS: &str = r#"import sys
+import time
+from typing import TYPE_CHECKING
+
+from pkg.backend import Backend
+from pkg.quiet import Quiet
+
+
+class Platform(Quiet):
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+
+
+class Skipping(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            pass
+
+
+class Waiting(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(2)
+
+
+class Locked(Quiet):
+    try:
+        import fcntl
+
+        def flush(self):
+            time.sleep(1)
+    except ImportError:
+        pass
+
+
+class Split(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+    else:
+        def flush(self):
+            pass
+
+
+class Silent(Backend):
+    if sys.platform == "win32":
+        def flush(self):
+            pass
+    else:
+        def flush(self):
+            return None
+
+
+class Typed(Backend):
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+
+
+class Checked(Quiet):
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+    else:
+        def flush(self):
+            time.sleep(1)
+
+
+class Plain(Quiet):
+    def flush(self):
+        time.sleep(1)
+
+
+class Only:
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+
+
+class Child(Platform):
+    def flush(self):
+        super().flush()
+
+
+async def the_issue():
+    Platform().flush()  # EFF101 [heuristic]
+
+
+async def the_base_method_on_the_other_paths():
+    Skipping().flush()  # EFF101 [heuristic]
+
+
+async def every_path_waits():
+    Waiting().flush()  # EFF101
+
+
+async def a_handler_leaves_it_unbound():
+    Locked().flush()  # EFF101 [heuristic]
+
+
+async def through_the_class(obj):
+    Platform.flush(obj)  # EFF101 [heuristic]
+
+
+async def on_a_parameter(p: Platform):
+    p.flush()  # EFF101 [heuristic]
+
+
+async def through_super():
+    Child().flush()  # EFF101 [heuristic]
+
+
+async def both_branches():
+    Split().flush()  # EFF101 [heuristic]
+
+
+async def both_branches_quiet():
+    Silent().flush()
+
+
+async def only_for_type_checkers():
+    Typed().flush()  # EFF101
+
+
+async def the_runtime_branch():
+    Checked().flush()  # EFF101
+
+
+async def on_every_path():
+    Plain().flush()  # EFF101
+
+
+async def raises_on_the_other_paths():
+    Only().flush()  # EFF101
+"#;
+
+/// A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a
+/// `try` whose handler finishes the body) leaves the bases' method of the name on the others:
+/// both are candidates, and the call is exact only when both wait. Defined on both branches of
+/// an `if`, the name holds one of the class's `def`s, never the base's. A `def` under
+/// `if TYPE_CHECKING:` never runs: the base's method does (the `else:` branch's `def` runs on
+/// every path). A path where no class binds the name raises at the call.
+#[test]
+fn a_def_on_some_paths_leaves_the_bases_method_on_the_others() {
+    check_marks(
+        "defined_on_some_paths",
+        &[
+            ("pkg/backend.py", BACKEND),
+            ("pkg/quiet.py", QUIET),
+            ("pkg/stores.py", DEFINED_ON_SOME_PATHS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time

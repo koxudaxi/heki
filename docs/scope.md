@@ -291,7 +291,10 @@ A method name a class along the MRO binds in its body, before any class defining
 object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)
 leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
 method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method, and a
-binding under `if TYPE_CHECKING:` binds nothing.
+binding under `if TYPE_CHECKING:` binds nothing. A `def` the class body runs on some paths only
+(under `if sys.platform == "win32":`, in a `try` whose handler finishes the body) leaves the
+definition after it a candidate too: the call is exact only when every candidate gives the same
+fact.
 
 Two more cases stay quiet by design:
 
