@@ -832,6 +832,13 @@ fn recompute(
             &mut s,
         );
     }
+    if index.opt_in.path_changes {
+        crate::fs_paths::must_changes_through_calls(
+            index,
+            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
+            &mut s,
+        );
+    }
     if index.opt_in.kept_values {
         must_reads_through_self_calls(
             index,
@@ -1855,6 +1862,51 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
     if let Some(must) = &mut s.must_exec {
         let crate::MustExec { effects, given, .. } = &mut **must;
         given.retain(|c| effects.get(&c.effect).is_none());
+    }
+}
+
+/// One implementation a call runs whenever it is made ([`ProjectIndex::must_targets`]): the
+/// facts its body gives the caller, and the hops leading to it.
+pub struct MustTarget<'s> {
+    pub bc: &'s BoundCallee,
+    pub facts: &'s EffectSummary,
+    pub lead: Vec<Arc<CallHop>>,
+    /// [`rewrites`] of the callee's chains.
+    pub rewrite: bool,
+}
+
+impl ProjectIndex {
+    /// The implementations the call at `site` (in file `path`) runs there, when they are every
+    /// implementation it can run and each runs its body at the call as written: the call runs
+    /// its targets there, on the caller's thread or task, and is complete
+    /// ([`CallSite::complete`]); each target but an abstract method (which never runs) runs at
+    /// the call, has no decorator that may replace it, and its name is bound once. `None` when a
+    /// step fails.
+    pub fn must_targets<'s>(&'s self, path: &Path, site: &'s CallSite) -> Option<Vec<MustTarget<'s>>> {
+        if !site.runs_targets_here() || !site.complete {
+            return None;
+        }
+        let mut out = Vec::new();
+        for bc in site.project_callees() {
+            let callee = self.summary(&bc.callee)?;
+            if callee.is_abstract() {
+                continue;
+            }
+            let as_written = runs_at_call(callee, site)
+                && !callee.decorator_may_replace
+                && !callee.must_exec.as_ref().is_some_and(|m| m.bound_twice);
+            if !as_written {
+                return None;
+            }
+            let d = (self.delivery(site, callee)).filter(|d| d.into == crate::Facts::Body)?;
+            out.push(MustTarget {
+                bc,
+                facts: callee.facts(d.from)?,
+                lead: lead_hops(site, path, &bc.callee, d.via),
+                rewrite: rewrites(callee, d.from),
+            });
+        }
+        Some(out)
     }
 }
 

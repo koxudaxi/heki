@@ -16,6 +16,7 @@ use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::fresh;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
+use crate::fs_paths;
 use crate::held;
 use crate::imports::{ImportSite, module_imports};
 use crate::infer::CellKey;
@@ -846,6 +847,11 @@ fn absorb_class_body(
         acq.on_every_return &= ran.returned;
     }
     into.absorb_lock_facts(locks);
+    // A change the body makes whenever it returns is one the function makes when the body has
+    // returned whenever the function does.
+    if ran.returned {
+        into.absorb_path_changes(body.path_changes);
+    }
     into.absorb_exclusive_uses(body.exclusive.into_iter().flat_map(|uses| *uses));
     into.refresh_typed_field_writes(func);
 }
@@ -1182,6 +1188,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     }
     into.capacity_waits.extend(other.capacity_waits);
     into.absorb_lock_facts(other.locks);
+    into.absorb_path_changes(other.path_changes);
     into.absorb_exclusive_uses(other.exclusive.into_iter().flat_map(|uses| *uses));
     into.refresh_typed_field_writes(func);
 }
@@ -4692,6 +4699,9 @@ impl<'a> Extractor<'a> {
         if self.opt_in.task_scopes {
             self.task_scope_facts();
         }
+        if self.opt_in.path_changes {
+            self.path_change_facts();
+        }
         if self.opt_in.call_cycles {
             self.summary.error_report = cli_boundary::of_function(self.shape, self.cx, &self.types);
         }
@@ -5079,6 +5089,23 @@ impl<'a> Extractor<'a> {
     /// The task scopes a context-manager generator holds at its yields
     /// ([`EffectSummary::task_scopes`]; [`EffectSummary::holds_task_scope`] before the calls of
     /// project context managers are joined).
+    /// The paths the function changes itself whenever it returns normally
+    /// (`EffectSummary::path_changes`, [`fs_paths::own_changes`]); the propagation adds those
+    /// of its calls.
+    fn path_change_facts(&mut self) {
+        let px = fs_paths::PathCx {
+            tcx: self.cx,
+            shape: self.shape,
+            key: self.key,
+            types: &self.types,
+        };
+        let every = |at| self.must_run.get(&at).is_some_and(|run| run.called);
+        let changes = fs_paths::own_changes(&px, &self.live, self.path, every);
+        if !changes.0.is_empty() {
+            self.summary.path_changes = Some(Box::new(changes));
+        }
+    }
+
     fn task_scope_facts(&mut self) {
         if self.f.owner_class.is_some()
             && matches!(self.f.name.as_str(), "__aenter__" | "__enter__")
@@ -8285,7 +8312,8 @@ impl<'a> Extractor<'a> {
         if self.opt_in.locks {
             self.lock_acquired((bb, index), kind, span);
         }
-        if self.opt_in.locks || self.opt_in.exclusive {
+        // `EFF125` asks whether a function may bind the name of a path its caller holds open.
+        if self.opt_in.locks || self.opt_in.exclusive || self.opt_in.path_changes {
             self.name_rebound(kind);
         }
         if self.opt_in.exclusive {

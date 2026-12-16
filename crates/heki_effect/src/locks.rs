@@ -418,25 +418,14 @@ impl crate::ProjectIndex {
         site: &CallSite,
         lock: &ObjRef,
     ) -> Option<LockAcquire> {
-        if !site.runs_targets_here() || !site.complete {
-            return None;
-        }
         let mut first = None;
-        for bc in site.project_callees() {
-            let callee = self.summary(&bc.callee)?;
-            if callee.is_abstract() {
-                continue;
-            }
-            let as_written = callgraph::runs_at_call(callee, site)
-                && !callee.decorator_may_replace
-                && !callee.must_exec.as_ref().is_some_and(|m| m.bound_twice);
-            if !as_written {
-                return None;
-            }
-            let d = (self.delivery(site, callee)).filter(|d| d.into == crate::Facts::Body)?;
-            let facts = callee.facts(d.from)?;
-            let lead = callgraph::lead_hops(site, path, &bc.callee, d.via);
-            let rewrite = callgraph::rewrites(callee, d.from);
+        for target in self.must_targets(path, site)? {
+            let callgraph::MustTarget {
+                bc,
+                facts,
+                lead,
+                rewrite,
+            } = target;
             let taken = (facts.lock_facts().acquires.iter())
                 .filter(|(name, acq)| {
                     acq.on_every_return && !may_rebind(facts, name) && !may_give_back(facts, name)
