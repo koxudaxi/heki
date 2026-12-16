@@ -243,6 +243,19 @@ class Copied:
     flush = Stored.flush
 
 
+class Remote:
+    def get(self, key):
+        time.sleep(1)
+
+
+class Cache(dict, Remote):
+    pass
+
+
+class Local(Cache):
+    lookup = Cache.get
+
+
 async def alias():
     Memory().flush()
 
@@ -297,13 +310,18 @@ async def super_past_a_function_a_class_binds():
 
 async def a_method_the_module_stores_again():
     Copied().flush()
+
+
+async def a_member_a_library_base_defines_first():
+    Local().lookup("key")
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
 /// hides the bases' methods of the name: an alias of a method of the body runs that method, an
 /// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
-/// class's lookup finds (unless the module stores it on that class again), and a function of
-/// the module (`flush = close`, read before the body's `def close`) that function. Any other
+/// class's lookup finds (unless the module stores it on that class again or a library base such
+/// as `dict` may define it first), and a function of the module (`flush = close`, read before
+/// the body's `def close`) that function. Any other
 /// binding holds an object heki does not name, also for a subclass of a class binding it and
 /// for `super()` past a class binding a function: the base's method is one candidate, no exact
 /// claim. A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.

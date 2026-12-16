@@ -10673,11 +10673,23 @@ impl ProjectDecls {
     }
 
     /// Whether the first class along the MRO of `class` (past it with `skip_self`) binding `name`
-    /// binds it to an object the lookup of a `def` does not name ([`Self::first_lookup`]): a call
-    /// may then run another object than the definition found.
-    pub(crate) fn binds_unnamed(&self, class: &str, name: &str, skip_self: bool) -> bool {
-        let (own, _) = self.first_lookup(class, name, skip_self, Chase::Reexports);
-        matches!(own, Own::Named | Own::Member(..) | Own::Other)
+    /// binds it to an object the lookup of a `def` does not name ([`Self::first_lookup`]), named
+    /// objects ([`Self::class_aliases`]) counted with `named`: a call may then run another object
+    /// than the definition found.
+    pub(crate) fn binds_unnamed(
+        &self,
+        class: &str,
+        name: &str,
+        skip_self: bool,
+        named: bool,
+    ) -> bool {
+        match self
+            .first_lookup(class, name, skip_self, Chase::Reexports)
+            .0
+        {
+            Own::Named => named,
+            own => matches!(own, Own::Member(..) | Own::Other),
+        }
     }
 
     /// The first binding of `name` along the MRO of `class` with the bases chased as `how` says,
@@ -19035,8 +19047,9 @@ impl<'a> TypeCtx<'a> {
                         self.asker(),
                     )
             }
+            // The class alias lookup resolved a name bound to named objects.
             Recv::Ref(owner) if self.project.is_project_class(owner) => {
-                !self.project.binds_unnamed(owner, method, false)
+                !self.project.binds_unnamed(owner, method, false, false)
                     && !self.project.call_rebound(
                         &format!("{}.{method}", self.project.canonical(owner)),
                         self.asker(),
@@ -19067,7 +19080,7 @@ impl<'a> TypeCtx<'a> {
                 !self
                     .project
                     .lookup_rebound(&mro[after..], method, self.asker())
-                    && !self.project.binds_unnamed(&owner, method, true)
+                    && !self.project.binds_unnamed(&owner, method, true, true)
                     && !matches!(callee, Callee::External(symbol) if self.runs_replaced(&owner, symbol))
             }
         }
