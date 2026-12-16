@@ -795,8 +795,9 @@ pub(crate) fn origins_of<'i>(
         }
     }
     // An object the function did not make, stored in the item, may be what a read of the item
-    // returns (`G["k"] = shared`, then `return G["k"]`): asked once, by the walk from the
-    // returns (only theirs is read).
+    // returns (`G["k"] = shared`, then `return G["k"]`), and so may one it made and stores in
+    // another place too (`G["k"] = rows`, `other["k"] = rows`): asked once, by the walk from
+    // the returns (only theirs is read).
     let item_of = |c: VarId, key: Option<&str>, g: &str, k: &str| {
         key == Some(k) && matches!(source(c), Some(Source::Held(Holder::Global(n))) if n == g)
     };
@@ -804,9 +805,10 @@ pub(crate) fn origins_of<'i>(
         && let Some(Some((g, k))) = slots.first()
     {
         shared |= kept.iter().any(|(v, into)| {
-            (into.iter()).any(|(place, _, key)| {
-                matches!(place, Place::Object(c) if item_of(*c, *key, g, k)) && !fresh(*v)
-            })
+            let in_item = |(place, _, key): &(Place<'_>, heki_ir::BlockId, Option<&str>)| {
+                matches!(place, Place::Object(c) if item_of(*c, *key, g, k))
+            };
+            into.iter().any(in_item) && (!fresh(*v) || !into.iter().all(in_item))
         });
     }
     out.known.held |= !slots.is_empty();
