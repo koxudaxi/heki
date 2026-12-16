@@ -2002,14 +2002,14 @@ fn one_of_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
     index: &ProjectIndex,
     path: &Path,
     site: &CallSite,
-    of: u8,
+    of: u16,
     e: ExecEffectKind,
     caller_binds: bool,
     steps: &mut Steps<'_, G>,
 ) -> Option<SiteMust> {
     let members = (sites_of_call(&index.files[path].call_sites, site).iter())
         .filter_map(|s| Some((s, s.one_of?.at)));
-    let mut seen: Vec<u8> = Vec::new();
+    let mut seen: Vec<u16> = Vec::new();
     let mut out = SiteMust::default();
     for (member, at) in members {
         if !seen.contains(&at) {

@@ -8711,8 +8711,8 @@ impl<'a> Extractor<'a> {
         call: &Call<'_>,
     ) {
         self.alternative_calls.insert((bb, index));
-        let of = u8::try_from(alternatives.len()).unwrap_or(u8::MAX);
-        for (at, alternative) in (0..=u8::MAX).zip(alternatives) {
+        let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
+        for (at, alternative) in (0..=u16::MAX).zip(alternatives) {
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
             self.call_inst((bb, index), name, alternative, call);
