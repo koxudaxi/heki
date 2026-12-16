@@ -992,6 +992,21 @@ def one_call_with_many_string_arguments(n: int) -> str:
     return "\n".join([*lines, ")"]) + "\n"
 
 
+def nested_builders(n: int) -> str:
+    """Classes each holding a nested class of one name (`class Meta`, `class Config`) with a
+    private method, as generated models do: the methods a selector table of `call-owners` names
+    have holders sharing their last name."""
+    lines = []
+    for i in range(n):
+        lines += [f"class Model{i}:", "    class Builder:", "        def _validate(self):", "            pass", ""]
+    return "\n".join(lines + ["def run():", "    pass", ""])
+
+
+def private_methods_called_by_run(n: int) -> str:
+    """A `call-owners` selector table naming the private methods of every class."""
+    return '\n[[call-owners]]\nname = "internal"\ntargets = [{ modules = ["*"], methods = "_[!_]*" }]\nforbidden-callers = ["*.run"]\n'
+
+
 def sleep_in_spec_runs(n: int) -> str:
     """An `effect-boundaries` contract on the function `one_call_with_many_string_arguments` hands
     to `Spec`."""
@@ -1187,6 +1202,13 @@ FAMILIES = [
         project=unrelated_classes_guarding_one_attribute,
         placements=("project",),
         size=2000,
+    ),
+    Family(
+        "nested_builders",
+        project=nested_builders,
+        placements=("project",),
+        size=4000,
+        contracts=private_methods_called_by_run,
     ),
     Family(
         "one_call_with_many_string_arguments",

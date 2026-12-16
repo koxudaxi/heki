@@ -42,7 +42,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 // ==================================================================================== MUT101
 
@@ -2023,6 +2023,10 @@ pub(crate) struct ContractClasses {
     /// The classes (ascending indices into `list`) by the last name of each spelling of their
     /// qualnames ([`def_spellings`]).
     by_last: FxHashMap<String, Vec<usize>>,
+    /// The classes (ascending indices into `list`) by each dotted suffix of the qualname and of
+    /// the fqn of each spelling, built when a literal pattern asks for it: a literal name
+    /// without a module part names a class by one of these only.
+    by_suffix: OnceLock<FxHashMap<String, Vec<usize>>>,
     /// The classes each pattern names (ascending indices into `list`), by its module part and
     /// its name.
     named: Mutex<FxHashMap<PatternText, Arc<[usize]>>>,
@@ -2055,8 +2059,34 @@ impl ContractClasses {
         Self {
             list,
             by_last,
+            by_suffix: OnceLock::new(),
             named: Mutex::default(),
         }
+    }
+
+    /// The classes a literal name without a module part can name, `text` being a dotted suffix
+    /// of a spelling of their qualname or fqn (ascending indices).
+    fn ending_in_suffix(&self, text: &str) -> &[usize] {
+        let index = self.by_suffix.get_or_init(|| {
+            let mut index: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+            for (i, c) in self.list.iter().enumerate() {
+                let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
+                for (fqn, qualname) in def_spellings(&c.fqn, qualname) {
+                    for name in [&fqn, &qualname] {
+                        let starts = std::iter::once(0)
+                            .chain(name.match_indices('.').map(|(dot, _)| dot + 1));
+                        for start in starts {
+                            let classes = index.entry(name[start..].to_owned()).or_default();
+                            if classes.last() != Some(&i) {
+                                classes.push(i);
+                            }
+                        }
+                    }
+                }
+            }
+            index
+        });
+        index.get(text).map_or(&[][..], Vec::as_slice)
     }
 
     /// The classes whose qualname, spelled either way, ends in the name `last`, in order.
@@ -2098,7 +2128,13 @@ impl ContractClasses {
             .cloned();
         let found = known.unwrap_or_else(|| {
             let names = |&i: &usize| pattern.matches_class(&self.list[i]);
-            let found: Arc<[usize]> = match pattern.name().literal_last() {
+            let name = pattern.name();
+            let literal = pattern.module().is_none() && name.glob().is_none();
+            let found: Arc<[usize]> = match name.literal_last() {
+                _ if literal => (self.ending_in_suffix(name.text()).iter())
+                    .copied()
+                    .filter(names)
+                    .collect(),
                 Some(last) => (self.by_last.get(last).into_iter().flatten())
                     .copied()
                     .filter(names)
