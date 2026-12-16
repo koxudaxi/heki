@@ -1743,6 +1743,35 @@ def store(data: str) -> None:
         write(data, backup=True)
 "#;
 
+/// A class statement the module runs on every path replaces the class an earlier statement of
+/// the name made: `Busy` does not derive from `Retry`.
+const REPLACED: &str = r#"class Retry(Exception):
+    pass
+
+
+class Busy(Retry):
+    pass
+
+
+class Busy(Exception):
+    pass
+
+
+def write(data: str, backup: bool = False) -> None:
+    print(data)
+    if not backup:
+        raise Busy(data)
+
+
+def store(data: str) -> None:
+    try:
+        write(data)
+    except Retry:
+        raise
+    except Exception:
+        write(data, backup=True)
+"#;
+
 #[test]
 fn a_name_bound_on_several_paths_is_each_of_its_classes() {
     let p = Project::new("eff124_paths");
@@ -1762,6 +1791,7 @@ fn a_name_bound_on_several_paths_is_each_of_its_classes() {
         .replace("class Busy(Exception)", "class Busy(Retry)")
         .replace("class Busy(Other)", "class Busy(Exception)");
     p.write("pkg/ev_last.py", &last_derives);
+    p.write("pkg/replaced.py", REPLACED);
     // No report where a clause before the retry takes the exception on one path only: `except
     // RequestTimeout: raise` in `switched.store` and `client.store`, and `except Retry: raise` in
     // `ev.store` and `ev_last.store` (`Busy` derives from `Retry` on Linux only). In `save`,
@@ -1771,6 +1801,7 @@ fn a_name_bound_on_several_paths_is_each_of_its_classes() {
         "pkg/ev.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
         "pkg/ev_last.py:30: This second attempt of `write` over the same input may repeat what the call at line 27 changed before it raised `Busy`: the output",
         "pkg/fallback.py:26: This second attempt of `parse` over the same input may repeat what the call at line 24 changed before it raised `ValueError`: the output",
+        "pkg/replaced.py:25: This second attempt of `write` over the same input may repeat what the call at line 21 changed before it raised `Busy`: the output",
         "pkg/switched.py:20: This second attempt of `send` over the same input may repeat what the call at line 17 changed before it raised `TimeoutError`: the output",
         "pkg/typed.py:22: This second attempt of `send` over the same input may repeat what the call at line 20 changed before it raised `Busy`: the output",
     ];

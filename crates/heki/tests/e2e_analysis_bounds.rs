@@ -2823,6 +2823,55 @@ fn returns_grouped_by_parameter_tests_down_a_long_phi_chain_stay_linear() {
     assert_eq!(reported, vec!["open_flags"]);
 }
 
+/// A function storing in an item of a global the last of `n` copies of a reference to a new list
+/// and returning the item, a caller changing the result once it removed the item, and one
+/// keeping the item: whether the object the item holds is new is asked once per value of the
+/// chain, not once per value it copies. The walk budgets do not count these steps: it is timed.
+#[test]
+fn a_long_chain_of_copies_into_a_cache_item_is_followed_once() {
+    let source = |n: usize| {
+        let mut lines = vec![
+            "_cache = {}".to_owned(),
+            String::new(),
+            String::new(),
+            "def build(path):".to_owned(),
+            "    if not path:".to_owned(),
+            "        return []".to_owned(),
+            "    a0 = []".to_owned(),
+        ];
+        lines.extend((1..n).map(|i| format!("    a{i} = a{}", i - 1)));
+        lines.extend([
+            format!("    _cache[\"k\"] = a{}", n - 1),
+            "    return _cache[\"k\"]".to_owned(),
+            String::new(),
+            String::new(),
+            "def use(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    _cache.pop(\"k\", None)".to_owned(),
+            "    rows.append(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "def keep(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    rows.append(1)".to_owned(),
+        ]);
+        lines.join("\n") + "\n"
+    };
+    let (small, large) = timed_linear(2_000, 20_000, |n| {
+        let name = format!("bounds_cache_item_copies_{n}");
+        let p = module_project(&name, MUT112_CONFIG, &source(n));
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let reported: Vec<String> = (diags.iter())
+            .filter(|d| d["rule_code"] == "MUT112")
+            .map(|d| d["qualname"].as_str().unwrap().to_owned())
+            .collect();
+        (reported, took)
+    });
+    assert_eq!(small, vec!["keep".to_owned()]);
+    assert_eq!(large, small);
+}
+
 /// A function returning a new list under each of many comparisons of a parameter with literals,
 /// all inside one test of a flag, and a value it keeps otherwise: a return under more than
 /// `heki_effect::MAX_GIVEN_TESTS` tests is grouped by the tests of the outermost branches around
@@ -17733,6 +17782,50 @@ fn cm_chain_takes_linear_steps() {
     assert_eq!(reports.len(), 1);
     // The `with` here, then at most seven managers down the chain.
     assert_eq!(reports[0]["related"].as_array().unwrap().len(), 8);
+}
+
+/// A coroutine entering a manager `n` times, through a copy of a name it rebinds on some paths
+/// to the result of a `contextmanager` generator before each `with` (`if flags[i]: cm =
+/// opened(i)`): the results it enters are found in one walk over the merges, not one per `with`.
+fn entered_managers(n: usize) -> Project {
+    let mut lines = [
+        "import time",
+        "from contextlib import contextmanager",
+        "",
+        "",
+        "@contextmanager",
+        "def opened(i):",
+        "    time.sleep(i)",
+        "    yield i",
+        "",
+        "",
+        "async def run(flags):",
+        "    cm = opened(0)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 1..n {
+        lines.extend([
+            format!("    if flags[{i}]:"),
+            format!("        cm = opened({i})"),
+            format!("    alias{i} = cm"),
+            format!("    with alias{i}:"),
+            "        pass".to_owned(),
+        ]);
+    }
+    let p = Project::new(&format!("bounds_entered_managers_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn managers_a_coroutine_enters_through_merges_are_found_in_one_walk() {
+    let found = check_linear(400, entered_managers);
+    let reports: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    assert_eq!(reports.len(), 1, "{found:#?}");
 }
 
 /// `n` project context managers entering each other in a ring with no task scope, and a
