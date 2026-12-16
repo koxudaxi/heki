@@ -438,7 +438,10 @@ fn attribute_tables_name_the_members_of_the_read_and_write_lists() {
             "[project]\nname = \"app\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"app.gates.peek\"]\nforbid-reads = [{ classes = \"app.state.*\", attributes = \"ghost\", exclude = [\"app.state.Other.ghost\"] }]\nunresolved = \"report\"\n",
         );
     let (_, stdout, stderr) = named.check(&["--output-format", "json"]);
-    assert!(stdout.contains("unresolved-reads:ghost"), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("unresolved-reads:ghost"),
+        "{stdout}{stderr}"
+    );
     // A read table names no entry of an attribute.
     let p = shop(
         "forbid_keys_table_read_key",
