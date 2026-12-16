@@ -1788,6 +1788,134 @@ allowed-writers = ["pkg.model.Field.__init__"]
     );
 }
 
+const GRAPH_TYPES: &str = r#"from __future__ import annotations
+
+
+class DataType:
+    def __init__(self) -> None:
+        self.parent: object | None = None
+        self.children: list[DataType] = []
+
+
+class DictType(DataType):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parent = None
+"#;
+
+const GRAPH_FIELDS: &str = r#"class DataModelFieldBase:
+    def __init__(self) -> None:
+        self.parent: object | None = None
+        self.name = ""
+        self.cache: dict[str, int] = {}
+"#;
+
+/// Accesses of the members of [`GRAPH_TYPES`] and [`GRAPH_FIELDS`] on objects of unknown class:
+/// a write of `parent` (line 5), `name` (9), and `cache` (13), and a read of `parent` (17),
+/// `name` (21), and `parent` again (25) in a function only a caller passing a `DataType` calls.
+const GRAPH: &str = r#"from pkg.types import DataType
+
+
+def link_members(obj, owner) -> None:
+    obj.parent = owner
+
+
+def rename(obj) -> None:
+    obj.name = "x"
+
+
+def fill(obj) -> None:
+    obj.cache = {}
+
+
+def owner_of(obj):
+    return obj.parent
+
+
+def name_of(obj):
+    return obj.name
+
+
+def parent_of(obj):
+    return obj.parent
+
+
+def top(t: DataType):
+    return parent_of(t)
+"#;
+
+/// A project of [`GRAPH_TYPES`], [`GRAPH_FIELDS`], and [`GRAPH`] under the contract `contract`.
+fn graph_project(name: &str, contract: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n{contract}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/types.py", GRAPH_TYPES)
+    .write("pkg/fields.py", GRAPH_FIELDS)
+    .write("pkg/graph.py", GRAPH);
+    p
+}
+
+/// On an object of unknown class an attribute table matches the names its `exclude` entries
+/// leave to a class it selects: a name they take from every class having it is matched by
+/// neither its glob nor its written-out name, as the same members written as globs are not. A
+/// name one selected class keeps is matched, and under `unresolved = "unique"` a class whose
+/// member the exclusions take counts as a class outside the table, as it does for a caller
+/// passing one of its instances. A keyed exclusion leaves the attribute matched.
+#[test]
+fn exclusions_of_an_attribute_table_apply_on_objects_of_unknown_class() {
+    let both = r#"exclude = ["pkg.types.DataType.parent", "pkg.fields.DataModelFieldBase.parent"]"#;
+    let one = r#"exclude = ["pkg.types.DataType.parent"]"#;
+    let table = |kind: &str, attributes: &str, exclude: &str, mode: &str| {
+        let who = if kind == "write-owners" { "writers" } else { "readers" };
+        format!(
+            "[[tool.heki.{kind}]]\nname = \"graph\"\ntargets = [{{ classes = {{ modules = [\"pkg.types\", \"pkg.fields\"] }}, attributes = {attributes}, {exclude} }}]\nallowed-{who} = [\"pkg.types\", \"pkg.fields\"]\nunresolved = \"{mode}\"\n"
+        )
+    };
+    let globs = "[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [\"pkg.types.DataType.[!p]*\", \"pkg.fields.DataModelFieldBase.[!p]*\"]\nallowed-writers = [\"pkg.types\", \"pkg.fields\"]\nunresolved = \"report\"\n".to_owned();
+    let keyed = |exclude: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"graph\"\ntargets = [{{ classes = \"pkg.fields.DataModelFieldBase\", attributes = \"c*\", exclude = [{exclude}] }}]\nallowed-writers = [\"pkg.fields\"]\nunresolved = \"report\"\n"
+        )
+    };
+    let cases: [(&str, String, &str, &[u64]); 11] = [
+        ("everywhere", table("write-owners", "\"*\"", both, "report"), "MUT205", &[9, 13]),
+        ("everywhere_unique", table("write-owners", "\"*\"", both, "unique"), "MUT205", &[9, 13]),
+        ("written_out", table("write-owners", r#"["parent", "name"]"#, both, "report"), "MUT205", &[9]),
+        ("globs", globs, "MUT205", &[9, 13]),
+        ("one_class", table("write-owners", "\"*\"", one, "report"), "MUT205", &[5, 9, 13]),
+        ("one_class_unique", table("write-owners", "\"*\"", one, "unique"), "MUT205", &[9, 13]),
+        ("reads_everywhere", table("read-owners", "\"*\"", both, "report"), "MUT206", &[21]),
+        // `parent_of` is called with a `DataType` only, whose `parent` is no target.
+        ("reads_one_class", table("read-owners", "\"*\"", one, "report"), "MUT206", &[17, 21]),
+        ("keyed", keyed(r#"'pkg.fields.DataModelFieldBase.cache["k"]'"#), "MUT205", &[13]),
+        ("whole", keyed(r#""pkg.fields.DataModelFieldBase.cache""#), "MUT205", &[]),
+        (
+            "nested_keyed",
+            keyed(r#"{ classes = "pkg.fields.DataModelFieldBase", attributes = "cache", exclude = ['pkg.fields.DataModelFieldBase.cache["k"]'] }"#),
+            "MUT205",
+            &[13],
+        ),
+    ];
+    for (name, contract, select, lines) in cases {
+        let p = graph_project(&format!("selectors_exclude_unknown_{name}"), &contract);
+        let found: Vec<u64> = (reports_lines(&p, select).into_iter())
+            .map(|(file, line)| {
+                assert_eq!(file, "pkg/graph.py", "{name}");
+                line
+            })
+            .collect();
+        assert_eq!(found, lines, "{name}");
+        if name == "written_out" {
+            // The written-out `parent` agrees with what heki says of its entry.
+            let (_, _, stderr) = p.check(&["--select", select]);
+            assert!(stderr.contains("selects nothing after `exclude`"), "{stderr}");
+        }
+    }
+}
+
 /// A read through a protocol counts the exclusions of the classes implementing it only: an
 /// excluded member of a class that does not implement the protocol leaves the read a target.
 #[test]

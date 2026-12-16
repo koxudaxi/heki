@@ -1448,15 +1448,19 @@ impl ContractTarget {
 
     /// What an access of `attr` on an object of unknown class is of the target
     /// ([`MemberPattern::matches_on_unknown`], `family` telling what the target's class family
-    /// has of `attr`).
+    /// has of `attr` after its exclusions, [`Self::family_members`]). With `exclude` entries a
+    /// written-out name asks the family too: the exclusions may take it from every class having
+    /// it.
     pub(crate) fn matches_on_unknown(
         &self,
         attr: &str,
         family: impl FnOnce() -> Membership,
     ) -> Membership {
-        (self.attr.as_ref()).map_or(Membership::Lacks, |pattern| {
-            pattern.matches_on_unknown(attr, family)
-        })
+        match &self.attr {
+            Some(pattern) if !self.exclude.is_empty() && pattern.matches(attr) => family(),
+            Some(pattern) => pattern.matches_on_unknown(attr, family),
+            None => Membership::Lacks,
+        }
     }
 
     /// What the class family has of the names the target's glob may name on an object of
@@ -1468,8 +1472,63 @@ impl ContractTarget {
         decls: &ProjectDecls,
     ) -> Option<GlobNames> {
         let pattern = self.attr.as_ref().filter(|p| p.is_glob())?;
-        let family = members.of_family(decls, self.classes.iter().map(String::as_str));
-        Some(family.named_by(pattern))
+        Some(self.family_members(members, decls).named_by(pattern))
+    }
+
+    /// What the class family has from project code of the names the target may name on an
+    /// object of unknown class ([`ClassMembers::of_family`]), less what its `exclude` entries
+    /// take. A name counts when the exclusions leave it to a class of the family having it, own
+    /// or from a base ([`Self::leaves`]): which class such an object is of is unknown, but which
+    /// members the target names is not. A written-out name counts unless the exclusions take it
+    /// from every class having it, so one no class has from project code (given by a base
+    /// outside the project, or by data) is matched by name, as without exclusions.
+    pub(crate) fn family_members<'a, 'd>(
+        &self,
+        members: &ClassMembers<'a>,
+        decls: &'d ProjectDecls,
+    ) -> FamilyMembers<'d>
+    where
+        'a: 'd,
+    {
+        let family = self.classes.iter().map(String::as_str);
+        if self.exclude.is_empty() {
+            return members.of_family(decls, family);
+        }
+        let keys = self.keys_told_apart();
+        let mut out = FamilyMembers::default();
+        let mut taken: FxHashSet<&str> = FxHashSet::default();
+        for class in family {
+            for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
+                out.any |= members.may_have_any(decls, &c);
+                for name in members.own_names(decls, &c) {
+                    match self.leaves(&keys, class, name) {
+                        true => out.names.insert(name),
+                        false => taken.insert(name),
+                    };
+                }
+            }
+        }
+        let written_out = self.attr.as_ref().filter(|p| !p.is_glob());
+        out.by_name = written_out.is_some_and(|p| {
+            let named = |names: &FxHashSet<&str>| names.iter().any(|n| p.matches(n));
+            named(&out.names) || !named(&taken)
+        });
+        out
+    }
+
+    /// Whether the exclusions leave the member `attr` of `class`, a class of the family, to the
+    /// target under one of the keys it tells apart (`keys`, [`Self::keys_told_apart`]): an access
+    /// on an object of unknown class may be a write of any entry.
+    fn leaves(&self, keys: &[Option<&str>], class: &str, attr: &str) -> bool {
+        keys.iter().any(|&k| !self.excludes(class, attr, k))
+    }
+
+    /// Whether `class` is a class of the target's family whose member `attr` the exclusions
+    /// leave to it ([`Self::leaves`]): the classes an access of `attr` on an object of unknown
+    /// class may be one of the target through.
+    pub(crate) fn keeps(&self, class: &str, attr: &str) -> bool {
+        self.classes.contains(class)
+            && (self.exclude.is_empty() || self.leaves(&self.keys_told_apart(), class, attr))
     }
 
     /// Whether a namespace target names names of the project module `module` (fqn).
@@ -1714,19 +1773,24 @@ impl<'a> ClassMembers<'a> {
     where
         'a: 'd,
     {
-        let mut names = FxHashSet::default();
-        let mut any = false;
+        let mut out = FamilyMembers::default();
         let mut seen: FxHashSet<String> = FxHashSet::default();
         for class in family {
             for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
                 if !seen.insert(c.clone()) {
                     continue;
                 }
-                any |= self.computed.contains(c.as_str()) || decls.adds_unnamed_attrs(&c);
-                names.extend(self.own_names(decls, &c));
+                out.any |= self.may_have_any(decls, &c);
+                out.names.extend(self.own_names(decls, &c));
             }
         }
-        FamilyMembers { names, any }
+        out
+    }
+
+    /// Whether the project class `class` (fqn) may have any member: its module stores names heki
+    /// cannot tell, or the code writes names computed at run time on its instances.
+    fn may_have_any(&self, decls: &ProjectDecls, class: &str) -> bool {
+        self.computed.contains(class) || decls.adds_unnamed_attrs(class)
     }
 
     /// The names the project class `class` (fqn) has itself, not from a base: those it declares
@@ -1742,11 +1806,15 @@ impl<'a> ClassMembers<'a> {
 }
 
 /// The member names a family of project classes has from project code
-/// ([`ClassMembers::of_family`]).
+/// ([`ClassMembers::of_family`]), or those a target names of it ([`ContractTarget::family_members`]).
+#[derive(Default)]
 pub(crate) struct FamilyMembers<'a> {
     names: FxHashSet<&'a str>,
     /// Some class of the family may have any member.
     any: bool,
+    /// The target names its written-out name whether or not the family has it
+    /// ([`ContractTarget::family_members`]).
+    by_name: bool,
 }
 
 /// What a family of project classes has of a member name ([`FamilyMembers::membership`]), and
@@ -1782,6 +1850,9 @@ fn membership_of(has: impl Fn(&str) -> bool, any: bool, attr: &str) -> Membershi
 impl<'a> FamilyMembers<'a> {
     /// What the family has of the member `attr` ([`membership_of`]).
     pub(crate) fn membership(&self, attr: &str) -> Membership {
+        if self.by_name {
+            return Membership::Has;
+        }
         membership_of(|name| self.names.contains(name), self.any, attr)
     }
 
