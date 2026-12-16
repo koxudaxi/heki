@@ -5193,6 +5193,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::super_lookups`] so far, by owner, name, how the MROs chase bases,
     /// and asker, cleared with the indexes.
     super_lookups: KeptAnswers<(String, String, Chase, Asker), Arc<[SuperLookup]>>,
+    /// The answers of [`Self::super_tails`] so far, by owner, how the MROs chase bases, and
+    /// asker, cleared with the indexes.
+    super_tails: KeptAnswers<(String, Chase, Asker), SuperTails>,
     /// The answers of [`Self::copy_of`] so far, by class and depth; cleared with the indexes.
     copies: KeptAnswers<(String, CopyDepth), CopyMade>,
     /// The answers of [`Self::capacity`] so far; cleared with the indexes.
@@ -5578,6 +5581,9 @@ impl ReadLog for ProjectDecls {
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
 
+/// The parts of MROs past a class ([`ProjectDecls::super_tails`]): `None` for an MRO without it.
+type SuperTails = Arc<[Option<Arc<[String]>>]>;
+
 /// The first subclasses of a class that are instances of a tested class too
 /// ([`ProjectDecls::first_subclasses_of_both`]).
 type FirstOfBoth = Option<Arc<[String]>>;
@@ -5676,6 +5682,7 @@ impl ProjectDecls {
             private_families: Default::default(),
             super_runs: Default::default(),
             super_lookups: Default::default(),
+            super_tails: Default::default(),
             copies: Default::default(),
             capacities: Default::default(),
             star_bindings: Default::default(),
@@ -5916,6 +5923,7 @@ impl ProjectDecls {
         self.private_families.clear();
         self.super_runs.clear();
         self.super_lookups.clear();
+        self.super_tails.clear();
         self.copies.clear();
         self.capacities.clear();
         self.star_bindings.clear();
@@ -11985,14 +11993,25 @@ impl ProjectDecls {
         // instance of a subclass, the one the subclass's MRO puts after the class.
         let subclasses = Some((asker, excluded));
         let how = Chase::Bases;
-        let found = self.definitions_along(how, &class, method, skip_self, subclasses, |_| true);
+        let mut found =
+            self.definitions_along(how, &class, method, skip_self, subclasses, |_| true);
+        let inherited =
+            || self.inherited_external(&self.declared_mro(&class), method, skip_self, kb);
+        // Past the class, what its own MRO finds stays the target, with no exact claim, where
+        // the subclasses' MROs give more candidates than the limit, or the class's own MRO
+        // reaches a library member: a call cannot name both.
+        if skip_self {
+            let own = self.definitions_along(how, &class, method, true, None, |_| true);
+            let library = || matches!(inherited(), Inherited::External(_));
+            if found.len() > CHA_CANDIDATE_LIMIT || (own.is_empty() && library()) {
+                found = own;
+            }
+        }
         if found.len() > CHA_CANDIDATE_LIMIT {
             return Callee::TooMany(Some(found.into()));
         }
         if found.is_empty() {
-            return self
-                .inherited_external(&self.declared_mro(&class), method, skip_self, kb)
-                .callee(self);
+            return inherited().callee(self);
         }
         Callee::Project(found, true)
     }
@@ -12148,13 +12167,10 @@ impl ProjectDecls {
         })
     }
 
-    /// The lookups of `name` that `super()` in the project class `owner` makes on an instance of
-    /// a project subclass whose MRO puts other classes after the owner than the owner's own MRO
-    /// does (R2: `Store(Wrapper, Offline)` puts `Offline` between `Wrapper` and its base
-    /// `Remote`): along the MRO of each, with the bases chased as `how` says, past the owner. A
-    /// class with one base finds what that base finds after the owner: only the subclasses with
-    /// more bases are looked up. The answer is kept for the life of the indexes, as
-    /// [`Self::class_str_constant`]'s.
+    /// The lookups of `name` that `super()` in the project class `owner` makes on the instances of
+    /// its project subclasses whose MROs put other classes after the owner than its own MRO does
+    /// ([`Self::super_tails`]), one per part of an MRO past the owner. The answer is kept for the
+    /// life of the indexes, as [`Self::class_str_constant`]'s.
     fn super_lookups(
         &self,
         owner: &str,
@@ -12166,9 +12182,41 @@ impl ProjectDecls {
         let key = (owner.clone(), name.to_owned(), how, asker);
         self.kept(&self.super_lookups, key, || {
             let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
+            let tails = self.super_tails(&owner, how, asker);
+            let lookup = |past: &Option<Arc<[String]>>| {
+                let mut passed = Vec::new();
+                let classes = past.iter().flat_map(|p| p.iter()).inspect(|c| {
+                    budget.take(1);
+                    if !self.is_project_class(c) {
+                        passed.push((*c).clone());
+                    }
+                });
+                let lookup = past.as_ref().map(|_| self.first_binding(classes, name));
+                SuperLookup {
+                    lookup,
+                    passed: passed.into(),
+                    rebound: (past.as_ref()).is_some_and(|p| self.lookup_rebound(p, name, asker)),
+                }
+            };
+            tails.iter().map(lookup).collect()
+        })
+    }
+
+    /// The parts past the project class `owner` of the MROs, with the bases chased as `how` says,
+    /// of its project subclasses whose instances the code `asker` names may hold, where they
+    /// differ from the part of the owner's own MRO (R2: `Store(Wrapper, Offline)` puts `Offline`
+    /// between `Wrapper` and its base `Remote`), each once: `None` for an MRO without the owner
+    /// ([`after_owner`]). A class with one base has the part its base has: only the subclasses
+    /// with more bases are read. The answer is kept for the life of the indexes, as
+    /// [`Self::class_str_constant`]'s: the `super()` calls of a class with many subclasses walk
+    /// them once, whatever names they look up.
+    fn super_tails(&self, owner: &str, how: Chase, asker: Asker) -> SuperTails {
+        let owner = self.canonical(owner);
+        let key = (owner.clone(), how, asker);
+        self.kept(&self.super_tails, key, || {
             let owner_mro = self.mro_with(&owner, how);
             let past_owner = &owner_mro[owner_mro.len().min(1)..];
-            let mut found = Vec::new();
+            let mut tails = Vec::new();
             for c in self.subclasses_of(&owner, asker) {
                 self.read(|k| k.note(KeyKind::ClassFact, &c));
                 if self.class(&c).is_some_and(|d| d.bases.len() < 2) {
@@ -12176,24 +12224,13 @@ impl ProjectDecls {
                 }
                 let mro = self.mro_with(&c, how);
                 let past = after_owner(&mro, &owner).map(|at| &mro[at..]);
-                if past == Some(past_owner) {
-                    continue;
+                if past != Some(past_owner) {
+                    tails.push(past.map(Arc::from));
                 }
-                let mut passed = Vec::new();
-                let classes = past.into_iter().flatten().inspect(|c| {
-                    budget.take(1);
-                    if !self.is_project_class(c) {
-                        passed.push((*c).clone());
-                    }
-                });
-                let lookup = past.map(|_| self.first_binding(classes, name));
-                found.push(SuperLookup {
-                    lookup,
-                    passed: passed.into(),
-                    rebound: past.is_some_and(|past| self.lookup_rebound(past, name, asker)),
-                });
             }
-            found.into()
+            tails.sort_unstable();
+            tails.dedup();
+            tails.into()
         })
     }
 
@@ -12657,10 +12694,9 @@ impl ProjectDecls {
 
     /// Resolve reading `instance_of(class).attr` as calls of the property getters it may run
     /// (`FunctionDecl::is_property`), found like [`Self::method_targets`]' candidates: the MRO
-    /// definition when it is a getter, plus (unless `exact`, an instance of exactly the class) the
-    /// getters of overriding project subclasses (Priority 4 CHA), or past `class` itself with
-    /// `skip_self` those the subclasses' MROs find after it, at most `CHA_CANDIDATE_LIMIT` of
-    /// them (`TooMany` beyond). `None` when no modeled getter runs: a
+    /// definition when it is a getter, plus (unless `skip_self` or `exact`, an instance of exactly
+    /// the class) the getters of overriding project subclasses (Priority 4 CHA), at most
+    /// `CHA_CANDIDATE_LIMIT` of them (`TooMany` beyond). `None` when no modeled getter runs: a
     /// plain attribute, a method, an attribute of an external class (never a Layer 2 symbol: an
     /// `[[attributes]]` row types what a read gives, not what it runs), or a property with a
     /// setter or deleter (`FunctionDecl::is_property`).
@@ -12681,8 +12717,8 @@ impl ProjectDecls {
             return None;
         }
         let is_getter = |k: &FuncKey| self.function_decl(k).is_some_and(|d| d.is_property);
-        let subclasses = (!exact).then_some(asker);
-        let found = self.definitions(&class, attr, skip_self, subclasses, is_getter);
+        let overrides = (!skip_self && !exact).then_some(asker);
+        let found = self.definitions(&class, attr, skip_self, overrides, is_getter);
         match found.len() {
             0 => None,
             n if n > CHA_CANDIDATE_LIMIT => Some(Callee::TooMany(Some(found.into()))),

@@ -847,19 +847,10 @@ class Remote:
     def get(self, key=None):
         time.sleep(1)
 
-    @property
-    def value(self):
-        return 0
-
 
 class Offline(Remote):
     def get(self):
         return 0
-
-    @property
-    def value(self):
-        time.sleep(1)
-        return 1
 
 
 class Slow(Remote):
@@ -880,9 +871,6 @@ class Logging(Remote):
 class Wrapper(Remote):
     async def load(self):
         return super().get()  # EFF101 [heuristic]
-
-    async def read(self):
-        return super().value  # EFF101 [heuristic]
 
 
 class Store(Wrapper, Offline):
@@ -982,7 +970,35 @@ class Traced:
 
 class TracedClient(Client, Traced):
     pass
+
+
+class Pooled(requests.Session):
+    async def fetch(self, url):
+        return super().get(url)  # EFF101 [heuristic]
+
+
+class Cached(requests.Session):
+    def get(self, url):
+        return url
+
+
+class CachedPool(Pooled, Cached):
+    pass
 "#;
+
+/// `Fetcher` and eight subclasses each putting another class with its own `get` after it: one
+/// candidate more than a call names.
+fn many_super_candidates() -> String {
+    let mut out = String::from(
+        "import time\n\nfrom pkg.owners import Remote\n\n\nclass Fetcher(Remote):\n    async def load(self):\n        return super().get()  # EFF101 [heuristic]\n",
+    );
+    for i in 0..8 {
+        out.push_str(&format!(
+            "\n\nclass Remote{i}(Remote):\n    def get(self):\n        time.sleep({i})\n\n\nclass Fetcher{i}(Fetcher, Remote{i}):\n    pass\n"
+        ));
+    }
+    out
+}
 
 /// A subclass in another module that gives `Later` a second base.
 const SUPER_SUBCLASSES: &str = r#"from pkg.owners import Later, Offline
@@ -994,23 +1010,27 @@ class LateStore(Later, Offline):
 
 /// `super()` in a method of a class finds the definition after the class along the MRO of the
 /// instance's class, which a subclass with more bases may put another class into: `Store` runs
-/// `Offline.get` from `Wrapper.load` and `Offline.value` from `Wrapper.read`, and `LateStore`, in
-/// another module, `Offline.get` from `Later.load`, so the call names each candidate and no
-/// exact claim. Every candidate waiting (`Both`) keeps it, and so do a subclass with one base
+/// `Offline.get` from `Wrapper.load`, and `LateStore`, in another module, `Offline.get` from
+/// `Later.load`, so the call names each candidate and no exact claim. Every candidate waiting (`Both`) keeps it, and so do a subclass with one base
 /// (`SingleStore`), no subclass (`Alone`), a second base binding nothing (`LoggedStore`) or
 /// already along the MRO (`LoggedAgain`), and a library base after the class (`TracedClient`
 /// reaches `requests.Session.get` too). A library
 /// base before the definition (`KeyedDict` runs `dict.get`), a definition the module stores
 /// again (`Fast.get = quick`), and a mixin whose own MRO finds none (`Mixin` alone raises)
 /// leave no exact claim. A definition past such a library base is no candidate: `DictBacked`
-/// runs `dict.get` from `DictMixin.load`.
+/// runs `dict.get` from `DictMixin.load`. Where a subclass's MRO finds a method of the project
+/// and the class's own MRO a library member (`Pooled` reaches `requests.Session.get`), or the
+/// subclasses give more candidates than a call names (`Fetcher`), the class's own find stays
+/// the target, with no exact claim.
 #[test]
 fn super_finds_what_the_mro_of_each_subclass_puts_after_the_class() {
+    let many = many_super_candidates();
     check_marks(
         "super_mros",
         &[
             ("pkg/owners.py", SUPER_OWNERS),
             ("pkg/stores.py", SUPER_SUBCLASSES),
+            ("pkg/many.py", &many),
         ],
         &["EFF101"],
     );
