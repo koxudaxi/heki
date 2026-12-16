@@ -64,7 +64,8 @@ does not separate from the rest, so it is not followed.
 Calling a `contextmanager` generator only makes the context manager. Its body runs where the
 caller enters it, and the report is at the call: `with transaction(db):`, a `with` over a name
 the manager is bound to, `ExitStack.enter_context(...)`, or its `__enter__()` called by hand. A
-manager the caller only returns, stores, or hands to another call runs nothing there.
+manager the caller only returns, stores, or hands to another call may be entered by the code
+that gets it. heki does not follow it there and reports nothing for its body.
 
 A call whose arguments switch off the callee's branch with the blocking call is not followed
 into it: `load(name, cache=False)` does not reach the request under `if cache:`. The branches
