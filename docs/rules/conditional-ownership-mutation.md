@@ -101,11 +101,13 @@ It does not report:
   key, read there (`_cache["hosts"]`, `_cache.get("hosts")`) or an object the callee makes and
   stores there, and nowhere else, before the return, and the function, in the same module,
   removes that item (`_cache.pop("hosts", None)` keeping nothing of what it removes,
-  `del _cache["hosts"]`) after the call, before the change, and before it stores the result
-  anywhere, on every path. Nothing else holds the object then. A global the function rebinds, or
-  one holding an instance of a project class (whose `pop` may keep the item), removes nothing
-  here, and a callee that stores in the item an object it did not make returns that object's
-  holder too.
+  `del _cache["hosts"]`) after the call and before the change, on every path, with nothing
+  between the call and the removal that may keep the result elsewhere: no store of it (also
+  through a conditional expression or another name) and no call of a project function, which
+  may store it or rebind the global. Nothing else holds the object then. A global the function
+  rebinds, or one holding an instance of a project class (whose `pop` may keep the item), removes
+  nothing here, and a callee that stores in the item, or under a key it does not spell
+  (`_cache[key] = value`), an object it did not make returns that object's holder too.
 - a new object the function stores in other state before the paths meet
   (`rows = table[key] = []`, `table.setdefault(key, rows)`, `if "s" not in opts: opts["s"] = {}`
   before `opts["s"]["x"] = 1`): it is that state's on every path.

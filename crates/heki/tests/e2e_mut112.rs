@@ -3378,3 +3378,136 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
         "{diags:#?}"
     );
 }
+
+/// Something between the call and the removal that may keep the cached object elsewhere leaves
+/// it held after the removal: a project helper (here one rebinding the global and keeping the
+/// old dict, so the removal runs on the new one), also on one branch, and a store of the result
+/// through a conditional expression or a copy. So does a callee filling the cache under a key it
+/// does not spell with objects its caller hands it. The helper after the removal, the store after
+/// it, and a callee filling the cache with new objects under such a key leave the object free.
+const HELD_AFTER_THE_REMOVAL: &str = r#"_state = {"rows": []}
+_history = []
+
+
+def _rows(fresh):
+    if fresh:
+        return []
+    return _state.get("rows", [])
+
+
+def _reset():
+    global _state
+    _history.append(_state)
+    _state = {}
+
+
+def _reload():
+    _reset()
+
+
+def update(fresh):
+    items = _rows(fresh)
+    _reload()
+    _state.pop("rows", None)
+    items.append(1)
+
+
+def update_if(fresh, again):
+    items = _rows(fresh)
+    if again:
+        _reload()
+    _state.pop("rows", None)
+    items.append(1)
+
+
+def update_then_reload(fresh):
+    items = _rows(fresh)
+    _state.pop("rows", None)
+    _reload()
+    items.append(1)
+
+
+_cache = {}
+
+
+def _load(overrides):
+    if not overrides:
+        return []
+    for key, value in overrides.items():
+        _cache[key] = value
+    return _cache["rows"]
+
+
+def process(overrides):
+    items = _load(overrides)
+    _cache.pop("rows", None)
+    items.append(2)
+
+
+_built = {}
+
+
+def _build(keys):
+    if not keys:
+        return []
+    for key in keys:
+        _built[key] = []
+    return _built["rows"]
+
+
+def process_built(keys):
+    items = _build(keys)
+    _built.pop("rows", None)
+    items.append(2)
+
+
+_pending = {}
+_previous = {}
+
+
+def _pending_rows():
+    return _pending.get("rows", [])
+
+
+def flush(archive):
+    items = _pending_rows()
+    _previous["rows"] = items if archive else []
+    _pending.pop("rows", None)
+    items.append(3)
+
+
+def flush_kept(archive):
+    items = _pending_rows()
+    kept = items
+    if archive:
+        _previous["rows"] = kept
+    _pending.pop("rows", None)
+    items.append(3)
+
+
+def flush_after(archive):
+    items = _pending_rows()
+    _pending.pop("rows", None)
+    _previous["rows"] = items if archive else []
+    items.append(3)
+"#;
+
+#[test]
+fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_removal() {
+    let p = Project::new("mut112_held_after_the_removal");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/held.py", HELD_AFTER_THE_REMOVAL);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let s = "pkg/held.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(s, 25, "update", "items"),
+            d(s, 33, "update_if", "items"),
+            d(s, 57, "process", "items"),
+            d(s, 89, "flush", "items"),
+            d(s, 98, "flush_kept", "items"),
+        ],
+        "{diags:#?}"
+    );
+}

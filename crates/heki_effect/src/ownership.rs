@@ -797,9 +797,11 @@ pub(crate) fn origins_of<'i>(
     // An object the function did not make, stored in the item, may be what a read of the item
     // returns (`G["k"] = shared`, then `return G["k"]`), and so may one it made and stores in
     // another place too (`G["k"] = rows`, `other["k"] = rows`): asked once, by the walk from
-    // the returns (only theirs is read).
+    // the returns (only theirs is read). A store in the global under a key heki cannot read
+    // (`G[key] = value`) may be one in the item.
     let item_of = |c: VarId, key: Option<&str>, g: &str, k: &str| {
-        key == Some(k) && matches!(source(c), Some(Source::Held(Holder::Global(n))) if n == g)
+        key.is_none_or(|key| key == k)
+            && matches!(source(c), Some(Source::Held(Holder::Global(n))) if n == g)
     };
     if roots.iter().any(|r| r.2.is_some())
         && let Some(Some((g, k))) = slots.first()
