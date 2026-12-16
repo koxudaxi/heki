@@ -97,7 +97,7 @@
           "type": "string"
         },
         "role": {
-          "description": "What the caller does with the result: `call`, `property`, `iterate`, `return`, or `through`.",
+          "description": "What the caller does with the result: `call`, `property`, `iterate`, `return`, or `through`.\nFor a call whose result is also used elsewhere on its line, the first of `roles`.",
           "enum": [
             "call",
             "property",
@@ -106,6 +106,19 @@
             "through"
           ],
           "type": "string"
+        },
+        "roles": {
+          "description": "Every use the caller makes of the call on its line, in the order of `role`'s values (`call`\nbefore `iterate` for a call whose result is unpacked).",
+          "items": {
+            "enum": [
+              "call",
+              "property",
+              "iterate",
+              "return",
+              "through"
+            ]
+          },
+          "type": "array"
         },
         "via": {
           "description": "The function it calls, for a caller above the direct ones.",
@@ -122,6 +135,7 @@
         "path",
         "line",
         "role",
+        "roles",
         "awaited",
         "in_loop",
         "candidates"

@@ -924,8 +924,13 @@ pub struct CallerEntry {
     /// The line of the call.
     pub line: u32,
     /// What the caller does with the result: `call`, `property`, `iterate`, `return`, or `through`.
+    /// For a call whose result is also used elsewhere on its line, the first of `roles`.
     #[schemars(extend("enum" = ["call", "property", "iterate", "return", "through"]))]
     pub role: &'static str,
+    /// Every use the caller makes of the call on its line, in the order of `role`'s values (`call`
+    /// before `iterate` for a call whose result is unpacked).
+    #[schemars(extend("items" = {"enum": ["call", "property", "iterate", "return", "through"]}))]
+    pub roles: Vec<&'static str>,
     /// Whether the call is awaited.
     pub awaited: bool,
     /// Whether the call is in a loop.
@@ -1976,7 +1981,8 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
         (1, MAX_DIRECT_CALLERS)
     };
     let found = index.callers_within(&mut b.calls.borrow_mut(), key, depth, limit);
-    let entries: Vec<CallerEntry> = found
+    // Each row with whether its first site is a use of a result (not the call itself).
+    let mut rows: Vec<(CallerEntry, bool)> = found
         .sites
         .iter()
         .map(|c| {
@@ -1995,19 +2001,53 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
                 None => "call",
             };
             let (line, _) = b.inputs.texts.line_col(c.path, call.span.start);
-            CallerEntry {
+            let entry = CallerEntry {
                 fqn: c.caller.fqn(),
                 depth: c.depth,
                 via: (c.callee != key).then(|| c.callee.fqn()),
                 path: b.rel(c.path),
                 line,
                 role,
+                roles: vec![role],
                 awaited: call.is_awaited,
                 in_loop: call.loop_depth > 0,
                 candidates: call.project_callees().len(),
-            }
+            };
+            (entry, call.role != SiteRole::Call)
         })
         .collect();
+    // The use of a call's result (an unpacked tuple) is a site at another span than the call:
+    // its row joins the row of a call on its line that has taken no use yet, one row per call.
+    let place = |e: &CallerEntry| {
+        (
+            e.fqn.clone(),
+            e.depth,
+            e.via.clone(),
+            e.path.clone(),
+            e.line,
+        )
+    };
+    let mut joined = vec![false; rows.len()];
+    let mut taken = vec![false; rows.len()];
+    let uses: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].1).collect();
+    for i in uses {
+        let at = place(&rows[i].0);
+        let call = (0..rows.len()).find(|&j| !rows[j].1 && !taken[j] && place(&rows[j].0) == at);
+        if let Some(j) = call {
+            (joined[i], taken[j]) = (true, true);
+            let roles = rows[i].0.roles.clone();
+            rows[j].0.roles.extend(roles);
+        }
+    }
+    let mut entries: Vec<CallerEntry> = (rows.into_iter().zip(joined))
+        .filter_map(|((e, _), joined)| (!joined).then_some(e))
+        .collect();
+    for e in &mut entries {
+        e.roles
+            .sort_by_key(|r| ROLE_ORDER.iter().position(|o| o == r));
+        e.roles.dedup();
+        e.role = e.roles[0];
+    }
     Found {
         functions: found
             .sites
@@ -2022,6 +2062,9 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
         },
     }
 }
+
+/// The order of the uses a caller entry names.
+const ROLE_ORDER: [&str; 5] = ["call", "property", "iterate", "return", "through"];
 
 fn is_property_read(b: &Builder<'_, '_>, callee: &FuncKey) -> bool {
     b.inputs

@@ -8346,6 +8346,112 @@ mod tests {
             ],
         ),
         (
+            "pathlib.Path.write_text",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.IsADirectoryError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.write_bytes",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.IsADirectoryError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "os.replace",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "os.rename",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.replace",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.rename",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.unlink",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "os.unlink",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "os.remove",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "os.rmdir",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.rmdir",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "shutil.rmtree",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "shutil.move",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.OSError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
             "pathlib.Path.resolve",
             &[("builtins.RuntimeError", RaisesOn::Environment, Some("3.13"))],
         ),
