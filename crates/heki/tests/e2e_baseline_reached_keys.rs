@@ -487,18 +487,18 @@ fn record_in(p: &Project, file: &str) -> String {
     p.read(file)
 }
 
+/// The `pyproject.toml` of the contracts `contracts`, selecting `code`.
+fn union_config(code: &str, contracts: &str) -> String {
+    format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"{code}\"]\n\n{contracts}")
+}
+
 /// A project of `pkg/store.py`, `pkg/api.py` and the contracts `contracts`, selecting `code`.
 fn union_project(name: &str, code: &str, contracts: &str, store: &str, api: &str) -> Project {
     let p = Project::new(name);
-    p.write(
-        "pyproject.toml",
-        &format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"{code}\"]\n\n{contracts}"
-        ),
-    )
-    .write("pkg/__init__.py", "")
-    .write("pkg/store.py", store)
-    .write("pkg/api.py", api);
+    p.write("pyproject.toml", &union_config(code, contracts))
+        .write("pkg/__init__.py", "")
+        .write("pkg/store.py", store)
+        .write("pkg/api.py", api);
     p
 }
 
@@ -792,4 +792,168 @@ fn overlapping_targets_through_a_helper_count_a_site_once() {
         "from pkg.store import Local, Remote\n\n\ndef show(s: Local | Remote, t: Remote) -> tuple[list[str], list[str]]:\n    return s._items, t._items\n",
     );
     assert_eq!(record_in(&p, "direct.toml"), through_helper);
+}
+
+/// The entries of a baseline without the contracts they name, which are no part of their keys.
+fn keys_of(written: &str) -> Vec<&str> {
+    (written.lines())
+        .filter(|line| line.contains("rule_code"))
+        .map(|line| line.split(", contracts = ").next().unwrap())
+        .collect()
+}
+
+/// A site through a receiver of either of two classes reaches the member of either whichever
+/// contract names it: two contracts that name the members apart key and count every site as one
+/// contract naming both does, for a write and a read, made directly or in a private helper that
+/// also changes a receiver of one class.
+#[test]
+fn split_and_merged_contracts_key_a_union_site_alike() {
+    let store = "class Local:\n    _items: list[str]\n\n\nclass Remote:\n    _items: list[str]\n";
+    let header = "from pkg.store import Local, Remote\n\n\n";
+    let rows = [
+        (
+            "MUT201",
+            "write-owners",
+            "allowed-writers",
+            "def clear(s: Local | Remote) -> None:\n    s._items = []\n",
+            "qualname = \"clear\", target = \"pkg.store.Local._items|pkg.store.Remote._items\", heuristic = 1",
+        ),
+        (
+            "MUT201",
+            "write-owners",
+            "allowed-writers",
+            "def _touch(s: Local | Remote, l: Local) -> None:\n    s._items = []\n    l._items.append(\"x\")\n\n\n\
+             def clear(s: Local | Remote, l: Local) -> None:\n    _touch(s, l)\n",
+            "qualname = \"clear\", target = \"pkg.store.Local._items\", heuristic = 1",
+        ),
+        (
+            "MUT203",
+            "read-owners",
+            "allowed-readers",
+            "def show(s: Local | Remote) -> list[str]:\n    return s._items\n",
+            "qualname = \"show\", target = \"pkg.store.Local._items|pkg.store.Remote._items\", heuristic = 1",
+        ),
+        (
+            "MUT203",
+            "read-owners",
+            "allowed-readers",
+            "def _items(s: Local | Remote, l: Local) -> tuple[list[str], list[str]]:\n    return s._items, l._items\n\n\n\
+             def show(s: Local | Remote, l: Local) -> tuple[list[str], list[str]]:\n    return _items(s, l)\n",
+            "qualname = \"show\", target = \"pkg.store.Local._items\", heuristic = 1",
+        ),
+    ];
+    for (i, (code, kind, allowed, api, entry)) in rows.into_iter().enumerate() {
+        let contract = |name: &str, targets: &str| {
+            format!(
+                "[[tool.heki.{kind}]]\nname = \"{name}\"\ntargets = [{targets}]\n{allowed} = [\"pkg.store.*\"]\n\n"
+            )
+        };
+        let split = format!(
+            "{}{}",
+            contract("local", "\"pkg.store.Local._items\""),
+            contract("remote", "\"pkg.store.Remote._items\"")
+        );
+        let merged = contract(
+            "private",
+            "\"pkg.store.Local._items\", \"pkg.store.Remote._items\"",
+        );
+        let api = format!("{header}{api}");
+        let p = union_project(
+            &format!("reached_split_union_{i}"),
+            code,
+            &split,
+            store,
+            &api,
+        );
+        let from_split = record(&p);
+        assert!(from_split.contains(entry), "{from_split}");
+        // Each configuration keeps the entries the other wrote.
+        p.write("pyproject.toml", &union_config(code, &merged));
+        let (code_merged, output) = check_baseline(&p);
+        assert_eq!(code_merged, 0, "{output}");
+        let from_merged = record(&p);
+        assert_eq!(keys_of(&from_merged), keys_of(&from_split), "{from_merged}");
+        p.write("pyproject.toml", &union_config(code, &split));
+        let (code_split, output) = check_baseline(&p);
+        assert_eq!(code_split, 0, "{output}");
+    }
+}
+
+/// Sites that two contracts of one kind each find behind one call of a helper count apart: `_h1`
+/// and `_h2` each change or use `Store` from outside the class, each contract allows one of them,
+/// and the call of `_both` stands for both sites, for a write, a read, and a call.
+#[test]
+fn sites_two_contracts_find_behind_one_call_each_count() {
+    let store =
+        "class Store:\n    _items: list[str]\n\n    def commit(self) -> None:\n        pass\n";
+    let rows = [
+        (
+            "MUT201",
+            "write-owners",
+            "allowed-writers",
+            "_items",
+            "s._items.append(\"a\")",
+        ),
+        (
+            "MUT203",
+            "read-owners",
+            "allowed-readers",
+            "_items",
+            "print(s._items)",
+        ),
+        (
+            "MUT204",
+            "call-owners",
+            "allowed-callers",
+            "commit",
+            "s.commit()",
+        ),
+    ];
+    for (code, kind, allowed, member, op) in rows {
+        let contract = |name: &str, helper: &str| {
+            format!(
+                "[[tool.heki.{kind}]]\nname = \"{name}\"\ntargets = [\"pkg.store.Store.{member}\"]\n{allowed} = [\"pkg.store.*\", \"pkg.api.{helper}\"]\n\n"
+            )
+        };
+        let api = format!(
+            "from pkg.store import Store\n\n\ndef _h1(s: Store) -> None:\n    {op}\n\n\n\
+             def _h2(s: Store) -> None:\n    {op}\n\n\n\
+             def _both(s: Store) -> None:\n    _h1(s)\n    _h2(s)\n\n\n\
+             def clear(s: Store) -> None:\n    _both(s)\n"
+        );
+        let p = union_project(
+            &format!("reached_two_contracts_{code}"),
+            code,
+            &format!("{}{}", contract("a", "_h1"), contract("b", "_h2")),
+            store,
+            &api,
+        );
+        let written = record(&p);
+        let entry = format!(
+            "{{ rule_code = \"{code}\", path = \"pkg/api.py\", qualname = \"clear\", target = \"pkg.store.Store.{member}\", count = 2, heuristic = 2, contracts = [\"a\", \"b\"] }}"
+        );
+        assert!(written.contains(&entry), "{written}");
+    }
+}
+
+/// The writes of one call through an object of unknown class are told apart by the name each
+/// writes, whatever contract names them: `vars(obj).update(a=1, b=2)` has an entry for `a` and
+/// one for `b`, never one joining them.
+#[test]
+fn writes_of_one_call_on_an_unknown_object_keep_an_entry_each() {
+    let p = union_project(
+        "reached_unknown_two_names",
+        "MUT205",
+        "[[tool.heki.write-owners]]\nname = \"fields\"\ntargets = [\"pkg.store.Store.a\", \"pkg.store.Store.b\"]\nallowed-writers = [\"pkg.store.*\"]\nunresolved = \"report\"\n",
+        "class Store:\n    def __init__(self) -> None:\n        self.a = 0\n        self.b = 0\n",
+        "def reset(obj) -> None:\n    vars(obj).update(a=1, b=2)\n",
+    );
+    let written = record(&p);
+    assert_eq!(
+        keys_of(&written),
+        ["a", "b"].map(|name| format!(
+            "  {{ rule_code = \"MUT205\", path = \"pkg/api.py\", qualname = \"reset\", target = \"{name}\", heuristic = 1"
+        )),
+        "{written}"
+    );
 }
