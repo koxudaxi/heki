@@ -12665,7 +12665,7 @@ impl ProjectDecls {
             return false;
         }
         if self.rebound_on((class, on), false, method, asker)
-            || !self.finds_on_every_path((class, through), method, None, asker)
+            || !self.finds_on_every_path((class, through), (method, on), None, asker)
         {
             return false;
         }
@@ -12732,31 +12732,32 @@ impl ProjectDecls {
         }
     }
 
-    /// Whether what calling `name` on an instance of `class` that is one of `through` (past the
-    /// class `past`) runs is a fact of every `class` statement it may come from: no statement
-    /// but the last ones makes such an instance ([`Self::known_by_last_statements`]), or every
-    /// MRO finds the method alike ([`Self::method_alike_on_paths`]). For a call in the code
-    /// `asker` names.
+    /// Whether what calling `name` looked up `on` an instance or the class object of `class`
+    /// that is one of `through` (past the class `past`) runs is a fact of every `class`
+    /// statement it may come from: no statement but the last ones makes such an instance
+    /// ([`Self::known_by_last_statements`]), or every MRO finds the method alike
+    /// ([`Self::method_alike_on_paths`]). For a call in the code `asker` names.
     pub(crate) fn finds_on_every_path(
         &self,
         (class, through): (&str, &str),
-        name: &str,
+        (name, on): (&str, LookupOn),
         past: Option<&str>,
         asker: Asker,
     ) -> bool {
         self.known_by_last_statements(class, through)
-            || self.method_alike_on_paths(class, name, past, asker)
+            || self.method_alike_on_paths(class, (name, on), past, asker)
     }
 
-    /// [`Self::found_alike_on_paths`] for a method looked up on an instance (on the class past
-    /// `past` for `super()`): also no code binds the name again past the bodies of the classes
-    /// along an MRO, or on an instance it may be, which the lookup then finds
-    /// ([`Self::instance_lookup_rebound`], [`Self::lookup_rebound`]). An attribute the class's
-    /// methods store is what those stores bind. For a call in the code `asker` names.
+    /// [`Self::found_alike_on_paths`] for a method looked up `on` an instance or the class
+    /// object (past `past` for `super()`): also no code binds the name again past the bodies of
+    /// the classes along an MRO, or, for a lookup on an instance, on an instance it may be,
+    /// which the lookup then finds ([`Self::instance_lookup_rebound`],
+    /// [`Self::lookup_rebound`]). An attribute the class's methods store is what those stores
+    /// bind. For a call in the code `asker` names.
     pub(crate) fn method_alike_on_paths(
         &self,
         class: &str,
-        name: &str,
+        (name, on): (&str, LookupOn),
         past: Option<&str>,
         asker: Asker,
     ) -> bool {
@@ -12768,9 +12769,9 @@ impl ProjectDecls {
                 found.is_some_and(|c| self.holds_on_instances(c, name))
                     || !(paths.iter()).any(|(order, from)| {
                         let along = &order[*from..];
-                        match past {
-                            Some(_) => self.lookup_rebound(along, name, asker),
-                            None => self.instance_lookup_rebound(along, name, asker),
+                        match on {
+                            LookupOn::Instance => self.instance_lookup_rebound(along, name, asker),
+                            LookupOn::Class => self.lookup_rebound(along, name, asker),
                         }
                     })
             })
@@ -12940,7 +12941,7 @@ impl ProjectDecls {
         };
         !self.is_project_class(class) || {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
-            self.method_alike_on_paths(class, "__init__", None, asker)
+            self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
@@ -20070,7 +20071,12 @@ impl<'a> TypeCtx<'a> {
                         &format!("{}.{method}", self.project.canonical(owner)),
                         self.asker(),
                     )
-                    && (self.project).finds_on_every_path((owner, owner), method, None, self.asker())
+                    && (self.project).finds_on_every_path(
+                        (owner, owner),
+                        (method, LookupOn::Class),
+                        None,
+                        self.asker(),
+                    )
             }
             Recv::Ref(owner) => match self.followed_class(owner, method) {
                 Some(declared) => (self.project).instance_targets_complete(
@@ -20109,7 +20115,7 @@ impl<'a> TypeCtx<'a> {
                     )
                     && (self.project).finds_on_every_path(
                         (&owner, &owner),
-                        method,
+                        (method, LookupOn::Class),
                         Some(&owner),
                         self.asker(),
                     )

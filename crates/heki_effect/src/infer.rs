@@ -4967,8 +4967,13 @@ impl TypeCtx<'_> {
     /// than one statement are its last one's.
     fn alike_on_paths(&self, recv: &Ty, name: &str, call: bool) -> bool {
         let project = self.project;
+        // An instance's own attributes come first only where the lookup is on the instance.
+        let on = match recv {
+            Ty::Inst(_) | Ty::Union(_) => LookupOn::Instance,
+            _ => LookupOn::Class,
+        };
         let alike = |class: &str, past| match call {
-            true => project.method_alike_on_paths(class, name, past, self.asker()),
+            true => project.method_alike_on_paths(class, (name, on), past, self.asker()),
             false => project.found_alike_on_paths(class, name, past),
         };
         match recv {

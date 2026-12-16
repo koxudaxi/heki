@@ -1640,7 +1640,8 @@ async def run():
 /// the class after such a statement is heuristic. A union with such a class among its members
 /// keeps a heuristic report. A class defined once keeps its claims where the members it reads
 /// (its own methods too) are its own, whatever statement made its base, unless a class only
-/// another statement's MRO has binds the name on its instances or past its body.
+/// another statement's MRO has binds the name on its instances or past its body; a lookup on
+/// the class object (`Worker.fetch(self)`, `super()`, a call of the class) finds no instance's.
 const CLASS_STATEMENTS: &[(&str, &str)] = &[
     (
         "pkg/same_bases.py",
@@ -2013,6 +2014,53 @@ else:
 
     class Client(Remote):
         pass
+"#,
+    ),
+    (
+        "pkg/explicit.py",
+        r#"import sys
+import time
+
+
+class Local:
+    def __init__(self):
+        self.fetch = lambda: 1
+
+
+if sys.platform != "win32":
+
+    class Base(Local):
+        pass
+
+else:
+
+    class Base:
+        pass
+
+
+class Worker(Base):
+    def fetch(self):
+        time.sleep(1)
+
+    async def refresh(self):
+        return Worker.fetch(self)  # EFF101
+
+    async def through_instance(self):
+        return self.fetch()  # EFF101 [heuristic]
+
+
+class Retry(Worker):
+    async def again(self):
+        return super().fetch()  # EFF101
+
+
+class Made(Base):
+    def __init__(self):
+        time.sleep(1)
+
+
+async def make():
+    Made()  # EFF101
 "#,
     ),
     (

@@ -555,16 +555,19 @@ impl TypeCtx<'_> {
         // Built once for every reader of the declarations: asks as production code. Where
         // another `class` statement's class may run another definition, the call's result is
         // one candidate whatever they agree on (`infer::Engine::member_result` opens it).
-        if project.method_alike_on_paths(class, method, None, Asker::Production)
-            && !project.instance_targets_complete(
-                (class, LookupOn::Instance),
-                method,
-                Excluded::NONE,
-                &callee,
-                self.kb,
-                Asker::Production,
-            )
-        {
+        if project.method_alike_on_paths(
+            class,
+            (method, LookupOn::Instance),
+            None,
+            Asker::Production,
+        ) && !project.instance_targets_complete(
+            (class, LookupOn::Instance),
+            method,
+            Excluded::NONE,
+            &callee,
+            self.kb,
+            Asker::Production,
+        ) {
             return None;
         }
         let mut each: Vec<Ty> = Vec::with_capacity(decls.len());
