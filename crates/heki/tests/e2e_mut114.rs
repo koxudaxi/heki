@@ -3986,6 +3986,18 @@ def iterated_itself(source):
         next(iter(source)).items("k").append("v")
 
 
+def grown(source):
+    if isinstance(source, Catalog):
+        found = []
+        found += source.stores
+        found[0].items(str(not source.stores)).append("v")
+
+
+def handed(source, handler):
+    if isinstance(source, Catalog):
+        handler(source.stores).items("k").append("v")
+
+
 def pattern_one(source):
     if isinstance(source, Catalog):
         p = source.provider()
@@ -4060,8 +4072,10 @@ def seeded(source, primary: Fast, backup: Fast):
 /// A value read from one a true `isinstance` test of an ABC let through stays open where it is
 /// unpacked from a tuple display or from what `zip` yields, read back from a dict display, handed
 /// first to a builtin or a library function (`next(iter(...))`, `enumerate`, `getattr`,
-/// `itertools.chain`), collected by a comprehension (appended to the list it builds), or captured
-/// by a lambda, and so does the tested value appended to a list or iterated itself. Class
+/// `itertools.chain`), collected by a comprehension (appended to the list it builds, or, before
+/// Python 3.12, in a frame of its own), added to a list with `+=`, or captured by a lambda, and so
+/// does the tested value appended to a list or iterated itself. A call of a callable of unknown
+/// class it is handed claims nothing. Class
 /// patterns of several classes (`case Fast() | Live():`, also with `as`, and two tests joined by
 /// `or`) decide only that the value is one of them, so the class it held before them stays open.
 /// One class pattern decides the class, and a value of an ordinary class keeps the claim exact
@@ -4074,49 +4088,53 @@ def seeded(source, primary: Fast, backup: Fast):
 fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
     let p = Project::new("mut114_open_value_derived");
     p.write("derived.py", OPEN_VALUE_DERIVED);
-    let diags = diagnostics(&p, &["--select", "MUT114"]);
-    let reports: Vec<(&str, u64, &str)> = diags
-        .iter()
-        .map(|d| {
-            (
-                d["qualname"].as_str().unwrap(),
-                d["line"].as_u64().unwrap(),
-                d["certainty"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        reports,
-        [
-            ("pattern_union", 42, "heuristic"),
-            ("either_test", 49, "heuristic"),
-            ("unpacked", 55, "heuristic"),
-            ("first", 60, "heuristic"),
-            ("numbered", 66, "heuristic"),
-            ("grouped", 73, "heuristic"),
-            ("dynamic", 79, "heuristic"),
-            ("deferred.<locals>.<lambda>", 85, "heuristic"),
-            ("chained", 91, "heuristic"),
-            ("filtered", 96, "heuristic"),
-            ("gathered", 103, "heuristic"),
-            ("captured_pattern", 110, "heuristic"),
-            ("zipped", 116, "heuristic"),
-            ("iterated_itself", 121, "heuristic"),
-            ("pattern_one", 129, "exact"),
-            ("pattern_union_plain", 135, "exact"),
-            ("unpacked_beside", 141, "exact"),
-            ("first_plain", 146, "exact"),
-            ("deferred_plain.<locals>.<lambda>", 152, "exact"),
-            ("filtered_plain", 157, "exact"),
-            ("pair", 163, "exact"),
-            ("zipped_beside", 169, "exact"),
-            ("ordered", 175, "exact"),
-            ("looked_up", 180, "exact"),
-            ("zipped_counted", 186, "exact"),
-            ("seeded", 192, "exact"),
-        ],
-        "{diags:#?}"
-    );
+    let expected: &[(&str, u64, &str)] = &[
+        ("pattern_union", 42, "heuristic"),
+        ("either_test", 49, "heuristic"),
+        ("unpacked", 55, "heuristic"),
+        ("first", 60, "heuristic"),
+        ("numbered", 66, "heuristic"),
+        ("grouped", 73, "heuristic"),
+        ("dynamic", 79, "heuristic"),
+        ("deferred.<locals>.<lambda>", 85, "heuristic"),
+        ("chained", 91, "heuristic"),
+        ("filtered", 96, "heuristic"),
+        ("gathered", 103, "heuristic"),
+        ("captured_pattern", 110, "heuristic"),
+        ("zipped", 116, "heuristic"),
+        ("iterated_itself", 121, "heuristic"),
+        ("grown", 128, "heuristic"),
+        ("pattern_one", 141, "exact"),
+        ("pattern_union_plain", 147, "exact"),
+        ("unpacked_beside", 153, "exact"),
+        ("first_plain", 158, "exact"),
+        ("deferred_plain.<locals>.<lambda>", 164, "exact"),
+        ("filtered_plain", 169, "exact"),
+        ("pair", 175, "exact"),
+        ("zipped_beside", 181, "exact"),
+        ("ordered", 187, "exact"),
+        ("looked_up", 192, "exact"),
+        ("zipped_counted", 198, "exact"),
+        ("seeded", 204, "exact"),
+    ];
+    // Before Python 3.12 a comprehension runs in a frame of its own, called with what it
+    // iterates, instead of appending to a list in the function.
+    for target in [&[][..], &["--target-version", "py311"][..]] {
+        let mut args = vec!["--select", "MUT114"];
+        args.extend_from_slice(target);
+        let diags = diagnostics(&p, &args);
+        let reports: Vec<(&str, u64, &str)> = diags
+            .iter()
+            .map(|d| {
+                (
+                    d["qualname"].as_str().unwrap(),
+                    d["line"].as_u64().unwrap(),
+                    d["certainty"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(reports, expected, "{target:?} {diags:#?}");
+    }
 }
 
 const STANDARD_LIBRARY_ABC_BASES: &str = r#"import io
