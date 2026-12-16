@@ -6579,6 +6579,10 @@ impl<'a> Reach<'a> {
         };
         // What the code reaches is the target without the boundary's name, which a baseline of
         // version 8 keys the report by.
+        let reaching = |d: &mut Diagnostic, name: String| {
+            let sites = d.sites.max(1);
+            d.reached = vec![Reached { name, sites }];
+        };
         // A blocking call's report names the effect and the call that has it, as `EFF101` and
         // `EFF105` name what they report ([`Diagnostic::finding`]).
         let mut emit = |found: &Found, target: String, message: String, entry, finding| {
