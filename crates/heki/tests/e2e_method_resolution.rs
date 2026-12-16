@@ -3027,11 +3027,11 @@ async def handle_same(text: str) -> str:
 
 
 async def handle_made(text: str) -> str:
-    return render_made(text, 100)  # EFF105 [heuristic]
+    return render_made(text, 100)  # EFF105
 
 
 async def handle_backed(text: str, file: io.BufferedWriter) -> str:
-    return render_backed(text, file)  # EFF105 [heuristic]
+    return render_backed(text, file)  # EFF105
 "#;
 
 #[test]
@@ -3040,7 +3040,7 @@ fn a_value_bound_on_several_paths_keeps_the_exact_class_of_each_construction() {
         "bound_on_paths",
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n",
         &[("pkg/render.py", BOUND_ON_PATHS)],
-        &["EFF105", "EFF105 [heuristic]"],
+        &["EFF105"],
     );
 }
 
