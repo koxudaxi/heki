@@ -10386,7 +10386,7 @@ impl ProjectDecls {
     /// the lookup along that class's MRO finds, without following such names again. A class on
     /// the way that binds the attribute to named objects, or whose module stores it on the class
     /// object, or a base outside the project but `object`, `Generic` and `ABC`, leaves it an
-    /// object heki does not name.
+    /// object heki does not name, and so does a `classmethod` or a `staticmethod` found there.
     fn own_binding(&self, class: &str, name: &str) -> Own {
         match self.body_binding(class, name) {
             Own::Member(of, attr) => {
@@ -10406,7 +10406,13 @@ impl ProjectDecls {
                     }
                 };
                 let found = mro.iter().map(binding).find(|own| *own != Own::Unbound);
-                found.and_then(Own::method).map_or(Own::Other, Own::Method)
+                // Read from its class, a `classmethod` is a method bound to that class and a
+                // `staticmethod` a plain function: neither binds the instances of this class as
+                // the method does.
+                let rebinds = |k: &FuncKey| {
+                    (self.function_decl(k)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
+                };
+                (found.and_then(Own::method).filter(rebinds)).map_or(Own::Other, Own::Method)
             }
             own => own,
         }

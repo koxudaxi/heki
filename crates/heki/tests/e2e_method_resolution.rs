@@ -133,7 +133,7 @@ class Backend:
 
 /// Subclasses of `Backend`, in another module, binding `flush` in their bodies.
 const BOUND_IN_BODIES: &str = r#"import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 from pkg.backend import Backend
 
@@ -256,6 +256,22 @@ class Local(Cache):
     lookup = Cache.get
 
 
+class Source:
+    @classmethod
+    def make(cls) -> Self:
+        return cls()
+
+    def run(self):
+        pass
+
+
+class Destination:
+    make = Source.make
+
+    def run(self):
+        time.sleep(1)
+
+
 async def alias():
     Memory().flush()
 
@@ -314,13 +330,18 @@ async def a_method_the_module_stores_again():
 
 async def a_member_a_library_base_defines_first():
     Local().lookup("key")
+
+
+async def a_class_method_another_class_binds():
+    Destination().make().run()
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
 /// hides the bases' methods of the name: an alias of a method of the body runs that method, an
 /// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
-/// class's lookup finds (unless the module stores it on that class again or a library base such
-/// as `dict` may define it first), and a function of the module (`flush = close`, read before
+/// class's lookup finds (unless the module stores it on that class again, a library base such
+/// as `dict` may define it first, or it is a `classmethod`, bound to the class it is read
+/// from), and a function of the module (`flush = close`, read before
 /// the body's `def close`) that function. Any other
 /// binding holds an object heki does not name, also for a subclass of a class binding it and
 /// for `super()` past a class binding a function: the base's method is one candidate, no exact
