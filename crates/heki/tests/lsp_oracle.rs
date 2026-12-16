@@ -5146,12 +5146,17 @@ const CB_STORE_SOME_PATHS: &str = "import sys\n\nfrom pkg.cb_base import Backend
 const CB_STORE_TYPE_CHECKING: &str = "from typing import TYPE_CHECKING\n\nfrom pkg.cb_base import Backend\n\n\nclass Memory(Backend):\n    if TYPE_CHECKING:\n        def flush(self) -> None: ...\n";
 const CB_USE: &str =
     "from pkg.cb_store import Memory\n\n\nasync def handle():\n    Memory().flush()\n";
+const CB_WRAP: &str = "from pkg.cb_base import Backend\n\n\nclass Wrapper(Backend):\n    async def load(self):\n        return super().flush()\n";
+const CB_DIAMOND: &str = "from pkg.cb_base import Backend\nfrom pkg.cb_wrap import Wrapper\n\n\nclass Quiet(Backend):\n    def flush(self):\n        pass\n\n\nclass Store(Wrapper, Quiet):\n    pass\n";
 
 /// A name the body of a subclass in another module binds hides the base's method of the name
 /// (`ProjectDecls::own_binding`): an alias of a method of the body runs that method, another
 /// binding holds an object heki does not name (the base's method stays one candidate), and
 /// without the binding the base's method runs again. A `def` on some paths or only for type
-/// checkers leaves the base's method a candidate without an exact claim.
+/// checkers leaves the base's method a candidate without an exact claim. A subclass in another
+/// module whose MRO puts a class with its own method between a class and its base makes
+/// `super()` in the class run that method on its instances
+/// (`ProjectDecls::super_targets_complete`).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5200,6 +5205,23 @@ fn steps_class_body_bindings() -> Vec<Step> {
         )
         .present(&[("pkg/cb_use.py", "EFF101")])
         .absent(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a class calls the base's method through `super()`",
+            vec![Action::Create("pkg/cb_wrap.py", CB_WRAP.to_owned())],
+        )
+        .present(&[("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "a subclass in another module puts a class with its own method after it",
+            vec![Action::Create("pkg/cb_diamond.py", CB_DIAMOND.to_owned())],
+        )
+        .present(&[("pkg/cb_wrap.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/cb_diamond.py")],
+        )
+        .present(&[("pkg/cb_wrap.py", "EFF101")])
+        .absent(&[("pkg/cb_wrap.py", "EFF101 [heuristic]")]),
     ]
 }
 
