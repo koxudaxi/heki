@@ -7,11 +7,12 @@
 //! facts.
 
 use super::{
-    AccessGroups, Allowance, AllowanceKeys, CallTargetText, ContractClasses, DelegatedReport,
-    Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
-    References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
-    counts_references, delegated_reports, escaping_for, implemented_within, matched_name,
-    named_protocols, owner_unresolved, placed_functions, project_classes, targets_call_each_other,
+    AccessGroups, Accessed, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
+    DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
+    Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
+    binds_receiver, counts_references, delegated_reports, escaping_for, implemented_within,
+    matched_name, named_protocols, owner_unresolved, placed_functions, project_classes,
+    targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -819,7 +820,7 @@ fn add_call_report<'c>(
         file,
         &r.func,
         r.span(span),
-        (contract, name, call.reached),
+        (contract, name, Accessed::alone(call.reached)),
         sites,
         rule.note,
         message,
@@ -1008,7 +1009,7 @@ pub(crate) fn mut204<'c>(
                         target.clone(),
                         called.clone(),
                     );
-                    let site_id = ((caller.clone(), site.span), reached.as_str());
+                    let site_id = ((caller.clone(), site.span), Accessed::alone(&reached));
                     access_groups.report(&mut reports, access, site_id, walk, add);
                 }
             }
@@ -1063,7 +1064,7 @@ pub(crate) fn mut204<'c>(
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     add_call_report(cx, reports, rule, &call, r, sites);
                 };
-                let site_id = ((key.fqn(), a.span), a.name.as_str());
+                let site_id = ((key.fqn(), a.span), Accessed::alone(&a.name));
                 let group = (owner, c, t, called.clone());
                 access_groups.report(&mut reports, group, site_id, walk, add);
             }
