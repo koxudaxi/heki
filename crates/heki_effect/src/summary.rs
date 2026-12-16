@@ -7824,15 +7824,6 @@ impl<'a> Extractor<'a> {
                 })
                 .then_some(recv)
         });
-        // A value read out of an attribute of an object stored or handed to code heki does not
-        // follow: the object stays new, what the attribute holds may be anyone's.
-        if self.track
-            && matches!(how, Escape::Definite | Escape::Into(_) | Escape::Added(..))
-            && let Some((obj, attr)) = self.part_of(var)
-        {
-            let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
-            self.rec.part_stored(self.at(), obj, attr, known);
-        }
         for var in std::iter::once(var).chain(bound) {
             let params = self.may_params.get(&var).copied().unwrap_or(0);
             let recorded = self.track && (params != 0 || self.may_hold_or_read_new(var));
@@ -8114,30 +8105,47 @@ impl<'a> Extractor<'a> {
         Some(self.rec.query(self.at(), var, changing))
     }
 
-    /// The object and attribute `var` is read out of: the value of an attribute of an object
-    /// that is a parameter or may be new, or an item of it, through copies and further items and
-    /// attributes (`order.data`, `order.data["options"]`).
+    /// The object and attribute `var` is the value of, through copies (`order.data`), when
+    /// the object is a parameter or may be new.
     fn part_of(&self, var: VarId) -> Option<(VarId, &'a str)> {
         let shape = self.shape;
-        let read_out_of = |v: &VarId| match shape.inst(*v).map(|i| &i.kind) {
-            Some(InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. }) => {
-                Some(shape.copy_root(*obj))
+        match shape.inst(shape.copy_root(var)).map(|i| &i.kind) {
+            Some(InstKind::AttrLoad { obj, attr, .. })
+                if !NAMESPACE_ATTRS.contains(&attr.as_str()) && self.holds_parts(*obj) =>
+            {
+                Some((*obj, attr.as_str()))
             }
             _ => None,
-        };
-        let held = |obj: &VarId| {
-            matches!(self.param_alias.get(obj), Some((_, None))) || self.may_be_new(*obj)
-        };
-        (std::iter::successors(Some(shape.copy_root(var)), read_out_of).take(16)).find_map(|v| {
-            match shape.inst(v).map(|i| &i.kind) {
-                Some(InstKind::AttrLoad { obj, attr, .. })
-                    if !NAMESPACE_ATTRS.contains(&attr.as_str()) && held(obj) =>
-                {
-                    Some((*obj, attr.as_str()))
-                }
-                _ => None,
-            }
-        })
+        }
+    }
+
+    /// Whether the object `obj` holds is a parameter or may be new: one whose parts a question
+    /// may ask about.
+    fn holds_parts(&self, obj: VarId) -> bool {
+        matches!(self.param_alias.get(&obj), Some((_, None))) || self.may_be_new(obj)
+    }
+
+    /// Whether `obj` holds a container or an object the function made (a display, or a value
+    /// that may be new): a store into it keeps nothing outside the function's own objects.
+    fn locally_made(&self, obj: VarId) -> bool {
+        let made = self.shape.inst(self.shape.copy_root(obj)).map(|i| &i.kind);
+        matches!(
+            made,
+            Some(InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })
+        ) || self.may_be_new(obj)
+    }
+
+    /// Record a store of `value` at the current instruction (an attribute, a global, a cell, an
+    /// item, an element added to a container, a yield) into `into` (`None`: no object) when it is
+    /// the value of an attribute of an object ([`Self::part_of`]): the object stays new, but what
+    /// the attribute holds may be anyone's from then on. A store into an object the function
+    /// made keeps it among the function's own objects.
+    fn store_part(&mut self, value: VarId, into: Option<VarId>) {
+        let local = into.is_some_and(|c| self.locally_made(c));
+        if let Some((obj, attr)) = self.part_of(value).filter(|_| self.track && !local) {
+            let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
+            self.rec.part_stored(self.at(), obj, attr, known);
+        }
     }
 
     /// Whether a query about `var` can be answered with anything but "no".
@@ -8156,6 +8164,10 @@ impl<'a> Extractor<'a> {
                     .link_holder(*obj, attr)
                     .map_or(Escape::Definite, Escape::Into);
                 self.escape(*value, how);
+                self.store_part(*value, Some(*obj));
+                if self.track && self.holds_parts(*obj) {
+                    self.rec.part_rebound(self.at(), *obj, attr);
+                }
                 self.attr_written(*obj, Some(attr));
             }
             InstKind::AttrDelete { obj, attr } => self.attr_written(*obj, Some(attr)),
@@ -8164,12 +8176,15 @@ impl<'a> Extractor<'a> {
             }
             InstKind::StoreGlobal { value, .. }
             | InstKind::StoreDeref { value, .. }
-            | InstKind::YieldFrom { value, .. }
-            | InstKind::Await { value, .. }
-            | InstKind::EnterWith { mgr: value, .. }
             | InstKind::Yield {
                 value: Some(value), ..
-            } => self.escape(*value, Escape::Definite),
+            } => {
+                self.escape(*value, Escape::Definite);
+                self.store_part(*value, None);
+            }
+            InstKind::YieldFrom { value, .. }
+            | InstKind::Await { value, .. }
+            | InstKind::EnterWith { mgr: value, .. } => self.escape(*value, Escape::Definite),
             // A slice store iterates the value, which may run code of the project that keeps it.
             InstKind::SubscriptStore {
                 obj,
@@ -8191,6 +8206,7 @@ impl<'a> Extractor<'a> {
                 let how = how.unwrap_or(Escape::Definite);
                 self.escape(*index, how.clone());
                 self.escape(*value, how);
+                self.store_part(*value, Some(*obj));
             }
             // The targets an unpacking binds hold the elements; the display is never seen.
             InstKind::AllocBuiltin { dst, .. } if self.unpacked_displays.contains(dst) => {}
@@ -14464,6 +14480,12 @@ impl<'a> Extractor<'a> {
             .chain(kwargs.iter().map(|(_, v)| v))
         {
             self.escape(*v, Escape::Definite);
+        }
+        // A builtin container's method storing what it is handed (`KEPT.append(order.data)`).
+        if stored_into_container(symbol).is_some() {
+            for v in args {
+                self.store_part(*v, recv);
+            }
         }
     }
 

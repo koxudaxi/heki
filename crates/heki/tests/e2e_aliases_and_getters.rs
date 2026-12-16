@@ -1144,6 +1144,30 @@ def handed_to_a_helper_publishing_the_dict_first() -> None:
     o = Order()
     clear_published(o, "options")
     QUEUE.append(o)
+
+
+def dict_collected_in_a_local_list() -> list:
+    rows = []
+    o = Order()
+    rows.append(o.data)
+    o.data["options"] = []
+    QUEUE.append(o)
+    return rows
+
+
+def dict_rebound_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    o.data = {"options": []}
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_changed_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    o.data["options"] = [1]
+    QUEUE.append(o)
 "#;
 
 /// A change of an entry a getter hands out of an object the function makes, in any form the
@@ -1155,7 +1179,8 @@ def handed_to_a_helper_publishing_the_dict_first() -> None:
 /// It is reported on an object the function is handed (also under a second name for the
 /// getter's result) or one it kept before the change. A helper that makes no object of a class
 /// answers for its parameter too (`clear` storing a list display), and stores the dictionary it
-/// changes before the change (`clear_published`).
+/// changes before the change (`clear_published`), as a function storing the dictionary of its new
+/// object does, unless it stores it in a list of its own or rebinds the attribute first.
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1181,7 +1206,8 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
             entry(89),
             entry(101),
             entry(105),
-            entry(110)
+            entry(110),
+            entry(134)
         ]
     );
 }

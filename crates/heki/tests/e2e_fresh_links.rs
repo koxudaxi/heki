@@ -1875,8 +1875,9 @@ fn constructors_keeping_the_instance_they_make() {
 /// constructs it, directly, through a second name, or in a private helper handed it, as a write
 /// into the object itself does. Not when the function is handed the holder, keeps the holder, the
 /// instance or its list first, rebinds the attribute first, when the constructor binds the
-/// attribute to a shared object, or when the instance's own construction keeps it or may (a
-/// generated initializer calling `__post_init__`, a class decorator).
+/// attribute to a shared object, when the instance's own construction keeps it or may (a
+/// generated initializer calling `__post_init__`, a class decorator), or when its own
+/// constructor does not bind the list (a class attribute every instance shares).
 const PART_MODEL: &str = r#"from dataclasses import dataclass
 from functools import cache
 
@@ -1920,6 +1921,15 @@ class Posted(Registry):
         KEPT.append(self)
 
 
+class Shelf:
+    entries: list = []
+
+
+class ShelfHolder:
+    def __init__(self):
+        self.shelf = Shelf()
+
+
 class PostedHolder:
     def __init__(self):
         self.reg = Posted()
@@ -1947,6 +1957,7 @@ const PART_USES: &str = r#"from pkg.model import (
     PostedHolder,
     Registry,
     SharedHolder,
+    ShelfHolder,
     _fill,
 )
 
@@ -2020,6 +2031,11 @@ def decorated_class_part_kept():
     h.reg.entries.append(1)
 
 
+def class_list_of_the_part_kept():
+    h = ShelfHolder()
+    h.shelf.entries.append(1)
+
+
 def list_of_the_part_kept_first_kept():
     h = Holder()
     KEPT.append(h.reg.entries)
@@ -2031,7 +2047,7 @@ fn instances_the_constructor_made_are_new_with_their_holder() {
     let p = Project::new("fresh_links_parts");
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"reg\"\ntargets = [\"pkg.model.Registry.entries\"]\nallowed-writers = [\"pkg.model\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"reg\"\ntargets = [\"pkg.model.Registry.entries\", \"pkg.model.Shelf.entries\"]\nallowed-writers = [\"pkg.model\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/model.py", PART_MODEL)

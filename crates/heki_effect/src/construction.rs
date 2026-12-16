@@ -96,9 +96,9 @@ pub(crate) struct Recorder {
     /// changes in place: only a part stored of that attribute ([`KeptBy::Part`]) matters, and
     /// only to such a question.
     changing: FxHashMap<usize, Box<str>>,
-    /// The stores of a value read out of an attribute of an object (the attribute's value or an
-    /// item of it), with the tests of the function's inputs that hold there.
-    parts: Vec<(Pos, VarId, Box<str>, Vec<InputGuard>)>,
+    /// The stores of the value of an attribute of an object, with the tests of the function's
+    /// inputs that hold there, and (`None`) the stores rebinding an attribute of an object.
+    parts: Vec<(Pos, VarId, Box<str>, Option<Vec<InputGuard>>)>,
     /// The writes of an attribute (`None`: of any) of the object a variable holds: a store, a
     /// delete, `setattr`, a write through its `__dict__`.
     writes: Vec<(Pos, VarId, Option<Box<str>>)>,
@@ -198,6 +198,14 @@ enum Action {
         value: Vec<Kept>,
     },
     Kill(u64),
+    /// A store rebinding the attribute whose old value the stores `ids` ([`KeptBy::Part`])
+    /// kept, on the objects of these roots and parameters: a change in place of the attribute
+    /// reaches the new value from then on.
+    Rebind {
+        ids: Vec<usize>,
+        allocs: u64,
+        params: u64,
+    },
 }
 
 /// Allocation roots and parameters an escape may keep, by the id of the store that may keep them
@@ -346,10 +354,15 @@ impl Recorder {
         id
     }
 
-    /// A store at `pos`, where the tests `known` of the function's inputs hold, of a value read
-    /// out of the attribute `attr` of the object `obj` holds.
+    /// A store at `pos`, where the tests `known` of the function's inputs hold, of the value of
+    /// the attribute `attr` of the object `obj` holds.
     pub(crate) fn part_stored(&mut self, pos: Pos, obj: VarId, attr: &str, known: Vec<InputGuard>) {
-        self.parts.push((pos, obj, attr.into(), known));
+        self.parts.push((pos, obj, attr.into(), Some(known)));
+    }
+
+    /// A store at `pos` rebinding the attribute `attr` of the object `obj` holds.
+    pub(crate) fn part_rebound(&mut self, pos: Pos, obj: VarId, attr: &str) {
+        self.parts.push((pos, obj, attr.into(), None));
     }
 
     /// Answer every query, and the returns of the function of `shape` (`returns`: whether the
@@ -578,19 +591,35 @@ impl Recorder {
             };
             actions.extend(out.into_iter().map(|k| (*pos, phase, Action::Escape(k))));
         }
-        // A part of an object stored ends what a change in place of that part constructs.
-        for (pos, obj, attr, known) in &self.parts {
+        // A part of an object stored ends what a change in place of that part constructs, until
+        // the attribute is rebound.
+        let parts = (self.parts.iter()).filter_map(|(pos, obj, attr, known)| {
             let (allocs, params) = roots.masks(*obj);
-            if allocs | params != 0 {
-                let by = Some(keeps.id(Keep {
-                    by: KeptBy::Part(attr.to_string()),
-                    at: CallTests {
-                        args: Vec::new(),
-                        known: known.clone(),
-                    },
-                }));
-                actions.push((*pos, 1, Action::Escape(Kept { allocs, params, by })));
-            }
+            (allocs | params != 0).then_some((pos, attr, known, allocs, params))
+        });
+        let (stored, rebound): (Vec<_>, Vec<_>) = parts.partition(|p| p.2.is_some());
+        for (pos, attr, known, allocs, params) in stored {
+            let by = Some(keeps.id(Keep {
+                by: KeptBy::Part(attr.to_string()),
+                at: CallTests {
+                    args: Vec::new(),
+                    known: known.clone().unwrap_or_default(),
+                },
+            }));
+            actions.push((*pos, 1, Action::Escape(Kept { allocs, params, by })));
+        }
+        // After every store of a part has its id: a loop may store after the rebinding.
+        for (pos, attr, _, allocs, params) in rebound {
+            let ids = (keeps.keys.iter().enumerate())
+                .filter(|(_, k)| matches!(&k.by, KeptBy::Part(a) if **a == **attr))
+                .map(|(id, _)| id)
+                .collect();
+            let rebind = Action::Rebind {
+                ids,
+                allocs,
+                params,
+            };
+            actions.push((*pos, 2, rebind));
         }
         // A write of an attribute of an object that may be one holding a container keeps the
         // container: a later read of the attribute may give another value.
@@ -676,6 +705,16 @@ impl Recorder {
                     h.0 &= !bit;
                 }
             }
+            Action::Rebind {
+                ids,
+                allocs,
+                params,
+            } => {
+                for &id in ids {
+                    state.handed[id].0 &= !allocs;
+                    state.handed[id].1 &= !params;
+                }
+            }
             Action::Query(_) => {}
         };
         // The forward data flow over the blocks the entry reaches, in reverse postorder: the
@@ -745,8 +784,15 @@ impl Recorder {
                         Some((_, v)) => (*v, false),
                         None => (returned[*i - self.queries.len()].1, true),
                     };
-                    let question = (var, of_return, self.changing.get(i).map(|a| &**a));
+                    let changing = self.changing.get(i).map(|a| &**a);
+                    let question = (var, of_return, changing);
                     answers[*i] = self.answer(&roots, &state, &handed_keys, question, containers);
+                    // An instance a constructor made owns only the containers its own
+                    // constructor made: a class attribute may be every instance's.
+                    if changing.is_some_and(|attr| !self.parts_own(roots.masks(var).0, attr, made))
+                    {
+                        answers[*i] = NewArg::Old;
+                    }
                 } else {
                     apply(&mut state, action);
                 }
@@ -837,6 +883,19 @@ impl Recorder {
             *own.entry(*read).or_default() |= bits;
         }
         own
+    }
+
+    /// Whether every instance among the roots `allocs` that the constructor of another root made
+    /// holds under `attr` a part its own constructor made (`made`).
+    fn parts_own(&self, allocs: u64, attr: &str, made: &MadeContainer<'_>) -> bool {
+        roots_in(allocs).all(|r| match &self.allocs[r] {
+            Alloc {
+                of: Some(_),
+                class: Some((class, exact)),
+                ..
+            } => made(class, *exact, attr).is_some(),
+            _ => true,
+        })
     }
 
     /// The roots of the containers the constructors of the function's objects made (not the
