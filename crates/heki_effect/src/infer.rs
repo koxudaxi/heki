@@ -4965,7 +4965,9 @@ impl TypeCtx<'_> {
     /// ([`ProjectDecls::found_alike_on_paths`]): the facts heki keeps of a class defined in more
     /// than one statement are its last one's.
     fn alike_on_paths(&self, recv: &Ty, name: &str) -> bool {
-        let alike = |class: &str, past| (self.project).found_alike_on_paths(class, name, past);
+        let alike = |class: &str, past| {
+            (self.project).found_alike_on_paths(class, name, past, self.asker())
+        };
         match recv {
             Ty::Union(os) => os.iter().all(|o| alike(&o.class, None)),
             _ => (self.static_receiver(recv))

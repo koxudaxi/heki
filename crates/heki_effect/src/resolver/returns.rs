@@ -555,7 +555,7 @@ impl TypeCtx<'_> {
         // Built once for every reader of the declarations: asks as production code. Where
         // another `class` statement's class may run another definition, the call's result is
         // one candidate whatever they agree on (`infer::Engine::member_result` opens it).
-        if project.found_alike_on_paths(class, method, None)
+        if project.found_alike_on_paths(class, method, None, Asker::Production)
             && !project.instance_targets_complete(
                 (class, LookupOn::Instance),
                 method,
