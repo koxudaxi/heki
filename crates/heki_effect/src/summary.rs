@@ -6546,11 +6546,9 @@ impl<'a> Extractor<'a> {
                 })
             })
             .chain(statement_uses.filter(|_| replaced));
-        for v in entering.collect::<Vec<_>>() {
-            let roots = (flow.root_of.get(&v)).map_or_else(|| flow.may_roots(v), |&r| vec![r]);
-            for c in calls_in(&roots) {
-                self.sites[self.project_calls[c].site].enters_result = true;
-            }
+        let entering: Vec<VarId> = entering.collect();
+        for c in calls_in(&flow.roots_of_any(&entering)) {
+            self.sites[self.project_calls[c].site].enters_result = true;
         }
         // Results passed to a project call (`consume(rows())`, `chunked(rows(), 100)`).
         for (x, call) in self.project_calls.iter().enumerate() {
