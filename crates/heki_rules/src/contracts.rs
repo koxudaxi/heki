@@ -950,6 +950,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         class_owners: false,
         raises: selection.is_enabled("EFF121") || selection.is_enabled("EFF124"),
         raise_effects: selection.is_enabled("EFF124"),
+        imported_modules: false,
         slot_classes: false,
         environment: false,
     }
@@ -957,9 +958,9 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
 
 /// [`opt_in_facts`] with the facts `heki inspect` reads besides the rules: the shared state
 /// functions change, their writes to the output (`ExecEffectKind::Output`), what they return
-/// (`returns.origins`), the parameters they only read (`only_reads`), and the calls heki is
-/// blind to, a library function the catalog has no entry for among them (`purity`). `heki
-/// check` computes them only for the rules it runs.
+/// (`returns.origins`), the parameters they only read (`only_reads`), the modules they import
+/// (`imports`), and the calls heki is blind to, a library function the catalog has no entry for
+/// among them (`purity`). `heki check` computes them only for the rules it runs.
 pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
     OptInFacts {
         blind_spots: true,
@@ -970,6 +971,7 @@ pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
         dispatch: true,
         raises: true,
         raise_effects: true,
+        imported_modules: true,
         slot_classes: true,
         ..opt_in_facts(selection)
     }

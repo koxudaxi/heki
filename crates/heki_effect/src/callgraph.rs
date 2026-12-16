@@ -852,8 +852,32 @@ fn recompute(
     if index.opt_in.raises {
         join_raises(index, out.get(func).map_or(&[], Vec::as_slice), &mut s);
     }
+    if index.opt_in.imported_modules {
+        join_imported(index, out.get(func).map_or(&[], Vec::as_slice), &mut s);
+    }
     s.refresh_typed_field_writes(func);
     s
+}
+
+/// [`EffectSummary::imported`]: the function's own imports joined with what each callee whose
+/// body a call runs on the caller's stack imports, a module the callee's parameter names being
+/// the one the call passes for it ([`crate::imports::ImportedModules::join_call`]).
+fn join_imported(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
+    let mut imported = s.imported.take().map_or_else(Default::default, |b| *b);
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        let callees = (site.project_callees().iter())
+            .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
+            .filter(|(_, callee)| body_runs_on_stack(site, callee))
+            .filter_map(|(bc, callee)| Some((bc, callee.imported.as_deref()?)));
+        for (bc, theirs) in callees {
+            let hop = Arc::new(site_hop(site, path, bc.callee.fqn()));
+            imported.join_call(theirs, &hop, |p| bc.passed_key(p));
+        }
+    }
+    if imported != crate::imports::ImportedModules::default() {
+        s.imported = Some(Box::new(imported));
+    }
 }
 
 /// [`EffectSummary::raises`]: the local fact joined with what each call running a callee's body

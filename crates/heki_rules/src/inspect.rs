@@ -419,6 +419,10 @@ pub struct InspectReport {
     pub registered: Vec<RegisteredContext>,
     /// The exceptions the function may raise.
     pub raises: Raises,
+    /// The modules the function may import when it runs, itself or in the functions its calls
+    /// run. An import sets `sys.modules` under the module's name and each package's above it;
+    /// the entries stay after the call. Not an effect: it leaves the purity verdict as it is.
+    pub imports: Imports,
     /// For a method, what the project stores into the containers the attributes of its class's
     /// instances hold, by attribute and part (`heki_effect::slots`): an annotation naming item
     /// types (`list[Any]`) does not hide the stores. Absent for none.
@@ -515,6 +519,34 @@ pub struct RaiseWay {
     pub chain: Vec<Hop>,
     /// An `except` clause on the way may take it: heki cannot place its class or the clause's.
     pub maybe_taken: bool,
+}
+
+/// The modules a function may import when it runs (`heki_effect::imports::ImportedModules`).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Imports {
+    /// It may import more modules than `modules` lists: past the bound of 16 modules, or in a call cycle past its pass limit.
+    pub more: bool,
+    /// One per module, by name: a module whose name heki knows, then those the parameters name, then one whose name heki cannot tell.
+    pub modules: Vec<ImportedModuleInfo>,
+}
+
+/// A module a function may import, with the shortest way to the import ([`Imports::modules`]).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ImportedModuleInfo {
+    /// The module's absolute name, or a package and `*` for a module under it (`pkg.plugins.*` of `import_module(f"pkg.plugins.{name}")`); none when a parameter names it or heki cannot tell.
+    pub module: Option<String>,
+    /// The parameter whose value names the module, as each call passes it (`name` of `import_module(name)`).
+    pub param: Option<String>,
+    /// The keys of `sys.modules` the import sets, the top-level package first: the module's name and each package's above it. Each but the first is also bound as an attribute of the one before it. Empty while the name is not known.
+    pub keys: Vec<String>,
+    /// `import` for an import statement, else the function that imports by name (`importlib.import_module`, `builtins.__import__`).
+    pub by: String,
+    /// Where the import is.
+    pub at: Location,
+    /// The calls from the function to the function holding the import; empty for its own.
+    pub chain: Vec<Hop>,
 }
 
 /// What the project stores into one part of the container an attribute holds
@@ -1154,6 +1186,40 @@ impl<'i> Builder<'_, 'i> {
             classes,
         }
     }
+
+    /// The modules the function with the summary `summary` and the parameters `params` may
+    /// import ([`Imports`]).
+    fn imports(&self, summary: &heki_effect::EffectSummary, params: &[String]) -> Imports {
+        use heki_effect::imports::ImportedName;
+        let none = heki_effect::imports::ImportedModules::default();
+        let imported = summary.imported.as_deref().unwrap_or(&none);
+        let modules = (imported.modules.iter())
+            .filter_map(|m| {
+                let (import, calls) = m.chain.split_last()?;
+                let module = match &m.name {
+                    ImportedName::Module(name) => Some(name.clone()),
+                    ImportedName::Under(_) => m.name.keys()?.pop(),
+                    ImportedName::Param(_) | ImportedName::Unknown => None,
+                };
+                let param = match m.name {
+                    ImportedName::Param(p) => Some(param_name(p, params)),
+                    _ => None,
+                };
+                Some(ImportedModuleInfo {
+                    module,
+                    param,
+                    keys: m.name.keys().unwrap_or_default(),
+                    by: import.callee.clone(),
+                    at: self.location(&import.path, import.span),
+                    chain: self.hops(calls.iter().map(|h| &**h)),
+                })
+            })
+            .collect();
+        Imports {
+            more: imported.more,
+            modules,
+        }
+    }
 }
 
 /// [`RaiseEffects`] of `targets`, naming the parameters by `params`.
@@ -1310,6 +1376,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let purity = purity(b, key, summary, &effects, &changes, function.stub);
         let registered = self.registered(key, &params);
         let raises = b.raises(summary, &params);
+        let imports = b.imports(summary, &params);
         let slots = self.slots(key, summary);
         let patches = self.patches(path, local);
         InspectReport {
@@ -1333,6 +1400,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             contracts,
             registered,
             raises,
+            imports,
             slots,
             patches,
         }

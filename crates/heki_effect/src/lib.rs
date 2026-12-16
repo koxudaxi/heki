@@ -2123,6 +2123,11 @@ pub struct EffectSummary {
     /// knows of, and while no reader asks for it ([`OptInFacts::raises`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raises: Option<Box<raises::MayRaise>>,
+    /// The modules the function may import when it runs, itself or in the functions its calls
+    /// run ([`imports::ImportedModules`]); `None` for none, and while no reader asks for it
+    /// ([`OptInFacts::imported_modules`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Box<imports::ImportedModules>>,
     /// `EFF124`: what the function returns where its parameters are instances of some classes
     /// ([`attempts::ReturnsByClass`]); `None` when no value it returns tells anything, and while
     /// [`OptInFacts::raise_effects`] is off. Never propagated.
@@ -2877,6 +2882,9 @@ impl EffectSummary {
         if let Some(r) = &mut out.raises {
             r.without_locations();
         }
+        if let Some(i) = &mut out.imported {
+            i.without_locations();
+        }
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
         out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
@@ -3072,6 +3080,7 @@ impl EffectSummary {
             may.open = true;
             may.open_around();
         }
+        self.imported.iter_mut().for_each(|imported| imported.more = true);
         self.unknown_calls = true;
         self.only_read_params = 0;
         self.holds_task_scope = task_scopes::HoldsScope::None;
@@ -5068,6 +5077,9 @@ pub struct OptInFacts {
     pub raises: bool,
     /// [`raises::MayRaise::around`] besides [`Self::raises`], which `heki inspect` shows.
     pub raise_effects: bool,
+    /// [`EffectSummary::imported`], which `heki inspect` shows and the language server keeps
+    /// current.
+    pub imported_modules: bool,
     /// [`OptInTables::slot_stores`], which `heki inspect` lists and `heki recommend`'s offer
     /// for an `Any` slot reads ([`slots`]).
     pub slot_classes: bool,
@@ -5108,6 +5120,7 @@ impl OptInFacts {
         class_owners: false,
         raises: true,
         raise_effects: true,
+        imported_modules: true,
         slot_classes: true,
         environment: false,
     };

@@ -270,6 +270,7 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
         sections.push(Section::new("registered", None, registered));
     }
     sections.extend(raises_section(s, &r.raises));
+    sections.extend(imports_section(s, &r.imports));
     let mut slots = String::new();
     for slot in &r.slots {
         let classes = slot.classes.as_ref().map_or_else(
@@ -652,6 +653,48 @@ fn raises_section(s: &Stylesheet, r: &crate::inspect::Raises) -> Option<Section>
         }
     }
     Some(Section::new("raises", format!("{listed}{open}"), lines))
+}
+
+/// The modules the function may import, each with the `sys.modules` key it sets, the import,
+/// and the calls on the way to it; `None` for none.
+fn imports_section(s: &Stylesheet, r: &crate::inspect::Imports) -> Option<Section> {
+    if r.modules.is_empty() && !r.more {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut lines = String::new();
+    for m in &r.modules {
+        let (name, key) = match (&m.module, &m.param) {
+            (Some(module), _) => (module.clone(), format!("{module:?}")),
+            (None, Some(param)) => (format!("<{param}>"), format!("<{param}>")),
+            (None, None) => ("unknown".to_owned(), "?".to_owned()),
+        };
+        let packages = if m.keys.len() > 1 {
+            " and its packages"
+        } else {
+            ""
+        };
+        let named_by = match &m.param {
+            Some(param) => format!(", named by the parameter `{param}`"),
+            None => String::new(),
+        };
+        let through = if m.chain.is_empty() {
+            String::new()
+        } else {
+            format!(", through {}", inline_chain(s, &m.chain, None))
+        };
+        let _ = writeln!(
+            lines,
+            "  sys.modules[{key}]{packages} by {} at {}{named_by}{through}",
+            m.by,
+            s.path_line(&m.at.path, m.at.line)
+        );
+        names.push(name);
+    }
+    if r.more {
+        names.push("maybe others".to_owned());
+    }
+    Some(Section::new("imports", names.join(", "), lines))
 }
 
 /// What one side of a raise changes, as a list for a person; `None` for nothing.
