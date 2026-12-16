@@ -24,6 +24,7 @@ use crate::exc_classes::mro_takes;
 use crate::handlers::{Takes, clause_takes};
 use crate::held::{Acquisitions, Change};
 use crate::locks::{self, ObjRef};
+use crate::order_flow::PATH_KEEPING;
 use crate::ownership::Live;
 use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg};
 use crate::{CallHop, FuncKey, SharedChain};
@@ -50,9 +51,6 @@ const PATH_CLASSES: &[&str] = &[
     "pathlib.PurePosixPath",
     "pathlib.PureWindowsPath",
 ];
-
-/// The calls returning their one argument's path as another kind of value.
-const SAME_PATH_CALLS: &[&str] = &["builtins.str", "os.fspath", "pathlib.Path", "pathlib.PurePath"];
 
 /// What a clause must take for a retry to run a change again after Windows refused it: the MRO
 /// of `PermissionError`, with the names `OSError` has in `builtins`.
@@ -156,15 +154,9 @@ impl PathChanges {
         out
     }
 
-    /// Add one more way to change `name`: the shorter chain wins.
+    /// Add one more way to change `name`: the first one found stays.
     pub(crate) fn add(&mut self, name: PathName, change: PathChange) {
-        match self.0.get_mut(&name) {
-            Some(cur) if cur.chain.len() <= change.chain.len() => {}
-            Some(cur) => *cur = change,
-            None => {
-                self.0.insert(name, change);
-            }
-        }
+        self.0.entry(name).or_insert(change);
     }
 }
 
@@ -174,6 +166,8 @@ pub struct Holder<'f, 'k> {
     /// The call's result: the handle.
     pub call: VarId,
     pub inst: &'f Inst,
+    /// The catalog call (`pathlib.Path.open`).
+    pub symbol: &'k str,
     pub holds: &'k HoldsPath,
 }
 
@@ -218,24 +212,24 @@ impl<'f> PathCx<'_, '_, 'f> {
     pub fn term(&self, v: VarId) -> Option<PathTerm> {
         let mut parts_rev: Vec<String> = Vec::new();
         let mut cur = self.shape.copy_root(v);
-        for _ in 0..MAX_DERIVATION {
-            match self.derivation(cur) {
-                Step::Same(next) => cur = self.shape.copy_root(next),
-                Step::Below(next, parts) => {
-                    parts_rev.extend(parts.into_iter().rev());
-                    cur = self.shape.copy_root(next);
-                }
-                Step::Base(base) => {
-                    parts_rev.reverse();
-                    return Some(PathTerm {
-                        base,
-                        below: parts_rev,
-                    });
-                }
-                Step::NoPath => return None,
+        let base = (0..MAX_DERIVATION).find_map(|_| match self.derivation(cur) {
+            Step::Same(next) => {
+                cur = self.shape.copy_root(next);
+                None
             }
-        }
-        None
+            Step::Below(next, parts) => {
+                parts_rev.extend(parts.into_iter().rev());
+                cur = self.shape.copy_root(next);
+                None
+            }
+            Step::Base(base) => Some(Some(base)),
+            Step::NoPath => Some(None),
+        })??;
+        parts_rev.reverse();
+        Some(PathTerm {
+            base,
+            below: parts_rev,
+        })
     }
 
     /// One step from `v` (a root of copies) toward its base.
@@ -259,22 +253,7 @@ impl<'f> PathCx<'_, '_, 'f> {
                 kwargs,
                 star_from: None,
                 ..
-            } if kwargs.is_empty() => match (self.catalog_symbol(&inst.kind).as_deref(), args.split_first()) {
-                (Some(symbol), Some((first, rest))) if SAME_PATH_CALLS.contains(&symbol) => {
-                    let joined = symbol.starts_with("pathlib.") || rest.is_empty();
-                    match self.all_literal_parts(rest) {
-                        Some(parts) if joined => Step::Below(*first, parts),
-                        _ => Step::Base(PathBase::Value(v)),
-                    }
-                }
-                (Some("os.path.join"), Some((first, rest))) => {
-                    match self.all_literal_parts(rest) {
-                        Some(parts) => Step::Below(*first, parts),
-                        None => Step::Base(PathBase::Value(v)),
-                    }
-                }
-                _ => self.base(v),
-            },
+            } if kwargs.is_empty() => self.kept_path(v, &inst.kind, args),
             InstKind::MethodCall {
                 recv,
                 method,
@@ -288,9 +267,29 @@ impl<'f> PathCx<'_, '_, 'f> {
                     None => Step::Base(PathBase::Value(v)),
                 },
                 "fileno" if args.is_empty() => self.handle_path(*recv, v),
+                // A function read on its module (`os.path.join(base, "x")`).
+                _ if matches!(self.types.get(recv), Some(Val::Ref(_))) => {
+                    self.kept_path(v, &inst.kind, args)
+                }
                 _ => self.base(v),
             },
             InstKind::AttrLoad { obj, attr, .. } if attr == "name" => self.handle_path(*obj, v),
+            _ => self.base(v),
+        }
+    }
+
+    /// The path the result `v` of a call of a function of [`PATH_KEEPING`] names, the call
+    /// passing `args`: its first argument's, with the literal parts a join takes below it.
+    fn kept_path(&self, v: VarId, kind: &InstKind, args: &[VarId]) -> Step {
+        match (self.catalog_symbol(kind).as_deref(), args.split_first()) {
+            (Some(symbol), Some((first, rest))) if PATH_KEEPING.contains(&symbol) => {
+                // `str(data, "utf-8")` decodes: only a join takes parts after the first.
+                let joins = symbol.starts_with("pathlib.") || symbol.ends_with(".join");
+                match self.all_literal_parts(rest) {
+                    Some(parts) if joins || rest.is_empty() => Step::Below(*first, parts),
+                    _ => Step::Base(PathBase::Value(v)),
+                }
+            }
             _ => self.base(v),
         }
     }
@@ -304,10 +303,8 @@ impl<'f> PathCx<'_, '_, 'f> {
         if holder.holds.attr.is_some() {
             return Step::Base(PathBase::Handle(holder.call));
         }
-        match self.slot_value(holder.inst, &holder.holds.path) {
-            Some(path) => Step::Same(path),
-            None => Step::Base(PathBase::Value(v)),
-        }
+        (self.slot_value(holder.inst, &holder.holds.path))
+            .map_or(Step::Base(PathBase::Value(v)), Step::Same)
     }
 
     /// The base `v` (a root of copies) is: a name across calls, or the value itself.
@@ -329,14 +326,12 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// other value, an absolute path, a drive, or one going up (`..`).
     fn literal_parts(&self, v: VarId) -> Option<Vec<String>> {
         let text = self.shape.str_const(self.shape.copy_root(v))?;
-        if text.starts_with(['/', '\\']) || text.contains(['\\', ':']) {
-            return None;
-        }
+        let relative = !text.starts_with(['/', '\\']) && !text.contains(['\\', ':']);
         let parts: Vec<String> = (text.split('/'))
             .filter(|p| !p.is_empty() && *p != ".")
             .map(str::to_owned)
             .collect();
-        (!parts.is_empty() && !parts.iter().any(|p| p == "..")).then_some(parts)
+        (relative && !parts.is_empty() && !parts.iter().any(|p| p == "..")).then_some(parts)
     }
 
     /// [`Self::literal_parts`] of every value of `vs`, in order.
@@ -364,14 +359,13 @@ impl<'f> PathCx<'_, '_, 'f> {
             root = self.shape.copy_root(*mgr);
         }
         let inst = self.shape.inst(root)?;
-        let Callee::External(symbol) = resolve_inst(self.tcx, self.types, &inst.kind) else {
-            return None;
-        };
-        let holds = self.tcx.catalog(&symbol)?.holds_path.as_deref()?;
+        let symbol = self.catalog_symbol(&inst.kind)?;
+        let entry = self.tcx.catalog(&symbol)?;
         Some(Holder {
             call: root,
             inst,
-            holds,
+            symbol: &entry.symbol,
+            holds: entry.holds_path.as_deref()?,
         })
     }
 
@@ -381,15 +375,13 @@ impl<'f> PathCx<'_, '_, 'f> {
     pub fn held_term(&self, holder: &Holder<'_, '_>) -> Option<PathTerm> {
         let holds = holder.holds;
         // `delay` is false when left out, and `delete` and `delete_on_close` are true.
-        if let Some(delay) = &holds.delayed_by
-            && self.passed_bool(holder.inst, delay, false) != Some(false)
-        {
-            return None;
-        }
-        if !holds.shares_delete_unless_false.is_empty()
+        let passed = |slot: &ArgSlot, default: bool| self.passed_bool(holder.inst, slot, default);
+        let delayed =
+            (holds.delayed_by.as_ref()).is_some_and(|delay| passed(delay, false) != Some(false));
+        let shares_delete = !holds.shares_delete_unless_false.is_empty()
             && !(holds.shares_delete_unless_false.iter())
-                .any(|slot| self.passed_bool(holder.inst, slot, true) == Some(false))
-        {
+                .any(|slot| passed(slot, true) == Some(false));
+        if delayed || shares_delete {
             return None;
         }
         if holds.attr.is_some() {
@@ -404,41 +396,40 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// The boolean a call passes at `slot`, `default` when it leaves the argument out; `None`
     /// when it passes another value or unpacking may pass it.
     fn passed_bool(&self, inst: &Inst, slot: &ArgSlot, default: bool) -> Option<bool> {
-        let (args, kwargs, star_from) = call_operands(&inst.kind)?;
+        let (_, args, kwargs, star_from) = call_operands(&inst.kind)?;
         match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
             BoundArg::Unbound => Some(default),
-            BoundArg::Unpacked => None,
             BoundArg::Var(v) => self.shape.bool_const(self.shape.copy_root(v)),
+            BoundArg::Unpacked => None,
         }
     }
 
     /// The value a call passes at `slot`: the receiver of a method call for an unset slot.
-    /// `None` when unpacking may pass it, and for any slot of a plain call of a method
-    /// (`pathlib.Path.open(p)`), whose arguments the receiver shifts.
+    /// `None` when unpacking may pass it, and for an unset slot of a plain call
+    /// (`pathlib.Path.open(p)`), which passes the receiver among its arguments.
     fn slot_value(&self, inst: &Inst, slot: &ArgSlot) -> Option<VarId> {
-        let receiver = slot.arg.is_none() && slot.param.is_none();
-        match &inst.kind {
-            InstKind::MethodCall { recv, .. } if receiver => Some(*recv),
-            kind => {
-                let (args, kwargs, star_from) = call_operands(kind)?;
-                match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
-                    BoundArg::Var(v) if !receiver => Some(v),
-                    _ => None,
-                }
-            }
+        let (recv, args, kwargs, star_from) = call_operands(&inst.kind)?;
+        if slot.arg.is_none() && slot.param.is_none() {
+            return recv;
+        }
+        match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
+            BoundArg::Var(v) => Some(v),
+            BoundArg::Unbound | BoundArg::Unpacked => None,
         }
     }
 
     /// The paths the call `inst` renames, replaces or deletes, by the catalog's
     /// `changes_paths`: each argument that names a path heki can compare.
     pub fn changed_paths(&self, inst: &Inst) -> Vec<ChangeAt> {
-        let Callee::External(symbol) = resolve_inst(self.tcx, self.types, &inst.kind) else {
-            return Vec::new();
-        };
-        let Some(changes) = (self.tcx.catalog(&symbol)).and_then(|e| e.changes_paths.as_deref())
+        let symbol = self.catalog_symbol(&inst.kind);
+        let entry = symbol
+            .as_deref()
+            .and_then(|symbol| self.tcx.catalog(symbol));
+        let Some((entry, changes)) = entry.and_then(|e| Some((e, e.changes_paths.as_deref()?)))
         else {
             return Vec::new();
         };
+        let symbol = &entry.symbol;
         self.changed_terms(inst, changes)
             .into_iter()
             .map(|(term, kind)| ChangeAt {
@@ -453,14 +444,13 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// a method (`pathlib.Path.unlink(p)`) names none: the receiver shifts its arguments.
     fn changed_terms(&self, inst: &Inst, changes: &ChangesPaths) -> Vec<(PathTerm, ChangeKind)> {
         let receiver = |slot: &ArgSlot| slot.arg.is_none() && slot.param.is_none();
-        let slots = || changes.removes.iter().chain(&changes.replaces);
-        if matches!(inst.kind, InstKind::Call { .. }) && slots().any(receiver) {
-            return Vec::new();
-        }
+        let shifted = matches!(inst.kind, InstKind::Call { .. })
+            && (changes.removes.iter().chain(&changes.replaces)).any(receiver);
         let removes = (changes.removes.iter()).map(|slot| (slot, ChangeKind::Removes));
         let replaces = (changes.replaces.iter()).map(|slot| (slot, ChangeKind::Replaces));
         removes
             .chain(replaces)
+            .filter(|_| !shifted)
             .filter_map(|(slot, kind)| Some((self.term(self.slot_value(inst, slot)?)?, kind)))
             .collect()
     }
@@ -482,38 +472,36 @@ impl<'f> PathCx<'_, '_, 'f> {
         let decl = self.tcx.project.function_decl(&change.bc.callee)?;
         let i = usize::from(*param);
         let bound = site.binds_recv && !decl.is_staticmethod;
-        let arg = match (&inst.kind, bound && i == 0) {
-            (InstKind::MethodCall { recv, .. }, true) => *recv,
-            (_, true) => return None,
-            (kind, false) => {
-                let (args, kwargs, star_from) = call_operands(kind)?;
-                let at = u8::try_from(i - usize::from(bound)).ok();
-                let index = at.filter(|_| i < usize::from(decl.positional_params));
-                let name = (decl.param_names.get(i)).filter(|_| i >= usize::from(decl.positional_only));
-                match bound_arg(args, kwargs, star_from, (index, name.map(String::as_str))) {
-                    BoundArg::Var(v) => v,
-                    BoundArg::Unbound | BoundArg::Unpacked => return None,
-                }
-            }
+        let (recv, args, kwargs, star_from) = call_operands(&inst.kind)?;
+        let arg = if bound && i == 0 {
+            recv?
+        } else {
+            let at = u8::try_from(i - usize::from(bound)).ok();
+            let index = at.filter(|_| i < usize::from(decl.positional_params));
+            let name = (decl.param_names.get(i)).filter(|_| i >= usize::from(decl.positional_only));
+            let passed = bound_arg(args, kwargs, star_from, (index, name.map(String::as_str)));
+            let BoundArg::Var(v) = passed else {
+                return None;
+            };
+            v
         };
         let passed = self.term(arg)?;
+        // An attribute of the callee's parameter is one of the argument only when the argument
+        // is a parameter of this function itself.
         let base = match (attr, passed.base) {
-            (None, base) => {
-                let below = [passed.below, change.name.below.clone()].concat();
-                return Some(PathTerm { base, below });
-            }
-            (Some(a), PathBase::Obj(ObjRef::Param { param, attr: None })) if passed.below.is_empty() => {
-                PathBase::Obj(ObjRef::Param {
+            (None, base) => Some(base),
+            (Some(a), PathBase::Obj(ObjRef::Param { param, attr: None }))
+                if passed.below.is_empty() =>
+            {
+                Some(PathBase::Obj(ObjRef::Param {
                     param,
                     attr: Some(a.clone()),
-                })
+                }))
             }
-            (Some(_), _) => return None,
+            (Some(_), _) => None,
         };
-        Some(PathTerm {
-            base,
-            below: change.name.below.clone(),
-        })
+        let below = [passed.below, change.name.below.clone()].concat();
+        Some(PathTerm { base: base?, below })
     }
 
     /// The blocks a run on Windows may reach: from the entry, taking at a test of
@@ -555,60 +543,65 @@ impl<'f> PathCx<'_, '_, 'f> {
     fn on_windows(&self, cond: VarId) -> Option<bool> {
         let mut negated = false;
         let mut cur = self.shape.copy_root(cond);
-        for _ in 0..MAX_DERIVATION {
-            match &self.shape.inst(cur)?.kind {
-                InstKind::UnaryOp {
-                    op: UnaryOpKind::Not,
-                    operand,
-                    ..
-                } => {
-                    negated = !negated;
-                    cur = self.shape.copy_root(*operand);
-                }
-                InstKind::Compare { op, lhs, rhs, .. } => {
-                    let equal = match op {
-                        CompareOpKind::Eq => true,
-                        CompareOpKind::NotEq => false,
-                        _ => return None,
-                    };
-                    let (windows, text) = match (self.platform_value(*lhs), self.platform_value(*rhs)) {
-                        (Some(w), None) => (w, self.shape.str_const(self.shape.copy_root(*rhs))?),
-                        (None, Some(w)) => (w, self.shape.str_const(self.shape.copy_root(*lhs))?),
-                        _ => return None,
-                    };
-                    return Some(((windows == text) == equal) != negated);
-                }
-                InstKind::MethodCall {
-                    recv, method, args, kwargs, ..
-                } if method == "startswith" && kwargs.is_empty() => {
-                    let windows = self.platform_value(*recv).filter(|w| *w == "win32")?;
-                    let [prefix] = args.as_slice() else {
-                        return None;
-                    };
-                    let prefix = self.shape.str_const(self.shape.copy_root(*prefix))?;
-                    return Some(windows.starts_with(prefix) != negated);
-                }
-                _ => return None,
+        let on_windows = (0..MAX_DERIVATION).find_map(|_| match &self.shape.inst(cur)?.kind {
+            InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            } => {
+                negated = !negated;
+                cur = self.shape.copy_root(*operand);
+                None
             }
-        }
-        None
+            InstKind::Compare { op, lhs, rhs, .. } => {
+                Some(self.compared_on_windows(*op, *lhs, *rhs))
+            }
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                ..
+            } if method == "startswith" && kwargs.is_empty() => {
+                let windows = self.platform_value(*recv).filter(|w| *w == "win32");
+                let prefix =
+                    (args.first()).and_then(|p| self.shape.str_const(self.shape.copy_root(*p)));
+                Some(
+                    windows
+                        .zip(prefix)
+                        .filter(|_| args.len() == 1)
+                        .map(|(w, p)| w.starts_with(p)),
+                )
+            }
+            _ => Some(None),
+        });
+        on_windows.flatten().map(|value| value != negated)
+    }
+
+    /// The value on Windows of `lhs op rhs`, a comparison of a read of the platform with a
+    /// string by `==` or `!=`.
+    fn compared_on_windows(&self, op: CompareOpKind, lhs: VarId, rhs: VarId) -> Option<bool> {
+        let equal = matches!(op, CompareOpKind::Eq);
+        let (platform, other) = match self.platform_value(lhs) {
+            Some(_) => (lhs, rhs),
+            None => (rhs, lhs),
+        };
+        let windows = self.platform_value(platform)?;
+        let text = self.shape.str_const(self.shape.copy_root(other))?;
+        matches!(op, CompareOpKind::Eq | CompareOpKind::NotEq).then(|| (windows == text) == equal)
     }
 
     /// What `v` reads on Windows when it reads the platform: `sys.platform`, `os.name`, or the
     /// result of `platform.system()`.
     fn platform_value(&self, v: VarId) -> Option<&'static str> {
         let v = self.shape.copy_root(v);
-        if let Some(Val::Ref(fqn)) = self.types.get(&v) {
-            return match fqn.as_str() {
-                "sys.platform" => Some("win32"),
-                "os.name" => Some("nt"),
-                _ => None,
-            };
-        }
-        let inst = self.shape.inst(v)?;
-        match resolve_inst(self.tcx, self.types, &inst.kind) {
-            Callee::External(symbol) if symbol == "platform.system" => Some("Windows"),
-            _ => None,
+        match self.types.get(&v) {
+            Some(Val::Ref(fqn)) if fqn == "sys.platform" => Some("win32"),
+            Some(Val::Ref(fqn)) if fqn == "os.name" => Some("nt"),
+            _ => {
+                let symbol = self.catalog_symbol(&self.shape.inst(v)?.kind);
+                (symbol.as_deref() == Some("platform.system")).then_some("Windows")
+            }
         }
     }
 
@@ -631,9 +624,17 @@ impl<'f> PathCx<'_, '_, 'f> {
                 .filter(|a| a.kind == AttemptKind::Loop)
                 .filter(|a| {
                     a.clauses.last().is_some_and(|clause| {
-                        let takes = clause_takes(self.shape, self.tcx, self.tcx.project, clause, |_, fqn| {
-                            fqn.map_or(Takes::Unknown, |fqn| mro_takes(fqn, Some(mro.as_slice())))
-                        });
+                        let takes = clause_takes(
+                            self.shape,
+                            self.tcx,
+                            self.tcx.project,
+                            clause,
+                            |_, fqn| {
+                                fqn.map_or(Takes::Unknown, |fqn| {
+                                    mro_takes(fqn, Some(mro.as_slice()))
+                                })
+                            },
+                        );
                         takes != Takes::No
                     })
                 })
@@ -643,21 +644,30 @@ impl<'f> PathCx<'_, '_, 'f> {
     }
 }
 
-/// The positional and keyword arguments of a call or a method call, and where unpacking starts.
-fn call_operands(kind: &InstKind) -> Option<(&[VarId], &[(Option<String>, VarId)], Option<u8>)> {
+/// The receiver, the positional and the keyword arguments of a call or a method call, and
+/// where unpacking starts.
+type CallOperands<'k> = (
+    Option<VarId>,
+    &'k [VarId],
+    &'k [(Option<String>, VarId)],
+    Option<u8>,
+);
+
+fn call_operands(kind: &InstKind) -> Option<CallOperands<'_>> {
     match kind {
         InstKind::Call {
             args,
             kwargs,
             star_from,
             ..
-        }
-        | InstKind::MethodCall {
+        } => Some((None, args, kwargs, *star_from)),
+        InstKind::MethodCall {
+            recv,
             args,
             kwargs,
             star_from,
             ..
-        } => Some((args, kwargs, *star_from)),
+        } => Some((Some(*recv), args, kwargs, *star_from)),
         _ => None,
     }
 }
@@ -674,7 +684,11 @@ impl HandleSteps {
     /// exit, a `close()` of the handle gives it back, and so do a call handed the handle, which
     /// may close it, and an instruction binding the name its path is reached by again
     /// (`rebound`, [`locks::rebound_name`] and `ProjectIndex::site_rebinds`).
-    pub fn of(px: &PathCx<'_, '_, '_>, live: &Live, rebound: &dyn Fn(&Inst) -> Vec<ObjRef>) -> Self {
+    pub fn of(
+        px: &PathCx<'_, '_, '_>,
+        live: &Live,
+        rebound: &dyn Fn(&Inst) -> Vec<ObjRef>,
+    ) -> Self {
         let f = px.shape.f;
         let mut steps = Self {
             taken: Acquisitions::default(),
@@ -693,13 +707,9 @@ impl HandleSteps {
                 let Some(term) = px.held_term(&holder) else {
                     continue;
                 };
-                let Callee::External(opener) = resolve_inst(px.tcx, px.types, &holder.inst.kind)
-                else {
-                    continue;
-                };
                 let held = Held {
                     term,
-                    opener,
+                    opener: holder.symbol.to_owned(),
                     opened_at: holder.inst.span,
                 };
                 let k = steps.taken.add(inst.span, Some(*mgr), held);
@@ -725,15 +735,15 @@ impl HandleSteps {
                     }
                     _ => Vec::new(),
                 };
-                if let Some((args, kwargs, _)) = call_operands(&inst.kind) {
+                if let Some((_, args, kwargs, _)) = call_operands(&inst.kind) {
                     let passed = args.iter().chain(kwargs.iter().map(|(_, v)| v));
                     given.extend(passed.filter_map(|v| handle_of(*v)).flatten());
                 }
                 let names = rebound(inst);
                 if !names.is_empty() {
-                    given.extend(steps.taken.released(|held| {
-                        matches!(&held.term.base, PathBase::Obj(obj) if names.contains(obj))
-                    }));
+                    given.extend(steps.taken.released(
+                        |held| matches!(&held.term.base, PathBase::Obj(obj) if names.contains(obj)),
+                    ));
                 }
                 if !given.is_empty() {
                     given.sort_unstable();
@@ -757,15 +767,15 @@ pub fn own_changes(
     every: impl Fn((BlockId, usize)) -> bool,
 ) -> PathChanges {
     let f = px.shape.f;
-    let mut found: Vec<((BlockId, usize), Span, ChangeAt)> = Vec::new();
+    let mut found: Vec<(BlockId, Span, ObjRef, ChangeAt)> = Vec::new();
     for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
         for (i, inst) in bb.insts.iter().enumerate() {
             if !every((bb.id, i)) {
                 continue;
             }
             for change in px.changed_paths(inst) {
-                if matches!(change.term.base, PathBase::Obj(_)) {
-                    found.push(((bb.id, i), inst.span, change));
+                if let PathBase::Obj(obj) = &change.term.base {
+                    found.push((bb.id, inst.span, obj.clone(), change));
                 }
             }
         }
@@ -775,16 +785,11 @@ pub fn own_changes(
         return out;
     }
     let budget = Budget::of_function("heki_effect::fs_paths::own_changes", f);
-    let windows = px.windows_blocks(&budget);
-    let spans: FxHashSet<Span> = found.iter().map(|(_, span, _)| *span).collect();
-    let retried = px.retried(&budget, &spans);
-    let (Answer::Known(windows), Answer::Known(retried)) = (windows, retried) else {
-        return out;
-    };
-    for ((bb, _), span, change) in found {
-        let PathBase::Obj(obj) = change.term.base else {
-            continue;
-        };
+    let spans: FxHashSet<Span> = found.iter().map(|(_, span, ..)| *span).collect();
+    // Past the budget, a change counts as one no run on Windows reaches, or one retried.
+    let windows = px.windows_blocks(&budget).open_means(FxHashSet::default());
+    let retried = px.retried(&budget, &spans).open_means(spans.clone());
+    for (bb, span, obj, change) in found {
         if !windows.contains(&bb) || retried.contains(&span) {
             continue;
         }
@@ -830,9 +835,7 @@ impl crate::ProjectIndex {
         path: &Path,
         site: &'s crate::CallSite,
     ) -> Vec<SitePathChange<'s>> {
-        let Some(targets) = self.must_targets(path, site) else {
-            return Vec::new();
-        };
+        let targets = self.must_targets(path, site).unwrap_or_default();
         let Some((first, rest)) = targets.split_first() else {
             return Vec::new();
         };
@@ -859,15 +862,12 @@ impl crate::ProjectIndex {
 /// Add to `s` the paths it changes through the project calls it has made whenever it returns
 /// ([`crate::OnEveryReturn::returned`]): each path every implementation of such a call changes
 /// whenever it returns ([`crate::ProjectIndex::site_path_changes`]), in the function's names.
-/// A name bound to two definitions gains nothing, as for the other must-facts.
+/// A caller asks a name bound to two definitions nothing ([`crate::ProjectIndex::must_targets`]).
 pub(crate) fn must_changes_through_calls(
     index: &crate::ProjectIndex,
     sites: &[(std::path::PathBuf, usize)],
     s: &mut crate::EffectSummary,
 ) {
-    if s.must_exec.as_ref().is_some_and(|m| m.bound_twice) {
-        return;
-    }
     let mut found = PathChanges::default();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];

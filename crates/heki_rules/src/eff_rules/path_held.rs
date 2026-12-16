@@ -21,7 +21,7 @@ use heki_effect::held;
 use heki_effect::locks::{self, ObjRef};
 use heki_effect::ownership;
 use heki_effect::{CallHop, FuncKey, anchors_call_site};
-use heki_ir::walk::{Answer, Budget, FnShape};
+use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{BlockId, Inst, InstKind, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -92,12 +92,9 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         }
         let budget = Budget::of_function("heki_rules::eff_rules::path_held::run", f);
         let spans: FxHashSet<Span> = found.iter().map(|x| x.span).collect();
-        // Past the budget a change may be off Windows or retried: no finding.
-        let (Answer::Known(windows), Answer::Known(retried)) =
-            (px.windows_blocks(&budget), px.retried(&budget, &spans))
-        else {
-            continue;
-        };
+        // Past the budget, a change counts as one no run on Windows reaches, or one retried.
+        let windows = px.windows_blocks(&budget).open_means(FxHashSet::default());
+        let retried = px.retried(&budget, &spans).open_means(spans.clone());
         let mut reported: FxHashSet<Span> = FxHashSet::default();
         for x in found {
             if windows.contains(&x.block) && !retried.contains(&x.span) && reported.insert(x.span) {
@@ -119,28 +116,32 @@ fn findings(
     steps: &HandleSteps,
 ) -> Vec<Finding> {
     let f = px.shape.f;
-    let entry = held::at_entry(px.shape, steps.taken.len(), |b, i| steps.changes.get(&(b, i)));
+    let entry = held::at_entry(px.shape, steps.taken.len(), |b, i| {
+        steps.changes.get(&(b, i))
+    });
+    let reached = (entry.into_iter().enumerate())
+        .filter_map(|(b, state)| Some((BlockId(b as u32), state?)))
+        .filter(|(bb, _)| live.block(*bb));
     let mut out = Vec::new();
-    for (b, state) in entry.into_iter().enumerate() {
-        let Some(mut state) = state else {
-            continue;
-        };
-        let bb = BlockId(b as u32);
-        if !live.block(bb) {
-            continue;
-        }
+    for (bb, mut state) in reached {
         for (i, inst) in f.block(bb).insts.iter().enumerate() {
             if !state.is_empty() {
-                let mut changes: Vec<(PathTerm, ChangeKind, String, Vec<CallHop>)> = (px.changed_paths(inst))
-                    .into_iter()
-                    .map(|c| (c.term, c.kind, c.symbol, Vec::new()))
-                    .collect();
+                let mut changes: Vec<(PathTerm, ChangeKind, String, Vec<CallHop>)> = (px
+                    .changed_paths(inst))
+                .into_iter()
+                .map(|c| (c.term, c.kind, c.symbol, Vec::new()))
+                .collect();
                 if anchors_call_site(&inst.kind) {
                     for site in sites.at(&px.key.qualname, inst.span) {
                         for change in cx.index.site_path_changes(&unit.input.path, site) {
                             if let Some(term) = px.site_change_term(inst, site, &change) {
                                 let chain = heki_effect::owned_chain(&change.chain);
-                                changes.push((term, change.name.kind, change.symbol.to_owned(), chain));
+                                changes.push((
+                                    term,
+                                    change.name.kind,
+                                    change.symbol.to_owned(),
+                                    chain,
+                                ));
                             }
                         }
                     }
@@ -174,16 +175,19 @@ fn term_text(shape: &FnShape<'_>, term: &PathTerm) -> String {
     let f = shape.f;
     let base = match &term.base {
         PathBase::Obj(obj) => obj.name_in(f),
-        PathBase::Value(v) => f.var_name(*v).map_or_else(|| "a path".to_owned(), str::to_owned),
-        // The handle's call has no name: the `with` binds it.
+        PathBase::Value(v) => named(shape, *v).unwrap_or("a path").to_owned(),
+        // The handle's call has no name: the `with` binds what it enters.
         PathBase::Handle(call) => {
-            let bound = (f.blocks.iter().flat_map(|b| &b.insts)).find_map(|i| match &i.kind {
+            let entered = (f.blocks.iter().flat_map(|b| &b.insts)).find_map(|i| match &i.kind {
                 InstKind::EnterWith { dst, mgr, .. } if shape.copy_root(*mgr) == *call => {
-                    f.var_name(*dst)
+                    Some(*dst)
                 }
                 _ => None,
             });
-            format!("{}.name", bound.unwrap_or("the handle"))
+            let name = entered
+                .and_then(|e| named(shape, e))
+                .unwrap_or("the handle");
+            format!("{name}.name")
         }
     };
     let mut out = base;
@@ -191,6 +195,15 @@ fn term_text(shape: &FnShape<'_>, term: &PathTerm) -> String {
         out.push_str(&format!(" / \"{part}\""));
     }
     out
+}
+
+/// The name of a variable holding `v` (a root of copies): `v`'s own, or a copy's.
+fn named<'f>(shape: &FnShape<'f>, v: VarId) -> Option<&'f str> {
+    let f = shape.f;
+    (0..f.var_names.len())
+        .map(|i| VarId(i as u32))
+        .filter(|w| shape.copy_root(*w) == v)
+        .find_map(|w| f.var_name(w))
 }
 
 /// What a change of `kind` by the catalog call `symbol` does, as a verb.
@@ -227,9 +240,13 @@ fn report(
     let qualname = &key.qualname;
     let message = match x.chain.first() {
         None => text![
-            format!("`{qualname}` {verb} `{changed}` (`{symbol}`) while the handle from `{opener}` (line "),
+            format!(
+                "`{qualname}` {verb} `{changed}` (`{symbol}`) while the handle from `{opener}` (line "
+            ),
             line,
-            format!(") {what}: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)")
+            format!(
+                ") {what}: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)"
+            )
         ],
         Some(first) => text![
             format!(
@@ -237,7 +254,9 @@ fn report(
                 first.callee
             ),
             line,
-            format!(") {what}: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)")
+            format!(
+                ") {what}: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)"
+            )
         ],
     };
     let target = match x.chain.first() {

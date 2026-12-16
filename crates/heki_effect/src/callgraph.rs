@@ -1882,7 +1882,11 @@ impl ProjectIndex {
     /// ([`CallSite::complete`]); each target but an abstract method (which never runs) runs at
     /// the call, has no decorator that may replace it, and its name is bound once. `None` when a
     /// step fails.
-    pub fn must_targets<'s>(&'s self, path: &Path, site: &'s CallSite) -> Option<Vec<MustTarget<'s>>> {
+    pub fn must_targets<'s>(
+        &'s self,
+        path: &Path,
+        site: &'s CallSite,
+    ) -> Option<Vec<MustTarget<'s>>> {
         if !site.runs_targets_here() || !site.complete {
             return None;
         }

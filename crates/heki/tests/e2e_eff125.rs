@@ -54,6 +54,13 @@ class Journal:
         self._handle.close()
 
 
+def compact_while_reading(path: Path) -> None:
+    journal = Journal(path)
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        journal.compact()
+
+
 def upper_in_place(path: Path) -> None:
     with path.open(encoding="utf-8") as handle:
         publish(path, handle.read().upper())
@@ -82,11 +89,59 @@ import zipfile
 from pathlib import Path
 
 
+LOG = Path("app.log")
+
+
 def delete_while_open(path: Path) -> str:
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
+        if len(text) > 80:
+            print(len(text))
         os.remove(path)
     return text
+
+
+def joined(directory: str) -> None:
+    with open(os.path.join(directory, "state.json"), encoding="utf-8") as handle:
+        handle.read()
+        os.remove(os.path.join(directory, "state.json"))
+
+
+def joined_path(base: Path) -> None:
+    with base.joinpath("a", "b.txt").open("rb") as handle:
+        handle.read()
+        (base / "a" / "b.txt").unlink()
+
+
+def _staging(base: Path) -> Path:
+    return base / "staging.txt"
+
+
+def staged_path(base: Path) -> None:
+    path = _staging(base)
+    with open(path, "rb") as handle:
+        handle.read()
+        os.remove(path)
+
+
+def _drop_log() -> None:
+    os.remove(LOG)
+
+
+def read_log() -> None:
+    with open(LOG, encoding="utf-8") as handle:
+        handle.read()
+        _drop_log()
+
+
+class Settings:
+    def __init__(self, name: Path) -> None:
+        self.name = name
+
+    def reset_while_reading(self) -> None:
+        with open(self.name, encoding="utf-8") as handle:
+            handle.read()
+            os.remove(self.name)
 
 
 def remove_directory_above(base: Path) -> None:
@@ -269,6 +324,77 @@ def replace_onto_directory_above(source: Path, directory: Path) -> None:
         os.replace(source, directory)
 
 
+def computed_names(base: Path, name: str) -> None:
+    with open(base / name, "rb") as handle:
+        handle.read()
+        os.remove(base / name)
+
+
+def joined_computed(directory: str, name: str) -> None:
+    with open(os.path.join(directory, name), "rb") as handle:
+        handle.read()
+        os.remove(os.path.join(directory, name))
+
+
+def joinpath_computed(base: Path, name: str) -> None:
+    with base.joinpath(name).open("rb") as handle:
+        handle.read()
+        base.joinpath(name).unlink()
+
+
+def path_computed(base: Path, name: str) -> None:
+    with Path(base, name).open("rb") as handle:
+        handle.read()
+        Path(base, name).unlink()
+
+
+class Session:
+    def __enter__(self) -> "Session":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+def project_manager(path: Path) -> None:
+    with Session():
+        os.remove(path)
+
+
+def temporary_unpacked(target: Path, options: dict) -> None:
+    with tempfile.NamedTemporaryFile("w", **options) as staged:
+        staged.write("x")
+        os.replace(staged.name, target)
+
+
+def listed_here() -> None:
+    with os.scandir() as entries:
+        for entry in entries:
+            print(entry.name)
+        os.rmdir(".")
+
+
+def linux_only(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        if sys.platform.startswith("linux"):
+            os.remove(path)
+
+
+def unbound_unlink(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        Path.unlink(path)
+
+
+def _remove(path: Path) -> None:
+    os.remove(path)
+
+
+def remove_child(base: Path) -> None:
+    _remove(base / "x")
+
+
 class Holder:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -330,24 +456,30 @@ fn a_change_of_a_path_a_with_holds_open_is_reported() {
     p.write("pkg/journal.py", JOURNAL);
     p.write("pkg/reported.py", REPORTED);
     p.write("pkg/silent.py", SILENT);
-    // No report: `upper_after_close` (the `with` ends first), every function of `silent.py`, and
+    // No report: `upper_after_close` (the `with` ends first), every function of `silent.py`,
     // `Journal.compact`, whose handle an attribute keeps open from `__init__`, which the rule does
-    // not follow yet.
+    // not follow yet, and `compact_while_reading`, whose path reaches the helper as an attribute
+    // of a local object.
     let expected = [
-        "pkg/journal.py:25: `upper_in_place` calls `pkg.publish.publish`, which replaces `path` (`os.replace`), while the handle from `pathlib.Path.open` (line 24) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/journal.py:36: `upper_by_keyword` calls `pkg.publish.publish`, which replaces `path` (`os.replace`), while the handle from `builtins.open` (line 35) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:100: `Store.discard_while_reading` calls `pkg.reported.Store._discard_index`, which deletes `self.root / \"index.json\"` (`os.remove`), while the handle from `builtins.open` (line 98) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:15: `delete_while_open` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 13) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:22: `remove_directory_above` deletes `base` (`shutil.rmtree`) while the handle from `builtins.open` (line 20) holds `base / \"x.txt\"` below it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:29: `remove_listed_directory` deletes `directory` (`os.rmdir`) while the handle from `os.scandir` (line 26) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:35: `publish_temporary` moves `staged.name` (`os.replace`) while the handle from `tempfile.NamedTemporaryFile` (line 33) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:41: `replace_onto_open` replaces `path` (`os.replace`) while the handle from `pathlib.Path.open` (line 39) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:47: `built_twice` deletes `base / \"a\" / \"b.txt\"` (`pathlib.Path.unlink`) while the handle from `builtins.open` (line 45) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:53: `converted` deletes `base / \"data.bin\"` (`os.unlink`) while the handle from `builtins.open` (line 51) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:61: `mapped` deletes `path` (`os.remove`) while the handle from `mmap.mmap` (line 58) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:67: `database` deletes `path` (`os.remove`) while the handle from `sqlite3.connect` (line 65) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:73: `archive` deletes `path` (`pathlib.Path.unlink`) while the handle from `zipfile.ZipFile` (line 71) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:87: `through_two_calls` calls `pkg.reported._drop_twice_removed`, which deletes `path` (`os.remove`), while the handle from `builtins.open` (line 85) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/journal.py:32: `upper_in_place` calls `pkg.publish.publish`, which replaces `path` (`os.replace`), while the handle from `pathlib.Path.open` (line 31) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/journal.py:43: `upper_by_keyword` calls `pkg.publish.publish`, which replaces `path` (`os.replace`), while the handle from `builtins.open` (line 42) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:101: `converted` deletes `base / \"data.bin\"` (`os.unlink`) while the handle from `builtins.open` (line 99) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:109: `mapped` deletes `path` (`os.remove`) while the handle from `mmap.mmap` (line 106) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:115: `database` deletes `path` (`os.remove`) while the handle from `sqlite3.connect` (line 113) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:121: `archive` deletes `path` (`pathlib.Path.unlink`) while the handle from `zipfile.ZipFile` (line 119) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:135: `through_two_calls` calls `pkg.reported._drop_twice_removed`, which deletes `path` (`os.remove`), while the handle from `builtins.open` (line 133) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:148: `Store.discard_while_reading` calls `pkg.reported.Store._discard_index`, which deletes `self.root / \"index.json\"` (`os.remove`), while the handle from `builtins.open` (line 146) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:20: `delete_while_open` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 16) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:27: `joined` deletes `directory / \"state.json\"` (`os.remove`) while the handle from `builtins.open` (line 25) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:33: `joined_path` deletes `base / \"a\" / \"b.txt\"` (`pathlib.Path.unlink`) while the handle from `pathlib.Path.open` (line 31) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:44: `staged_path` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 42) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:54: `read_log` calls `pkg.reported._drop_log`, which deletes `pkg.reported.LOG` (`os.remove`), while the handle from `builtins.open` (line 52) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:64: `Settings.reset_while_reading` deletes `self.name` (`os.remove`) while the handle from `builtins.open` (line 62) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:70: `remove_directory_above` deletes `base` (`shutil.rmtree`) while the handle from `builtins.open` (line 68) holds `base / \"x.txt\"` below it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:77: `remove_listed_directory` deletes `directory` (`os.rmdir`) while the handle from `os.scandir` (line 74) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:83: `publish_temporary` moves `staged.name` (`os.replace`) while the handle from `tempfile.NamedTemporaryFile` (line 81) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:89: `replace_onto_open` replaces `path` (`os.replace`) while the handle from `pathlib.Path.open` (line 87) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:95: `built_twice` deletes `base / \"a\" / \"b.txt\"` (`pathlib.Path.unlink`) while the handle from `builtins.open` (line 93) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
     ];
     assert_eq!(reports(&p), expected);
 }

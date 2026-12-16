@@ -14080,7 +14080,10 @@ fn steps_eff121() -> Vec<Step> {
 /// `EFF125`: whether the call inside the `with` replaces the held path comes from the helper, in
 /// another module, which stops and starts replacing its parameter.
 fn steps_eff125() -> Vec<Step> {
-    let copying = PATH_PUBLISH.replace("os.replace(staged, target)", "staged.rename(target.with_name(\"copy\"))");
+    let copying = PATH_PUBLISH.replace(
+        "os.replace(staged, target)",
+        "staged.rename(target.with_name(\"copy\"))",
+    );
     vec![
         Step::new(
             "a function calls a helper of another module that replaces the path it holds open",
