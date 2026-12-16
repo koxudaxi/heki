@@ -416,7 +416,7 @@ fn attribute_tables_name_the_members_of_the_read_and_write_lists() {
     let (code, stdout, stderr) = p.check(&[]);
     assert_eq!(code, 2, "{stdout}{stderr}");
     assert!(
-        stderr.contains("effect-boundaries.forbid-reads"),
+        stderr.contains("invalid effect-boundaries.forbid-reads target `{ classes = \"shop.state.Run\", attributes = \"opts\", key = \"fast\" }`: a container entry"),
         "{stderr}"
     );
     // The write lists, and a write into an object the function constructs, which stays allowed.
