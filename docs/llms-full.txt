@@ -966,11 +966,13 @@ contract's spelling: the member a write or read reaches (`app.models.Order._item
 function a call runs, the effect an effect boundary forbids (`reads-environment`), or the module
 an import loads. So splitting a contract in two, merging two, reordering their targets, spelling
 a target another way (a glob, a table, or the short name of a class), or renaming a contract
-never makes an entry fail, and the next `--update-baseline` writes the new names. A report that
-stands for several members, such as a call of a helper that writes two attributes, has an entry
-for each. A site that may reach either of several, such as a write through a parameter typed
-`Local | Remote`, has one entry naming them all, joined by `|`. Contracts of one kind that report the same site give one report, which names each of
-them in `contracts`, and the site counts once.
+never makes an entry fail while the contracts find the same sites, and the next
+`--update-baseline` writes the new names. A report that stands for several members, such as a
+call of a helper that writes two attributes, has an entry for each. A site that may reach either
+of several, such as a write through a parameter typed `Local | Remote`, has one entry naming them
+all, joined by `|`, also where each is the target of another contract. Contracts of one kind that
+report the same site give one report, which names each of them in `contracts`, and the site
+counts once. Sites that different contracts find behind one call of a helper each count.
 
 A file before version 8 keys a contract report by the target its contract spells, and an
 `EFF201` target there starts with the name of the effect boundary. It keeps matching in its own

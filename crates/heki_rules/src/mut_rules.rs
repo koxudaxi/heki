@@ -4218,8 +4218,8 @@ pub(crate) struct MergedReports<'u, K = String> {
 /// target itself.
 pub(crate) trait ReportKey: Ord + Clone + Default {
     /// Whether the reports of one function and span under every key are one place, whose sites
-    /// name what they reach alike in all of them ([`MergedReports::names_at`]); else a place is
-    /// of one key. The least key is [`Default::default`].
+    /// name what they reach alike in all of them ([`MergedReports::names_at`]), or those of one
+    /// key. The least key is [`Default::default`].
     const JOINS_KEYS: bool;
 }
 
