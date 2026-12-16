@@ -706,6 +706,13 @@ pub struct EcosystemEntry {
     /// describes a call on an instance of a subclass only when no class before this one along
     /// the subclass's MRO binds one of them; otherwise the call runs what the subclass binds.
     pub delegates_to: Vec<String>,
+    /// The method may give its receiver a state the catalog rows of the receiver's class do not
+    /// describe (`requests.Session.mount` mounts an adapter that sends the requests of its
+    /// prefix): `Some` with the cases of the arguments that keep the state (an adapter heki
+    /// establishes as the one the class mounts itself), empty when none does. A row of the
+    /// class describes a call on an instance of a project subclass only while no code heki
+    /// reads calls the method on one.
+    pub sets_receiver_state: Option<Vec<ArgCase>>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
     /// class ([`EffectiveEcosystemKb::class_aliases`]).
@@ -2337,6 +2344,12 @@ pub struct EffectiveEcosystemKb {
     /// Every name some class's [`EcosystemEntry::effect_methods`] lists.
     #[serde(default)]
     pub effect_method_names: BTreeSet<String>,
+    /// The last name of every method with an [`EcosystemEntry::sets_receiver_state`] (`mount`),
+    /// and the parameters the cases of a class with states test to pick one (`transport`): a
+    /// call passing none of them, through a name heki cannot type, sets no state
+    /// ([`Self::may_set_state`]).
+    #[serde(default)]
+    pub state_names: BTreeSet<String>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2403,9 +2416,21 @@ impl EffectiveEcosystemKb {
         let effect_method_names = (entries.values())
             .flat_map(|e| e.effect_methods.iter().cloned())
             .collect();
+        let has_states = |symbol: &String| api_classes.values().any(|l| l == symbol);
+        let state_names = (entries.values())
+            .flat_map(|e| {
+                let method = (e.sets_receiver_state.as_ref())
+                    .map(|_| e.symbol.rsplit('.').next().unwrap_or(&e.symbol).to_owned());
+                let params = (e.cases.iter())
+                    .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
+                    .filter_map(|c| c.param.clone());
+                method.into_iter().chain(params)
+            })
+            .collect();
         Self {
             class_aliases,
             effect_method_names,
+            state_names,
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2744,6 +2769,12 @@ impl EffectiveEcosystemKb {
     /// [`EcosystemEntry::result_of`].
     pub fn may_hand_back(&self, name: &str) -> bool {
         self.result_of_names.contains(name)
+    }
+
+    /// Whether a call of a method named `name`, or one passing an argument named `name`, may set
+    /// the state of a catalog class's instance ([`Self::state_names`]).
+    pub fn may_set_state(&self, name: &str) -> bool {
+        self.state_names.contains(name)
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a
@@ -3683,6 +3714,69 @@ mod tests {
             ],
         ),
     ];
+    /// What `send` of `httpx.Client` looks up on the client, through the methods it runs to the
+    /// transport of the request's URL (httpx 0.28, `_client.py`): the methods and the transports
+    /// a subclass may bind.
+    const HTTPX_SEND_READS: &[&str] = &[
+        "_build_auth",
+        "_build_redirect_request",
+        "_build_request_auth",
+        "_mounts",
+        "_redirect_headers",
+        "_redirect_method",
+        "_redirect_stream",
+        "_redirect_url",
+        "_send_handling_auth",
+        "_send_handling_redirects",
+        "_send_single_request",
+        "_set_timeout",
+        "_transport",
+        "_transport_for_url",
+    ];
+    /// What `request` and `stream` of `httpx.Client` look up besides `send`'s.
+    const HTTPX_REQUEST_READS: &[&str] = &[
+        "_merge_cookies",
+        "_merge_headers",
+        "_merge_queryparams",
+        "_merge_url",
+        "build_request",
+        "send",
+    ];
+    /// What `send` of `requests.Session` looks up on the session, through the redirects it
+    /// follows, to the adapter of the URL (requests 2.34, `sessions.py`).
+    const REQUESTS_SEND_READS: &[&str] = &[
+        "adapters",
+        "get_adapter",
+        "get_redirect_target",
+        "rebuild_auth",
+        "rebuild_method",
+        "rebuild_proxies",
+        "resolve_redirects",
+        "should_strip_auth",
+    ];
+    /// What `request` of `requests.Session` looks up besides `send`'s.
+    const REQUESTS_REQUEST_READS: &[&str] =
+        &["merge_environment_settings", "prepare_request", "send"];
+    /// The `delegates_to` of the catalog row of a request method of `httpx.Client` or
+    /// `requests.Session`: `send` reads its own names, `request` (and `stream`) those and its
+    /// own, and a verb (`get`) calls `request`.
+    fn client_delegates(symbol: &str) -> Option<Vec<String>> {
+        let (class, method) = symbol.rsplit_once('.')?;
+        let (send, request): (&[&str], &[&str]) = match class {
+            "httpx.Client" => (HTTPX_SEND_READS, HTTPX_REQUEST_READS),
+            "requests.Session" => (REQUESTS_SEND_READS, REQUESTS_REQUEST_READS),
+            _ => return None,
+        };
+        let reads: &[&[&str]] = match method {
+            "send" => &[send],
+            "request" | "stream" => &[send, request],
+            m if VERBS8.contains(&m) => &[send, request, &["request"]],
+            _ => return None,
+        };
+        let mut out: Vec<String> = reads.concat().into_iter().map(str::to_owned).collect();
+        out.sort();
+        Some(out)
+    }
     /// What every Django `QuerySet` method reads of the queryset.
     const QUERYSET_READS: &[&str] = &["_db", "_for_write", "_hints", "model"];
     /// The `delegates_to` of the catalog row of `symbol` ([`QUERYSET_DELEGATES`]).
@@ -6218,6 +6312,20 @@ mod tests {
                 .concat(),
                 entry(&[BlockingNet]),
             ),
+            // Mounting an adapter gives the session's requests of its prefix to it. The library's
+            // own `HTTPAdapter` keeps what they wait on.
+            (
+                s(&["requests.Session.mount"]),
+                EcosystemEntry {
+                    sets_receiver_state: Some(vec![ArgCase {
+                        arg: Some(1),
+                        param: Some("adapter".into()),
+                        instance_of: s(&["requests.adapters.HTTPAdapter"]),
+                        ..ArgCase::default()
+                    }]),
+                    ..entry(&[])
+                },
+            ),
             (
                 // Constructors that do no I/O until the client is used.
                 s(&[
@@ -8603,8 +8711,9 @@ mod tests {
                             }),
                         })
                     });
-                let delegates_to =
-                    queryset_delegates(&symbol).unwrap_or_else(|| expected.delegates_to.clone());
+                let delegates_to = queryset_delegates(&symbol)
+                    .or_else(|| client_delegates(&symbol))
+                    .unwrap_or_else(|| expected.delegates_to.clone());
                 let effect_through = (SAVES_THROUGH_MODEL.contains(&symbol.as_str()))
                     .then(|| "django.db.models.Model".to_owned());
                 let expected = EcosystemEntry {

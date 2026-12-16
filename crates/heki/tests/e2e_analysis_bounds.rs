@@ -166,8 +166,9 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
             "index ProjectDecls::modules",
             "index ProjectDecls::rebound_owners",
             "index ProjectDecls::subclasses",
+            "index ProjectDecls::elsewhere.hooked_classes",
         ],
-        "the MRO of each class of the chain walks its bases (`depth_first_bases`), and each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain",
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), and each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain, asking whether a special method (`__bases__`, `__class__`) is stored on it (`bound_on_class`)",
     ),
     (
         "calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once",
@@ -184,8 +185,9 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
             "index ProjectDecls::elsewhere.held",
             "index ProjectDecls::elsewhere.on_instances",
             "index ProjectDecls::elsewhere.unnamed_on_classes",
+            "index ProjectDecls::elsewhere.hooked_classes",
         ],
-        "per call, the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain (`instance_lookup_rebound`)",
+        "per call, the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain (`instance_lookup_rebound`), and ask of each whether a special method is stored on it (`bound_on_class`)",
     ),
     (
         "calls_ruling_out_different_subclasses_share_one_walk",
@@ -275,12 +277,6 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
             "index ProjectDecls::elsewhere.held",
         ],
         "per lookup, `member_type` reads the stores of each class of the receiver's MRO (`attr_store`), as deep as the chain",
-    ),
-    (
-        "repeated_getter_calls_share_the_work_of_reading_names",
-        512,
-        &["index ProjectDecls::elsewhere.held"],
-        "per call of the getter, `global_type` reads the fallbacks of the stores again (`fallbacks_of`)",
     ),
     (
         "returned_phis_of_calls_on_the_previous_value_are_walked_once",

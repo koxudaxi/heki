@@ -337,46 +337,95 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "requests.Session.get"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.post"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.put"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.delete"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.patch"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.head"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.options"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "request",
+    "resolve_redirects", "send", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.request"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "merge_environment_settings",
+    "prepare_request", "rebuild_auth", "rebuild_method", "rebuild_proxies", "resolve_redirects",
+    "send", "should_strip_auth",
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "requests.Session.mount"
+sets_receiver_state = [{ arg = 1, param = "adapter", instance_of = ["requests.adapters.HTTPAdapter"] }]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.send"
 effects = ["blocking_net"]
+delegates_to = [
+    "adapters", "get_adapter", "get_redirect_target", "rebuild_auth", "rebuild_method",
+    "rebuild_proxies", "resolve_redirects", "should_strip_auth",
+]
 opaque_to_layer3 = true
 
 # --- HTTP: curl_cffi ---
@@ -600,51 +649,120 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "httpx.Client.get"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.post"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.put"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.delete"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.patch"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.head"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.options"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.request"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.send"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_mounts",
+    "_redirect_headers", "_redirect_method", "_redirect_stream", "_redirect_url",
+    "_send_handling_auth", "_send_handling_redirects", "_send_single_request", "_set_timeout",
+    "_transport", "_transport_for_url",
+]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client.stream"
 effects = ["blocking_net"]
+delegates_to = [
+    "_build_auth", "_build_redirect_request", "_build_request_auth", "_merge_cookies",
+    "_merge_headers", "_merge_queryparams", "_merge_url", "_mounts", "_redirect_headers",
+    "_redirect_method", "_redirect_stream", "_redirect_url", "_send_handling_auth",
+    "_send_handling_redirects", "_send_single_request", "_set_timeout", "_transport",
+    "_transport_for_url", "build_request", "send",
+]
 opaque_to_layer3 = true
 
 [[entries]]
