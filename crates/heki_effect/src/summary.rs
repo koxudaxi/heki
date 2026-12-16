@@ -1693,8 +1693,8 @@ struct Extractor<'a> {
     /// project.
     added: FxHashMap<crate::construction::Pos, AddedBy>,
     /// What a construction of each project class keeps of its instance, decided once per class
-    /// for the function ([`Self::constructor`]).
-    constructors: RefCell<FxHashMap<Box<str>, Constructor<'a>>>,
+    /// and form of call for the function ([`Self::constructor`]).
+    constructors: RefCell<FxHashMap<(Box<str>, bool), Constructor<'a>>>,
     /// [`Contracts::ownership`]: the facts only ownership contracts read are computed.
     ownership: bool,
     /// Methods run by a builtin or a getter at this instruction. Resolve the reads during
@@ -7625,8 +7625,8 @@ impl<'a> Extractor<'a> {
                 self.specials_run_project_code(&specials)
             }
         });
-        let made = |class: &str, attr: &str| {
-            let Constructor::KeepsNothing { containers } = self.constructor(class) else {
+        let made = |class: &str, exact: bool, attr: &str| {
+            let Constructor::KeepsNothing { containers } = self.constructor(class, exact) else {
                 return None;
             };
             let kind = containers
@@ -7907,15 +7907,26 @@ impl<'a> Extractor<'a> {
         true
     }
 
-    /// What a construction of the project class `class` keeps of its instance
+    /// What a construction of the project class `class` keeps of its instance, by a call of the
+    /// class by name (`exact`) or of a class object that may be a subclass
     /// ([`resolver::ProjectDecls::constructor`]).
-    fn constructor(&self, class: &str) -> Constructor<'a> {
-        if let Some(known) = self.constructors.borrow().get(class) {
+    fn constructor(&self, class: &str, exact: bool) -> Constructor<'a> {
+        let key = (class.into(), exact);
+        if let Some(known) = self.constructors.borrow().get(&key) {
             return *known;
         }
-        let found = self.cx.constructor(class, |base| self.catalog_stores(base));
-        self.constructors.borrow_mut().insert(class.into(), found);
+        let catalog_stores = |base: &str| self.catalog_stores(base);
+        let found = (self.cx.project).constructor(class, exact, catalog_stores, self.cx.asker());
+        self.constructors.borrow_mut().insert(key, found);
         found
+    }
+
+    /// Whether the call `call` constructs exactly the class it names: the value called is the
+    /// class named by its name (`Model(...)`), not a class object that may be a subclass
+    /// (`cls(...)`, a `type[Model]`).
+    fn constructs_exactly(&self, call: &Call<'_>) -> bool {
+        call.value
+            .is_some_and(|v| matches!(self.val(v), Some(Val::Ref(_))))
     }
 
     /// Whether the catalog says storing an attribute on an instance of the library class `base`
@@ -13856,8 +13867,9 @@ impl<'a> Extractor<'a> {
             Callee::External(symbol) => {
                 // A bare allocation runs no `__init__`: it stays new whatever one keeps.
                 let bare = symbol.ends_with(".__new__");
+                let exact = self.constructs_exactly(call);
                 let new_instance = (call.constructs.as_deref()).is_some_and(|c| {
-                    bare || matches!(self.constructor(c), Constructor::KeepsNothing { .. })
+                    bare || matches!(self.constructor(c, exact), Constructor::KeepsNothing { .. })
                 });
                 self.external_escapes(
                     symbol,
@@ -13924,7 +13936,8 @@ impl<'a> Extractor<'a> {
             return;
         };
         if let Some(class) = &call.constructs {
-            let hands = match self.constructor(class) {
+            let exact = self.constructs_exactly(call);
+            let hands = match self.constructor(class, exact) {
                 Constructor::KeepsNothing { .. } => false,
                 Constructor::HandsToInit if !inits.is_empty() => true,
                 Constructor::HandsToInit | Constructor::Unknown => return,
@@ -13935,7 +13948,7 @@ impl<'a> Extractor<'a> {
                 .map(|&init| Some(Escape::Initialized(site?, u16::try_from(init).ok()?)))
                 .collect();
             let Some(handed) = handed else { return };
-            let made = (NewKind::Own, Some(class.as_str()));
+            let made = (NewKind::Own, Some((class.as_str(), exact)));
             self.rec.alloc(self.at(), dst, made, Vec::new());
             for how in handed {
                 self.escape(dst, how);

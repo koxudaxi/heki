@@ -72,8 +72,9 @@ struct Alloc {
     dst: VarId,
     kind: NewKind,
     returns: Vec<NewFrom>,
-    /// The project class a constructor call made the object of.
-    class: Option<Box<str>>,
+    /// The project class a constructor call made the object of, and whether the call named the
+    /// class (an instance of exactly it).
+    class: Option<(Box<str>, bool)>,
     /// For a container the constructor of a root's object made, that root, made and so killed
     /// where that object is, and the attribute.
     of: Option<(usize, Box<str>)>,
@@ -121,8 +122,9 @@ pub(crate) type ReadsOf<'a> = dyn Fn(VarId, &mut Vec<VarId>) + 'a;
 pub(crate) type HandedTo<'a> = dyn Fn(u32, u16, &[InputGuard]) -> (FuncKey, CallTests) + 'a;
 
 /// The kind of the builtin container an attribute of a new instance of a project class holds,
-/// one its constructor made and nothing else holds (`ProjectDecls::constructor`).
-pub(crate) type MadeContainer<'a> = dyn Fn(&str, &str) -> Option<ContainerKind> + 'a;
+/// one its constructor made and nothing else holds (`ProjectDecls::constructor`), for a call of
+/// the class by name or not.
+pub(crate) type MadeContainer<'a> = dyn Fn(&str, bool, &str) -> Option<ContainerKind> + 'a;
 
 /// What may be kept on some path: the union of the states joined.
 impl Join for State {
@@ -265,12 +267,12 @@ impl Keeps {
 
 impl Recorder {
     /// An allocation at `pos`; `class`: the project class a constructor call makes an instance
-    /// of.
+    /// of, and whether exactly of it (a call of the class by name).
     pub(crate) fn alloc(
         &mut self,
         pos: Pos,
         dst: VarId,
-        (kind, class): (NewKind, Option<&str>),
+        (kind, class): (NewKind, Option<(&str, bool)>),
         returns: Vec<NewFrom>,
     ) {
         if self.allocs.len() < 64 {
@@ -279,7 +281,7 @@ impl Recorder {
                 dst,
                 kind,
                 returns,
-                class: class.map(Into::into),
+                class: class.map(|(c, exact)| (c.into(), exact)),
                 of: None,
             });
         }
@@ -822,9 +824,10 @@ impl Recorder {
             let kinds: Option<Vec<ContainerKind>> = roots_in(a)
                 .map(|r| {
                     let alloc = &self.allocs[r];
-                    (alloc.kind == NewKind::Own)
-                        .then_some(())
-                        .and_then(|()| made(alloc.class.as_deref()?, attr))
+                    (alloc.kind == NewKind::Own).then_some(()).and_then(|()| {
+                        let (class, exact) = alloc.class.as_ref()?;
+                        made(class, *exact, attr)
+                    })
                 })
                 .collect();
             let kind = (kinds.as_deref())

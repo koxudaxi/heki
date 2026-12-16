@@ -8812,11 +8812,23 @@ impl ProjectDecls {
         names: &[&str],
         known_base: impl Fn(&str) -> bool,
     ) -> bool {
-        let known = |c: &str| PLAIN_BASES.contains(&c) || known_base(c);
         let class = self.canonical(class);
+        self.binds_none_among(&class, &self.value_classes(&class), names, known_base)
+    }
+
+    /// [`Self::binds_none_of`] of the canonical `class`, with `classes` the classes an instance of
+    /// it may be.
+    fn binds_none_among(
+        &self,
+        class: &str,
+        classes: &[String],
+        names: &[&str],
+        known_base: impl Fn(&str) -> bool,
+    ) -> bool {
+        let known = |c: &str| PLAIN_BASES.contains(&c) || known_base(c);
         // A class outside the project runs code heki does not read.
-        self.is_project_class(&class)
-            && self.value_classes(&class).iter().all(|c| {
+        self.is_project_class(class)
+            && classes.iter().all(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|d| {
                     let one = std::slice::from_ref(c);
@@ -8868,13 +8880,28 @@ impl ProjectDecls {
         attrs: &[&str],
         catalog_stores: impl Fn(&str) -> bool,
     ) -> bool {
+        let class = self.canonical(class);
+        let classes = self.value_classes(&class);
+        self.writes_run_no_code_among(&class, &classes, attrs, catalog_stores)
+    }
+
+    /// [`Self::attr_write_runs_no_code`] of the canonical `class`, with `classes` the classes an
+    /// instance of it may be.
+    fn writes_run_no_code_among(
+        &self,
+        class: &str,
+        classes: &[String],
+        attrs: &[&str],
+        catalog_stores: impl Fn(&str) -> bool,
+    ) -> bool {
         let plain_function = |c: &str, attr: &str| {
             self.own_method(c, attr)
                 .and_then(|k| self.function_decl(&k))
                 .is_some_and(|f| f.called_as_defined || f.is_property)
         };
-        self.binds_none_of(class, &["__setattr__", "__delattr__"], &catalog_stores)
-            && self.value_classes(class).iter().all(|c| {
+        let hooks = &["__setattr__", "__delattr__"];
+        self.binds_none_among(class, classes, hooks, &catalog_stores)
+            && classes.iter().all(|c| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|d| {
                     attrs.iter().all(|attr| {
@@ -8899,10 +8926,23 @@ impl ProjectDecls {
         attrs: &[&str],
         catalog_stores: impl Fn(&str) -> bool,
     ) -> bool {
-        if !self.attr_write_runs_no_code(class, attrs, &catalog_stores) {
+        let class = self.canonical(class);
+        let classes = self.value_classes(&class);
+        self.writes_store_values_among(&class, &classes, attrs, catalog_stores)
+    }
+
+    /// [`Self::attr_write_stores_value`] of the canonical `class`, with `classes` the classes an
+    /// instance of it may be.
+    fn writes_store_values_among(
+        &self,
+        class: &str,
+        classes: &[String],
+        attrs: &[&str],
+        catalog_stores: impl Fn(&str) -> bool,
+    ) -> bool {
+        if !self.writes_run_no_code_among(class, classes, attrs, &catalog_stores) {
             return false;
         }
-        let classes = self.value_classes(class);
         let decls = || classes.iter().filter_map(|c| self.class(c));
         let catalog_base = |d: &ClassDecl| {
             d.bases.iter().any(|b| {
@@ -8962,12 +9002,14 @@ impl ProjectDecls {
     ///   attribute shared. A read of one of the attributes finds its container when reading it
     ///   finds what the instance stores ([`Self::attr_read_finds_stored`]).
     ///
-    /// `asker` is the code of the call ([`Asker`]), `stores_value` [`Self::attr_write_stores_value`]
-    /// of `class` for the attributes the `__init__`s store.
+    /// `asker` is the code of the call ([`Asker`]). A call of the class by name (`exact`) makes an
+    /// instance of exactly that class: the stores are judged on the classes along its MRO, not on
+    /// its subclasses, which a call of a class object that may be one (`cls(...)`) may make.
     pub(crate) fn constructor(
         &self,
         class: &str,
-        stores_value: impl FnOnce(&[&str]) -> bool,
+        exact: bool,
+        catalog_stores: impl Fn(&str) -> bool,
         asker: Asker,
     ) -> Constructor<'_> {
         if self.construction_is_open(class, asker) {
@@ -9049,8 +9091,19 @@ impl ProjectDecls {
             }
             from = i + 1;
         }
-        if !stores.is_empty() && !stores_value(&stores) {
-            return Constructor::HandsToInit;
+        if !stores.is_empty() {
+            let class = self.canonical(class);
+            let classes: Vec<String> = if exact {
+                (mro.iter())
+                    .filter(|c| self.is_project_class(c))
+                    .cloned()
+                    .collect()
+            } else {
+                self.value_classes(&class)
+            };
+            if !self.writes_store_values_among(&class, &classes, &stores, &catalog_stores) {
+                return Constructor::HandsToInit;
+            }
         }
         let changes_construction = |d: &ClassDecl| {
             !d.decorators.is_empty()
@@ -18387,9 +18440,6 @@ pub struct TypeCtx<'a> {
     /// [`ProjectDecls::function_taken`] by class and name, asked once per module (the module's
     /// summaries are one recording, which the first answer's reads join).
     taken: RefCell<FxHashMap<(String, String), Option<FuncKey>>>,
-    /// [`ProjectDecls::attr_write_stores_value`] of the attributes the `__init__`s of each class
-    /// store, by class, asked once per module as `taken` is ([`Self::constructor`]).
-    init_stores: RefCell<FxHashMap<Box<str>, bool>>,
     /// What reading the module's globals and its classes' attributes gives while
     /// [`stores::record`] decides their types.
     store_reads: Option<&'a dyn stores::StoreReads>,
@@ -18492,26 +18542,6 @@ impl<'a> TypeCtx<'a> {
         Asker::of(self.test_module)
     }
 
-    /// [`ProjectDecls::constructor`] of the project class `class` in the module's code
-    /// (`catalog_stores`: the catalog's answer for a library base). Whether the stores of its
-    /// `__init__`s keep the values is decided once per module: it reads every subclass, which
-    /// each function constructing the class would read again.
-    pub(crate) fn constructor(
-        &self,
-        class: &str,
-        catalog_stores: impl Fn(&str) -> bool,
-    ) -> Constructor<'a> {
-        let stores_value = |stores: &[&str]| {
-            if let Some(&known) = self.init_stores.borrow().get(class) {
-                return known;
-            }
-            let found = (self.project).attr_write_stores_value(class, stores, &catalog_stores);
-            self.init_stores.borrow_mut().insert(class.into(), found);
-            found
-        };
-        self.project.constructor(class, stores_value, self.asker())
-    }
-
     /// Whether nested functions of the module's function `qualname` capture its variable
     /// `name` (a closure cell of it).
     pub(crate) fn captures(&self, qualname: &str, name: &str) -> bool {
@@ -18564,7 +18594,6 @@ impl<'a> TypeCtx<'a> {
             sort_keys: crate::order_flow::SortKeys::default(),
             bindings: std::cell::OnceCell::new(),
             taken: RefCell::default(),
-            init_stores: RefCell::default(),
             store_reads: None,
             seeded: None,
             fixture_joins: RefCell::default(),
