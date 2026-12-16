@@ -233,8 +233,10 @@ fn eff101_resolves_receivers_through_imports_globals_annotations_and_classes() {
             d(h, 16, "EFF101", "app.plugins.x.run"),
             // A module global holding an instance.
             d(h, 20, "EFF101", "requests.Session.get"),
-            // `Union[T, None]` is `T`; a union of two types stays unresolved (line 36).
+            // `Union[T, None]` is `T`; a union of two types runs the method of one of them, of
+            // a client whose transport the union does not tell (line 36).
             d(h, 32, "EFF101", "requests.Session.get"),
+            d(h, 36, "EFF101 [heuristic]", "httpx.Client.get"),
             // A callable instance imported from another module (`__call__`).
             d(h, 40, "EFF101", "app.models.Fetcher.__call__"),
             // An unbound call through the class (`Base.missing` does not exist).
@@ -370,9 +372,10 @@ fn eff101_resolves_pipe_and_optional_annotations_super_returns_and_overrides() {
             d(a, 22, "EFF101", "pkg.api.Loader.load"),
             // `from .util import helper` inside a package.
             d(a, 36, "EFF101", "pkg.util.helper"),
-            // `T | None` and `Optional[T]` are `T`; a union of two types stays unresolved
-            // (line 44).
+            // `T | None` and `Optional[T]` are `T`; a union of two types runs the method of
+            // one of them, of a client whose transport the union does not tell (line 44).
             d(a, 40, "EFF101", "httpx.Client.get"),
+            d(a, 44, "EFF101 [heuristic]", "httpx.Client.get"),
             d(a, 48, "EFF101", "httpx.Client.get"),
             // A method's return annotation types its result.
             d(a, 52, "EFF101", "httpx.Client.get"),
@@ -2080,8 +2083,9 @@ fn an_offloaded_call_hands_back_what_its_callable_returns() {
             // on: a file connection waits, an in-memory one does not (the keyword `to_thread`
             // passes on), and nothing is known where a mapping may replace the keyword a partial
             // object holds or `*` may move the callable. A cursor of either connection may come
-            // back, as written out.
+            // back, as written out: its `fetchone` waits for one of them.
             (65, "EFF101", "sqlite3.Connection.execute"),
+            (91, "EFF101 [heuristic]", "sqlite3.Cursor.fetchone"),
             // A bound method held by a variable is the method: its statement waits, and it
             // returns what calling it written out does.
             (96, "EFF101", "sqlite3.Connection.execute"),

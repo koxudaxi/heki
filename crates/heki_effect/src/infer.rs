@@ -3227,10 +3227,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             }
             Some(kind @ InstKind::Compare { .. }) => {
-                if let Some(test) = self.sentinel_test(kind)
-                    && truth == test.is_not
-                {
-                    self.narrow_past_sentinel(n, &test, from, &mut out);
+                if let Some(test) = self.sentinel_test(kind) {
+                    self.narrow_by_sentinel(n, &test, truth != test.is_not, from, &mut out);
                 }
             }
             _ => {}
@@ -3238,17 +3236,20 @@ impl<'e, 'a> Engine<'e, 'a> {
         out
     }
 
-    /// What an identity test with an `object()` sentinel gives the value it tests where it fails
-    /// (`value is not MISSING`), with the narrowed types at the entry of `from`: the value is
-    /// not the sentinel, so the instances of `object` itself it may be leave, where the call
-    /// handing the sentinel gives none but the sentinel ([`Self::only_sentinel`]). A sentinel is
-    /// typed as an instance of `object`, as a value declared `object` is, so a call that may give
-    /// another (`-> Row | object`, a stored value declared `object`) keeps them. No type checker
+    /// What an identity test with an `object()` sentinel gives the value it tests, `holds` where
+    /// the value is the sentinel (`value is MISSING` true), with the narrowed types at the entry
+    /// of `from`. Where it fails, the value is not the sentinel, so the instances of `object`
+    /// itself it may be leave, where the call handing the sentinel gives none but the sentinel
+    /// ([`Self::only_sentinel`]): a sentinel is typed as an instance of `object`, as a value
+    /// declared `object` is, so a call that may give another (`-> Row | object`, a stored value
+    /// declared `object`) keeps them. Where it holds, the value is the sentinel, an instance of
+    /// `object` itself, so the instances of other classes it may be leave. No type checker
     /// narrows a name so, so the test marks none as tested.
-    fn narrow_past_sentinel(
+    fn narrow_by_sentinel(
         &self,
         n: &Narrowing<'_>,
         test: &SentinelTest,
+        holds: bool,
         from: BlockId,
         out: &mut Narrowed,
     ) {
@@ -3256,11 +3257,14 @@ impl<'e, 'a> Engine<'e, 'a> {
         let (x, (current, certainty)) = self.narrowed_at(n, test.value, from);
         let members = current.map_or(&[][..], Ty::members);
         let kept: Vec<Obj> = (members.iter())
-            .filter(|o| !is_object(o))
+            .filter(|o| is_object(o) == holds)
             .cloned()
             .collect();
-        let only_sentinel = self.only_sentinel.get(&(test.call, test.arg));
-        if kept.len() < members.len() && only_sentinel == Some(&true) {
+        let narrows = match holds {
+            true => !kept.is_empty(),
+            false => self.only_sentinel.get(&(test.call, test.arg)) == Some(&true),
+        };
+        if kept.len() < members.len() && narrows {
             out.insert(x, (Ty::of_part(kept, members), certainty));
         }
     }
@@ -3760,6 +3764,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                     None => self.named_attribute(fqn, false, attr),
                 },
                 Some(Ty::Class(fqn)) => self.named_attribute(fqn, true, attr),
+                // An attribute of one of several named objects (`http.post`, `http` one of two
+                // modules) is the attribute of one of them.
+                Some(Ty::OneOf(fqns)) => {
+                    join_all(fqns.iter().map(|f| self.named_attribute(f, false, attr)))
+                }
                 Some(recv) => return self.cx.attribute_step(recv, attr),
                 None => None,
             },
@@ -4754,8 +4763,21 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn method_call(&self, recv: VarId, method: &str, call: Passed<'_>) -> Step {
-        let cx = self.cx;
         let r = self.need(recv)?;
+        // A member of one of several named objects (`http.Session()`, `http` one of two modules)
+        // gives what the member of one of them gives.
+        if let Some(Ty::OneOf(fqns)) = r {
+            let each = (fqns.iter())
+                .map(|f| self.method_call_on(Some(&Ty::Ref(f.clone())), method, call))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(join_all(each));
+        }
+        self.method_call_on(r, method, call)
+    }
+
+    /// [`Self::method_call`] on a receiver of type `r`.
+    fn method_call_on(&self, r: Option<&Ty>, method: &str, call: Passed<'_>) -> Step {
+        let cx = self.cx;
         let followed = self.followed(r, method);
         let r = followed.as_ref().or(r);
         if method == "__new__"

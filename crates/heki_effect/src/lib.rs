@@ -3856,6 +3856,20 @@ pub struct CallSite {
     /// ([`Contracts::module_members`]; boxed: few sites have one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_member: Option<Box<FuncKey>>,
+    /// For a call of a value that is one of several named objects no one callee covers (`try:
+    /// from requests import post`, `except ImportError: def post(...)`): which of the objects'
+    /// targets the site is the call of. The site is not [`Self::complete`]: the call runs one of
+    /// them, and a must-fact of the call needs each one's ([`callgraph::site_must_chain`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<OneOfTarget>,
+}
+
+/// Which target of a call running one of several a call site is the call of
+/// ([`CallSite::one_of`]): the `at`-th of `of` (an object heki does not resolve has no site).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OneOfTarget {
+    pub at: u16,
+    pub of: u16,
 }
 
 /// The locks the caller of a call certainly holds ([`CallSite::locks`]); one byte, as a call
@@ -4040,10 +4054,13 @@ impl CallSite {
     /// How far the call has to get for the caller to have had its effect `e`: a Layer 2 call
     /// once it was made where a raised call has had it ([`ExecEffectKind::had_when_raised`]),
     /// any other call once it returned (a project callee that raised may not have run its
-    /// effect).
+    /// effect), and so a call running one of several targets ([`Self::one_of`]): another
+    /// target may be a project function that raised before it had the effect.
     pub fn progress_for(&self, e: ExecEffectKind) -> heki_ir::Progress {
         match self.target {
-            CallTarget::Layer2 { .. } if e.had_when_raised() => heki_ir::Progress::Called,
+            CallTarget::Layer2 { .. } if e.had_when_raised() && self.one_of.is_none() => {
+                heki_ir::Progress::Called
+            }
             _ => heki_ir::Progress::Returned,
         }
     }

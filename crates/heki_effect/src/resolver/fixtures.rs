@@ -884,8 +884,15 @@ impl TypeCtx<'_> {
             return Some(nearest);
         };
         // Any other fixture of the name may be the one a test requesting this fixture sees, and
-        // so may what the lookup finds from a module registering it by binding it.
-        let others = [self.fixtures_named(name)?, self.binders_lookup(own, name)?];
+        // so may what the lookup finds from a module registering it by binding it. A fixture of
+        // a module requesting the name it defines is given the one before it, which the lookup
+        // from its own place finds whichever test requests it; a class's may be collected on a
+        // subclass's node beside others of the name.
+        let named = match requester.overriding {
+            Some(fixture) if fixture.owner.is_none() => None,
+            _ => self.fixtures_named(name)?,
+        };
+        let others = [named, self.binders_lookup(own, name)?];
         (others.into_iter().flatten()).try_fold(nearest, |joined, ty| joined.join(&ty))
     }
 

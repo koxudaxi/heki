@@ -14,6 +14,7 @@
 //!   ([`with_exit`]). A `contextlib.suppress(C)` manager takes `C` as a clause would
 //!   ([`WithExit::suppressed`]).
 
+use crate::types::Ty;
 use crate::{ProjectDecls, TypeCtx};
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -28,6 +29,17 @@ pub enum Takes {
     /// Its classes are not all known (a name bound to a tuple, a name from outside the project
     /// and the builtins, a class of unknown value).
     Unknown,
+}
+
+impl Takes {
+    /// What a clause naming a class bound to one of several classes by the path the module took
+    /// does, from what each of them does: it takes the exception when every one does, and lets
+    /// it through when none does.
+    pub fn on_every_path(answers: impl IntoIterator<Item = Takes>) -> Takes {
+        (answers.into_iter())
+            .reduce(|a, b| if a == b { a } else { Takes::Unknown })
+            .unwrap_or(Takes::Unknown)
+    }
 }
 
 /// One `except` clause of a `try`: the block testing its classes, the block its body starts in
@@ -154,8 +166,11 @@ pub fn clause_takes(
     };
     let mut takes = Takes::No;
     for class in classes {
-        let fqn = class_named(shape, tcx, decls, clause.test, class);
-        match of_class(class, fqn.as_deref()) {
+        let answer = match classes_named(shape, tcx, decls, clause.test, class).as_slice() {
+            [] => of_class(class, None),
+            named => Takes::on_every_path(named.iter().map(|fqn| of_class(class, Some(fqn)))),
+        };
+        match answer {
             Takes::Yes => return Takes::Yes,
             Takes::No => {}
             Takes::Unknown => takes = Takes::Unknown,
@@ -165,9 +180,7 @@ pub fn clause_takes(
 }
 
 /// The fqn of the object the value `v` of a clause's class expression (computed in block
-/// `test`) names, through re-exports and module aliases: a module-level name, or an attribute of
-/// one naming a module (`builtins.RuntimeError`, `errors.Base` for `Base = Exception`); `None`
-/// for anything else (a local variable, a call).
+/// `test`) names ([`classes_named`]), when it is one.
 pub fn class_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -175,14 +188,38 @@ pub fn class_named(
     test: BlockId,
     v: VarId,
 ) -> Option<String> {
-    match defined_in(shape, test, v)? {
-        InstKind::AttrLoad { obj, attr, .. } => member_named(shape, tcx, decls, test, *obj, attr),
-        kind => global_named(tcx, kind),
+    one_named(classes_named(shape, tcx, decls, test, v))
+}
+
+/// The fqns of the objects the value `v` of a clause's class expression (computed in block
+/// `test`) names, through re-exports and module aliases: a module-level name, or an attribute of
+/// one naming a module or a class (`builtins.RuntimeError`, `errors.Base` for `Base =
+/// Exception`), each object a name bound on several paths may hold
+/// ([`ProjectDecls::named_on_paths`]), and none for anything else (a local variable, a call).
+pub fn classes_named(
+    shape: &FnShape<'_>,
+    tcx: &TypeCtx<'_>,
+    decls: &ProjectDecls,
+    test: BlockId,
+    v: VarId,
+) -> Vec<String> {
+    match defined_in(shape, test, v) {
+        Some(InstKind::AttrLoad { obj, attr, .. }) => {
+            member_named(shape, tcx, decls, test, *obj, attr)
+        }
+        kind => (kind.and_then(|kind| global_named(tcx, kind)))
+            .map_or_else(Vec::new, |named| named.named().to_vec()),
     }
 }
 
-/// The fqn `obj.attr` names when the value `obj` (computed in block `at`) names a module
-/// ([`class_named`]).
+/// The fqn of the one object of `named`, when there is one.
+fn one_named(mut named: Vec<String>) -> Option<String> {
+    (named.len() == 1).then(|| named.pop()).flatten()
+}
+
+/// The fqns of the objects `obj.attr` names when the value `obj` (computed in block `at`) names
+/// modules or classes ([`classes_named`]): per object `obj` may be, each object of a name bound
+/// on several paths ([`ProjectDecls::named_on_paths`]).
 fn member_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
@@ -190,9 +227,19 @@ fn member_named(
     at: BlockId,
     obj: VarId,
     attr: &str,
-) -> Option<String> {
-    let module = global_named(tcx, defined_in(shape, at, obj)?)?;
-    Some(decls.object_named(&format!("{module}.{attr}"), tcx.asker()))
+) -> Vec<String> {
+    let Some(owners) = defined_in(shape, at, obj).and_then(|kind| global_named(tcx, kind)) else {
+        return Vec::new();
+    };
+    (owners.named().iter())
+        .flat_map(|owner| {
+            let name = format!("{owner}.{attr}");
+            (decls.named_on_paths(&name, tcx.asker()))
+                .unwrap_or_else(|| Ty::Ref(decls.object_named(&name, tcx.asker())))
+                .named()
+                .to_vec()
+        })
+        .collect()
 }
 
 /// The instruction computing `v` in block `at`.
@@ -200,11 +247,12 @@ fn defined_in<'f>(shape: &FnShape<'f>, at: BlockId, v: VarId) -> Option<&'f Inst
     (shape.defining(v)).and_then(|(b, i)| (b == at).then_some(&i.kind))
 }
 
-/// The fqn a load of a module-level name names.
-fn global_named(tcx: &TypeCtx<'_>, kind: &InstKind) -> Option<String> {
+/// What a load of a module-level name names: one of several objects for a name bound on
+/// several paths.
+fn global_named(tcx: &TypeCtx<'_>, kind: &InstKind) -> Option<Ty> {
     match kind {
         InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-            tcx.named_object(name)
+            Some(tcx.global(name))
         }
         _ => None,
     }
@@ -223,17 +271,17 @@ pub struct WithExit<'f> {
 }
 
 impl WithExit<'_> {
-    /// The classes each `contextlib.suppress(...)` manager of the statement takes, by fqn
-    /// ([`class_named`]), one list per manager: `None` for a class heki cannot name, and for
-    /// every argument from a `*` one on. Python tests the exception against them as an `except`
-    /// clause of those classes would, a tuple of classes included. The other managers are taken
-    /// to let it through.
+    /// The classes each `contextlib.suppress(...)` manager of the statement takes, each by the
+    /// fqns its name holds on the paths the module may take ([`classes_named`]), one list per
+    /// manager: none for a class heki cannot name, and for every argument from a `*` one on.
+    /// Python tests the exception against them as an `except` clause of those classes would, a
+    /// tuple of classes included. The other managers are taken to let it through.
     pub fn suppressed(
         &self,
         shape: &FnShape<'_>,
         tcx: &TypeCtx<'_>,
         decls: &ProjectDecls,
-    ) -> Vec<Vec<Option<String>>> {
+    ) -> Vec<Vec<Vec<String>>> {
         let suppress = |mgr: VarId| {
             let (at, made) = shape.defining(mgr)?;
             let (callee, args, star_from) = match &made.kind {
@@ -250,7 +298,7 @@ impl WithExit<'_> {
                     star_from,
                     ..
                 } => (
-                    member_named(shape, tcx, decls, at, *recv, method),
+                    one_named(member_named(shape, tcx, decls, at, *recv, method)),
                     args,
                     star_from,
                 ),
@@ -258,10 +306,10 @@ impl WithExit<'_> {
             };
             (callee.as_deref() == Some("contextlib.suppress")).then(|| {
                 let known = star_from.map_or(args.len(), usize::from);
-                let named = |class: VarId| class_named(shape, tcx, decls, at, class);
+                let named = |class: VarId| classes_named(shape, tcx, decls, at, class);
                 (args.iter().enumerate())
                     .flat_map(|(i, &arg)| match defined_in(shape, at, arg) {
-                        _ if i >= known => vec![None],
+                        _ if i >= known => vec![Vec::new()],
                         Some(InstKind::AllocBuiltin {
                             kind: BuiltinKind::Tuple,
                             elems,

@@ -28,7 +28,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::cli_boundary::{self, ErrorReport};
 use heki_effect::consumption::resolve_inst;
 use heki_effect::handlers::{
-    Clause, Takes, clause_chain, clause_takes, dispatch_blocks, with_exit,
+    Clause, Takes, class_named, clause_chain, clause_takes, dispatch_blocks, with_exit,
 };
 use heki_effect::{
     BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
@@ -305,7 +305,8 @@ fn class_takes(decls: &ProjectDecls, fqn: &str) -> Takes {
 /// The classes the earlier `except` clauses of the same `try` name, by the variable each clause
 /// binds its exception to (`except E as e`), each by its fqn ([`class_named`]): Python takes the
 /// first clause that matches, so the exception a later clause binds is an instance of none of
-/// them. A class of no known fqn is left out (it rules out nothing heki can name).
+/// them. A class of no known fqn is left out (it rules out nothing heki can name), and so is a
+/// name bound to different classes on different paths (on each path it rules out only its own).
 ///
 /// The classes of one `try` are kept once, in clause order, and a clause's are the ones before
 /// it, so the classes of a `try` with many clauses take room in proportion to them.
@@ -329,8 +330,9 @@ impl EarlierClauses {
                     out.before.insert(caught, start..out.names.len());
                 }
                 let names = std::cell::RefCell::new(&mut out.names);
-                clause_takes(shape, tcx, decls, clause, |_, fqn| {
-                    names.borrow_mut().extend(fqn.map(str::to_owned));
+                clause_takes(shape, tcx, decls, clause, |class, _| {
+                    let named = class_named(shape, tcx, decls, clause.test, class);
+                    names.borrow_mut().extend(named);
                     Takes::No
                 });
             }

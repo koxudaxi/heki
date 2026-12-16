@@ -222,7 +222,7 @@ def f48_lambda_passed_by_keyword(nodes: list[Node]) -> list[bool]:
 
 def f49_project_and_library_functions_joined(node: Node, deep: bool) -> None:
     step = keep if deep else len
-    step(node)  # unknown
+    step(node)
 
 
 def f50_proxy_of_unpacked_arguments(arguments: list[Any], kind: str, node: Node) -> None:

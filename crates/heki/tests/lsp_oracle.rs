@@ -1078,6 +1078,9 @@ const EXACT_BASE_PATCHING: &str = "from unittest import mock\n\nimport requests\
 const EXACT_SUB: &str = "class Quiet:\n    def fetch(self, url):\n        return url\n";
 const EXACT_SUB_OVERRIDING: &str = "from pkg.exact_base import Base\n\n\nclass Quiet(Base):\n    def fetch(self, url):\n        return url\n";
 const EXACT_SUB_BLOCKING: &str = "import requests\n\nfrom pkg.exact_base import Base\n\n\nclass Quiet(Base):\n    def fetch(self, url):\n        return requests.post(url)\n";
+const EXACT_UNION_USE: &str = "import curl_cffi.requests\nimport requests\n\n\ndef read(client: curl_cffi.requests.Session | requests.Session, url):\n    return client.get(url)\n\n\nasync def fetch(client, url):\n    return read(client, url)\n";
+const EXACT_ONE_USE: &str = "import requests\n\n\ndef read(client: requests.Session, url):\n    return client.get(url)\n\n\nasync def fetch(client, url):\n    return read(client, url)\n";
+const EXACT_OFFLINE: &str = "import requests\n\n\nclass Offline(requests.Session):\n    def get(self, url):\n        return {}\n";
 const EXACT_USE: &str =
     "from pkg.exact_base import Base\n\n\nasync def serve(b: Base):\n    b.fetch(\"u\")\n";
 // A loop over the rows a function of another module returns (`FunctionDecl::returns`).
@@ -1266,6 +1269,12 @@ const EXACT_FETCH_PATCHED: &str = "from unittest import mock\n\nfrom pkg import 
 const EXACT_FETCH_UNPATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"other\", fake):\n        pass\n";
 const EXACT_FETCH_TEST_USE: &str =
     "from pkg import exact_fetch\n\n\nasync def test_serve():\n    exact_fetch.fetch(\"u\")\n";
+// A library function imported with a fallback the module defines when the import fails, and a
+// call of the name from another module: it calls one of the two.
+const EXACT_FALLBACK: &str = "try:\n    from requests import post\nexcept ImportError:\n\n    def post(url):\n        return url\n";
+const EXACT_FALLBACK_WAITING: &str = "import urllib.request\n\ntry:\n    from requests import post\nexcept ImportError:\n\n    def post(url):\n        return urllib.request.urlopen(urllib.request.Request(url))\n";
+const EXACT_FALLBACK_USE: &str =
+    "from pkg.exact_fallback import post\n\n\nasync def send():\n    post(\"u\")\n";
 // A table of a blocking function, called through by a test, which another test changes in place.
 const EXACT_TABLE: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n\n\nHANDLERS = {\"run\": fetch}\n";
 const EXACT_TABLE_TEST_USE: &str = "from pkg import exact_table\n\n\nasync def test_serve():\n    exact_table.HANDLERS[\"run\"](\"u\")\n";
@@ -1758,6 +1767,10 @@ const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef lo
 // whose `__len__` could keep the first list (`EFF124`).
 const RETRY_MEASURED: &str = "from pkg.retry_parse import parse\n\n\ndef measured(names: list[str]) -> list[str]:\n    models = parse(names, strict=False)\n    if len(models) == 0:\n        models = parse(names, strict=False)\n    return models\n";
 const RETRY_ROWS: &str = "class Rows(list):\n    def __len__(self) -> int:\n        return 1\n";
+// A class a module defines in each branch of an `if`, deriving from `Retry` on one only, and a
+// function of another module retrying past a clause taking `Retry` (`EFF124`).
+const RETRY_BRANCHES: &str = "import sys\n\n\nclass Retry(Exception):\n    pass\n\n\nif sys.platform == \"linux\":\n\n    class Busy(Retry):\n        pass\n\nelse:\n\n    class Busy(Exception):\n        pass\n\n\ndef write(data: str, backup: bool = False) -> None:\n    print(data)\n    if not backup:\n        raise Busy(data)\n";
+const RETRY_STORE: &str = "from pkg.retry_branches import Retry, write\n\n\ndef store(data: str) -> None:\n    try:\n        write(data)\n    except Retry:\n        raise\n    except Exception:\n        write(data, backup=True)\n";
 // A retry loop that goes round only for the class a type guard of another module names.
 const RETRY_GUARD: &str = "from typing import TypeGuard\n\nfrom pkg.retry_parse import Refused\n\n\nclass Stale(Exception):\n    pass\n\n\ndef retryable(error: BaseException) -> TypeGuard[Refused]:\n    return isinstance(error, Refused)\n";
 const RETRY_GUARDED: &str = "from pkg.retry_guard import retryable\nfrom pkg.retry_parse import parse\n\n\ndef guarded(names: list[str]) -> list[str]:\n    while True:\n        try:\n            return parse(names)\n        except Exception as error:\n            if not retryable(error):\n                raise\n";
@@ -2806,7 +2819,9 @@ fn steps_kept_values() -> Vec<Step> {
 /// that may be its last in the module or class body of another file, a star import after the
 /// definition included, which binds what the module it imports defines
 /// (`ProjectDecls::name_holds`), also for the class of an instance made through the name and
-/// for a class object joined with a read of the class's name (`TypeCtx::join`).
+/// for a class object joined with a read of the class's name (`TypeCtx::join`). A call of a name
+/// another module binds to a library function or, when the import fails, to a function of its
+/// own has the fact when both have it (`CallSite::one_of`).
 fn steps_exact_effects() -> Vec<Step> {
     vec![
         Step::new(
@@ -3247,6 +3262,73 @@ fn steps_exact_effects() -> Vec<Step> {
             vec![save("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH)],
         )
         .present(&[("pkg/exact_joined_use.py", "EFF101")]),
+        Step::new(
+            "another module calls a library function its module defines a quiet fallback of",
+            vec![
+                Action::Create("pkg/exact_fallback.py", EXACT_FALLBACK.to_owned()),
+                Action::Create("pkg/exact_fallback_use.py", EXACT_FALLBACK_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fallback_use.py", "EFF101")]),
+        Step::new(
+            "the fallback waits too",
+            vec![save("pkg/exact_fallback.py", EXACT_FALLBACK_WAITING)],
+        )
+        .present(&[("pkg/exact_fallback_use.py", "EFF101")])
+        .absent(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the fallback stops waiting",
+            vec![save("pkg/exact_fallback.py", EXACT_FALLBACK)],
+        )
+        .present(&[("pkg/exact_fallback_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/exact_fallback_use.py", "EFF101")]),
+        // A call on a value of one of two library classes runs one of their methods
+        // (`TypeCtx::alternative_method_callees`), each every implementation while no project
+        // subclass of the classes overrides it (`TypeCtx::union_targets_complete`), as a call on
+        // a value of one library class.
+        Step::new(
+            "helpers call a method of a value of two library classes and of one",
+            vec![
+                Action::Create("pkg/exact_union_use.py", EXACT_UNION_USE.to_owned()),
+                Action::Create("pkg/exact_one_use.py", EXACT_ONE_USE.to_owned()),
+            ],
+        )
+        .present(&[
+            ("pkg/exact_union_use.py", "EFF101"),
+            ("pkg/exact_one_use.py", "EFF101"),
+        ])
+        .absent(&[
+            ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "another module subclasses one of the classes, overriding the method",
+            vec![Action::Create(
+                "pkg/exact_offline.py",
+                EXACT_OFFLINE.to_owned(),
+            )],
+        )
+        .present(&[
+            ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
+        ])
+        .absent(&[
+            ("pkg/exact_union_use.py", "EFF101"),
+            ("pkg/exact_one_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "the subclass stops overriding it",
+            vec![save("pkg/exact_offline.py", "import requests\n")],
+        )
+        .present(&[
+            ("pkg/exact_union_use.py", "EFF101"),
+            ("pkg/exact_one_use.py", "EFF101"),
+        ])
+        .absent(&[
+            ("pkg/exact_union_use.py", "EFF101 [heuristic]"),
+            ("pkg/exact_one_use.py", "EFF101 [heuristic]"),
+        ]),
     ]
 }
 
@@ -13605,10 +13687,13 @@ fn steps_eff121() -> Vec<Step> {
 /// another module, which stops and starts warning before its raise. Whether `len` of the first
 /// list of a redo runs no `__len__` of the project comes from the subclasses of `list` that other
 /// modules declare. Which classes a retry loop goes round for comes from a type guard of another
-/// module, and from what a helper of another module returns for each class.
+/// module, and from what a helper of another module returns for each class. Whether a clause
+/// before the retry may take the exception comes from the bases of each `class` statement
+/// another module binds the class with.
 fn steps_eff124() -> Vec<Step> {
     let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
     let rows_plain = RETRY_ROWS.replace("Rows(list)", "Rows");
+    let one_base = RETRY_BRANCHES.replace("class Busy(Retry)", "class Busy(Exception)");
     let guard_other = RETRY_GUARD.replace("TypeGuard[Refused]", "TypeGuard[Stale]");
     let plan_other = RETRY_PLAN.replace("isinstance(error, Refused)", "isinstance(error, Stale)");
     vec![
@@ -13694,6 +13779,24 @@ fn steps_eff124() -> Vec<Step> {
             vec![save("pkg/retry_plan.py", RETRY_PLAN)],
         )
         .present(&[("pkg/retry_planned.py", "EFF124")]),
+        Step::new(
+            "a function retries past a clause taking the base one branch's class derives from",
+            vec![
+                Action::Create("pkg/retry_branches.py", RETRY_BRANCHES.to_owned()),
+                Action::Create("pkg/retry_store.py", RETRY_STORE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/retry_store.py", "EFF124")]),
+        Step::new(
+            "both branches define the class with the same base",
+            vec![save("pkg/retry_branches.py", &one_base)],
+        )
+        .present(&[("pkg/retry_store.py", "EFF124")]),
+        Step::new(
+            "one branch's class derives from the base again",
+            vec![save("pkg/retry_branches.py", RETRY_BRANCHES)],
+        )
+        .absent(&[("pkg/retry_store.py", "EFF124")]),
     ]
 }
 

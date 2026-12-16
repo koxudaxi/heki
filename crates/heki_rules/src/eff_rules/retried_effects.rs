@@ -31,15 +31,13 @@ use heki_ast::Span;
 use heki_ast::text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::attempts::{Attempt, AttemptKind, CallAt, Helper, Values, attempts};
+use heki_effect::exc_classes::mro_takes;
 use heki_effect::handlers::{Takes, clause_takes};
 use heki_effect::raises::Targets;
 use heki_effect::{BoundCallee, CallSite, FuncKey, SiteRole, TypeCtx, Val};
 use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{IrFunction, VarId};
 use rustc_hash::FxHashMap;
-
-/// The class every exception derives from: its clause takes any exception.
-const BASE_EXCEPTION: &str = "builtins.BaseException";
 
 /// The builtin containers, whose `len` runs a `__len__` of the project only on an instance of a
 /// project subclass.
@@ -186,18 +184,9 @@ impl Judge<'_, '_> {
     /// clause whose classes are not all known may take it first, so it gives no report.
     fn reaches_last_clause(&self, a: &Attempt<'_>, mro: Option<&[String]>) -> bool {
         let takes = |clause| {
-            clause_takes(
-                self.shape,
-                self.tcx,
-                self.cx.decls,
-                clause,
-                |_, fqn| match (fqn, mro) {
-                    (Some(BASE_EXCEPTION), _) => Takes::Yes,
-                    (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
-                    (Some(_), Some(_)) => Takes::No,
-                    _ => Takes::Unknown,
-                },
-            )
+            clause_takes(self.shape, self.tcx, self.cx.decls, clause, |_, fqn| {
+                fqn.map_or(Takes::Unknown, |c| mro_takes(c, mro))
+            })
         };
         (a.clauses.split_last()).is_some_and(|(last, earlier)| {
             takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) == Takes::No)

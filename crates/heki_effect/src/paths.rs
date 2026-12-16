@@ -9,9 +9,9 @@ use rustc_hash::FxHashMap;
 /// Run `read` on the path facts of `f`, charged to `owner`'s budget. The reader knows the
 /// module's bindings, which members modules have (a catalog entry, or a project declaration),
 /// which methods a value's class has (likewise), and which context managers never suppress an
-/// exception: an instance of a class whose catalog entry says `exit_suppresses = false` and that
-/// no project subclass it may be gives an exit of its own, or the result of a call whose entry
-/// says so (`types` are the inferred values of `f`).
+/// exception: an instance of a class (of each class of a union) whose catalog entry says
+/// `exit_suppresses = false` and that no project subclass it may be gives an exit of its own, or
+/// the result of a call whose entry says so (`types` are the inferred values of `f`).
 pub fn with_paths<R>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -40,6 +40,13 @@ pub fn with_paths<R>(
             Some(Val::Inst(class, reach)) => {
                 catalogued(class).filter(|_| reach.is_exact() || !own_exit(class))
             }
+            // An instance of one of several classes (`with Session() as s`, `Session` imported
+            // with a fallback) may suppress when the exit of one of them may, also the exit of a
+            // project subclass binding its own (R2).
+            Some(Val::Union(classes)) => (classes.iter())
+                .map(|class| catalogued(class).filter(|_| !own_exit(class)))
+                .collect::<Option<Vec<bool>>>()
+                .map(|each| each.contains(&true)),
             _ => None,
         };
         let by_factory = || {

@@ -31,8 +31,9 @@
 //! The fact is computed only while a reader asks for it (`OptInFacts::raises`, and
 //! `OptInFacts::raise_effects` for [`Around`]).
 
+use crate::exc_classes::mro_takes;
 use crate::handlers::{
-    Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst, with_exit,
+    Clause, Takes, classes_named, clause_chain, type_expression, type_expression_inst, with_exit,
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
@@ -56,9 +57,6 @@ pub const MAX_SELF_ATTRS: usize = 8;
 /// The most project calls a function's [`EffectOrder`] places apart: past them every side
 /// counts every call.
 pub const MAX_ORDERED_CALLS: usize = 64;
-
-/// The class every exception derives from: its clause takes any exception.
-const BASE_EXCEPTION: &str = "builtins.BaseException";
 
 /// What a function may raise, and the local facts it is joined from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,11 +372,12 @@ pub struct Level {
     pub clauses: Vec<CatchClause>,
 }
 
-/// One `except` clause: its classes by fqn (`None` for a bare `except`, a `None` class for one
-/// heki cannot name), and whether its body raises the exception again.
+/// One `except` clause: its classes (`None` for a bare `except`), each by the fqns of the
+/// classes its name holds on the paths the module may take (none for one heki cannot name), and
+/// whether its body raises the exception again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatchClause {
-    pub classes: Option<Vec<Option<String>>>,
+    pub classes: Option<Vec<Vec<String>>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hands_on: bool,
 }
@@ -391,13 +390,7 @@ impl CatchClause {
         };
         let mut takes = Takes::No;
         for class in classes {
-            let answer = match (class.as_deref(), mro) {
-                (Some(BASE_EXCEPTION), _) => Takes::Yes,
-                (Some(c), Some(mro)) if mro.iter().any(|m| m == c) => Takes::Yes,
-                (Some(_), Some(_)) => Takes::No,
-                _ => Takes::Unknown,
-            };
-            match answer {
+            match Takes::on_every_path(class.iter().map(|c| mro_takes(c, mro))) {
                 Takes::Yes => return Takes::Yes,
                 Takes::No => {}
                 Takes::Unknown => takes = Takes::Unknown,
@@ -1244,7 +1237,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         let f = self.shape.f;
         let classes = clause.types.map(|_| {
             let Some(root) = type_expression(f, clause.test) else {
-                return vec![None];
+                return vec![Vec::new()];
             };
             let values = match type_expression_inst(f, clause.test) {
                 Some(InstKind::AllocBuiltin {
@@ -1257,7 +1250,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             values
                 .into_iter()
                 .map(|v| {
-                    self.canonical(class_named(
+                    self.canonical(classes_named(
                         self.shape,
                         self.tcx,
                         self.decls,
@@ -1271,8 +1264,10 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         CatchClause { classes, hands_on }
     }
 
-    /// A class a clause names, by the fqn the stubs give it.
-    fn canonical(&self, class: Option<String>) -> Option<String> {
-        class.map(|c| self.tcx.kb.stubs().canonical(&c).to_owned())
+    /// A class a clause names, by the fqns the stubs give the classes its name holds.
+    fn canonical(&self, class: Vec<String>) -> Vec<String> {
+        (class.iter())
+            .map(|c| self.tcx.kb.stubs().canonical(c).to_owned())
+            .collect()
     }
 }

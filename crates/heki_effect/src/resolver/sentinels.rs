@@ -283,9 +283,9 @@ fn method_defaults(
 enum Binding {
     /// A named copy of the value (`name = value`).
     Copy(VarId),
-    /// The class's own `def name(...)`.
+    /// The class's own `def name(...)` or `class name`.
     Def,
-    /// Anything else: an import, an augmented assignment, an `except` clause, a nested class.
+    /// Anything else: an import, an augmented assignment, an `except` clause.
     Other,
 }
 
@@ -332,14 +332,10 @@ fn class_body_names(
             else {
                 continue;
             };
+            let defines =
+                |q: String| decls.functions.contains_key(&q) || decls.classes.contains_key(&q);
             let binding = match binding {
-                Binding::Def
-                    if !decls
-                        .functions
-                        .contains_key(&format!("{}.{name}", body.qualname)) =>
-                {
-                    Binding::Other
-                }
+                Binding::Def if !defines(format!("{}.{name}", body.qualname)) => Binding::Other,
                 b => b,
             };
             bindings

@@ -4533,3 +4533,68 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
         "{diags:#?}"
     );
 }
+
+/// The cache a decorator names where the module binds its name on more than one path: an import
+/// and a `def` under an `if`, two imports switched by the environment, an import and its
+/// `ImportError` fallback (also of the standard library: a name a newer Python added may be
+/// missing). The name holds one object or the other, so no exact claim rests on the import. A
+/// `def` under `if TYPE_CHECKING:` never runs, and a name imported once keeps the claim.
+#[test]
+fn mut114_names_no_cache_a_name_bound_on_several_paths() {
+    let use_parts = "\n\n@DECORATOR\ndef parts(s: str) -> list[str]:\n    return s.split()\n\n\ndef update():\n    parts(\"a\").append(\"b\")\n";
+    let p = Project::new("mut114_several_paths");
+    for (module, head, decorator) in [
+        (
+            "rebound",
+            "import os\nfrom functools import lru_cache\n\nif os.getenv(\"DISABLE_CACHE\"):\n\n    def lru_cache(maxsize):\n        return lambda f: f\n",
+            "lru_cache(1024)",
+        ),
+        (
+            "switched",
+            "import os\n\nif os.environ.get(\"NO_CACHE\"):\n    from compat import cache\nelse:\n    from functools import cache\n",
+            "cache",
+        ),
+        (
+            "vendored",
+            "try:\n    from cachetools.func import lru_cache\nexcept ImportError:\n    from functools import lru_cache\n",
+            "lru_cache(1024)",
+        ),
+        (
+            "stdlib",
+            "try:\n    from functools import cache\nexcept ImportError:\n\n    def cache(f):\n        return f\n",
+            "cache",
+        ),
+        (
+            "typed",
+            "from typing import TYPE_CHECKING, Callable, TypeVar\n\nif TYPE_CHECKING:\n    F = TypeVar(\"F\", bound=Callable)\n\n    def cache(f: F) -> F: ...\n\nelse:\n    from functools import cache\n",
+            "cache",
+        ),
+        (
+            "single",
+            "from functools import lru_cache\n",
+            "lru_cache(1024)",
+        ),
+    ] {
+        p.write(
+            &format!("{module}.py"),
+            &format!("{head}{}", use_parts.replace("DECORATOR", decorator)),
+        );
+    }
+    p.write("compat.py", "def cache(f):\n    return f\n");
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [("single.py", 10, "exact"), ("typed.py", 18, "exact")],
+        "{diags:#?}"
+    );
+}

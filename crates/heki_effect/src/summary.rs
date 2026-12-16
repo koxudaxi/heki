@@ -1579,6 +1579,8 @@ struct Extractor<'a> {
     /// The calls of a value that is one of several callables (`step = keep if deep else
     /// obj.method`): each alternative's site is one the call may not run, so none is complete.
     alternative_calls: FxHashSet<Position>,
+    /// While [`Self::one_of_calls`] records a call's target: which one it is.
+    one_of: Option<crate::OneOfTarget>,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -2199,6 +2201,7 @@ impl<'a> Extractor<'a> {
             held_calls_complete: FxHashMap::default(),
             call_classes: FxHashMap::default(),
             alternative_calls: FxHashSet::default(),
+            one_of: None,
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -8415,7 +8418,20 @@ impl<'a> Extractor<'a> {
                     span,
                 };
                 self.deep_copy(&callee, call.passed(), span);
-                self.call_inst((bb, index), method, callee, &call);
+                // A member of one of several objects (`_http.get(url)`), or a method of an
+                // instance of one of several classes: each object's or class's.
+                let alternatives = match (&callee, self.val(*recv)) {
+                    (Callee::Unresolved, Some(recv)) if !calls_property => {
+                        self.cx.alternative_method_callees(recv, method)
+                    }
+                    _ => None,
+                };
+                match alternatives {
+                    Some(alternatives) => {
+                        self.one_of_calls((bb, index), method, alternatives, &call);
+                    }
+                    None => self.call_inst((bb, index), method, callee, &call),
+                }
             }
             InstKind::Call {
                 dst,
@@ -8579,7 +8595,16 @@ impl<'a> Extractor<'a> {
                 held: &held,
                 span,
             };
-            self.call_inst((bb, index), callee, target, &call);
+            // A callable of one of several named objects (`partial(get, timeout=30)`, `get`
+            // imported with a fallback) is each of them, as when the call names it.
+            let alternatives = match (&target, recv_var, self.val(partial.callable)) {
+                (Callee::Unresolved, None, Some(value)) => self.cx.alternative_callees(value),
+                _ => None,
+            };
+            match alternatives {
+                Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+                None => self.call_inst((bb, index), callee, target, &call),
+            }
             return;
         }
         let callee_val = callee_var.and_then(|v| self.val(v));
@@ -8665,14 +8690,39 @@ impl<'a> Extractor<'a> {
             span,
         };
         self.deep_copy(&target, call.passed(), span);
-        let Some(alternatives) = alternatives else {
-            self.call_inst((bb, index), callee, target, &call);
-            return;
-        };
-        self.alternative_calls.insert((bb, index));
-        for alternative in alternatives {
-            self.call_inst((bb, index), callee, alternative, &call);
+        match alternatives {
+            Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+            None => self.call_inst((bb, index), callee, target, &call),
         }
+    }
+
+    /// The call at `(bb, index)` of a value that is one of several named objects, or of a method
+    /// of an instance of one of several classes, no one callee covers, by the targets of each
+    /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
+    /// sites are the call's, none complete, each marked with the target it is of
+    /// ([`CallSite::one_of`]).
+    fn one_of_calls(
+        &mut self,
+        (bb, index): Position,
+        name: &str,
+        alternatives: Vec<Callee>,
+        call: &Call<'_>,
+    ) {
+        self.alternative_calls.insert((bb, index));
+        let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
+        for (at, alternative) in (0..=u16::MAX).zip(alternatives) {
+            let before = self.sites.len();
+            self.one_of = Some(crate::OneOfTarget { at, of });
+            self.call_inst((bb, index), name, alternative, call);
+            self.one_of = None;
+            // The call's own sites, not those of a callable it hands on.
+            for site in &mut self.sites[before..] {
+                if site.runs_targets_here() && site.handed_callable.is_none() {
+                    site.one_of = Some(crate::OneOfTarget { at, of });
+                }
+            }
+        }
+        // Each alternative recorded its own targets: no one of them is the call's.
         self.callees.insert((bb, index), Callee::Unresolved);
         self.held_calls_complete.insert((bb, index), false);
     }
@@ -11201,8 +11251,9 @@ impl<'a> Extractor<'a> {
             }
             // `super()` is that of a project class, which says what it has.
             Val::Inst(class, _) | Val::Class(class) | Val::Super(class) => of_class(class),
-            Val::Union(classes) => classes.iter().find_map(of_class),
-            Val::OneOf(_) | Val::Open(_) => None,
+            // A union by its members; one of several named objects, or an open value, is an
+            // instance of no class.
+            value => value.instance_classes().iter().find_map(of_class),
         }
     }
 
@@ -11422,6 +11473,7 @@ impl<'a> Extractor<'a> {
                         on_every_return: crate::OnEveryReturn::default(),
                         made_by: None,
                         module_member: None,
+                        one_of: None,
                         cleanup: self.in_cleanup(bb, call.span),
                     });
                 }
@@ -13257,6 +13309,7 @@ impl<'a> Extractor<'a> {
             on_every_return,
             made_by: None,
             module_member: None,
+            one_of: None,
             cleanup: self.in_cleanup(bb, span),
         }
     }
@@ -14550,7 +14603,10 @@ impl<'a> Extractor<'a> {
         // The catalog describes the library's class: a project subclass may override the
         // method, and then the call runs no catalogued implementation.
         let complete = own && self.targets_complete();
-        let unconditional = if self.opt_in.must_effects && complete {
+        // One of the targets of a call running one of several: what it has on every call is
+        // the call's when every other target has it too (`callgraph::site_must_chain`).
+        let one_of = own && self.one_of.is_some();
+        let unconditional = if self.opt_in.must_effects && (complete || one_of) {
             self.unconditional(entry, case, passed, &effects)
         } else {
             0
@@ -14558,7 +14614,7 @@ impl<'a> Extractor<'a> {
         let must: Vec<ExecEffectKind> = effects
             .iter()
             .copied()
-            .filter(|e| unconditional & crate::effect_bit(*e) != 0)
+            .filter(|e| complete && unconditional & crate::effect_bit(*e) != 0)
             .collect();
         let given = if self.opt_in.must_effects && complete && case.is_none() {
             self.given_waits(&symbol, entry, passed, &effects, unconditional)
@@ -15573,6 +15629,7 @@ fn role_site(
         },
         made_by: Some(site.span),
         module_member: None,
+        one_of: None,
         cleanup: site.cleanup,
     }
 }
@@ -16277,6 +16334,7 @@ impl CallSite {
             on_every_return: OnEveryReturn::default(),
             made_by: None,
             module_member: None,
+            one_of: None,
             cleanup: false,
         }
     }

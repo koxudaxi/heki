@@ -154,8 +154,9 @@ def sync_caller() -> None:
 
 /// The synchronous client's chain blocks the event loop wherever its receiver is an established
 /// instance (constructed, annotated, stored on `self`, through a local alias or a fluent
-/// builder); the asynchronous client's never does; a union, a join of both clients, an untyped
-/// value, an unknown factory, and a class object type nothing.
+/// builder); the asynchronous client's never does; a union and a join of both clients run the
+/// request of one of them, which may block; an untyped value, an unknown factory, and a class
+/// object type nothing.
 #[test]
 fn catalogued_attributes_type_reads_on_established_instances() {
     assert_eq!(
@@ -166,6 +167,8 @@ fn catalogued_attributes_type_reads_on_established_instances() {
             d("svc.py", 20, "EFF101", "alias"),
             d("svc.py", 24, "EFF101", "annotated"),
             d("svc.py", 32, "EFF101", "Service.handle"),
+            d("svc.py", 42, "EFF101 [heuristic]", "union"),
+            d("svc.py", 47, "EFF101 [heuristic]", "joined"),
         ]
     );
 }

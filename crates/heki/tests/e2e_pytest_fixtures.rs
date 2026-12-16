@@ -1233,3 +1233,92 @@ fn a_plugin_fixture_overriding_a_builtin_gets_the_original() {
         "{got:?}"
     );
 }
+
+/// A class fixture overriding a module fixture of its name is given no other class's fixture of
+/// the name to call a guarded method on.
+const CLASS_OVERRIDES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+class Local:
+    def save(self) -> None:
+        pass
+
+
+@pytest.fixture
+def db() -> Local:
+    return Local()
+
+
+class TestLocal:
+    @pytest.fixture
+    def db(self, db):
+        db.save()
+        return db
+
+    def test_saved(self, db):
+        assert db
+
+
+class TestStored:
+    @pytest.fixture
+    def db(self) -> Db:
+        return Db()
+
+    def test_stored(self, db):
+        assert db
+"#;
+
+#[test]
+fn a_class_fixture_overriding_a_module_one_gets_the_module_one() {
+    let p = project(
+        "pytest_fixtures_class_override",
+        "[project]\nname = \"t\"\n",
+    );
+    p.write("tests/test_local.py", CLASS_OVERRIDES);
+    assert_eq!(reports(&p), []);
+}
+
+/// A fixture of a base registers on the class's node beside the class's own fixture of the name
+/// (`name="db"`): the overriding fixture is not given the module's alone.
+const INHERITED_OVERRIDES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+class Local:
+    def save(self) -> None:
+        pass
+
+
+@pytest.fixture
+def db() -> Db:
+    return Db()
+
+
+class LocalMixin:
+    @pytest.fixture
+    def db(self):
+        yield Local()
+
+
+class TestSeeded(LocalMixin):
+    @pytest.fixture(name="db")
+    def seeded_db(self, db):
+        db.save()
+        return db
+
+    def test_saved(self, db):
+        assert db
+"#;
+
+#[test]
+fn a_class_fixture_overriding_one_its_base_defines_gets_no_module_one() {
+    let p = project(
+        "pytest_fixtures_inherited_override",
+        "[project]\nname = \"t\"\n",
+    );
+    p.write("tests/test_seeded.py", INHERITED_OVERRIDES);
+    assert_eq!(reports(&p), []);
+}

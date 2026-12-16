@@ -7,9 +7,14 @@
 //!   row lists. The rows list the bases after `object`, so `BaseException`, which derives from
 //!   `object` alone, has no row: its MRO is itself. A class placed in neither has none: heki does
 //!   not know what it derives from.
+//! - **Paths**: a class the module binds by `class` statements on several paths (a platform or
+//!   version switch, [`ProjectDecls::other_bases`]) is the class one of them made. Its MRO holds
+//!   the classes of each statement's, those on some of them only marked
+//!   ([`ON_SOME_PATHS`]).
 //! - **Taken**: `except C` takes an exception of class `R` when `C` is on the MRO of `R`, as
-//!   CPython's `issubclass` decides it for classes without a `__subclasscheck__`. A class with
-//!   no MRO is taken by `except BaseException` only, and is `Unknown` for every other clause.
+//!   CPython's `issubclass` decides it for classes without a `__subclasscheck__`, and may take it
+//!   when `C` is on it on some paths ([`mro_takes`]). A class with no MRO is taken by `except
+//!   BaseException` only, and is `Unknown` for every other clause.
 
 use crate::handlers::Takes;
 use crate::resolver::ProjectDecls;
@@ -17,6 +22,28 @@ use heki_kb::StubLayers;
 
 /// The class every exception derives from: its clause takes any exception.
 const BASE_EXCEPTION: &str = "builtins.BaseException";
+
+/// The mark of a class on the MRO of some of the class statements of a name only.
+const ON_SOME_PATHS: char = '?';
+
+/// Whether `except clause` takes an exception whose class has the MRO `mro` ([`ExcClasses::mro`]),
+/// `clause` by fqn.
+pub fn mro_takes(clause: &str, mro: Option<&[String]>) -> Takes {
+    let entries = || mro.into_iter().flatten();
+    if clause == BASE_EXCEPTION || entries().any(|c| c == clause) {
+        Takes::Yes
+    } else if mro.is_some_and(|mro| !on_some_paths(mro, clause)) {
+        Takes::No
+    } else {
+        Takes::Unknown
+    }
+}
+
+/// Whether `class` is on the MRO `mro` ([`ExcClasses::mro`]) on some of the paths only.
+pub(crate) fn on_some_paths(mro: &[String], class: &str) -> bool {
+    mro.iter()
+        .any(|c| c.strip_prefix(ON_SOME_PATHS) == Some(class))
+}
 
 /// The exception classes heki can place: those of the project and those of the stubs it reads.
 #[derive(Clone, Copy)]
@@ -37,6 +64,32 @@ impl<'a> ExcClasses<'a> {
     /// ([`ProjectDecls::mro_of`]), and each library base from its class row, which lists its
     /// whole MRO ([`Self::library_mro`]): no class is visited twice.
     pub fn mro(&self, fqn: &str) -> Option<Vec<String>> {
+        let mut out = self.statement_mro(fqn)?;
+        for bases in self.decls.other_bases(fqn) {
+            let mut other = vec![fqn.to_owned()];
+            for base in bases {
+                for c in self.statement_mro(&self.decls.canonical(base))? {
+                    if !other.contains(&c) {
+                        other.push(c);
+                    }
+                }
+            }
+            for c in &mut out {
+                if !c.starts_with(ON_SOME_PATHS) && !other.contains(c) {
+                    c.insert(0, ON_SOME_PATHS);
+                }
+            }
+            for c in other {
+                if !out.iter().any(|o| o.trim_start_matches(ON_SOME_PATHS) == c) {
+                    out.push(format!("{ON_SOME_PATHS}{c}"));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// [`Self::mro`] as the last `class` statement of `fqn` makes it.
+    fn statement_mro(&self, fqn: &str) -> Option<Vec<String>> {
         if !self.decls.is_project_class(fqn) {
             return self.library_mro(fqn);
         }
@@ -72,14 +125,6 @@ impl<'a> ExcClasses<'a> {
 
     /// Whether `except clause` takes an exception of class `raised`, both by fqn.
     pub fn takes(&self, clause: &str, raised: &str) -> Takes {
-        if clause == BASE_EXCEPTION {
-            return Takes::Yes;
-        }
-        let clause = self.stubs.canonical(clause);
-        match self.mro(raised) {
-            Some(mro) if mro.iter().any(|c| c == clause) => Takes::Yes,
-            Some(_) => Takes::No,
-            None => Takes::Unknown,
-        }
+        mro_takes(self.stubs.canonical(clause), self.mro(raised).as_deref())
     }
 }
