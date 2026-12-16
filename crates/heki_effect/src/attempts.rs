@@ -32,11 +32,16 @@
 
 use crate::handlers::{Clause, clause_chain, dispatch_blocks, with_exit};
 use crate::infer::Inferred;
-use crate::{TypeCtx, Val};
+use crate::types::Ty;
+use crate::{FuncKey, FunctionDecl, TypeCtx, Val};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, ModuleConstants, Terminator, VarId};
+use heki_ir::{
+    BlockId, CompareOpKind, ConstLiteral, InstKind, IrFunction, LoopBound, ModuleConstants,
+    Terminator, UnaryOpKind, VarId,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
@@ -663,19 +668,19 @@ fn reaching(
 }
 
 /// Whether the code from block `from` can go round loop `li` (an index into the loops of the
-/// function of `shape`): reach its header without leaving its body ([`reaches`]), through
-/// blocks `here` holds for.
-fn goes_round(
-    shape: &FnShape<'_>,
-    budget: &Budget,
-    li: usize,
-    from: BlockId,
-    raising: Raising,
-    here: impl Fn(BlockId) -> bool,
-) -> Answer<bool> {
+/// function of `shape`): reach its header without leaving its body ([`reaches`]), a `raise`
+/// going on where its exception goes.
+fn goes_round(shape: &FnShape<'_>, budget: &Budget, li: usize, from: BlockId) -> Answer<bool> {
     let header = shape.f.loops[li].header;
-    let inside = |b| shape.in_loop(li, b) && here(b);
-    reaches(shape, budget, from, header, raising, inside)
+    reaches(
+        shape,
+        budget,
+        from,
+        header,
+        Raising::Raise,
+        |b| shape.in_loop(li, b),
+        |_, _| true,
+    )
 }
 
 /// Which blocks of a walk ([`reaches`]) go on where their exception goes.
@@ -688,8 +693,9 @@ enum Raising {
 }
 
 /// Whether the code from block `from` reaches block `to` through blocks `keep` holds for, `to`
-/// among them. A block `raising` names goes on in the block its exception goes to
-/// ([`handler_of`]), where a clause of an enclosing `try` may run on.
+/// among them, by the normal edges `taken` holds for. A block `raising` names goes on in the
+/// block its exception goes to ([`handler_of`]), where a clause of an enclosing `try` may run
+/// on.
 fn reaches(
     shape: &FnShape<'_>,
     budget: &Budget,
@@ -697,6 +703,7 @@ fn reaches(
     to: BlockId,
     raising: Raising,
     keep: impl Fn(BlockId) -> bool,
+    taken: impl Fn(BlockId, BlockId) -> bool,
 ) -> Answer<bool> {
     let f = shape.f;
     let found = reach(
@@ -704,7 +711,7 @@ fn reaches(
         [from],
         |b, next| {
             let terminator = &f.block(b).terminator;
-            next.extend(terminator.successors());
+            next.extend((terminator.successors().into_iter()).filter(|s| taken(b, *s)));
             if raising == Raising::Any || matches!(terminator, Terminator::Raise(_)) {
                 // Past the budget the walk answers open, and so does every attempt (`settled`).
                 next.extend(handler_of(shape, budget, b).open_means(None));
@@ -723,24 +730,159 @@ fn reaches(
     found.map(|f| f.is_some())
 }
 
+/// The most values [`ReturnsByClass`] keeps of a function: past them it has none.
+pub const MAX_CLASS_RETURNS: usize = 16;
+
+/// What a function returns where its parameters are instances of some classes
+/// ([`crate::EffectSummary::returns_by_class`], `EFF124`): every value one of its `return`s
+/// gives (of a returned `and`, `or` or other phi, the value each live edge brings), what it is,
+/// and the instances the checks before it leave its parameters. A call whose arguments are
+/// instances of a class returns only the values where its parameters may be such instances
+/// ([`Self::returned_for`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReturnsByClass(pub Vec<ClassReturn>);
+
+/// One value a function returns ([`ReturnsByClass`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ClassReturn {
+    pub value: Returned,
+    /// The parameters the checks before the return narrow, as type inference narrows them
+    /// ([`Inferred::ty_in`]: `isinstance`, a class pattern, a call of a function declared to
+    /// return `TypeIs` or `TypeGuard`), each with the instances it may be there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrowed: Vec<(u8, Vec<Instance>)>,
+}
+
+/// An instance a narrowed parameter may be ([`ClassReturn::narrowed`]): of the class `class`,
+/// and of none of the project subclasses `excluded` that a failed `isinstance` ruled out.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Instance {
+    pub class: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+}
+
+/// What a returned value is ([`ClassReturn::value`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Returned {
+    /// `None`, also of a bare `return` and of the end of the body.
+    None,
+    /// A constant other than `None`, true or false.
+    Constant(bool),
+    /// The condition of the branch whose edge brings it into a returned phi: true on the then
+    /// edge, false on the else edge (`x and y` gives `x` only where `x` is false).
+    Condition(bool),
+    /// `isinstance(p, classes)` of parameter `param`, or its negation: true exactly where the
+    /// test's outcome is `holds`.
+    IsInstance {
+        param: u8,
+        classes: Vec<String>,
+        holds: bool,
+    },
+    /// Parameter `param` itself.
+    Param(u8),
+    /// An instance a construction makes.
+    New,
+    /// Anything else.
+    Other,
+}
+
+/// What a call gives ([`ReturnsByClass::returned_for`]): whether it is `None`, whether it is
+/// true, and whether it is the exception an argument holds; `None` where it may be either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gives {
+    pub none: Option<bool>,
+    pub truthy: Option<bool>,
+    pub exception: bool,
+}
+
+impl Gives {
+    /// What one of two values gives: what both give.
+    fn join(self, other: Self) -> Self {
+        let agreed = |a: Option<bool>, b: Option<bool>| if a == b { a } else { None };
+        Self {
+            none: agreed(self.none, other.none),
+            truthy: agreed(self.truthy, other.truthy),
+            exception: self.exception && other.exception,
+        }
+    }
+}
+
+impl ReturnsByClass {
+    /// What a call returns where the arguments it binds to the parameters `holding` (bits) are
+    /// an exception of the class whose MRO is `mro`, or of a subclass: what the values give
+    /// whose narrowed parameters may be such an exception there ([`admits`]). `None` when no
+    /// value is left.
+    pub fn returned_for(&self, tcx: &TypeCtx<'_>, mro: &[String], holding: u64) -> Option<Gives> {
+        let held = |p: u8| p < 64 && holding & (1u64 << p) != 0;
+        (self.0.iter())
+            .filter(|r| {
+                (r.narrowed.iter()).all(|(p, may_be)| {
+                    !held(*p) || (may_be.iter()).any(|i| admits(tcx, mro, &i.class, &i.excluded))
+                })
+            })
+            .map(|r| r.value.outcome_for(tcx, mro, &held))
+            .reduce(Gives::join)
+    }
+}
+
+impl Returned {
+    /// What the value gives where the parameters `held` holds hold an exception of the class
+    /// whose MRO is `mro`: `isinstance` gives a `bool`, and an exception is no `None`.
+    fn outcome_for(&self, tcx: &TypeCtx<'_>, mro: &[String], held: &dyn Fn(u8) -> bool) -> Gives {
+        let (none, truthy, exception) = match self {
+            Self::None => (Some(true), Some(false), false),
+            Self::Constant(truth) => (Some(false), Some(*truth), false),
+            Self::Condition(true) => (Some(false), Some(true), false),
+            Self::Condition(false) => (None, Some(false), false),
+            Self::IsInstance {
+                param,
+                classes,
+                holds,
+            } => {
+                let outcome = held(*param).then(|| instance_outcome(tcx, mro, classes));
+                (Some(false), outcome.flatten().map(|o| o == *holds), false)
+            }
+            Self::Param(p) if held(*p) => (Some(false), None, true),
+            Self::New => (Some(false), None, false),
+            Self::Param(_) | Self::Other => (None, None, false),
+        };
+        Gives {
+            none,
+            truthy,
+            exception,
+        }
+    }
+}
+
+/// A project function a call may run ([`Attempt::runs_again_as`]): what it returns by the
+/// classes of its parameters, its declaration, and whether the call binds its receiver to the
+/// first parameter ([`crate::CallSite::binds_recv`]), which shifts the positions.
+pub struct Helper<'h> {
+    pub callee: &'h FuncKey,
+    pub returns: Option<&'h ReturnsByClass>,
+    pub decl: Option<&'h FunctionDecl>,
+    pub binds_recv: bool,
+}
+
 impl Attempt<'_> {
     /// Whether the attempt runs again after the first call raised an exception of one class
     /// its last clause takes, the class whose MRO is `mro`: the clause body reaches the second
-    /// call (a handler retry) or goes round the loop (a retry loop) through blocks where the
-    /// checks of the name the clause binds leave an instance of that class possible. Any
-    /// instruction there may raise into a `try` inside the clause or around it. The checks
-    /// narrow the name as the types of `flow` say ([`Inferred::ty_in`]: `isinstance`, a class
-    /// pattern, a call of a function declared to return `TypeIs` or `TypeGuard`), and a block
-    /// where it holds only classes the exception is surely no instance of
-    /// ([`may_be_instance`]) is one it never reaches. A class heki cannot place, a clause
-    /// binding no name, and an `except*` clause run again for every class they take.
-    pub fn runs_again_as(
+    /// call (a handler retry) or goes round the loop (a retry loop) by the ways the checks of
+    /// the exception leave open for that class ([`ClassWalk`]). Any instruction there may raise
+    /// into a `try` inside the clause or around it. A class heki cannot place, a clause binding
+    /// no name, and an `except*` clause run again for every class they take. `helpers` gives
+    /// the project functions a call at a span may run, `None` for a call with none.
+    pub fn runs_again_as<'h>(
         &self,
         shape: &FnShape<'_>,
         budget: &Budget,
         flow: &Values<'_>,
         tcx: &TypeCtx<'_>,
         mro: Option<&[String]>,
+        helpers: &dyn Fn(Span) -> Option<Vec<Helper<'h>>>,
     ) -> Answer<bool> {
         // The name an `except*` clause binds holds a group, not the exception.
         let bound = |c: &Clause<'_>| c.caught.filter(|_| !c.is_star);
@@ -749,31 +891,263 @@ impl Attempt<'_> {
         else {
             return Answer::Known(true);
         };
-        let types = flow.types_in(tcx);
-        let here = |b: BlockId| {
-            types.ty_in(b, caught).is_none_or(|t| {
-                let members = t.members();
-                members.is_empty() || (members.iter()).any(|o| may_be_instance(tcx, mro, &o.class))
-            })
+        let round =
+            (shape.innermost_index(self.first.block)).filter(|_| self.kind == AttemptKind::Loop);
+        // The second call of a handler retry is in the clause body, whose first block dominates
+        // it.
+        let to = round.map_or(self.second.block, |li| shape.f.loops[li].header);
+        let inside = |b: BlockId| match round {
+            Some(li) => shape.in_loop(li, b),
+            None => shape.dominators().dominates(clause.body, b),
         };
-        match shape.innermost_index(self.first.block) {
-            Some(li) if self.kind == AttemptKind::Loop => {
-                goes_round(shape, budget, li, clause.body, Raising::Any, here)
+        let walk = ClassWalk::in_clause(
+            shape,
+            budget,
+            flow,
+            tcx,
+            mro,
+            caught,
+            clause.body,
+            &inside,
+            helpers,
+        );
+        reaches(
+            shape,
+            budget,
+            clause.body,
+            to,
+            Raising::Any,
+            |b| inside(b) && walk.admits_in(b),
+            |b, s| walk.takes(b, s),
+        )
+    }
+}
+
+/// What the checks of an exception of one class leave open in a clause
+/// ([`Attempt::runs_again_as`]). The values holding the exception are the name the clause binds
+/// and the results of the calls of project functions giving back the argument that holds it
+/// ([`ReturnsByClass::returned_for`]). The checks narrow each as type inference says
+/// ([`Inferred::ty_in`]), and a block where one holds only instances the exception surely is
+/// not ([`admits`]) is one it never reaches. A branch on what such a call gives (`if
+/// plan(error) is None:`, `if not retryable(error):`) takes the edge that outcome decides.
+struct ClassWalk<'w, 't> {
+    tcx: &'w TypeCtx<'t>,
+    mro: &'w [String],
+    types: &'w Inferred,
+    defs: &'w FxHashMap<VarId, &'w InstKind>,
+    shape: &'w FnShape<'w>,
+    /// The values holding the exception.
+    holders: Vec<VarId>,
+    /// What each call given the exception gives, by its result (a copy root).
+    gives: FxHashMap<VarId, Gives>,
+}
+
+impl<'w, 't> ClassWalk<'w, 't> {
+    /// The holders and the calls of the blocks from `body` on that `inside` holds for (a
+    /// reverse postorder visits a value's definition before its uses), within the budget: past
+    /// it the calls left unread decide nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn in_clause<'h>(
+        shape: &'w FnShape<'w>,
+        budget: &Budget,
+        flow: &'w Values<'_>,
+        tcx: &'w TypeCtx<'t>,
+        mro: &'w [String],
+        caught: VarId,
+        body: BlockId,
+        inside: &dyn Fn(BlockId) -> bool,
+        helpers: &dyn Fn(Span) -> Option<Vec<Helper<'h>>>,
+    ) -> Self {
+        let f = shape.f;
+        let mut walk = Self {
+            tcx,
+            mro,
+            types: flow.types_in(tcx),
+            defs: &flow.defs,
+            shape,
+            holders: vec![caught],
+            gives: FxHashMap::default(),
+        };
+        let mut blocks = Vec::new();
+        // Past the budget, the walk of the clause that follows answers open too.
+        let _ = reach(
+            budget,
+            [body],
+            |b, next| {
+                let raised = handler_of(shape, budget, b).open_means(None);
+                let succs = f.block(b).terminator.successors().into_iter().chain(raised);
+                next.extend(succs.filter(|s| inside(*s)));
+            },
+            |b| {
+                blocks.push(b);
+                Visit::<()>::Expand
+            },
+        );
+        blocks.sort_by_key(|b| shape.rpo_index(*b));
+        let mut held: FxHashSet<VarId> = FxHashSet::from_iter([shape.copy_root(caught)]);
+        for inst in blocks.iter().flat_map(|b| &f.block(*b).insts) {
+            // A `functools.partial` object passes the arguments it holds first, which moves the
+            // positions the call's own arguments bind.
+            let partial = matches!(&inst.kind, InstKind::Call { callee_var: Some(c), .. }
+                if matches!(walk.types.ty(*c), Some(Ty::Partial(..))));
+            let Some(call) = call_args(&inst.kind).filter(|c| !c.unpacks && !partial) else {
+                continue;
+            };
+            let holds = |v: &VarId| held.contains(&shape.copy_root(*v));
+            let mut operands =
+                (call.recv.iter().chain(call.args)).chain(call.kwargs.iter().map(|k| &k.1));
+            if !operands.any(holds) {
+                continue;
             }
-            // The second call of a handler retry is in the clause body, whose first block
-            // dominates it.
-            _ => {
-                let inside = |b| shape.dominators().dominates(clause.body, b) && here(b);
-                reaches(
-                    shape,
-                    budget,
-                    clause.body,
-                    self.second.block,
-                    Raising::Any,
-                    inside,
-                )
+            let Some(given) = helpers(inst.span).and_then(|callees| {
+                (callees.iter())
+                    .map(|h| h.call_returns(tcx, mro, &call, &holds))
+                    .reduce(|a, b| Some(a?.join(b?)))?
+            }) else {
+                continue;
+            };
+            walk.gives.insert(call.dst, given);
+            if given.exception {
+                held.insert(call.dst);
+                walk.holders.push(call.dst);
             }
         }
+        walk
+    }
+
+    /// Whether every holder may hold the exception in block `b`.
+    fn admits_in(&self, b: BlockId) -> bool {
+        (self.holders.iter()).all(|h| {
+            self.types.ty_in(b, *h).is_none_or(|t| {
+                let members = t.members();
+                members.is_empty()
+                    || (members.iter())
+                        .any(|o| admits(self.tcx, self.mro, &o.class, o.excluded.ruled_out()))
+            })
+        })
+    }
+
+    /// Whether the run may go from block `b` on to its successor `s`: not when `b` branches on
+    /// what a call given the exception gives and that outcome takes the other edge.
+    fn takes(&self, b: BlockId, s: BlockId) -> bool {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = &self.shape.f.block(b).terminator
+        else {
+            return true;
+        };
+        let to = |o: bool| if o { *then_bb } else { *else_bb };
+        then_bb == else_bb || self.outcome(*cond).is_none_or(|o| s == to(o))
+    }
+
+    /// The truth of the condition `cond` where the calls given the exception give what
+    /// [`Self::gives`] says and the holders hold it: such a result, an `isinstance` test of a
+    /// holder ([`instance_outcome`]), their negation, or a result's comparison with `None` by
+    /// `is` or `is not`.
+    fn outcome(&self, cond: VarId) -> Option<bool> {
+        let none = |v: &VarId| {
+            matches!(
+                self.defs.get(&self.shape.copy_root(*v)),
+                Some(InstKind::Const {
+                    literal: ConstLiteral::None,
+                    ..
+                })
+            )
+        };
+        let mut v = cond;
+        let mut negated = false;
+        // A chain of `not` is as long as the source writes it.
+        loop {
+            let root = self.shape.copy_root(v);
+            if let Some(g) = self.gives.get(&root) {
+                return g.truthy.map(|t| t != negated);
+            }
+            match self.defs.get(&root)? {
+                InstKind::UnaryOp {
+                    op: UnaryOpKind::Not,
+                    operand,
+                    ..
+                } => {
+                    v = *operand;
+                    negated = !negated;
+                }
+                InstKind::Compare {
+                    op: op @ (CompareOpKind::Is | CompareOpKind::IsNot),
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    let side = (none(rhs).then_some(lhs)).or(none(lhs).then_some(rhs))?;
+                    let is_none = self.gives.get(&self.shape.copy_root(*side))?.none?;
+                    return Some((is_none == (*op == CompareOpKind::Is)) != negated);
+                }
+                // Type inference leaves a caught exception of unknown class, so a failed test of
+                // it narrows nothing: the test is decided here, as a returned one is
+                // ([`Returned::IsInstance`]).
+                kind => {
+                    let (x, classes, _) = self.types.isinstance_test(kind, self.tcx.project)?;
+                    let x = self.shape.copy_root(x);
+                    (self.holders.iter()).find(|h| self.shape.copy_root(**h) == x)?;
+                    return instance_outcome(self.tcx, self.mro, &classes).map(|o| o != negated);
+                }
+            }
+        }
+    }
+}
+
+impl Helper<'_> {
+    /// What the call `call` gives where the values `holds` holds hold an exception of the class
+    /// whose MRO is `mro` ([`ReturnsByClass::returned_for`]): the parameters it binds them to
+    /// are the positions past the receiver it binds ([`Self::binds_recv`], not to a static
+    /// method), and those keywords name. `None` when the function has no such fact, when its
+    /// name may hold another function on some path (`retry = lambda error: ...` under an `if`,
+    /// [`crate::ProjectDecls::holds_definition`]), or when the call binds no holder.
+    fn call_returns(
+        &self,
+        tcx: &TypeCtx<'_>,
+        mro: &[String],
+        call: &CallArgs<'_>,
+        holds: &dyn Fn(&VarId) -> bool,
+    ) -> Option<Gives> {
+        let holds_it = || {
+            tcx.project
+                .holds_definition(&self.callee.fqn(), tcx.asker())
+        };
+        let returns = self.returns.filter(|_| holds_it())?;
+        let offset = usize::from(self.binds_recv && !self.decl.is_some_and(|d| d.is_staticmethod));
+        let positions =
+            (call.args.iter().enumerate()).filter_map(|(i, a)| holds(a).then_some(i + offset));
+        let keywords = (call.kwargs.iter())
+            .filter(|(_, a)| holds(a))
+            .filter_map(|(name, _)| self.decl?.keyword_param(name.as_deref()?));
+        let holding = (positions.chain(keywords))
+            .filter(|p| *p < 64)
+            .fold(0u64, |bits, p| bits | 1u64 << p);
+        (holding != 0)
+            .then(|| returns.returned_for(tcx, mro, holding))
+            .flatten()
+    }
+}
+
+/// Whether an exception of the class whose MRO is `mro` may be an instance of the class `class`
+/// that is no instance of the project subclasses `excluded` ([`may_be_instance`]): not when one
+/// of those is on `mro`.
+fn admits(tcx: &TypeCtx<'_>, mro: &[String], class: &str, excluded: &[String]) -> bool {
+    may_be_instance(tcx, mro, class) && !excluded.iter().any(|c| mro.contains(c))
+}
+
+/// The outcome of `isinstance(e, classes)` for an exception `e` of the class whose MRO is
+/// `mro`: true when one of them is on `mro`, false when it surely is an instance of none
+/// ([`may_be_instance`]).
+fn instance_outcome(tcx: &TypeCtx<'_>, mro: &[String], classes: &[String]) -> Option<bool> {
+    if classes.iter().any(|c| mro.contains(c)) {
+        Some(true)
+    } else if classes.iter().all(|c| !may_be_instance(tcx, mro, c)) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -930,8 +1304,7 @@ fn retries<'f, K: Eq + std::hash::Hash>(
                 let round = match rounds.get(&(clause.body, li)).copied() {
                     Some(round) => round,
                     None => {
-                        let round =
-                            goes_round(shape, budget, li, clause.body, Raising::Raise, |_| true);
+                        let round = goes_round(shape, budget, li, clause.body);
                         let round = known(round)?;
                         rounds.insert((clause.body, li), round);
                         round

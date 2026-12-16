@@ -55,7 +55,7 @@ use crate::{
     SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
     UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
-use crate::{ClassOwner, PassedFunctions};
+use crate::{ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
 use heki_ir::{
@@ -1139,6 +1139,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         // The ways of one definition leave out what the other returns.
         facts.ways.clear();
     }
+    // What a call returns by the classes of its arguments is one definition's.
+    into.returns_by_class = None;
     into.unresolved_write_sites
         .extend(other.unresolved_write_sites);
     into.unresolved_access_sites
@@ -4533,6 +4535,9 @@ impl<'a> Extractor<'a> {
         if self.opt_in.return_origins {
             self.returned_origins();
         }
+        if self.opt_in.raise_effects {
+            self.class_returns();
+        }
         let fresh_return = if self.opt_in.fresh_returns {
             self.fresh_return()
         } else {
@@ -6855,32 +6860,14 @@ impl<'a> Extractor<'a> {
         phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
         kept: &ownership::Kept<'_>,
     ) -> Vec<(Vec<InputGuard>, OriginRoots)> {
-        let live = &self.live;
-        // A store keeps the values a stored copy or phi copies too (`kept`), so the end of a
-        // copy chain is kept whenever a value on it is.
-        let split_phi = |v: VarId| {
-            let root = self.shape.copy_root(v);
-            phis.get(&root).filter(|_| !kept.contains_key(&root))
-        };
-        let mut values: Vec<(VarId, BlockId)> = Vec::new();
-        let walked = heki_ir::walk::reach(
-            &Budget::of_function("summary::returned_by_tests", self.f),
-            returned.iter().copied(),
-            |(v, _), next| {
-                next.extend(split_phi(v).into_iter().flat_map(|(block, phi)| {
-                    (phi.incoming.iter())
-                        .filter(|(from, _)| live.edge(*from, *block))
-                        .map(|(from, w)| (*w, *from))
-                }));
-            },
-            |(v, at)| {
-                if split_phi(v).is_none() {
-                    values.push((v, at));
-                }
-                heki_ir::walk::Visit::<()>::Expand
-            },
-        );
-        if walked.is_open() || values.len() < 2 {
+        // Past the walk's budget there are no values, and no ways.
+        let values = (self.returned_values(returned, phis, Some(kept))).unwrap_or_default();
+        let mut seen: FxHashSet<(VarId, BlockId)> = FxHashSet::default();
+        let values: Vec<(VarId, BlockId)> = (values.into_iter())
+            .map(|(v, at, _)| (v, at))
+            .filter(|value| seen.insert(*value))
+            .collect();
+        if values.len() < 2 {
             return Vec::new();
         }
         let cx = self.guard_inputs();
@@ -6897,6 +6884,193 @@ impl<'a> Extractor<'a> {
             return Vec::new();
         }
         groups.into_iter().collect()
+    }
+
+    /// The values the function returns (`returned`, each with its block): a returned phi
+    /// (through copies) is each value its live edges bring, through any number of phis, each
+    /// value from each block into each phi's block once, with the block it comes from and the
+    /// phi's block. A phi the function stores somewhere (`kept`) is one value, as the origin
+    /// walk takes it. `None` past the walk's budget.
+    fn returned_values(
+        &self,
+        returned: &[(VarId, BlockId)],
+        phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
+        kept: Option<&ownership::Kept<'_>>,
+    ) -> Option<Vec<(VarId, BlockId, Option<BlockId>)>> {
+        let live = &self.live;
+        // A store keeps the values a stored copy or phi copies too (`kept`), so the end of a
+        // copy chain is kept whenever a value on it is.
+        let split_phi = |v: VarId| {
+            let root = self.shape.copy_root(v);
+            phis.get(&root)
+                .filter(|_| kept.is_none_or(|kept| !kept.contains_key(&root)))
+        };
+        let mut values = Vec::new();
+        let walked = heki_ir::walk::reach(
+            &Budget::of_function("summary::returned_by_tests", self.f),
+            returned.iter().map(|(v, at)| (*v, *at, None)),
+            |(v, _, _), next| {
+                next.extend(split_phi(v).into_iter().flat_map(|(block, phi)| {
+                    (phi.incoming.iter())
+                        .filter(|(from, _)| live.edge(*from, *block))
+                        .map(|(from, w)| (*w, *from, Some(*block)))
+                }));
+            },
+            |(v, at, into)| {
+                if split_phi(v).is_none() {
+                    values.push((v, at, into));
+                }
+                heki_ir::walk::Visit::<()>::Expand
+            },
+        );
+        (!walked.is_open()).then_some(values)
+    }
+
+    /// `EFF124`: what the function returns where its parameters are instances of some classes
+    /// ([`EffectSummary::returns_by_class`]): each value a `return` gives
+    /// ([`Self::returned_values`], a phi the function stores split too: what it is does not
+    /// depend on where it is kept) and `None` for a bare `return`, with what it is
+    /// ([`Self::returned_kind`]) and the instances the checks before it leave each narrowed
+    /// parameter ([`crate::infer::Inferred::narrowed_in`]). None for a function that is no
+    /// plain synchronous one, past [`attempts::MAX_CLASS_RETURNS`] values or the walk's budget,
+    /// and when no value tells anything.
+    fn class_returns(&mut self) {
+        use attempts::{ClassReturn, Instance, Returned};
+        let f = self.f;
+        if f.kind != FunctionKind::Sync || f.is_module_body || self.summary.decorator_may_replace {
+            return;
+        }
+        let live = &self.live;
+        let mut returned: Vec<(VarId, BlockId)> = Vec::new();
+        let mut bare: Vec<BlockId> = Vec::new();
+        for b in f.blocks.iter().filter(|b| live.block(b.id)) {
+            match b.terminator {
+                Terminator::Return(Some(v)) => returned.push((v, b.id)),
+                Terminator::Return(None) => bare.push(b.id),
+                _ => {}
+            }
+        }
+        let phis: FxHashMap<VarId, (BlockId, &PhiNode)> = f
+            .blocks
+            .iter()
+            .flat_map(|b| b.phis.iter().map(move |p| (p.dst, (b.id, p))))
+            .collect();
+        let values = self.returned_values(&returned, &phis, None);
+        let narrowed = |at: BlockId| -> Vec<(u8, Vec<Instance>)> {
+            (f.params.iter().enumerate())
+                .filter_map(|(i, p)| {
+                    let members = self.inferred.narrowed_in(at, p.var)??.members();
+                    let instances = members.iter().map(|o| Instance {
+                        class: o.class.clone(),
+                        excluded: o.excluded.ruled_out().to_vec(),
+                    });
+                    (!members.is_empty())
+                        .then(|| Some((u8::try_from(i).ok()?, instances.collect())))?
+                })
+                .collect()
+        };
+        let mut out: Vec<ClassReturn> = (values.iter().flatten())
+            .map(|&(v, at, into)| ClassReturn {
+                value: self.returned_kind(v, at, into),
+                narrowed: narrowed(at),
+            })
+            .chain(bare.into_iter().map(|at| ClassReturn {
+                value: Returned::None,
+                narrowed: narrowed(at),
+            }))
+            .collect();
+        out.sort();
+        out.dedup();
+        let tells = |r: &ClassReturn| r.value != Returned::Other || !r.narrowed.is_empty();
+        // Past the walk's budget the values are not known.
+        if values.is_some() && out.len() <= attempts::MAX_CLASS_RETURNS && out.iter().any(tells) {
+            self.summary.returns_by_class = Some(Box::new(attempts::ReturnsByClass(out)));
+        }
+    }
+
+    /// What the value `v` a return gives is ([`attempts::Returned`]), coming from block `at`
+    /// into the returned phi of block `into` (`None`: returned itself): a constant, the
+    /// condition of `at`'s branch on the edge into `into`, an `isinstance` test of a parameter
+    /// ([`Self::param_isinstance`]), a parameter itself, or a construction.
+    fn returned_kind(&self, v: VarId, at: BlockId, into: Option<BlockId>) -> attempts::Returned {
+        use attempts::Returned;
+        let root = self.shape.copy_root(v);
+        let kind = self.defs.get(&root).map(|i| &i.kind);
+        if let Some(InstKind::Const { literal, .. }) = kind {
+            if matches!(literal, ConstLiteral::None) {
+                return Returned::None;
+            }
+            if let Some(truth) = ConstArg::of_literal(literal).and_then(|c| c.truthy) {
+                return Returned::Constant(truth);
+            }
+        }
+        if let (
+            Some(into),
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            },
+        ) = (into, &self.f.block(at).terminator)
+            && self.shape.copy_root(*cond) == root
+            && then_bb != else_bb
+            && (into == *then_bb || into == *else_bb)
+        {
+            return Returned::Condition(into == *then_bb);
+        }
+        if let Some((param, classes, holds)) = self.param_isinstance(root) {
+            return Returned::IsInstance {
+                param,
+                classes,
+                holds,
+            };
+        }
+        if let Some(p) = self.param_position(root) {
+            return Returned::Param(p);
+        }
+        if kind.is_some_and(|k| self.construction(k).is_some()) {
+            return Returned::New;
+        }
+        Returned::Other
+    }
+
+    /// The position of the parameter whose value `v` is.
+    fn param_position(&self, v: VarId) -> Option<u8> {
+        let p = self.f.params.iter().position(|p| p.var == v)?;
+        u8::try_from(p).ok()
+    }
+
+    /// The test the value `v` makes of a parameter itself: `isinstance(p, C)` with classes heki
+    /// names ([`Self::isinstance_classes`]), through any `not`, and the outcome of the test the
+    /// value is true for.
+    fn param_isinstance(&self, v: VarId) -> Option<(u8, Vec<String>, bool)> {
+        let (mut v, mut holds) = (v, true);
+        loop {
+            match &self.defs.get(&self.shape.copy_root(v))?.kind {
+                InstKind::UnaryOp {
+                    op: UnaryOpKind::Not,
+                    operand,
+                    ..
+                } => {
+                    v = *operand;
+                    holds = !holds;
+                }
+                InstKind::Call {
+                    callee_var: Some(c),
+                    args,
+                    kwargs,
+                    ..
+                } if kwargs.is_empty()
+                    && args.len() == 2
+                    && matches!(self.types.get(c), Some(Val::Ref(n)) if n == "builtins.isinstance") =>
+                {
+                    let classes = self.isinstance_classes.get(&args[1])?.clone();
+                    let param = self.param_position(self.shape.copy_root(args[0]))?;
+                    return Some((param, classes, holds));
+                }
+                _ => return None,
+            }
+        }
     }
 
     /// `MUT112`: what the object the function returns may be and the project calls whose results

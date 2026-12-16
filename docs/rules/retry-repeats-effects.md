@@ -40,14 +40,21 @@ checks of the exception it binds leave open to that class: after `if not isinsta
 Interrupted): raise`, only an `Interrupted` goes on, so a `KeyError` the function raises after
 its effects gives no report. A check is `isinstance` (also under `not`, `and` and `or`), a class
 pattern of `match`, or a call of a function declared to return `TypeIs[C]` or `TypeGuard[C]`.
-Only a check of a project class whose MRO holds no metaclass, ABC or protocol, and whose name
-holds no other class on some path, stops a class. A builtin or library class may be another's
+Only a check of a project class whose MRO holds no metaclass, ABC or protocol (a `Generic`
+base is fine), and whose name holds no other class on some path, stops a class. A builtin or library class may be another's
 alias on some Python versions (`asyncio.TimeoutError` is `TimeoutError` since 3.11), and a call
 raising `OSError` may raise a `TimeoutError`. A check of a subclass of the raised class lets it
-on too. A failed check says nothing of the class, so `if isinstance(error, Interrupted): raise`
-before going round still counts `Interrupted`. A helper that returns `None` unless its argument
-is of a class (`if plan(error) is None: raise`) is not followed, nor is a check of the group an
-`except*` clause binds.
+on too. A failed `isinstance` of a project class rules that class out, so `if isinstance(error,
+Fatal): raise` before going round no longer counts `Fatal`. A check of the group an `except*`
+clause binds is not read.
+
+The checks may go through project functions the clause passes the exception to. A function
+returns, for an argument of a class, only the values where the checks before its `return`s let
+that class on, so `if plan(error) is None: raise` stops every class for which `plan` returns
+only `None`, and `if not retryable(error): raise` every class for which `retryable` returns
+only false values (`return isinstance(error, Interrupted) and self.open`). A function that gives
+the exception back for a class (`failure = broken(error)`, which returns `error` unless a
+`TypeGuard` of the transport error holds) passes it on to the checks of its result.
 
 Every argument of the first call that is no constant must be passed again at the same position
 or keyword, as the same value or as a value built from it (`[n.replace(".", "_") for n in

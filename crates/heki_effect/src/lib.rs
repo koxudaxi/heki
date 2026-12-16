@@ -2066,6 +2066,11 @@ pub struct EffectSummary {
     /// knows of, and while no reader asks for it ([`OptInFacts::raises`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raises: Option<Box<raises::MayRaise>>,
+    /// `EFF124`: what the function returns where its parameters are instances of some classes
+    /// ([`attempts::ReturnsByClass`]); `None` when no value it returns tells anything, and while
+    /// [`OptInFacts::raise_effects`] is off. Never propagated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns_by_class: Option<Box<attempts::ReturnsByClass>>,
 }
 
 /// The shared state a function changes ([`EffectSummary::shared_state`]). The lists are sorted

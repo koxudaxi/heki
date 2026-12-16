@@ -407,6 +407,13 @@ impl Inferred {
         }
     }
 
+    /// [`Self::ty_in`] where the checks guarding block `bb` narrow `var`, `None` where they do
+    /// not.
+    pub(crate) fn narrowed_in(&self, bb: BlockId, var: VarId) -> Option<Option<&Ty>> {
+        let value = self.value_of.get(&var).copied().unwrap_or(var);
+        (self.narrowed.contains_key(&(bb, value))).then(|| self.ty_in(bb, var))
+    }
+
     /// The type of the value a store of `var` binds: `None` when no value reaches it (`None`,
     /// on which every call raises), `Some(None)` when its type is unknown.
     pub(crate) fn stored(&self, var: VarId) -> Option<Option<&Ty>> {
@@ -460,29 +467,38 @@ impl Inferred {
     }
 
     /// The classes the second argument of each `isinstance(x, C)` call of `f` names, by that
-    /// argument ([`isinstance_classes`]).
+    /// argument ([`Self::isinstance_test`]).
     pub(crate) fn isinstance_args(
         &self,
         f: &IrFunction,
         project: &ProjectDecls,
     ) -> FxHashMap<VarId, Vec<String>> {
-        let mut out = FxHashMap::default();
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            if let InstKind::Call {
-                callee_var: Some(c),
-                args,
-                ..
-            } = &inst.kind
-                && args.len() >= 2
-                && matches!(self.ty(*c), Some(Ty::Ref(n)) if n == "builtins.isinstance")
-                && let Some(classes) = self
-                    .ty(args[1])
-                    .and_then(|t| isinstance_classes(project, t))
-            {
-                out.insert(args[1], classes);
-            }
-        }
-        out
+        let tests = f.blocks.iter().flat_map(|b| &b.insts);
+        (tests.filter_map(|inst| self.isinstance_test(&inst.kind, project)))
+            .map(|(_, classes, arg)| (arg, classes))
+            .collect()
+    }
+
+    /// The value an `isinstance(x, C)` call `kind` tests, the classes its second argument names
+    /// ([`isinstance_classes`]), and that argument.
+    pub(crate) fn isinstance_test(
+        &self,
+        kind: &InstKind,
+        project: &ProjectDecls,
+    ) -> Option<(VarId, Vec<String>, VarId)> {
+        let InstKind::Call {
+            callee_var: Some(c),
+            args,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let (&[x, arg, ..], Some(Ty::Ref(n))) = (args.as_slice(), self.ty(*c)) else {
+            return None;
+        };
+        let named = (n == "builtins.isinstance").then(|| self.ty(arg))??;
+        Some((x, isinstance_classes(project, named)?, arg))
     }
 
     /// Whether heki guessed the classes `var` holds ([`Inferred::guessed`]).

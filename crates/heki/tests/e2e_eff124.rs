@@ -1101,6 +1101,331 @@ fn checks_that_do_not_rule_the_class_out_keep_the_report() {
     assert_eq!(reports(&p), expected);
 }
 
+/// Checks of the exception through project functions: a helper returning `None` unless its
+/// argument is an `Interrupted` (also passed by keyword) or a new error otherwise, predicates
+/// whose bodies test the class (joined with another test by `and` or `or`), a helper giving
+/// back the exception it is passed unless a `TypeGuard` of another class holds, and a failed
+/// `isinstance` of a class the callee raises. `Interrupted` derives from a generic class.
+/// `_read` raises `Interrupted` before it changes anything and `KeyError` after it moved on,
+/// `_lookup` `UnknownFrame` after it moved on.
+const BY_HELPER_ERRORS: &str = r#"from typing import Generic, TypeGuard, TypeVar
+
+R = TypeVar("R")
+
+
+class SDKError(Exception):
+    pass
+
+
+class KnownReason(SDKError, Generic[R]):
+    pass
+
+
+class TransportError(SDKError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class DecodeError(SDKError):
+    pass
+
+
+class Interrupted(KnownReason[str]):
+    def __init__(self, reason: str, cause: BaseException | None = None) -> None:
+        super().__init__(reason)
+        self.cause = cause
+
+
+class UnknownFrame(SDKError):
+    pass
+
+
+class StreamFailed(SDKError):
+    pass
+
+
+def is_deadline(error: object) -> TypeGuard[TransportError]:
+    return isinstance(error, TransportError) and error.reason == "deadline"
+
+
+def is_transport(error: object) -> TypeGuard[TransportError]:
+    return isinstance(error, TransportError) and not is_deadline(error)
+
+
+def is_interrupted(error: BaseException) -> bool:
+    return isinstance(error, Interrupted)
+"#;
+
+const BY_HELPER: &str = r#"from pkg.errors import DecodeError, Interrupted, StreamFailed, UnknownFrame, is_interrupted, is_transport
+
+
+class Reconnect:
+    def __init__(self, failure: BaseException) -> None:
+        self.failure = failure
+
+
+class Stream:
+    def __init__(self, frames: list[dict[str, str]]) -> None:
+        self.frames = frames
+        self.position = 0
+        self.sequence = 0
+        self.resumable = True
+        self.closed = False
+        self.retries = 3
+        self.handlers: dict[str, str] = {"a": "A"}
+
+    def _next_frame(self) -> dict[str, str]:
+        if self.position >= len(self.frames):
+            raise Interrupted("eof")
+        frame = self.frames[self.position]
+        self.position += 1
+        return frame
+
+    def _read(self) -> str:
+        frame = self._next_frame()
+        self.sequence += 1
+        handler = self.handlers.get(frame["type"])
+        if handler is None:
+            raise KeyError(frame["type"])
+        return handler
+
+    def _lookup(self) -> str:
+        frame = self._next_frame()
+        self.sequence += 1
+        if frame["type"] not in self.handlers:
+            raise UnknownFrame(frame["type"])
+        return self.handlers[frame["type"]]
+
+    def reopen(self) -> None:
+        self.position = 0
+
+    def _plan(self, error: Exception) -> int | None:
+        if not isinstance(error, Interrupted):
+            return None
+        return 1
+
+    def _retryable(self, error: Exception) -> bool:
+        return isinstance(error, Interrupted) and self.resumable
+
+    def _broken(self, error: BaseException) -> BaseException:
+        if isinstance(error, DecodeError):
+            return error.with_traceback(None)
+        if not is_transport(error):
+            return error
+        return Interrupted("transport", cause=error)
+
+    def _reconnection(self, failure: BaseException) -> Reconnect | None:
+        if not isinstance(failure, Interrupted) or not self.resumable:
+            return None
+        return Reconnect(failure)
+
+    def _failure(self, error: Exception) -> StreamFailed | None:
+        if isinstance(error, Interrupted):
+            return None
+        return StreamFailed(str(error))
+
+    def _fatal(self, error: Exception) -> bool:
+        return self.closed or not isinstance(error, Interrupted)
+
+    def _timed_out(self, error: Exception) -> bool:
+        return isinstance(error, TimeoutError)
+
+    def _loose_plan(self, error: Exception) -> int | None:
+        if isinstance(error, Interrupted):
+            return 1
+        return self.retries
+
+    def step_planned(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if self._plan(error) is None:
+                    raise
+            self.reopen()
+
+    def step_planned_keyword(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if self._plan(error=error) is None:
+                    raise
+            self.reopen()
+
+    def step_fatal(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if self._fatal(error):
+                    raise
+            self.reopen()
+
+    def step_failed(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if (failure := self._failure(error)) is not None:
+                    raise failure from error
+            self.reopen()
+
+    def step_retryable(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not self._retryable(error):
+                    raise
+            self.reopen()
+
+    def step_interrupted(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not is_interrupted(error):
+                    raise
+            self.reopen()
+
+    def step_reconnected(self) -> str:
+        while True:
+            try:
+                event = self._read()
+            except Exception as error:
+                failure = self._broken(error)
+                if (reconnect := self._reconnection(failure)) is None:
+                    raise failure from None
+            else:
+                return event
+            self.reopen()
+            print(reconnect)
+
+    def step_unknown_raised(self) -> str:
+        while True:
+            try:
+                return self._lookup()
+            except Exception as error:
+                if isinstance(error, UnknownFrame):
+                    raise
+            self.reopen()
+
+    def read_planned(self) -> str:
+        try:
+            return self._read()
+        except Exception as error:
+            if self._plan(error) is None:
+                raise
+            self.reopen()
+            return self._read()
+
+    def step_timed_out(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if not self._timed_out(error):
+                    raise
+            self.reopen()
+
+    def step_loose(self) -> str:
+        while True:
+            try:
+                return self._read()
+            except Exception as error:
+                if self._loose_plan(error) is None:
+                    raise
+            self.reopen()
+
+    def step_unknown_kept(self) -> str:
+        while True:
+            try:
+                return self._lookup()
+            except Exception as error:
+                print(error)
+                if isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+"#;
+
+#[test]
+fn checks_through_project_functions_count_the_classes_they_let_on() {
+    let p = Project::new("eff124_by_helper");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/errors.py", BY_HELPER_ERRORS);
+    p.write("pkg/stream.py", BY_HELPER);
+    // No report: `step_planned`, `step_planned_keyword`, `step_fatal`, `step_failed`,
+    // `step_retryable`, `step_interrupted`, `step_reconnected` and `read_planned` raise
+    // `KeyError` again, and `step_unknown_raised` `UnknownFrame`. A builtin class decides
+    // nothing in `step_timed_out`, `_loose_plan` returns an attribute for the other classes, and
+    // `step_unknown_kept` goes round after `UnknownFrame`.
+    let expected = [
+        "pkg/stream.py:168: This retried call of `_read` may repeat in its next iteration what it changed before it raised `KeyError`: `self.position`, `self.sequence`",
+        "pkg/stream.py:177: This retried call of `_read` may repeat in its next iteration what it changed before it raised `KeyError`: `self.position`, `self.sequence`",
+        "pkg/stream.py:186: This retried call of `_lookup` may repeat in its next iteration what it changed before it raised `UnknownFrame`: `self.position`, `self.sequence`",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
+/// Checks through calls the exception may not reach as the helper's parameter says: a
+/// `functools.partial` object holding an argument before it, and a predicate its module binds
+/// again on some path.
+const BY_HELPER_UNSURE: &str = r#"import os
+from functools import partial
+
+
+def retry_after(previous: BaseException | None, current: BaseException) -> bool:
+    return not isinstance(previous, TimeoutError)
+
+
+def retryable(error: BaseException) -> bool:
+    return False
+
+
+if os.getenv("RETRY_TIMEOUTS"):
+    retryable = lambda error: isinstance(error, TimeoutError)
+
+
+def send(payload: str) -> None:
+    print(payload)
+    raise TimeoutError()
+
+
+def submit(payload: str, previous: BaseException | None = None) -> None:
+    should_retry = partial(retry_after, previous)
+    try:
+        send(payload)
+    except TimeoutError as error:
+        if not should_retry(error):
+            raise
+        send(payload)
+
+
+def submit_flagged(payload: str) -> None:
+    try:
+        send(payload)
+    except TimeoutError as error:
+        if not retryable(error):
+            raise
+        send(payload)
+"#;
+
+#[test]
+fn checks_through_calls_that_may_bind_it_elsewhere_keep_the_report() {
+    let p = Project::new("eff124_by_helper_unsure");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/send.py", BY_HELPER_UNSURE);
+    let expected = [
+        "pkg/send.py:29: This second attempt of `send` over the same input may repeat what the call at line 25 changed before it raised `TimeoutError`: the output",
+        "pkg/send.py:38: This second attempt of `send` over the same input may repeat what the call at line 34 changed before it raised `TimeoutError`: the output",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");
