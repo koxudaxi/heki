@@ -1216,14 +1216,16 @@ impl TypeCtx<'_> {
             && let Some(class) = requester.class
             && let Some(own) = enclosing_classes(requester.module, class).next()
         {
-            let bases = (self.project.mro_of(&own).into_iter().skip(1))
-                .filter(|c| self.project.is_project_class(c));
-            for base in bases {
-                let (module, decls) = self.project_module_of(&base)?;
-                let owner = base[module.len()..].strip_prefix('.')?;
-                if (decls.pytest.as_ref()).is_some_and(|d| d.fixture(Some(owner), name).is_some()) {
-                    return None;
-                }
+            let defines = |base: &String| {
+                self.project_module_of(base).is_some_and(|(module, decls)| {
+                    let owner = base[module.len()..].strip_prefix('.');
+                    (owner.zip(decls.pytest.as_ref()))
+                        .is_some_and(|(owner, d)| d.fixture(Some(owner), name).is_some())
+                })
+            };
+            let mut bases = self.project.mro_of(&own).into_iter().skip(1);
+            if bases.any(|c| self.project.is_project_class(&c) && defines(&c)) {
+                return None;
             }
         }
         let classes = (requester.class).map_or_else(Vec::new, |class| {

@@ -11252,9 +11252,9 @@ impl<'a> Extractor<'a> {
                 resolver::is_unbound_name(name).then_some(UnresolvedReason::UnboundName)
             }
             // `super()` is that of a project class, which says what it has.
-            Val::Class(class) | Val::Super(class) => of_class(class),
-            // An instance of a class or of a member of a union; one of several named objects,
-            // or an open value, is of none.
+            Val::Inst(class, _) | Val::Class(class) | Val::Super(class) => of_class(class),
+            // A union by its members; one of several named objects, or an open value, is an
+            // instance of no class.
             value => value.instance_classes().iter().find_map(of_class),
         }
     }
