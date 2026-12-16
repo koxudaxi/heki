@@ -3818,6 +3818,15 @@ pub struct CallSite {
     /// which nothing pins: [`Self::complete`] is false for that alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlocked: bool,
+    /// A patch of the catalog the calling function applies may be in force at the call: a
+    /// patcher decorates the function (`@mock.patch("time.sleep")`, also its class for a `test`
+    /// method), the call is in a `with` statement entering one (`with mock.patch(...)`), or it
+    /// comes after another patch call (`monkeypatch.setattr(...)`, `mocker.patch(...)`,
+    /// `patcher.start()`). Any name the call rests on may be bound to a double then, so no
+    /// must-fact is established through it (`callgraph::MustGap::IncompleteTargets`; set only
+    /// with must-facts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub under_patch: bool,
     /// Whether the caller has made the call whenever it returns normally (computed when an
     /// enabled rule reads [`EffectSummary::must_exec`]).
     pub on_every_return: OnEveryReturn,

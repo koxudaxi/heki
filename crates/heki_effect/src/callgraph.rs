@@ -1722,7 +1722,8 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
     }
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        if site.project_callees().is_empty() {
+        // A patch in force may bind any name the call rests on to a double.
+        if site.project_callees().is_empty() || site.under_patch {
             continue;
         }
         let kinds: BTreeSet<ExecEffectKind> = site
@@ -1920,7 +1921,9 @@ impl<G: FnMut(MustGap) -> ControlFlow<()>> Steps<'_, G> {
 /// not what runs there. A call made by a function whose analysis rests on declarations of the
 /// Python environment ([`EffectSummary::environment_types`]) is never established: its targets
 /// and what reaches them are what those declarations say, and nothing pins them. The facts
-/// propagation derives ([`site_steps`]) are kept, so only the reports change.
+/// propagation derives ([`site_steps`]) are kept, so only the reports change. Nor is a call made
+/// while a patch is in force ([`CallSite::under_patch`]): it may run a double of any name it
+/// rests on.
 pub(crate) fn site_must_steps(
     index: &ProjectIndex,
     path: &Path,
@@ -1928,18 +1931,27 @@ pub(crate) fn site_must_steps(
     e: ExecEffectKind,
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
+    let patched = site.under_patch;
+    if patched && gaps(MustGap::IncompleteTargets).is_break() {
+        return None;
+    }
     let unlocked = index
         .summary(&site.caller)
         .is_some_and(|caller| caller.environment_types);
     if unlocked && gaps(MustGap::UnlockedLibraryType).is_break() {
         return None;
     }
-    // The call's own gap of that kind is the one told above.
-    let mut rest = |gap: MustGap| match gap {
-        MustGap::UnlockedLibraryType if unlocked => ControlFlow::Continue(()),
-        gap => gaps(gap),
+    // The call's own gaps of those kinds are the ones told above.
+    let mut rest = |gap: MustGap| {
+        let told = (gap == MustGap::IncompleteTargets && patched)
+            || (gap == MustGap::UnlockedLibraryType && unlocked);
+        if told {
+            ControlFlow::Continue(())
+        } else {
+            gaps(gap)
+        }
     };
-    site_steps(index, path, site, e, false, &mut rest).filter(|_| !unlocked)
+    site_steps(index, path, site, e, false, &mut rest).filter(|_| !unlocked && !patched)
 }
 
 /// [`site_must_steps`], also taking, with `caller_binds`, the facts of the targets that hold
