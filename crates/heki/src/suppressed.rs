@@ -4,7 +4,7 @@ use crate::check::Touched;
 use crate::failure;
 use anyhow::Result;
 use heki_ast::LineIndex;
-use heki_diagnostics::{BaselineVersion, SuppressionForm, baseline_key};
+use heki_diagnostics::{BaselineVersion, SuppressionForm, baseline_keys};
 use heki_rules::project::{Hidden, HiddenBy, ProjectFile, ProjectSources};
 use rustc_hash::FxHashMap;
 use schemars::JsonSchema;
@@ -21,8 +21,9 @@ struct Document {
     /// The version of the file: 1.
     #[schemars(extend("const" = 1))]
     schema_version: u32,
-    /// The reports the inline suppressions hid, sorted by file, function, code, target, and
-    /// position.
+    /// The reports the inline suppressions hid, one entry for each Ratchet baseline key a
+    /// report is counted under (a contract report reaching several members has one for each),
+    /// sorted by file, function, code, target, and position.
     suppressed: Vec<Entry>,
 }
 
@@ -39,9 +40,12 @@ struct Entry {
     code: String,
     /// Relative to the project root, with forward slashes.
     file: String,
-    /// The qualified name of the function the report is in; none at module level.
+    /// The qualified name of the function of the report's Ratchet baseline key: the function the
+    /// report is in, or the cached property of a `MUT101` or `MUT111` report. None at module
+    /// level.
     function: Option<String>,
-    /// The target of the report's Ratchet baseline key, which the baseline counts it under.
+    /// The target of the report's Ratchet baseline key, which the baseline counts it under: for
+    /// a contract report, what its code reaches, as the baseline names it.
     target: String,
     /// The line of the hidden report.
     line: u32,
@@ -95,24 +99,28 @@ fn document(
         .filter_map(|h| {
             let d = &h.report;
             let (file, lines) = files.get(d.path.as_path())?;
-            let key = baseline_key(d, file.rel.clone(), BaselineVersion::V3);
+            let keys = baseline_keys(d, file.rel.clone(), BaselineVersion::default());
             let HiddenBy::Comment(s) = &h.by;
             let (line, column) = lines.line_col(s.span.start);
-            Some(Entry {
-                code: d.rule_code.clone(),
-                file: file.rel.clone(),
-                function: Some(d.qualname.clone()).filter(|q| !q.is_empty()),
-                target: key.target,
-                line: d.line,
-                column: d.column,
-                directive: Directive {
-                    kind: kind(s.form, !s.codes.is_empty()),
+            let entries = (keys.into_iter())
+                .map(|(key, _)| Entry {
+                    code: d.rule_code.clone(),
                     file: file.rel.clone(),
-                    line,
-                    column,
-                },
-            })
+                    function: Some(key.qualname).filter(|q| !q.is_empty()),
+                    target: key.target,
+                    line: d.line,
+                    column: d.column,
+                    directive: Directive {
+                        kind: kind(s.form, !s.codes.is_empty()),
+                        file: file.rel.clone(),
+                        line,
+                        column,
+                    },
+                })
+                .collect::<Vec<Entry>>();
+            Some(entries)
         })
+        .flatten()
         .collect();
     suppressed.sort_by(|a, b| {
         let key = |e: &Entry| {

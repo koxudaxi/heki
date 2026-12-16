@@ -198,6 +198,7 @@ Options:
           - baseline-5:          A Ratchet baseline file, version 5 (version 4 written with one inline table per entry)
           - baseline-6:          A Ratchet baseline file, version 6 (version 5 that names the heki release that wrote it)
           - baseline-7:          A Ratchet baseline file, version 7 (version 6 that names the contracts of entries)
+          - baseline-8:          A Ratchet baseline file, version 8 (version 7 keyed by what the code of a contract report reaches, and by the cached property of a stale-cache report)
           - baseline-upgrade-1:  The output of `heki baseline upgrade --output-format json`
           - baseline-summary-2:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`

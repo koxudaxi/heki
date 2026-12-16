@@ -166,7 +166,7 @@ reads: `os.environ`, `os.environb`, `os.name`, `sys.platform`, `sys.version`,
 `os.environ` (`os.environ.get("X")`) is a read of `os.environ`. `reads-environment-variables`
 forbids the four of them that read the environment variables, `os.getenv`, `os.getenvb`,
 `os.environ`, and `os.environb`. One report per scope function and token names the first read
-it reaches and counts every one, and its baseline target is the token (`env:reads-environment`).
+it reaches and counts every one, and its baseline target is the token (`reads-environment`).
 
 `importlib.import_module(name, package)` and `importlib.util.find_spec(name, package)` read the
 environment unless the module they import is established to be the project's own:
@@ -291,8 +291,8 @@ pkg/core.py:8:12: EFF201 (effect-boundary-violation) [error, heuristic] `total` 
 pkg/core.py:16:15: EFF201 (effect-boundary-violation) [error, heuristic] `label` draws a random value (calls `uuid.uuid4`), which effect boundary `pure-core` forbids
 ```
 
-The baseline target of the report is the token, `pure-core:nondeterminism`, so an entry does not
-move when the first call changes. `allow-calls` names a source a boundary accepts
+The baseline target of the report is the token, `nondeterminism`, so an entry does not move when
+the first call changes. `allow-calls` names a source a boundary accepts
 (`allow-calls = ["uuid.uuid4"]`), or the project function that wraps it. `reads-environment`
 is the other half of reproducible output: it forbids what the program finds where it runs, the
 same on every call of one run on one machine, and no call carries both tags. A boundary for

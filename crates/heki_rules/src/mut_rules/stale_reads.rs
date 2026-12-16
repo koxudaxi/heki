@@ -643,6 +643,7 @@ impl<'a> CachedReads<'a> {
                 d.related = related;
                 d.certainty = crate::premises::tier("MUT111", exact).at_most(d.certainty);
                 d.fold_key = Some(fold_key);
+                d.key_qualname = Some(format!("{class_qualname}.{attr}"));
             }
         }
     }

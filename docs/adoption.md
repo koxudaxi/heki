@@ -270,7 +270,7 @@ their modules):
 
 ```toml
 # heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).
-version = 7
+version = 8
 entries = [
   { rule_code = "EFF101", path = "app/api.py", qualname = "get_user", target = "requests.get" },
   { rule_code = "EFF101", path = "app/jobs.py", qualname = "refresh", target = "time.sleep", count = 2, heuristic = 1 },
@@ -281,17 +281,31 @@ entries = [
 One entry takes one line, and `count = 1` and `heuristic = 0` are left out. Version 3 and 4 files
 write each entry as a `[[entries]]` table with every key, and are read the same way.
 
+A `MUT101` or `MUT111` entry names the cached property (`Settings.config`) where other entries
+name the function, so the functions of one file that change what a property cached, or read it
+after such a change, share the entries of the property.
+
 An entry of a contract rule names, in `contracts`, the contracts its reports are of, each by its
 `name` ([a contract without one is named by its subject](contracts/index.md#naming-a-contract)).
 A file an older heki wrote names a contract without `name` by its position among the contracts
 of its kind (from 1). The kind is the rule's: `call-owners` for `MUT204` (`heki rule --all
---output-format json` gives each rule's `contract_kind`). The names are no part of the key: renaming or moving a contract never
-makes an entry fail, and the next `--update-baseline` writes the new names. The one exception is
-older than version 7: an `EFF201` target starts with the name of its effect boundary, so renaming
-an effect boundary gives its `EFF201` reports new keys, and so does a change of the first scope
-or of the number of scopes of a boundary without a name. They are new findings, which
-`--update-baseline` does not record: record them on purpose as below the table. Files before
-version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as version 7.
+--output-format json` gives each rule's `contract_kind`). The names are no part of the key.
+
+The target of a contract rule's entry is what the code reaches, as heki names it, not the
+contract's spelling: the member a write or read reaches (`app.models.Order._items`), the
+function a call runs, the effect an effect boundary forbids (`reads-environment`), or the module
+an import loads. So splitting a contract in two, merging two, reordering their targets, spelling
+a target another way (a glob, a table, or the short name of a class), or renaming a contract
+never makes an entry fail, and the next `--update-baseline` writes the new names. A report that
+stands for several members, such as a call of a helper that writes two attributes, has an entry
+for each. A site that may reach either of several, such as a write through a parameter typed
+`Local | Remote`, has one entry naming them all, joined by `|`. Contracts of one kind that report the same site give one report, which names each of
+them in `contracts`, and the site counts once.
+
+A file before version 8 keys a contract report by the target its contract spells, and an
+`EFF201` target there starts with the name of the effect boundary. It keeps matching in its own
+terms, and [`heki baseline upgrade`](#after-upgrading-heki) rewrites it as version 8. Files before
+version 7 name no contracts.
 An entry whose target is `*` (a name computed at run time, or a module heki cannot name) may be
 of any contract of its kind and names none, so adding or renaming a contract never rewrites it.
 Such an entry that an older release wrote with `contracts` still matches, and the next write
@@ -326,7 +340,10 @@ that holds only them is a configuration error.
 A run over part of the project (`heki check pkg_a --baseline heki-baseline.toml`) compares and
 updates only the entries of the files below its paths: the entries of the other files stay as
 they are, since the run did not analyze them. A baseline written before version 3 is updated
-whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
+whole first, and so is a file of version 5, 6, or 7 when the run keeps entries of `MUT101`,
+`MUT111`, or a contract rule other than `MUT202` (or it is upgraded with `heki baseline
+upgrade`): those kept entries could not take the keys of the version it is written as.
+`--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
@@ -386,8 +403,9 @@ Repair the file, then run the upgrade. It does three things:
   as `--update-baseline` does.
 
 `--output-format json` prints each change with its cause on stdout (schema
-[baseline-upgrade-1](schemas/baseline-upgrade-1.json)). The baseline is written as version 7, with
-`written-by` and the contracts of each entry. When the baseline was written by this heki or a newer one, the command refuses
+[baseline-upgrade-1](schemas/baseline-upgrade-1.json)). The baseline is written as version 8, with
+`written-by` and the contracts of each entry. An entry of a file before version 8 moves to the
+keys version 8 gives the reports it held (`re-keyed`), with its group and reason. When the baseline was written by this heki or a newer one, the command refuses
 (exit code 2, `there is nothing to upgrade`): run it once per release, before the baseline is
 written again. To record new findings on purpose, delete the baseline and record it again with
 `--update-baseline`.
@@ -400,7 +418,7 @@ the configuration, and analyzes no code:
 
 ```console
 $ heki baseline summary
-Ratchet baseline heki-baseline.toml (version 7): 3 entry(ies), 4 site(s), 3 exact, 1 heuristic
+Ratchet baseline heki-baseline.toml (version 8): 3 entry(ies), 4 site(s), 3 exact, 1 heuristic
 
 Rule                          Entries  Sites  Exact  Heuristic
 EFF101  async-blocking-call         2      3      2          1
@@ -499,7 +517,7 @@ group = "legacy-sleeps"
   and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
   a group left without entries. A version 4 file stays version 4 only while it has a group, and
-  becomes version 3 otherwise. A version 5, 6, or 7 file is written as version 7.
+  becomes version 3 otherwise. A version 5, 6, 7, or 8 file is written as version 8.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
@@ -555,11 +573,14 @@ A version 4 file is a version 3 file with [groups](#reasons-for-entries). A vers
 same contents as a version 4 file, written with one inline table per entry and group, and leaves
 out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A version 6 file
 is a version 5 file with `written-by = "MAJOR.MINOR.PATCH"`, the heki release that wrote it. A
-version 7 file is a version 6 file whose entries of contract rules name their `contracts`. A new
-baseline has version 7, and so has a version 5 or 6 file that `--update-baseline` rewrites.
+version 7 file is a version 6 file whose entries of contract rules name their `contracts`. A
+version 8 file is a version 7 file whose entries of contract rules name what the code reaches in
+`target`, and whose `MUT101` and `MUT111` entries name the cached property in `qualname`. A new
+baseline has version 8, and so has a version 5, 6, or 7 file that `--update-baseline` rewrites.
 `--update-baseline` keeps the layout of a file of version 3 or 4. heki 0.14.1 and earlier cannot
-read version 5, heki 0.14.2 and earlier cannot read version 6, and heki 0.15.0 and earlier cannot
-read version 7 (`the baseline has version 7; this heki reads versions 1 to 6`).
+read version 5, heki 0.14.2 and earlier cannot read version 6, heki 0.15.0 and earlier cannot
+read version 7 (`the baseline has version 7; this heki reads versions 1 to 6`), and heki 0.30.0
+and earlier cannot read version 8.
 
 A version this heki does not know is an error, and so is a file listing one entry twice (a hand
 merge of two baselines).
@@ -865,7 +886,8 @@ to any `--output-format`:
 - `file`, `function`, `code`, and `target` are the key of the report in a
   [baseline](#ratchet-baselines), so a change of line numbers does not change what a CI job
   compares. Compare the entries as a multiset of those four fields: one removed entry does not
-  offset an added one.
+  offset an added one. A contract report that reaches several members has an entry for each, as
+  the baseline counts it.
 - `directive.kind` is `heki-ignore`, `heki-ignore-bare`, `noqa-code`, or `noqa-bare`. When
   several suppressions on a line hide the same report, the first one in
   the source is named.

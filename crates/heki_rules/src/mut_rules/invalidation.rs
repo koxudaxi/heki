@@ -110,11 +110,12 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     rank: 0,
                     contract: usize::from(u.contract),
                 };
+                let member = format!("{}.{}", u.class_qualname, u.attr);
                 merged[usize::from(u.contract)].add(
                     &unit.input.path,
                     key,
                     u.span,
-                    (report_target.clone(), name),
+                    (report_target.clone(), name, &member),
                     (writer, u.origin.span),
                     rule.message.as_deref(),
                     || {

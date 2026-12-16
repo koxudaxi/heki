@@ -950,10 +950,10 @@ fn contract_baselines_round_trip() {
     let text = p.read("heki-baseline.toml");
     for needle in [
         "rule_code = \"MUT203\"",
-        "target = \"Reference.children\"",
+        "target = \"pkg.model.Reference.children\"",
         "qualname = \"show\"",
         "rule_code = \"EFF201\"",
-        "target = \"pure:sleep\"",
+        "target = \"sleep\"",
     ] {
         assert!(text.contains(needle), "{needle}: {text}");
     }

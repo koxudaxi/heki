@@ -1233,6 +1233,15 @@ pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether a Ratchet baseline of version 8 keys the reports of the rule `code` otherwise than
+/// the versions before it: a contract report by what its code reaches
+/// ([`Diagnostic::reached`](heki_diagnostics::Diagnostic::reached)), and a stale-cache report by
+/// the cached property. A `readonly-returns` report keeps its key.
+pub fn keyed_anew_in_version_8(code: &str) -> bool {
+    contract_table_of_rule(code).is_some_and(|table| table != "readonly-returns")
+        || matches!(code, "MUT101" | "MUT111")
+}
+
 /// The contract tables with an `unresolved` key whose strict mode adds reports of a rule of its
 /// own, and that rule: without it selected the key changes nothing.
 const UNRESOLVED_RULES: [(&str, &str); 4] = [

@@ -679,6 +679,19 @@ pub(crate) fn parse_call_targets(
     })
 }
 
+/// What `site` reaches of the targets of `group`, as a Ratchet baseline keys its report: each
+/// function or class the targets name that it may call ([`CallTargets::called_at`], which the
+/// report's message names too), in name order and joined by `|` (a method of either class of a
+/// union-typed receiver).
+fn called_members(targets: &CallTargets, group: &[usize], site: &CallSite) -> String {
+    let mut names: Vec<String> = (group.iter())
+        .flat_map(|&i| targets.called_at(i, site))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names.join("|")
+}
+
 /// The callee shown for `site` in a call chain: the constructed class or the first candidate.
 pub(crate) fn site_callee(site: &CallSite) -> String {
     site.constructs.clone().unwrap_or_else(|| {
@@ -759,6 +772,8 @@ struct CallMade<'s> {
     verb: &'static str,
     /// What the call calls, as a call chain shows it.
     callee: &'s dyn Fn() -> String,
+    /// What the call reaches of the targets, as a baseline keys it ([`called_members`]).
+    reached: &'s str,
 }
 
 /// Add the report `r` of `call` of a target of `rule`, standing for `sites`.
@@ -804,7 +819,7 @@ fn add_call_report<'c>(
         file,
         &r.func,
         r.span(span),
-        (contract, name),
+        (contract, name, call.reached),
         sites,
         rule.note,
         message,
@@ -970,6 +985,7 @@ pub(crate) fn mut204<'c>(
                         )
                     };
                     let callee = || site_callee(site);
+                    let reached = called_members(&rule.targets, &group, site);
                     let call = CallMade {
                         caller: key,
                         at: (path, site.span),
@@ -977,6 +993,7 @@ pub(crate) fn mut204<'c>(
                         texts: (&target, &called),
                         verb: call_verb(site, reference),
                         callee: &callee,
+                        reached: &reached,
                     };
                     let add =
                         |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
@@ -1029,6 +1046,7 @@ pub(crate) fn mut204<'c>(
                     texts: (target, &called),
                     verb: "calls",
                     callee: &callee,
+                    reached: &a.name,
                 };
                 let inside = &mut outside[c][t];
                 let allowance = rule.allowance_for(&[t]);

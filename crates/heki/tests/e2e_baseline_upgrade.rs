@@ -3,8 +3,8 @@
 //! its function or its target in the same file, and keeps its group; two candidates, another
 //! file, or a report with more sites never pair. The other reports the release adds are recorded
 //! in the group `heki-<version>`, and the entries that match nothing go. A plain `heki check`
-//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 6 upgrade to
-//! version 7, which names its writer and the contracts of the entries.
+//! stays strict, the upgrade runs once per release, and baselines of versions 1 to 7 upgrade to
+//! version 8, which names its writer and the contracts of the entries.
 
 mod common;
 
@@ -149,7 +149,7 @@ fn an_entry_takes_the_key_of_the_report_one_part_away_and_keeps_its_group() {
     );
     let written = p.read("base.toml");
     let expected = format!(
-        "version = 7\nwritten-by = \"{RUNNING}\"\ngroups = [\n  {{ name = \"legacy\", reason = \"known calls\" }},\n]\n\
+        "version = 8\nwritten-by = \"{RUNNING}\"\ngroups = [\n  {{ name = \"legacy\", reason = \"known calls\" }},\n]\n\
          entries = [\n{}{}]\n",
         recorded_call("run", "save", 1, LEGACY),
         recorded_call("walk", "load", 1, LEGACY)
@@ -445,7 +445,7 @@ fn baselines_of_versions_1_to_6_upgrade_to_version_7() {
         );
         let written = p.read("base.toml");
         let expected = format!(
-            "version = 7\nwritten-by = \"{RUNNING}\"\nentries = [\n{}{}]\n",
+            "version = 8\nwritten-by = \"{RUNNING}\"\nentries = [\n{}{}]\n",
             recorded_call("run", "save", 1, ""),
             recorded_call("walk", "load", 1, "")
         );
@@ -962,7 +962,7 @@ forbid-calls = [\"Store.save\", \"Store.load\"]
 #[test]
 fn the_entries_of_an_effect_boundary_without_a_name_move_to_its_name() {
     // An older heki named the boundary by its position: its targets started with an empty name,
-    // and its entries named it by position 2.
+    // and its entries named it by position 2. Version 8 keys every entry by the call alone.
     let named = "[[tool.heki.effect-boundaries]]\nname = \"other\"\nscopes = [\"pkg.other\"]\nforbid-calls = [\"Store.save\", \"Store.load\"]\n\n";
     let p = boundary_project("up_unnamed_boundary", &format!("{named}{RENDER_BOUNDARY}"));
     let other = |method: &str| {
@@ -988,22 +988,22 @@ fn the_entries_of_an_effect_boundary_without_a_name_move_to_its_name() {
     let (code, stdout, stderr) = upgrade(&p, &[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        flat(&stderr).contains("re-keyed, target changed: EFF201 2\n"),
+        flat(&stderr).contains("re-keyed, target changed: EFF201 4\n"),
         "{stderr}"
     );
     assert!(!stderr.contains("recorded"), "{stderr}");
     let written = p.read("base.toml");
     let expected = format!(
         "{}{}{}{}]\n",
-        other("load"),
-        other("save"),
+        other("load").replace("other:calls", "calls"),
+        other("save").replace("other:calls", "calls"),
         page_entry(
-            "pkg.render:",
+            "",
             "load",
             ", contracts = [\"pkg.render\"], group = \"legacy\""
         ),
         page_entry(
-            "pkg.render:",
+            "",
             "save",
             ", contracts = [\"pkg.render\"], group = \"legacy\""
         ),
@@ -1028,7 +1028,7 @@ fn the_entries_of_an_effect_boundary_without_a_name_move_to_its_name() {
     let (code, stdout, stderr) = upgrade(&p, &[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        flat(&stderr).contains("re-keyed, target changed: EFF201 2\n"),
+        flat(&stderr).contains("re-keyed, target changed: EFF201 4\n"),
         "{stderr}"
     );
     assert!(
@@ -1074,10 +1074,11 @@ fn entries_of_one_of_two_boundaries_without_a_name_in_an_older_file_are_recorded
 #[test]
 fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both() {
     // Two boundaries without a name both forbid `Store.save` in `page`: an older heki gave the
-    // two reports one key, its entry naming both positions. Each boundary has a name now, so
-    // each has a report and a key, and the entry passes to both with its group. The second
-    // boundary is named by its scope, or by the `name` it needs when its scope would give it
-    // the first one's name. The entry of a named boundary that is gone moves nowhere.
+    // two reports one key, its entry naming both positions. Each boundary has a name now, and
+    // the entry passes to the one report that stands for both, keyed by the call, with its
+    // group. The second boundary is named by its scope, or by the `name` it needs when its
+    // scope would give it the first one's name. The entry of a named boundary that is gone
+    // moves nowhere.
     let forbid = "forbid-calls = [\"Store.save\"]\n";
     for (case, inner, second) in [
         (
@@ -1115,7 +1116,7 @@ fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both()
         let (code, stdout, stderr) = upgrade(&p, &[]);
         assert_eq!(code, 0, "{case}: {stdout}{stderr}");
         assert!(
-            flat(&stderr).contains("re-keyed, target changed: EFF201 3\n"),
+            flat(&stderr).contains("re-keyed, target changed: EFF201 2\n"),
             "{case}: {stderr}"
         );
         assert!(
@@ -1124,13 +1125,12 @@ fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both()
         );
         assert!(!stderr.contains("recorded"), "{case}: {stderr}");
         let written = p.read("base.toml");
-        for (boundary, method) in [
-            ("pkg.render", "load"),
-            ("pkg.render", "save"),
-            (second, "save"),
+        for (contracts, method) in [
+            ("\"pkg.render\"".to_owned(), "load"),
+            (format!("\"pkg.render\", \"{second}\""), "save"),
         ] {
-            let rest = format!(", contracts = [\"{boundary}\"], group = \"legacy\"");
-            let entry = page_entry(&format!("{boundary}:"), method, &rest);
+            let rest = format!(", contracts = [{contracts}], group = \"legacy\"");
+            let entry = page_entry("", method, &rest);
             assert!(written.contains(&entry), "{case}: {entry}\n{written}");
         }
         let (code, stderr) = check(&p);
@@ -1142,8 +1142,9 @@ fn an_entry_of_two_boundaries_without_a_name_forbidding_one_call_moves_to_both()
 fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
     // An older heki read `pkg.*:LIMIT` and keyed its reports by that text. The table that writes
     // it now is the target of the reports, and both entries of `gate`, a target apart from both
-    // new keys, pass to the table that writes their own name. The entry of a name the code no
-    // longer reads moves nowhere.
+    // new keys, pass to the table that writes their own name, and from it to the name the code
+    // reads, which version 8 keys by. The entry of a name the code no longer reads moves
+    // nowhere.
     let p = Project::new("up_names_tables");
     let table = |name: &str| format!("{{ modules = [\"pkg.*\"], names = [\"{name}\"] }}");
     p.write(
@@ -1191,11 +1192,10 @@ fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
     );
     assert!(!stderr.contains("recorded"), "{stderr}");
     let written = p.read("base.toml");
-    let quoted = |name: &str| format!("\"{}\"", table(name).replace('"', "\\\""));
     let expected = format!(
         "{}{}]\n",
-        entry(&quoted("LIMIT")),
-        entry(&quoted("REGISTRY"))
+        entry("\"pkg.api.LIMIT\""),
+        entry("\"pkg.api.REGISTRY\"")
     );
     assert!(written.ends_with(&expected), "{written}");
     let (code, stderr) = check(&p);

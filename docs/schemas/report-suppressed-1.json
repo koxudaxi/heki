@@ -62,7 +62,7 @@
           "type": "string"
         },
         "function": {
-          "description": "The qualified name of the function the report is in; none at module level.",
+          "description": "The qualified name of the function of the report's Ratchet baseline key: the function the\nreport is in, or the cached property of a `MUT101` or `MUT111` report. None at module\nlevel.",
           "type": [
             "string",
             "null"
@@ -75,7 +75,7 @@
           "type": "integer"
         },
         "target": {
-          "description": "The target of the report's Ratchet baseline key, which the baseline counts it under.",
+          "description": "The target of the report's Ratchet baseline key, which the baseline counts it under: for\na contract report, what its code reaches, as the baseline names it.",
           "type": "string"
         }
       },
@@ -104,7 +104,7 @@
       "type": "integer"
     },
     "suppressed": {
-      "description": "The reports the inline suppressions hid, sorted by file, function, code, target, and\nposition.",
+      "description": "The reports the inline suppressions hid, one entry for each Ratchet baseline key a\nreport is counted under (a contract report reaching several members has one for each),\nsorted by file, function, code, target, and position.",
       "items": {
         "$ref": "#/$defs/Entry"
       },

@@ -40,8 +40,8 @@ pub mod unmatched;
 
 pub use contracts::{
     ContractRoles, MAX_INVALIDATIONS, contract_table_of_rule, declares_ownership, import_facts,
-    inspect_facts, opt_in_facts, recommend_facts, summary_contracts, typed_writes,
-    unselected_unresolved_warnings,
+    inspect_facts, keyed_anew_in_version_8, opt_in_facts, recommend_facts, summary_contracts,
+    typed_writes, unselected_unresolved_warnings,
 };
 pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
@@ -2299,24 +2299,7 @@ pub fn check_project(
     }
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
-    // One report per access, rule, and target: the one kept stands for the contracts of both.
-    out.dedup_by(|a, b| {
-        let same = a.path == b.path
-            && a.span == b.span
-            && a.rule_code == b.rule_code
-            && a.target == b.target;
-        if same && !a.contracts.is_empty() {
-            b.contracts.append(&mut a.contracts);
-            b.contracts.sort_unstable();
-            b.contracts.dedup();
-            // The entry of a contract both reports stand for is the kept report's.
-            let kept: Vec<u32> = b.contract_entries.iter().map(|e| e.contract).collect();
-            let added = a.contract_entries.drain(..);
-            (b.contract_entries).extend(added.filter(|e| !kept.contains(&e.contract)));
-            b.contract_entries.sort_unstable_by_key(|e| e.contract);
-        }
-        same
-    });
+    gates::fold_reports(&mut out);
     if let Some(tests) = cx.relax_slowdown_tests() {
         out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
     }
@@ -2779,6 +2762,9 @@ impl<'a> CheckContext<'a> {
             group: reports_groups(meta.code),
             key_target: None,
             key_module: None,
+            reached: Vec::new(),
+            key_qualname: None,
+            folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
         });

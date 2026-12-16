@@ -1149,9 +1149,9 @@ fn a_baseline_keys_a_report_listing_its_sites_by_its_target_and_counts_the_sites
     let entry = |qualname: &str, target: &str, count| {
         (
             qualname.to_owned(),
-            format!("no-required:{target}"),
+            target.to_owned(),
             count,
-            // Each entry names its effect boundary.
+            // Each entry names its effect boundary in `contracts`, not in its target.
             [
                 "contracts",
                 "heuristic",
@@ -1402,7 +1402,7 @@ unresolved = "report"
 }
 
 /// A boundary reports a helper's write of an entry on its untyped parameter at the same target
-/// whether it reports what it cannot judge or not.
+/// whether it reports what it cannot judge or not: the reports of the two boundaries are one.
 #[test]
 fn the_unresolved_setting_keeps_the_target_of_a_helpers_entry_write() {
     let p = Project::new("unattributed_entry_setting");
@@ -1473,9 +1473,7 @@ def gate_locked(p: Parser) -> None:
     let how = |helper: &str| format!("in place via `m.{helper}`");
     let expected = [
         (17, "quiet:m.Parser.results", how("put_other")),
-        (17, "told:m.Parser.results", how("put_other")),
         (21, r#"quiet:m.Parser.results["locked"]"#, how("put_key")),
-        (21, r#"told:m.Parser.results["locked"]"#, how("put_key")),
     ];
     assert_eq!(actual, expected, "{out}");
 }
@@ -1630,8 +1628,9 @@ forbid-writes = ['m.Extras.values["init"]', "m.Extras.init"]
             })
             .collect();
         actual.sort();
+        // The boundaries `quiet` and `told` report a write once, standing for both.
         let both = |at: (&str, u64), target: &str, unknown: bool| {
-            ["quiet", "told"].map(|name| (line(at.0, at.1), format!("{name}:{target}"), unknown))
+            [(line(at.0, at.1), format!("quiet:{target}"), unknown)]
         };
         let init = r#"m.Extras.values["init"]"#;
         let mut expected: Vec<_> = [
@@ -1907,9 +1906,14 @@ forbid-writes = ['m.Entries.values["locked"]', 'm.Child.values["locked"]']
         ("put_either_extras", values),
         ("put_either_own", values),
     ] {
-        for name in ["quiet", "told"] {
-            expected.push((line(scope), format!("{name}:{target}")));
-        }
+        // The boundaries `quiet` and `told` report the write once, standing for both.
+        expected.push((line(scope), format!("quiet:{target}")));
+    }
+    for d in (ds.iter()).filter(|d| d["target"].as_str().unwrap().starts_with("quiet:")) {
+        let named: Vec<&str> = (d["contract_locations"].as_array().unwrap().iter())
+            .filter_map(|l| l["message"].as_str())
+            .collect();
+        assert!(named.contains(&"effect-boundaries contract `told`"), "{d}");
     }
     expected.push((
         line("both_cache"),
