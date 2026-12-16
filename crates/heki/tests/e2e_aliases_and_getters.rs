@@ -1017,6 +1017,7 @@ def same_list(items: list[int]) -> list[int]:
 const RECEIVED_HELPER: &str = r#"from pkg.model import Order
 
 DEFAULT_OPTIONS = (1, 2)
+PUBLISHED: list = []
 
 
 def reset(order: Order, key: str) -> None:
@@ -1025,10 +1026,15 @@ def reset(order: Order, key: str) -> None:
 
 def clear(order: Order, key: str) -> None:
     order.data[key] = []
+
+
+def clear_published(order: Order, key: str) -> None:
+    PUBLISHED.append(order.data)
+    order.data[key] = []
 "#;
 
 const RECEIVED_USES: &str = r#"from pkg.model import Order, options_of, options_seq, same_list
-from pkg.store import clear, reset
+from pkg.store import clear, clear_published, reset
 
 QUEUE: list[Order] = []
 
@@ -1132,6 +1138,12 @@ def handed_to_a_helper_making_nothing_kept_first() -> None:
 
 def handed_to_a_helper_making_nothing_param(o: Order) -> None:
     clear(o, "options")
+
+
+def handed_to_a_helper_publishing_the_dict_first() -> None:
+    o = Order()
+    clear_published(o, "options")
+    QUEUE.append(o)
 "#;
 
 /// A change of an entry a getter hands out of an object the function makes, in any form the
@@ -1142,7 +1154,8 @@ def handed_to_a_helper_making_nothing_param(o: Order) -> None:
 /// writing the entry the call names does, whether or not the function reads the entry first.
 /// It is reported on an object the function is handed (also under a second name for the
 /// getter's result) or one it kept before the change. A helper that makes no object of a class
-/// answers for its parameter too (`clear` storing a list display).
+/// answers for its parameter too (`clear` storing a list display), and stores the dictionary it
+/// changes before the change (`clear_published`).
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1167,7 +1180,8 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
             entry(85),
             entry(89),
             entry(101),
-            entry(105)
+            entry(105),
+            entry(110)
         ]
     );
 }

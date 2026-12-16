@@ -6024,19 +6024,6 @@ struct Mut202Fn<'a> {
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
 }
 
-/// Whether a change of the object `val` holds may turn its truth: heki knows a class it may be
-/// whose truth a change can turn (a list, a dict, a project class). A value of no class heki knows
-/// gives no such class.
-fn truth_may_turn(val: &Val) -> bool {
-    let turns = |class: &String| !FIXED_TRUTH_CLASSES.contains(&class.as_str());
-    match val {
-        Val::Inst(class, _) => turns(class),
-        Val::Union(members) => members.iter().any(turns),
-        Val::Open(inner) => truth_may_turn(inner),
-        Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) => false,
-    }
-}
-
 /// The builtin classes whose instances keep their truth: no change of an instance turns it.
 const FIXED_TRUTH_CLASSES: &[&str] = &[
     "builtins.bool",
@@ -7159,9 +7146,31 @@ impl<'a> Mut202Fn<'a> {
                     _ => (root, true),
                 }
             };
+            // A test reading `v` itself, or its negation or a copy of it.
+            let branch_on = |u: &Use, v: VarId| {
+                matches!(u, Use::Terminator(b)
+                    if matches!(self.f.block(*b).terminator, Terminator::Branch { cond, .. } if cond == v))
+            };
+            let only_tested = |v: VarId| {
+                (shape.readers(v).iter()).all(|u| {
+                    branch_on(u, v)
+                        || matches!(u, Use::Inst(b, i) if matches!(
+                            &self.f.block(*b).insts[*i as usize].kind,
+                            InstKind::UnaryOp { op: UnaryOpKind::Not, dst, .. } | InstKind::Copy { dst, .. }
+                                if shape.readers(*dst).iter().all(|w| branch_on(w, *dst))
+                        ))
+                })
+            };
+            // A value of no class heki knows may be a list a change between the tests fills,
+            // unless the function only tests it.
             let fixed = |v: VarId| {
-                !self.types.get(&v).is_some_and(truth_may_turn)
-                    && matches!(shape.def(v), Def::Param | Def::Inst(..) | Def::Phi(..))
+                let classes = self.types.get(&v).map_or(&[][..], Val::instance_classes);
+                let keeps_truth = if classes.is_empty() {
+                    only_tested(v)
+                } else {
+                    (classes.iter()).all(|c| FIXED_TRUTH_CLASSES.contains(&c.as_str()))
+                };
+                keeps_truth && matches!(shape.def(v), Def::Param | Def::Inst(..) | Def::Phi(..))
             };
             let mut decided = Vec::new();
             for bb in &self.f.blocks {

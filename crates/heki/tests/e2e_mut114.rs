@@ -1533,6 +1533,14 @@ def flag_of_the_outer_round(groups: list[list[str]]):
             data = plain(lang).copy() if preview else plain(lang)
             if preview:
                 data[lang] = "Preview"
+
+
+def untyped_flags_filled_between(lang, flags):
+    data = plain(lang).copy() if flags else plain(lang)
+    flags.append(1)
+    if flags:
+        data["title"] = "Preview"
+    return data
 "#;
 
 /// A change under a test of a condition that also chose, by the same outcome, a copy over the
@@ -1542,8 +1550,8 @@ def flag_of_the_outer_round(groups: list[list[str]]):
 /// each round before the choice (also of an outer loop), a union of classes that keep their
 /// truth, and a condition of no class heki knows. The change is still reported under a test of
 /// another condition, on the side that keeps the shared value, for a value chosen in the round
-/// before, for a condition rebound between the tests, and for a dictionary whose truth a change
-/// between the tests can turn.
+/// before, for a condition rebound between the tests, and for a dictionary, or a value of no
+/// class heki knows that the function changes, whose truth a change between the tests can turn.
 #[test]
 fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
     let p = Project::new("mut114_flag_chosen_copies");
@@ -1561,7 +1569,14 @@ fn a_change_under_the_test_that_chose_a_copy_changes_the_copy() {
     let cached = |line: u64| (line, "MUT114".to_owned());
     assert_eq!(
         found,
-        vec![cached(60), cached(67), cached(83), cached(92), cached(132)]
+        vec![
+            cached(60),
+            cached(67),
+            cached(83),
+            cached(92),
+            cached(132),
+            cached(151)
+        ]
     );
 }
 

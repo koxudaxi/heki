@@ -1200,10 +1200,13 @@ pub(crate) enum Constructor<'d> {
     /// Nothing beyond stores into the instance's own attributes: the object is new when the
     /// call returns. `containers`: the builtin containers it holds by attribute that the call
     /// made and nothing else holds ([`PlainInit::containers`]); `instances`: the attributes
-    /// bound to what calling a name gives ([`PlainInit::instances`]).
+    /// bound to what calling a name gives ([`PlainInit::instances`]). `plain`: the call runs
+    /// only [`PlainInit`]s and `object.__init__`, and nothing along the MRO may generate or
+    /// replace one (a generated initializer may call a `__post_init__` that keeps the instance).
     KeepsNothing {
         containers: &'d [(Box<str>, ContainerKind)],
         instances: &'d [(Box<str>, Box<str>)],
+        plain: bool,
     },
     /// The `__init__` the call runs uses the instance otherwise: the call hands the instance to
     /// that `__init__`'s first parameter, which keeps it when the `__init__` keeps that
@@ -9260,17 +9263,15 @@ impl ProjectDecls {
                 || d.transform.is_some()
                 || d.members.contains("__init_subclass__")
         };
+        let plain = all_plain && !decls.iter().flatten().any(|d| changes_construction(d));
         let (containers, instances) = match first {
-            Some(first)
-                if all_plain && !decls.iter().flatten().any(|d| changes_construction(d)) =>
-            {
-                (&*first.containers, &*first.instances)
-            }
+            Some(first) if plain => (&*first.containers, &*first.instances),
             _ => (&[][..], &[][..]),
         };
         Constructor::KeepsNothing {
             containers,
             instances,
+            plain,
         }
     }
 
@@ -18821,7 +18822,7 @@ impl Val {
 
     /// The classes the value may be an instance of: the one of `Inst`, those of `Union`, none for
     /// any other value.
-    pub(crate) fn instance_classes(&self) -> &[String] {
+    pub fn instance_classes(&self) -> &[String] {
         match self {
             Self::Inst(c, _) => std::slice::from_ref(c),
             Self::Union(cs) => cs,

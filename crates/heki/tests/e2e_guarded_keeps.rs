@@ -466,11 +466,23 @@ def _add_child(parent: Node, child: Node, *, register: bool = True) -> None:
 
 def relay(parent: Node, child: Node, register: bool) -> None:
     add_child(parent, child, register=register)
+
+
+def validate(child: Node, errors: list[str]) -> None:
+    if child.parent is None:
+        errors.append("no parent")
+
+
+def add_checked(parent: Node, child: Node, errors: list[str]) -> None:
+    validate(child, errors)
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
 "#;
 
 /// The functions handing those helpers a node they make: those whose names end in `_kept` are
 /// reported at their call of the helper.
-const WRITING_PASSES: &str = r#"from pkg.model import Node, _add_child, add_child, relay
+const WRITING_PASSES: &str = r#"from pkg.model import Node, _add_child, add_checked, add_child, relay
 
 
 def registration_off(parent: Node) -> Node:
@@ -526,12 +538,19 @@ def private_by_default_kept(parent: Node) -> Node:
     child = Node()
     _add_child(parent, child)
     return child
+
+
+def errors_filled_before_the_test_kept(parent: Node) -> Node:
+    child = Node()
+    add_checked(parent, child, [])
+    return child
 "#;
 
 /// A helper storing its parameter only where a flag is true and writing it after the store: a
 /// call passing `False`, also through a relay or behind a test of the caller's own flag, hands
 /// over a node nothing kept before the write, under an effect boundary and under a
-/// `write-owners` contract judging the private helper's write at its calls.
+/// `write-owners` contract judging the private helper's write at its calls. An empty list the
+/// helper fills before its test decides nothing.
 #[test]
 fn a_write_after_a_store_a_call_turns_off_constructs_what_the_call_hands_over() {
     let p = Project::new("guarded_keeps_writing_helpers");

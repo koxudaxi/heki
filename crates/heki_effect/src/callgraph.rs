@@ -2561,6 +2561,9 @@ impl Resolver<'_> {
                     MayGiven::given(Vec::new())
                 }
                 KeptBy::Holder(_) => MayGiven::given(Vec::new()),
+                // Only a change in place reaches what the stored part holds.
+                KeptBy::Part(_) if !own => continue,
+                KeptBy::Part(_) => MayGiven::given(Vec::new()),
             };
             kept.join(&given_at_call(&given, &keep.at));
         }
@@ -2610,6 +2613,10 @@ impl Resolver<'_> {
             };
             let given = match call {
                 Some((site, bc)) => {
+                    // An empty container the callee fills before its test decides nothing.
+                    let tested = (self.index.summary(&bc.callee))
+                        .map(|facts| guards::tested_binding(bc, facts));
+                    let bc = tested.as_deref().unwrap_or(bc);
                     given_at_call(&given, &CallTests::of_call(&bc.params, &site.guards))
                 }
                 None => given,

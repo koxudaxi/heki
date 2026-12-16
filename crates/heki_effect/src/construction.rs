@@ -92,6 +92,13 @@ pub(crate) struct Recorder {
     escapes: Vec<(Pos, VarId, Escape, Vec<InputGuard>)>,
     /// The points asked about, by query id.
     queries: Vec<(Pos, VarId)>,
+    /// By query id, the attribute of the object asked about whose value the question's write
+    /// changes in place: only a part stored of that attribute ([`KeptBy::Part`]) matters, and
+    /// only to such a question.
+    changing: FxHashMap<usize, Box<str>>,
+    /// The stores of a value read out of an attribute of an object (the attribute's value or an
+    /// item of it), with the tests of the function's inputs that hold there.
+    parts: Vec<(Pos, VarId, Box<str>, Vec<InputGuard>)>,
     /// The writes of an attribute (`None`: of any) of the object a variable holds: a store, a
     /// delete, `setattr`, a write through its `__dict__`.
     writes: Vec<(Pos, VarId, Option<Box<str>>)>,
@@ -328,10 +335,21 @@ impl Recorder {
         }
     }
 
-    /// Ask about `var` just before the instruction at `pos`; returns the query id.
-    pub(crate) fn query(&mut self, pos: Pos, var: VarId) -> usize {
+    /// Ask about `var` just before the instruction at `pos`, for a write changing in place what
+    /// its attribute `changing` holds (`None`: any other question); returns the query id.
+    pub(crate) fn query(&mut self, pos: Pos, var: VarId, changing: Option<&str>) -> usize {
         self.queries.push((pos, var));
-        self.queries.len() - 1
+        let id = self.queries.len() - 1;
+        if let Some(attr) = changing {
+            self.changing.insert(id, attr.into());
+        }
+        id
+    }
+
+    /// A store at `pos`, where the tests `known` of the function's inputs hold, of a value read
+    /// out of the attribute `attr` of the object `obj` holds.
+    pub(crate) fn part_stored(&mut self, pos: Pos, obj: VarId, attr: &str, known: Vec<InputGuard>) {
+        self.parts.push((pos, obj, attr.into(), known));
     }
 
     /// Answer every query, and the returns of the function of `shape` (`returns`: whether the
@@ -391,6 +409,7 @@ impl Recorder {
             .chain(self.escapes.iter().map(|(_, v, _, _)| *v))
             .chain(holders)
             .chain(read_objects)
+            .chain(self.parts.iter().map(|(_, obj, _, _)| *obj))
             .collect();
         let budget = Budget::of_function("construction::Recorder", f);
         let returned_vars: Vec<VarId> = returned.iter().map(|(_, v)| *v).collect();
@@ -559,6 +578,20 @@ impl Recorder {
             };
             actions.extend(out.into_iter().map(|k| (*pos, phase, Action::Escape(k))));
         }
+        // A part of an object stored ends what a change in place of that part constructs.
+        for (pos, obj, attr, known) in &self.parts {
+            let (allocs, params) = roots.masks(*obj);
+            if allocs | params != 0 {
+                let by = Some(keeps.id(Keep {
+                    by: KeptBy::Part(attr.to_string()),
+                    at: CallTests {
+                        args: Vec::new(),
+                        known: known.clone(),
+                    },
+                }));
+                actions.push((*pos, 1, Action::Escape(Kept { allocs, params, by })));
+            }
+        }
         // A write of an attribute of an object that may be one holding a container keeps the
         // container: a later read of the attribute may give another value.
         for (pos, obj, attr) in &self.writes {
@@ -712,8 +745,8 @@ impl Recorder {
                         Some((_, v)) => (*v, false),
                         None => (returned[*i - self.queries.len()].1, true),
                     };
-                    answers[*i] =
-                        self.answer(&roots, &state, &handed_keys, var, of_return, containers);
+                    let question = (var, of_return, self.changing.get(i).map(|a| &**a));
+                    answers[*i] = self.answer(&roots, &state, &handed_keys, question, containers);
                 } else {
                     apply(&mut state, action);
                 }
@@ -1093,14 +1126,14 @@ impl Recorder {
     /// that nothing kept, and under which conditions. A returned value (`of_return`) may also
     /// be an element of a parameter on the paths without an allocation
     /// ([`Roots::elements_of`]). A container root (`containers`) is no new object the answer
-    /// names: it is part of the object holding it.
+    /// names: it is part of the object holding it. A part stored ([`KeptBy::Part`]) is a
+    /// condition only of a write changing in place the value of that attribute (`changing`).
     fn answer(
         &self,
         roots: &Roots<'_>,
         state: &State,
         handed_keys: &[Keep],
-        var: VarId,
-        of_return: bool,
+        (var, of_return, changing): (VarId, bool, Option<&str>),
         containers: u64,
     ) -> NewArg {
         let (a, p) = roots.masks(var);
@@ -1119,6 +1152,13 @@ impl Recorder {
             ..Prior::default()
         };
         for (i, (ha, hp)) in state.handed.iter().enumerate() {
+            // Only a write changing in place the value of the attribute stored reaches it: an
+            // argument's callee decides its writes without telling which.
+            if let KeptBy::Part(part) = &handed_keys[i].by
+                && changing != Some(part.as_str())
+            {
+                continue;
+            }
             if ha & a != 0 || hp & p != 0 {
                 keeps.push(handed_keys[i].clone());
             } else if param.is_some() && *hp != 0 {

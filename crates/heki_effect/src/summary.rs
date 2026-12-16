@@ -7711,21 +7711,21 @@ impl<'a> Extractor<'a> {
                 self.specials_run_project_code(&specials)
             }
         });
-        // An instance the constructor made is new when its own construction keeps nothing of
-        // it.
+        // An instance the constructor made is new when its own construction runs only plain
+        // initializers, which keep nothing of it.
         let made = |class: &str, exact: bool, attr: &str| {
             let Constructor::KeepsNothing {
                 containers,
                 instances,
+                ..
             } = self.constructor(class, exact)
             else {
                 return None;
             };
             let named = |a: &str| a == attr;
-            let new_instance = |c: &str| {
-                self.cx.project.is_project_class(c)
-                    && matches!(self.constructor(c, true), Constructor::KeepsNothing { .. })
-            };
+            let plain = |built| matches!(built, Constructor::KeepsNothing { plain: true, .. });
+            let new_instance =
+                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, true));
             let part = (containers.iter())
                 .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
                 .or_else(|| {
@@ -7824,6 +7824,15 @@ impl<'a> Extractor<'a> {
                 })
                 .then_some(recv)
         });
+        // A value read out of an attribute of an object stored or handed to code heki does not
+        // follow: the object stays new, what the attribute holds may be anyone's.
+        if self.track
+            && matches!(how, Escape::Definite | Escape::Into(_) | Escape::Added(..))
+            && let Some((obj, attr)) = self.part_of(var)
+        {
+            let known = self.guards.facts_at(&self.guard_inputs(), self.pos.0);
+            self.rec.part_stored(self.at(), obj, attr, known);
+        }
         for var in std::iter::once(var).chain(bound) {
             let params = self.may_params.get(&var).copied().unwrap_or(0);
             let recorded = self.track && (params != 0 || self.may_hold_or_read_new(var));
@@ -8081,11 +8090,12 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Ask about the object `var` holds just before the current instruction, when the answer
-    /// can be anything but "no" ([`Self::trackable`]), or `var` is what a read of an attribute of
-    /// an object that may be new gives, which may be a part its constructor made
+    /// Ask about the object `var` holds just before the current instruction, for a write
+    /// changing in place what its attribute `changing` holds (`None`: any other question), when
+    /// the answer can be anything but "no" ([`Self::trackable`]), or `var` is what a read of an
+    /// attribute of an object that may be new gives, which may be a part its constructor made
     /// (`Recorder::part_read`). The query id.
-    fn ask(&mut self, var: VarId) -> Option<usize> {
+    fn ask(&mut self, var: VarId, changing: Option<&str>) -> Option<usize> {
         if !self.track {
             return None;
         }
@@ -8101,7 +8111,33 @@ impl<'a> Extractor<'a> {
             }
             self.rec.part_read(read, *obj, attr);
         }
-        Some(self.rec.query(self.at(), var))
+        Some(self.rec.query(self.at(), var, changing))
+    }
+
+    /// The object and attribute `var` is read out of: the value of an attribute of an object
+    /// that is a parameter or may be new, or an item of it, through copies and further items and
+    /// attributes (`order.data`, `order.data["options"]`).
+    fn part_of(&self, var: VarId) -> Option<(VarId, &'a str)> {
+        let shape = self.shape;
+        let read_out_of = |v: &VarId| match shape.inst(*v).map(|i| &i.kind) {
+            Some(InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. }) => {
+                Some(shape.copy_root(*obj))
+            }
+            _ => None,
+        };
+        let held = |obj: &VarId| {
+            matches!(self.param_alias.get(obj), Some((_, None))) || self.may_be_new(*obj)
+        };
+        (std::iter::successors(Some(shape.copy_root(var)), read_out_of).take(16)).find_map(|v| {
+            match shape.inst(v).map(|i| &i.kind) {
+                Some(InstKind::AttrLoad { obj, attr, .. })
+                    if !NAMESPACE_ATTRS.contains(&attr.as_str()) && held(obj) =>
+                {
+                    Some((*obj, attr.as_str()))
+                }
+                _ => None,
+            }
+        })
     }
 
     /// Whether a query about `var` can be answered with anything but "no".
@@ -9624,7 +9660,8 @@ impl<'a> Extractor<'a> {
             passed: false,
         };
         // A site waiting for its answer joins the summary once the function is visited.
-        if let Some(query) = obj.holder.and_then(|h| self.ask(h)) {
+        let changing = (!kind.rebinds()).then_some(attr);
+        if let Some(query) = obj.holder.and_then(|h| self.ask(h, changing)) {
             self.pending_sites.push(PendingSite {
                 site,
                 query,
@@ -10003,7 +10040,7 @@ impl<'a> Extractor<'a> {
             name_param,
             entry: entry.map(Box::new),
         };
-        if let Some(query) = obj.and_then(|o| self.ask(o)) {
+        if let Some(query) = obj.and_then(|o| self.ask(o, None)) {
             self.pending_unresolved.push((site, query));
             return;
         }
@@ -11126,7 +11163,7 @@ impl<'a> Extractor<'a> {
             && blind.receiver_params.is_power_of_two()
         {
             blind.member_receiver = Some(Box::default());
-            if let Some(query) = self.ask(recv) {
+            if let Some(query) = self.ask(recv, None) {
                 self.pending_receivers.push((i, query));
             }
         }
@@ -14285,7 +14322,7 @@ impl<'a> Extractor<'a> {
         let site = self.sites.len();
         let deferred = decl.is_generator || decl.is_async && !call.is_awaited;
         for &(pos, var) in handed {
-            if let Some(query) = self.ask(var) {
+            if let Some(query) = self.ask(var, None) {
                 self.pending_args
                     .push((site, callee, usize::from(pos), query));
             }
