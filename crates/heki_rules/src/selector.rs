@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// the words of `unmatched-contract-entries`.
 pub(crate) struct Unselected {
     pub(crate) why: String,
-    /// Only an `exclude` entry removes nothing: the table still selects what the others leave.
+    /// The table selects something after all its `exclude` entries: what names nothing is an
+    /// `exclude` entry, not the table.
     pub(crate) selects: bool,
 }
 
@@ -32,12 +33,14 @@ impl Unselected {
         }
     }
 
-    pub(crate) fn excluding_nothing(text: &str) -> Self {
+    /// The first `exclude` entry, `text`, that removes nothing, of a table that still selects
+    /// something after all of them (`selects`) or not.
+    pub(crate) fn excluding_nothing(text: &str, selects: bool) -> Self {
         Self {
             why: format!(
                 "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
             ),
-            selects: true,
+            selects,
         }
     }
 }
@@ -208,14 +211,16 @@ impl TableSelector {
         };
         let removed = selections(&self.nodes, cx, all, subclasses);
         let mut left = selected.clone();
-        for (text, e) in &self.exclude {
-            if !selected.iter().any(|fqn| removed[*e].contains(fqn)) {
-                return Some(Unselected::excluding_nothing(text));
-            }
+        for (_, e) in &self.exclude {
             left.retain(|fqn| !removed[*e].contains(fqn));
         }
-        left.is_empty()
-            .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned()))
+        let selects = !left.is_empty();
+        let removes_nothing = |e: usize| !selected.iter().any(|fqn| removed[e].contains(fqn));
+        match self.exclude.iter().find(|(_, e)| removes_nothing(*e)) {
+            Some((text, _)) => Some(Unselected::excluding_nothing(text, selects)),
+            None => (!selects)
+                .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned())),
+        }
     }
 }
 
@@ -801,12 +806,11 @@ impl FunctionSelector {
                 .collect();
         }
         let judged: Vec<Vec<bool>> = kept.iter().map(|k| self.judged(project, k)).collect();
-        for (text, e) in &self.exclude {
-            if !judged.iter().any(|j| j[*e]) {
-                return Some(Unselected::excluding_nothing(text));
-            }
+        let selects = !judged.iter().all(|j| self.excluded(j));
+        match (self.exclude.iter()).find(|(_, e)| !judged.iter().any(|j| j[*e])) {
+            Some((text, _)) => Some(Unselected::excluding_nothing(text, selects)),
+            None => (!selects)
+                .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned())),
         }
-        (judged.iter().all(|j| self.excluded(j)))
-            .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned()))
     }
 }
