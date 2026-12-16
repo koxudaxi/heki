@@ -1636,8 +1636,10 @@ async def run():
 /// a method's result on such a class is a heuristic claim, as is a call of the class that runs an
 /// `__init__` only one statement's body may define, and a call on a base whose subclass only an
 /// earlier statement derives from it. A statement under `if TYPE_CHECKING:` never runs: the class
-/// is the one the module makes. A class defined once keeps its claims where the members it reads
-/// are its own, whatever statement made its base.
+/// is the one the module makes, though heki reads its body by name as well, so a claim resting on
+/// the class after such a statement is heuristic. A union with such a class among its members
+/// keeps a heuristic report. A class defined once keeps its claims where the members it reads
+/// (its own methods too) are its own, whatever statement made its base.
 const CLASS_STATEMENTS: &[(&str, &str)] = &[
     (
         "pkg/same_bases.py",
@@ -1746,7 +1748,88 @@ async def run(service: Service):
 
 
 async def open_session(session: Session):
-    session.get()  # EFF101
+    session.get()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/runtime_first.py",
+        r#"import time
+from typing import TYPE_CHECKING
+
+
+class Remote:
+    def __init__(self):
+        time.sleep(1)
+
+    def __call__(self):
+        time.sleep(1)
+
+
+def init_cache(self):
+    self.value = 0
+
+
+def cached(self):
+    return self.value
+
+
+if not TYPE_CHECKING:
+
+    class Backend(Remote):
+        __init__ = init_cache
+        __call__ = cached
+
+else:
+
+    class Backend:
+        value: int
+        __call__ = cached
+
+
+async def run():
+    backend = Backend()  # EFF101 [heuristic]
+    return backend()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/union.py",
+        r#"import sys
+import time
+
+
+class Slow:
+    def __call__(self):
+        time.sleep(1)
+
+
+class Fast(Slow):
+    def __call__(self):
+        return 1
+
+
+class Remote:
+    def client(self) -> Slow:
+        return Slow()
+
+
+class Server(Remote):
+    pass
+
+
+if sys.platform == "win32":
+
+    class Backend(Remote):
+        def client(self):
+            return Fast()
+
+else:
+
+    class Backend(Remote):
+        pass
+
+
+async def run(x: Backend | Server):
+    x.client()()  # EFF101 [heuristic]
 "#,
     ),
     (
@@ -1905,6 +1988,13 @@ class Impl(Base):
 
     async def load(self):
         self.conn.execute("select 1")  # EFF101
+
+    def refresh(self):
+        time.sleep(1)
+
+
+async def refresh(box: Impl):
+    box.refresh()  # EFF101
 
 
 async def run(box: Impl):

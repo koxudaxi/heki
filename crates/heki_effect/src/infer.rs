@@ -4939,42 +4939,42 @@ impl TypeCtx<'_> {
     /// an instance whose MRO declares none, the class the catalog gives the attribute of a
     /// library class. The members of a union no store has bound a value of yet
     /// (`resolver::stores`) add nothing.
+    /// What it gives is open where the classes of another `class` statement may give another
+    /// member ([`Self::alike_on_paths`]).
     fn attribute_step(&self, recv: &Ty, attr: &str) -> Step {
         // What is read from an open value is open ([`Engine::unlocked_from`]).
         let recv = recv.through_open();
-        if let Ty::Union(os) = recv {
-            let bound: Vec<Option<Ty>> = os
-                .iter()
-                .filter_map(|o| self.member_on_one(&Ty::Inst(o.clone()), attr).ok())
-                .collect();
-            return (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending);
-        }
-        self.member_on_one(recv, attr)
-    }
-
-    /// A union holds only instances, so each lookup has a single receiver. What it gives is open
-    /// where the classes of another `class` statement may give another member
-    /// ([`Self::alike_on_paths`]).
-    fn member_on_one(&self, recv: &Ty, attr: &str) -> Step {
-        let step = self.member_read(recv, attr);
+        let step = match recv {
+            Ty::Union(os) => {
+                let bound: Vec<Option<Ty>> = os
+                    .iter()
+                    .filter_map(|o| self.member_on_one(&Ty::Inst(o.clone()), attr).ok())
+                    .collect();
+                (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending)
+            }
+            _ => self.member_on_one(recv, attr),
+        };
         match self.alike_on_paths(recv, attr) {
             true => step,
             false => step.map(|t| t.map(|t| t.opened())),
         }
     }
 
-    /// Whether reading or calling `name` on `recv` finds the member on every MRO its class may
-    /// have through another `class` statement ([`ProjectDecls::found_alike_on_paths`]): the
-    /// facts heki keeps of a class defined in more than one statement are its last one's.
+    /// Whether reading or calling `name` on `recv` (on each member of a union) finds the member
+    /// on every MRO its class may have through another `class` statement
+    /// ([`ProjectDecls::found_alike_on_paths`]): the facts heki keeps of a class defined in more
+    /// than one statement are its last one's.
     fn alike_on_paths(&self, recv: &Ty, name: &str) -> bool {
-        self.static_receiver(recv)
-            .is_none_or(|(class, skip_self, _)| {
-                (self.project).found_alike_on_paths(class, name, skip_self.then_some(class))
-            })
+        let alike = |class: &str, past| (self.project).found_alike_on_paths(class, name, past);
+        match recv {
+            Ty::Union(os) => os.iter().all(|o| alike(&o.class, None)),
+            _ => (self.static_receiver(recv))
+                .is_none_or(|(class, skip_self, _)| alike(class, skip_self.then_some(class))),
+        }
     }
 
-    /// [`Self::member_on_one`] as the last `class` statements' classes give it.
-    fn member_read(&self, recv: &Ty, attr: &str) -> Step {
+    /// A union holds only instances, so each lookup has a single receiver.
+    fn member_on_one(&self, recv: &Ty, attr: &str) -> Step {
         let cx = self;
         match self.field_held(recv, attr) {
             Some(FieldHeld::Built(held)) => return item_ty(held.clone()),
@@ -5134,7 +5134,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Ty::Union(os) = recv {
             return join_all(
                 os.iter()
-                    .map(|o| self.member_result(&Ty::Inst(o.clone()), method, call)),
+                    .map(|o| self.member_call(&Ty::Inst(o.clone()), method, call)),
             );
         }
         let cx = self.cx;
