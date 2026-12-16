@@ -2,22 +2,25 @@
 //! beyond the blocks the test guards ([`super::NarrowedVals::certain_val_at`]).
 
 use heki_ir::walk::{Budget, FnShape, Use, Visit, reach};
-use heki_ir::{BlockId, BuiltinKind, ConstLiteral, DictEntry, InstKind, VarId};
+use heki_ir::{BlockId, BuiltinKind, ConstLiteral, InstKind, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::types::{Change, Container, Elem, Operands};
 
 /// The owner of the steps of [`open_values`].
 const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 
 /// The values an open value (`open_at(bb, var)`: the checks guarding block `bb` leave the value
 /// `var` names open) flows into: a phi joining one, typed as the checks guarding the phi's block
-/// narrow its inputs, and a value made from one ([`sources`]). A class the test lets through need
-/// not define a method or an attribute as the tested class declares it, so what is read so is of
-/// a class known no better than the open value's, whatever the declarations say. A read of a
-/// closure cell an enclosing function binds to such a value is one too (`open_read`). Where a
-/// true test decides the class of such a value (`decided_at(bb, var)`), what is read from it
-/// there rests on that test alone, and so does a phi's input a test decides on the edge it comes
-/// in by (`decided_input(phi, pred)`). `outside(kind)` says whether the call `kind` runs no code
-/// of the project.
+/// narrow its inputs, and a value made from one ([`made_from`]). A class the test lets through
+/// need not define a method or an attribute as the tested class declares it, so what is made so
+/// is of a class known no better than the open value's, whatever the declarations say. A read of
+/// a closure cell an enclosing function binds to such a value is one too (`open_read`), and so is
+/// a display the function adds one to ([`added_to`]). Where a true test decides the class of such
+/// a value (`decided_at(bb, var)`), what is read from it there rests on that test alone, and so
+/// does a phi's input a test decides on the edge it comes in by (`decided_input(phi, pred)`).
+/// `outside(kind)` says whether the call `kind` runs no code of the project, and `display_of(var)`
+/// which display built in the function the variable holds, of which kind.
 pub(super) fn open_values(
     shape: &FnShape<'_>,
     open_at: impl Fn(BlockId, VarId) -> bool,
@@ -25,20 +28,20 @@ pub(super) fn open_values(
     decided_input: impl Fn(VarId, BlockId) -> bool,
     outside: impl Fn(&InstKind) -> bool,
     open_read: impl Fn(&InstKind) -> bool,
+    display_of: impl Fn(VarId) -> Option<(VarId, BuiltinKind)>,
 ) -> FxHashSet<VarId> {
     let f = shape.f;
-    // The reads of each item of a tuple display at its position ([`position`]).
+    // The reads of each item of a tuple display at its position ([`position`]): the item flows
+    // into them, and they take nothing from the rest of the display.
     let mut item_reads: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         if let Some(item) = position(shape, &inst.kind) {
             item_reads.entry(item).or_default().extend(inst.kind.dst());
         }
     }
-    let flows = |kind: &InstKind, from: VarId, out: &mut Vec<VarId>| {
-        flows_into(shape, kind, from, &outside, &item_reads, out);
-    };
+    let made =
+        |kind: &InstKind| made_from(kind, &outside).filter(|_| position(shape, kind).is_none());
     let mut starts = Vec::new();
-    let mut open = Vec::new();
     for b in &f.blocks {
         let joined = (b.phis.iter()).filter(|p| {
             (p.incoming.iter())
@@ -49,14 +52,19 @@ pub(super) fn open_values(
             if open_read(&inst.kind) {
                 starts.extend(inst.kind.dst());
             }
-            open.clear();
-            let _ = sources(&inst.kind, &outside, |from| {
-                if open_at(b.id, from) && !open.contains(&from) {
-                    open.push(from);
-                }
-            });
-            for &from in &open {
-                flows(&inst.kind, from, &mut starts);
+            let open = |v: &VarId| open_at(b.id, *v);
+            let read = match made(&inst.kind) {
+                Some((dst, MadeOf::One(v))) => open(&v).then_some(dst),
+                Some((dst, MadeOf::Every)) => inst.kind.operands().iter().any(open).then_some(dst),
+                None => None,
+            };
+            starts.extend(read);
+            let items = tuple_items(&inst.kind).iter().filter(|v| open(v));
+            starts.extend(items.filter_map(|v| item_reads.get(v)).flatten());
+            if let Some((display, changed)) = added_to(&inst.kind, &display_of)
+                && (inst.kind.operands().iter()).any(|v| *v != changed && open(v))
+            {
+                starts.push(display);
             }
         }
     }
@@ -70,7 +78,19 @@ pub(super) fn open_values(
                         (phi.incoming.iter()).any(|(q, x)| *x == v && !decided_input(phi.dst, *q));
                     out.extend(joined.then_some(phi.dst));
                 }
-                Use::Inst(bb, i) => flows(&f.block(bb).insts[i as usize].kind, v, out),
+                // The instruction reads `v`: it is one of its operands.
+                Use::Inst(bb, i) => {
+                    let kind = &f.block(bb).insts[i as usize].kind;
+                    out.extend(made(kind).and_then(|(dst, of)| match of {
+                        MadeOf::One(from) => (from == v).then_some(dst),
+                        MadeOf::Every => Some(dst),
+                    }));
+                    if !tuple_items(kind).is_empty() {
+                        out.extend(item_reads.get(&v).into_iter().flatten());
+                    }
+                    let added = added_to(kind, &display_of).filter(|(_, changed)| *changed != v);
+                    out.extend(added.map(|(display, _)| display));
+                }
                 Use::Terminator(_) => {}
             }
         }
@@ -85,34 +105,70 @@ pub(super) fn open_values(
     open
 }
 
-/// The values the operand `from` of `kind` flows into: the value `kind` makes of it
-/// ([`sources`]). An unpacking or a constant index reads the item of a tuple display at its
-/// position ([`position`]): the item flows into the display and into those reads of it
-/// (`item_reads`), and such a read takes nothing from the rest of the display.
-fn flows_into(
-    shape: &FnShape<'_>,
-    kind: &InstKind,
-    from: VarId,
-    outside: &impl Fn(&InstKind) -> bool,
-    item_reads: &FxHashMap<VarId, Vec<VarId>>,
-    out: &mut Vec<VarId>,
-) {
-    if position(shape, kind).is_some() {
-        return;
-    }
-    let mut read = false;
-    let Some(dst) = sources(kind, outside, |v| read |= v == from) else {
-        return;
-    };
-    if read {
-        out.push(dst);
-        if let InstKind::AllocBuiltin {
-            kind: BuiltinKind::Tuple,
+/// What the value an instruction makes is made from ([`made_from`]).
+enum MadeOf {
+    /// Every operand of the instruction.
+    Every,
+    /// This operand.
+    One(VarId),
+}
+
+/// The value `kind` makes and what it is made from: what it reads through an operand's class
+/// ([`read_through_class`]), or every operand of an operator, a display (its items, keys and
+/// values), a comprehension or a generator (what it iterates and holds), and a call that runs
+/// no code of the project (`outside`), which gives what it reads of what it is handed.
+fn made_from(kind: &InstKind, outside: &impl Fn(&InstKind) -> bool) -> Option<(VarId, MadeOf)> {
+    match kind {
+        InstKind::AllocBuiltin { dst, .. }
+        | InstKind::DictLiteral { dst, .. }
+        | InstKind::BinOp { dst, .. }
+        | InstKind::UnaryOp { dst, .. }
+        | InstKind::MakeGenExpr { dst, .. } => Some((*dst, MadeOf::Every)),
+        InstKind::Call {
+            dst,
+            callee_var,
+            callee,
             ..
-        } = kind
-        {
-            out.extend(item_reads.get(&from).into_iter().flatten());
+        } if heki_ir::comprehension_id(*callee_var, callee).is_some() || outside(kind) => {
+            Some((*dst, MadeOf::Every))
         }
+        InstKind::MethodCall { dst, .. } if outside(kind) => Some((*dst, MadeOf::Every)),
+        _ => read_through_class(kind).map(|(dst, from)| (dst, MadeOf::One(from))),
+    }
+}
+
+/// The items of the tuple display `kind` builds, none for any other instruction.
+fn tuple_items(kind: &InstKind) -> &[VarId] {
+    match kind {
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple,
+            elems,
+            ..
+        } => elems,
+        _ => &[],
+    }
+}
+
+/// The display `kind` adds what it is handed to, and the variable naming the object it changes: a
+/// display built in the function (`display_of`) that a method, an operator, or an item store adds
+/// items, keys or values to as its kind takes them ([`Container::added`]), as each element of a
+/// comprehension is appended.
+fn added_to(
+    kind: &InstKind,
+    display_of: &impl Fn(VarId) -> Option<(VarId, BuiltinKind)>,
+) -> Option<(VarId, VarId)> {
+    let (changed, change) = Change::of(kind)?;
+    let (display, built) = display_of(changed)?;
+    Container::of_display(built)?.added(&change, &Untyped)?;
+    Some((display, changed))
+}
+
+/// Operands of no known type: [`added_to`] asks only whether a change adds anything.
+struct Untyped;
+
+impl Operands for Untyped {
+    fn operand_item(&self, _: VarId) -> Elem {
+        Elem::Unknown
     }
 }
 
@@ -149,86 +205,6 @@ fn position(shape: &FnShape<'_>, kind: &InstKind) -> Option<VarId> {
     let len = i64::try_from(elems.len()).ok()?;
     let at = usize::try_from(if n < 0 { len + n } else { n }).ok()?;
     elems.get(at).copied()
-}
-
-/// The value `kind` makes and each operand it is made from (`each`): what it reads through the
-/// operand's class ([`read_through_class`]), an operator's result from both operands, a display
-/// from its items (keys and values), and a comprehension or generator from what it iterates and
-/// holds. A call that runs no code of the project (`outside`) gives what it reads of what it is
-/// handed, so its result is made from every operand.
-fn sources(
-    kind: &InstKind,
-    outside: &impl Fn(&InstKind) -> bool,
-    mut each: impl FnMut(VarId),
-) -> Option<VarId> {
-    match kind {
-        InstKind::AllocBuiltin { dst, elems, .. } => {
-            elems.iter().copied().for_each(each);
-            Some(*dst)
-        }
-        InstKind::DictLiteral { dst, entries } => {
-            for e in entries {
-                match *e {
-                    DictEntry::KeyValue { key, value } => {
-                        each(key);
-                        each(value);
-                    }
-                    DictEntry::Unpack { dict } => each(dict),
-                }
-            }
-            Some(*dst)
-        }
-        InstKind::BinOp { dst, lhs, rhs, .. } => {
-            each(*lhs);
-            each(*rhs);
-            Some(*dst)
-        }
-        InstKind::UnaryOp { dst, operand, .. } => {
-            each(*operand);
-            Some(*dst)
-        }
-        InstKind::MakeGenExpr {
-            dst,
-            outer_iter,
-            captured,
-            ..
-        } => {
-            each(*outer_iter);
-            captured.iter().copied().for_each(each);
-            Some(*dst)
-        }
-        InstKind::Call {
-            dst,
-            callee_var,
-            callee,
-            args,
-            kwargs,
-            ..
-        } if heki_ir::comprehension_id(*callee_var, callee).is_some() || outside(kind) => {
-            callee_var.iter().chain(args).copied().for_each(&mut each);
-            kwargs.iter().for_each(|(_, v)| each(*v));
-            Some(*dst)
-        }
-        InstKind::MethodCall {
-            dst,
-            recv,
-            args,
-            kwargs,
-            ..
-        } if outside(kind) => {
-            std::iter::once(recv)
-                .chain(args)
-                .copied()
-                .for_each(&mut each);
-            kwargs.iter().for_each(|(_, v)| each(*v));
-            Some(*dst)
-        }
-        _ => {
-            let (dst, from) = read_through_class(kind)?;
-            each(from);
-            Some(dst)
-        }
-    }
 }
 
 /// The value `kind` binds and the operand it reads it from through that operand's class: a copy,

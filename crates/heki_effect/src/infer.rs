@@ -2874,6 +2874,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 |phi, p| decided_inputs.contains(&(phi, p)),
                 |kind| self.runs_outside(kind, ty),
                 |kind| matches!(kind, InstKind::LoadDeref { dst, name } if self.open_cells.contains(name) && !self.store_read.contains_key(dst)),
+                |v| self.display_of(v),
             )
         };
         let open_cells = (self.own_cells.iter())
