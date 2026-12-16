@@ -1473,7 +1473,7 @@
           "type": "boolean"
         },
         "ways": {
-          "description": "At most four ways, one per place it is raised: those no clause may take first, then the shortest.",
+          "description": "At most four ways of each kind (a `raise` of the project, a call given a value that is no constant, a call given only constants), one per place it is raised: those no clause may take first, then the shortest.",
           "items": {
             "$ref": "#/$defs/RaiseWay"
           },

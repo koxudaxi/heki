@@ -443,7 +443,7 @@ pub struct Raises {
 pub struct RaisedClass {
     /// The exception class.
     pub class: String,
-    /// At most four ways, one per place it is raised: those no clause may take first, then the shortest.
+    /// At most four ways of each kind (a `raise` of the project, a call given a value that is no constant, a call given only constants), one per place it is raised: those no clause may take first, then the shortest.
     pub ways: Vec<RaiseWay>,
     /// More ways were left out.
     pub more: bool,

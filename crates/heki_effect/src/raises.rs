@@ -15,8 +15,9 @@
 //!   (`callgraph::recompute`): a call adds what its callees may raise, less what its clauses
 //!   take, with the call put before each way's chain. A call heki cannot resolve, a raise of a
 //!   value of no known class, or a component past its pass limit makes the fact open.
-//! - **Bounds**: at most [`MAX_WAYS`] ways per class, one per origin, the shortest kept; a class
-//!   that had more says so ([`ClassWays::more`]).
+//! - **Bounds**: at most [`MAX_WAYS`] ways per class and kind of origin (a `raise`, a call
+//!   given a value that is no constant, a call given only constants), one per origin, the
+//!   shortest kept; a class that had more says so ([`ClassWays::more`]).
 //!
 //! - **Effects around raises** ([`Around`]): per class, the outliving effects that may run
 //!   before a raise of it (`before`) and those past it that a raise there skips (`after`). The
@@ -44,7 +45,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The most ways one class keeps: enough for a rule to name the sites raising it.
+/// The most ways one class keeps of each kind of origin: enough for a rule to name the sites
+/// raising it.
 pub const MAX_WAYS: usize = 4;
 
 /// The most `self` attributes one [`Targets`] names: past them it is [`Targets::open`].
@@ -300,9 +302,10 @@ impl EffectOrder {
 pub struct ClassWays {
     /// The classes on the class's MRO, the class first, or `None` when heki cannot place it.
     pub mro: Option<Arc<[String]>>,
-    /// At most [`MAX_WAYS`], one per origin, those with no doubt first, then the shortest.
+    /// At most [`MAX_WAYS`] of each kind of origin, one per origin, those with no doubt first,
+    /// then the shortest.
     pub ways: Vec<RaiseWay>,
-    /// Ways were left out past [`MAX_WAYS`].
+    /// Ways were left out past [`MAX_WAYS`] of their kind.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
 }
@@ -425,7 +428,8 @@ pub fn past(levels: &[Level], mro: Option<&[String]>) -> Option<bool> {
 }
 
 impl MayRaise {
-    /// Add the way `way` for the class `class` with the MRO `mro`, keeping [`MAX_WAYS`].
+    /// Add the way `way` for the class `class` with the MRO `mro`, keeping [`MAX_WAYS`] of its
+    /// kind.
     pub fn add(&mut self, class: &str, mro: Option<&Arc<[String]>>, way: RaiseWay) {
         let entry = self
             .classes
@@ -445,10 +449,14 @@ impl MayRaise {
             entry.ways.push(way);
         }
         entry.ways.sort_by(|a, b| rank(a).cmp(&rank(b)));
-        if entry.ways.len() > MAX_WAYS {
-            entry.ways.truncate(MAX_WAYS);
-            entry.more = true;
-        }
+        let mut per_kind = [0; Kind::COUNT];
+        let before = entry.ways.len();
+        entry.ways.retain(|w| {
+            let kept = &mut per_kind[Kind::of(w) as usize];
+            *kept += 1;
+            *kept <= MAX_WAYS
+        });
+        entry.more |= entry.ways.len() < before;
     }
 
     /// Add what a call at `span` running a function that may raise `callee` lets through the
@@ -833,6 +841,30 @@ impl Onward<'_, '_> {
         answer
             .map(|s| (*s).clone())
             .open_means(self.unknown.clone())
+    }
+}
+
+/// The kind of a way's origin for the bound on ways: each kind keeps [`MAX_WAYS`] of its own, so
+/// that neither the project's `raise` statements nor the calls given only constants (which fail
+/// on the environment alone) push out the calls given a value that is no constant.
+#[derive(Clone, Copy)]
+enum Kind {
+    Raise,
+    Call,
+    ConstantCall,
+}
+
+impl Kind {
+    const COUNT: usize = Self::ConstantCall as usize + 1;
+
+    fn of(w: &RaiseWay) -> Self {
+        match w.origin.kind {
+            OriginKind::Raise { .. } => Self::Raise,
+            OriginKind::Catalog {
+                constant: false, ..
+            } => Self::Call,
+            OriginKind::Catalog { constant: true, .. } => Self::ConstantCall,
+        }
     }
 }
 

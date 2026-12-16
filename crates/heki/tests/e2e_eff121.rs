@@ -282,30 +282,6 @@ def stop(text: str) -> object:
     assert_eq!(with, expected);
 }
 
-/// A script naming a function its package re-exports reaches that function, and a `__main__`
-/// block keeps the calls it makes when the module body makes the same call before it.
-#[test]
-fn reexported_scripts_and_main_blocks_after_the_same_call() {
-    let pyproject =
-        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[project.scripts]\npkg = \"pkg:main\"\n";
-    let cli =
-        "import json\nimport sys\n\n\ndef main() -> None:\n    print(json.loads(sys.argv[1]))\n";
-    let cmd = "import sys\nfrom pathlib import Path\n\n\ndef read(path: str) -> str:\n    return Path(path).read_text()\n\n\nDEFAULT = read(sys.argv[0])\n\n\nif __name__ == \"__main__\":\n    print(read(sys.argv[1]))\n";
-    let files = [
-        ("pkg/__init__.py", "from .cli import main\n"),
-        ("pkg/cli.py", cli),
-        ("pkg/cmd.py", cmd),
-    ];
-    let p = project("eff121_reexported", pyproject, &files);
-    assert_eq!(
-        reports(&p),
-        [
-            "pkg/cli.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
-            "pkg/cmd.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.cmd` takes it: the program ends in a traceback",
-        ]
-    );
-}
-
 /// A `with` statement lets an exception through to the clauses of the `try` around it, nested
 /// and of any manager, a parameter included. A `contextlib.suppress` manager takes its classes
 /// (imported by name or read off the module), and one whose classes come from a `*` argument
@@ -573,4 +549,133 @@ def main() -> int:
     ];
     expected.sort();
     assert_eq!(reports(&p), expected);
+}
+
+/// A function keeps at most four ways per exception class and kind of origin, so the project's own
+/// `raise` statements of a class never push out the library calls that raise it (the issue's toy
+/// with two raises, its control with one, and four raises beside one call under a handler that
+/// does not take the class).
+#[test]
+fn project_raises_of_a_class_do_not_hide_library_origins() {
+    let extract = r#"import sys
+from pathlib import Path
+
+
+def write(dest):
+    return Path(dest).expanduser().absolute()
+
+
+def main(argv):
+    from .sess import Session
+    source = Path(argv[0]).expanduser().resolve()
+    with Session() as session:
+        session.open(str(source))
+    write(argv[1])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
+"#;
+    let sess = |raises: &str| {
+        format!(
+            r#"class Session:
+    def __init__(self):
+        self.count = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+    def open(self, path):
+{raises}        self.count += 1
+        return path
+"#
+        )
+    };
+    let budget = "        if self.count > 3:\n            raise RuntimeError(\"budget\")\n";
+    let empty = "        if not path:\n            raise RuntimeError(\"empty\")\n";
+    let bare = "[project]\nname = \"pkg\"\nversion = \"0\"\n";
+    let from_main = "no `except` on the way from the `__main__` block of `pkg.extract` takes it: the program ends in a traceback";
+    let expected = [
+        format!(
+            "pkg/extract.py:11: `pathlib.Path.expanduser` can raise `RuntimeError` on input from outside, and {from_main}"
+        ),
+        format!(
+            "pkg/extract.py:11: `pathlib.Path.resolve` can raise `RuntimeError` on input from outside, and {from_main}"
+        ),
+        format!(
+            "pkg/extract.py:6: `pathlib.Path.expanduser` can raise `RuntimeError` on input from outside, and {from_main}"
+        ),
+    ];
+    for (name, raises) in [
+        ("eff121_ways_one_raise", budget.to_owned()),
+        ("eff121_ways_two_raises", format!("{budget}{empty}")),
+    ] {
+        let sess = sess(&raises);
+        let files = [("pkg/extract.py", extract), ("pkg/sess.py", sess.as_str())];
+        let p = project(name, bare, &files);
+        assert_eq!(reports(&p), expected, "{name}");
+    }
+
+    let deploy = r#"import sys
+from pathlib import Path
+
+
+def deploy(root):
+    if not root.is_dir():
+        raise FileNotFoundError(root)
+    if not (root / "bin").is_dir():
+        raise FileNotFoundError("bin")
+    if not (root / "lib").is_dir():
+        raise FileNotFoundError("lib")
+    if not (root / "etc").is_dir():
+        raise FileNotFoundError("etc")
+    try:
+        with open(root / "VERSION") as f:
+            print(f.read())
+    except (IsADirectoryError, PermissionError):
+        print("Unreadable version")
+
+
+if __name__ == "__main__":
+    deploy(Path(sys.argv[1]))
+"#;
+    let p = project(
+        "eff121_ways_four_raises",
+        bare,
+        &[("pkg/deploy.py", deploy)],
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/deploy.py:15: `open` can raise `FileNotFoundError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.deploy` takes it: the program ends in a traceback"
+        ]
+    );
+}
+
+/// A script naming a function its package re-exports reaches that function, and a `__main__`
+/// block keeps the calls it makes when the module body makes the same call before it.
+#[test]
+fn reexported_scripts_and_main_blocks_after_the_same_call() {
+    let pyproject =
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[project.scripts]\npkg = \"pkg:main\"\n";
+    let cli =
+        "import json\nimport sys\n\n\ndef main() -> None:\n    print(json.loads(sys.argv[1]))\n";
+    let cmd = "import sys\nfrom pathlib import Path\n\n\ndef read(path: str) -> str:\n    return Path(path).read_text()\n\n\nDEFAULT = read(sys.argv[0])\n\n\nif __name__ == \"__main__\":\n    print(read(sys.argv[1]))\n";
+    let files = [
+        ("pkg/__init__.py", "from .cli import main\n"),
+        ("pkg/cli.py", cli),
+        ("pkg/cmd.py", cmd),
+    ];
+    let p = project("eff121_reexported", pyproject, &files);
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cmd.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.cmd` takes it: the program ends in a traceback",
+        ]
+    );
 }
