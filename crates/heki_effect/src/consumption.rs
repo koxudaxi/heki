@@ -658,6 +658,31 @@ impl IterFlow {
         found
     }
 
+    /// The roots any of `values` has or may be ([`Self::may_roots`]), from one walk over the
+    /// copies and phis: a question about all of them (which results a function enters) takes each
+    /// link once, however many of the values a chain of merges joins. Past the budget, only the
+    /// values' own roots.
+    pub fn roots_of_any(&self, values: &[VarId]) -> Vec<VarId> {
+        let mut found = Vec::new();
+        let inputs = |u: VarId, out: &mut Vec<VarId>| {
+            if let Some(&i) = self.link_of.get(&u) {
+                out.extend(&self.links[i].inputs);
+            }
+        };
+        let walked = reach(&self.budget, values.iter().copied(), inputs, |u| {
+            if let Some(&r) = self.root_of.get(&u) {
+                found.push(r);
+                return Visit::<()>::Prune;
+            }
+            Visit::Expand
+        });
+        let mut found = if walked.is_open() { Vec::new() } else { found };
+        found.extend(values.iter().filter_map(|v| self.root_of.get(v)));
+        found.sort();
+        found.dedup();
+        found
+    }
+
     /// Roots `values` exhaust: each value's root, then (pre-order) the values its wrappers
     /// exhaust. A root consumed twice by one instruction (`zip(it, it)`) counts once.
     pub fn expand(&self, values: &[VarId]) -> Vec<VarId> {
