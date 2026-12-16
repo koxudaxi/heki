@@ -2562,8 +2562,7 @@ impl Resolver<'_> {
                 }
                 KeptBy::Holder(_) => MayGiven::given(Vec::new()),
                 // Only a change in place reaches what the stored part holds.
-                KeptBy::Part(_) if !own => continue,
-                KeptBy::Part(_) => MayGiven::given(Vec::new()),
+                KeptBy::Part(_) => own.then(|| MayGiven::given(Vec::new())).unwrap_or_default(),
             };
             kept.join(&given_at_call(&given, &keep.at));
         }
