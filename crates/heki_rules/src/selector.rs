@@ -415,6 +415,25 @@ pub(crate) fn attribute_target(
     ))
 }
 
+/// The methods the attribute table `table` (`text`, as written), an entry of the `call-owners`
+/// `targets`, names: those its classes define in their bodies, with a name its `attributes` glob
+/// names, apart from what its `exclude` entries name. A member that is no method is no call
+/// target.
+pub(crate) fn selected_methods(
+    cx: &CheckContext<'_>,
+    all: &ContractClasses,
+    (text, table): (&str, &AttributeTable),
+    context: &'static str,
+) -> Result<FxHashSet<FuncKey>, RuleConfigError> {
+    let target = attribute_target(cx, all, (text, table), ("call-owners", context))?;
+    let defined = |key: &FuncKey| {
+        (owner_class(cx.decls, key))
+            .is_some_and(|class| target.matches(&class, &mangling::member_name(&key.qualname)))
+    };
+    let keys = cx.code_keys();
+    Ok(keys.into_iter().filter(|k| defined(k)).cloned().collect())
+}
+
 /// A selector table of functions, compiled: its keys, and the tables and patterns of its
 /// `exclude` entries in post-order, each `exclude` entry before the table holding it, so one
 /// pass in order judges a function ([`Self::selects`]). Each key is one test of a project

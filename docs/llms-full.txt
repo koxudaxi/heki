@@ -7075,7 +7075,40 @@ An unknown key, a key an attribute table does not take, a table without `classes
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
 selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
-[a function table](https://heki.koxudaxi.dev/contracts/ownership/#call-owners).
+[a function table](https://heki.koxudaxi.dev/contracts/ownership/#call-owners) or an attribute table, as the next section says.
+
+### Attribute tables in call-owners
+
+In `call-owners`, an attribute table names the methods the classes define whose names match
+`attributes`, so one group can be the targets of the three owner kinds:
+
+```toml
+[tool.heki.groups]
+host-private = [{ classes = { modules = ["pkg.core.*"] }, attributes = "_[!_]*" }]
+
+[[tool.heki.read-owners]]
+name = "host-private-reads"
+targets = ["@host-private"]
+forbidden-readers = [{ modules = ["pkg.app"] }]
+
+[[tool.heki.call-owners]]
+name = "host-private-calls"
+targets = ["@host-private"]
+forbidden-callers = [{ modules = ["pkg.app"] }]
+```
+
+```console
+$ heki check
+pkg/app.py:5:5: MUT203 [error, heuristic] `poke` reads `pkg.core.store.Store._count` (by attribute) via `pkg.core.store.Store._bump` inside the forbidden readers of `host-private-reads`
+pkg/app.py:5:5: MUT204 [error, heuristic] `poke` calls `pkg.core.store.Store._bump` inside the forbidden callers of `host-private-calls`
+pkg/app.py:6:12: MUT203 [error, heuristic] `poke` reads `pkg.core.store.Store._count` (by attribute) inside the forbidden readers of `host-private-reads`
+```
+
+In `call-owners`, the attributes the table matches that are not methods (`_items`, `_count`)
+are no targets, and a table that names no method is an unmatched entry. `exclude` takes methods
+out, and `key` is a configuration error, as a call target names a method and no key. The
+function table `{ modules = ["pkg.core.*"], methods = "_[!_]*" }` names the same methods, and a
+baseline records the same keys for both.
 
 ## Tables of module names
 

@@ -25,7 +25,7 @@ use crate::mut_rules::{
     project_classes, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::{FunctionSelector, TableSelector};
+use crate::selector::{FunctionSelector, TableSelector, selected_methods};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
@@ -34,9 +34,9 @@ use heki_effect::{
     AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
 };
 use heki_env::{
-    AttributeEntry, AttributeTable, ClassEntry, ClassTable, Docs, EntryPlace, FunctionEntry,
-    FunctionTable, HekiConfig, ImportExclusion, NameEntry, NamesTable, PairTable, PassedTo,
-    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
+    AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
+    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NameEntry, NamesTable, PairTable,
+    PassedTo, Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -271,6 +271,8 @@ enum Listed<'c> {
     Texts(&'c [String]),
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
+    /// The targets of a `call-owners` contract: functions, and attribute tables naming methods.
+    CallTargets(&'c [CallOwnerTarget]),
     Attributes(&'c [AttributeEntry]),
     /// A read or write list of an effect boundary: patterns and tables of module names.
     Names(&'c [NameEntry]),
@@ -287,6 +289,8 @@ enum TableOf<'c> {
     Function(&'c FunctionTable),
     /// An attribute table, with the entry holding it.
     Attribute(&'c AttributeEntry, &'c AttributeTable),
+    /// An attribute table of `call-owners` targets, which names methods, with its text.
+    Methods(&'c str, &'c AttributeTable),
     Pair(&'c PairTable),
     PassedTo(&'c PassedTo),
     /// A table of module names, judged as its pattern ([`heki_env::NamesTable::pattern`]).
@@ -319,9 +323,11 @@ impl<'c> TableOf<'c> {
                 with(Listed::Classes(&table.exclude, subclasses).iter()).collect()
             }
             Self::Function(table) => with(Listed::Functions(&table.exclude).iter()).collect(),
-            Self::Attribute(_, table) => (with(Listed::Attributes(&table.exclude).iter()))
-                .chain(classes(&table.classes))
-                .collect(),
+            Self::Attribute(_, table) | Self::Methods(_, table) => {
+                (with(Listed::Attributes(&table.exclude).iter()))
+                    .chain(classes(&table.classes))
+                    .collect()
+            }
             Self::Pair(_) | Self::PassedTo(_) | Self::Names(_) => Vec::new(),
         }
     }
@@ -360,6 +366,14 @@ impl<'c> Listed<'c> {
                 })
                 .collect(),
             Self::Functions(entries) => entries.iter().map(function_entry).collect(),
+            Self::CallTargets(entries) => (entries.iter())
+                .map(|e| match e {
+                    CallOwnerTarget::Entry(entry) => function_entry(entry),
+                    CallOwnerTarget::Methods(table) => {
+                        (e.text(), Some(TableOf::Methods(e.text(), table)))
+                    }
+                })
+                .collect(),
             Self::Attributes(entries) => (entries.iter())
                 .map(|e| match e {
                     AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
@@ -561,7 +575,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         let lists = [
             (
                 "call-owners.targets",
-                Listed::Functions(&r.targets),
+                Listed::CallTargets(&r.targets),
                 Def(CallTarget),
             ),
             (
@@ -1262,6 +1276,9 @@ pub(crate) fn unmatched_entries(
                         Some(TableOf::Attribute(entry, table)) => {
                             unmatched_attributes(cx, &mut names, key.context, (entry, table))?
                         }
+                        Some(TableOf::Methods(text, table)) => {
+                            unmatched_methods(cx, &names, key.context, (text, table))?
+                        }
                         Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to, Selects::Passed),
                         Some(TableOf::Names(table)) => {
                             let context = (kind, key.context);
@@ -1564,6 +1581,29 @@ fn unmatched_attributes<'a>(
         return Ok(found("selects nothing after `exclude`".to_owned()));
     }
     Ok(Vec::new())
+}
+
+/// Why an attribute table of `call-owners` targets (`text`, as written) names no method of the
+/// analyzed files: its `classes` entry selects no class, or none of them defines a method its
+/// `attributes` glob names, or its `exclude` entries remove them all.
+fn unmatched_methods(
+    cx: &CheckContext<'_>,
+    names: &ProjectNames<'_>,
+    context: &'static str,
+    (text, table): (&str, &AttributeTable),
+) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
+    if !selected_methods(cx, &names.classes, (text, table), context)?.is_empty() {
+        return Ok(Vec::new());
+    }
+    let why = format!(
+        "selects no method: `classes` names no class that defines a method `attributes = {}` names, or `exclude` takes them all out",
+        table.attributes_glob().unwrap_or_default()
+    );
+    let missing = Missing {
+        selection: Some(why),
+        ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
+    };
+    Ok(vec![(None, missing)])
 }
 
 /// Why a selector table of functions selects no function of the analyzed files, or one of its

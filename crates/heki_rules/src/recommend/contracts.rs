@@ -34,8 +34,8 @@ use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::{
-    AttributeEntry, CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig,
-    ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
+    AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry,
+    FunctionTable, HekiConfig, ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -544,7 +544,7 @@ impl Entry {
         match self {
             Self::Write(e) => e.targets = targets(subjects),
             Self::Read(e) => e.targets = targets(subjects),
-            Self::Call(e) => e.targets = subjects.into_iter().map(FunctionEntry::from).collect(),
+            Self::Call(e) => e.targets = subjects.into_iter().map(CallOwnerTarget::from).collect(),
             // A scope may be a table: the entry holds every scope it may take ([`Block::of`]),
             // and keeps the ones `subjects` names.
             Self::Boundary(e) => {

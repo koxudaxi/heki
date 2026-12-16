@@ -615,10 +615,9 @@ fn configuration_error(p: &Project) -> (String, String) {
 const PRIVATE_GROUP: &str =
     "[groups]\nprivate = [{ classes = { modules = [\"pkg\"] }, attributes = \"_[!_]*\" }]\n";
 
-const PRIVATE_TARGETS: &str =
-    "[[call-owners]]\nname = \"second\"\ntargets = [\"@private\"]\nallowed-callers = [\"pkg.A\"]\n";
+const PRIVATE_TARGETS: &str = "[[call-owners]]\nname = \"second\"\ntargets = [\"pkg.A._m\"]\nallowed-callers = [\"@private\"]\n";
 
-const TARGETS_ERROR: &str = "invalid `targets` in [[call-owners]]: a function table does not take `attributes`, a key of attribute tables";
+const TARGETS_ERROR: &str = "invalid `allowed-callers` in [[call-owners]]: a function table does not take `attributes`, a key of attribute tables";
 
 #[test]
 fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {

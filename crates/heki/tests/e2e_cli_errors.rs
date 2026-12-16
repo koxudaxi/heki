@@ -1183,12 +1183,12 @@ fn contract_errors_name_their_table_between_tables_of_other_kinds() {
         (
             write("a", "[\"pkg.A.x\"]")
                 + &call(
-                    "targets = [{ classes = { modules = [\"pkg\"] }, attributes = \"_*\" }]\nforbidden-callers = [\"pkg\"]",
+                    "targets = [\"pkg.A.x\"]\nforbidden-callers = [{ classes = { modules = [\"pkg\"] }, attributes = \"_*\" }]",
                 )
                 + &write("b", "[\"pkg.A.y\"]"),
             &[
-                "invalid `targets` in [[tool.heki.call-owners]]",
-                "  = help: `targets` takes",
+                "invalid `forbidden-callers` in [[tool.heki.call-owners]]",
+                "  = help: `forbidden-callers` takes",
                 &docs("configuration/#call-owners"),
             ],
         ),
