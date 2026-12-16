@@ -2845,9 +2845,10 @@ fn a_union_parameter_runs_the_method_of_the_class_its_callers_pass() {
 /// an argument of either class runs it, and so does any method where a class of the union holds
 /// a callable in an instance attribute. A method of the value an attribute holds (`self.cb(1)`,
 /// the `__call__` of an implementation of a protocol) runs on that value, whatever the
-/// receiver's class.
-const SHARED_METHODS: &str = r#"import io
-import time
+/// receiver's class. A class taking the method from a builtin base (`dict.clear`) runs no
+/// project method itself: another class's method runs only on an instance of that class, and
+/// an override in a subclass of it only on an instance of the subclass.
+const SHARED_METHODS: &str = r#"import time
 from typing import Callable, Protocol
 
 
@@ -2946,25 +2947,35 @@ async def synced_memory():
     store(SyncedMemory())  # EFF101 [heuristic]
 
 
-class MemoryLog(io.StringIO):
-    pass
-
-
-class DiskLog:
-    def flush(self):
+class DiskCache:
+    def clear(self):
         time.sleep(1)
 
 
-def drain(log: MemoryLog | DiskLog):
-    log.flush()
+class LocalCache(dict):
+    pass
 
 
-async def drain_disk():
-    drain(DiskLog())  # EFF101 [heuristic]
+class SyncedCache(LocalCache):
+    def clear(self):
+        time.sleep(1)
+        super().clear()
 
 
-async def drain_memory():
-    drain(MemoryLog())
+def reset(cache: DiskCache | LocalCache):
+    cache.clear()
+
+
+async def reset_disk():
+    reset(DiskCache())  # EFF101 [heuristic]
+
+
+async def reset_local():
+    reset(LocalCache())
+
+
+async def reset_synced():
+    reset(SyncedCache())  # EFF101 [heuristic]
 "#;
 
 #[test]
