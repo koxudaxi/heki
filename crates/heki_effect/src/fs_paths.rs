@@ -295,8 +295,8 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// The path the result `v` of a call of a function of [`PATH_KEEPING`] names, the call
     /// passing `args`: its first argument's, with the literal parts a join takes below it.
     fn kept_path(&self, v: VarId, kind: &InstKind, args: &[VarId]) -> Step {
-        match (self.catalog_symbol(kind).as_deref(), args.split_first()) {
-            (Some(symbol), Some((first, rest))) if PATH_KEEPING.contains(&symbol) => {
+        match (self.catalog_symbol(kind).as_deref(), args) {
+            (Some(symbol), [first, rest @ ..]) if PATH_KEEPING.contains(&symbol) => {
                 // `str(data, "utf-8")` decodes: only a join takes parts after the first.
                 let joins = symbol.starts_with("pathlib.") || symbol.ends_with(".join");
                 match self.all_literal_parts(rest) {
@@ -771,9 +771,12 @@ impl HandleSteps {
                     InstKind::ExitWith { mgr, .. } => steps.taken.exited(*mgr, inst.span),
                     _ => Vec::new(),
                 };
-                for v in inst.kind.operands() {
+                // Named by their types: the walk check ties a method call to every method of its
+                // name in the crate.
+                for v in InstKind::operands(&inst.kind) {
                     let ks = handle_of(v).into_iter().flatten();
-                    given.extend(ks.filter(|k| !Self::keeps(&inst.kind, v, steps.taken.item(**k))));
+                    let held = |k: usize| Acquisitions::item(&steps.taken, k);
+                    given.extend(ks.filter(|k| !Self::keeps(&inst.kind, v, held(**k))));
                 }
                 let names = rebound(inst);
                 if !names.is_empty() {
