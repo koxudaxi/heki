@@ -438,3 +438,136 @@ fn a_call_failing_the_tests_of_a_store_keeps_nothing() {
     expected.sort();
     assert_eq!(found, expected);
 }
+
+/// Helpers that store the node they are handed only when a flag is true, then write it: in the
+/// helper itself, and through a relay handing the flag on.
+const WRITING_HELPERS: &str = r#"from __future__ import annotations
+
+
+class Node:
+    def __init__(self) -> None:
+        self.parent: Node | None = None
+
+
+KEPT: list[Node] = []
+
+
+def add_child(parent: Node, child: Node, *, register: bool = True) -> None:
+    if register:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def _add_child(parent: Node, child: Node, *, register: bool = True) -> None:
+    if register:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def relay(parent: Node, child: Node, register: bool) -> None:
+    add_child(parent, child, register=register)
+"#;
+
+/// The functions handing those helpers a node they make: those whose names end in `_kept` are
+/// reported at their call of the helper.
+const WRITING_PASSES: &str = r#"from pkg.model import Node, _add_child, add_child, relay
+
+
+def registration_off(parent: Node) -> Node:
+    child = Node()
+    add_child(parent, child, register=False)
+    return child
+
+
+def registration_by_default_kept(parent: Node) -> Node:
+    child = Node()
+    add_child(parent, child)
+    return child
+
+
+def registration_on_kept(parent: Node) -> Node:
+    child = Node()
+    add_child(parent, child, register=True)
+    return child
+
+
+def relayed_off(parent: Node) -> Node:
+    child = Node()
+    relay(parent, child, False)
+    return child
+
+
+def relayed_on_kept(parent: Node) -> Node:
+    child = Node()
+    relay(parent, child, True)
+    return child
+
+
+def tested_first(parent: Node, register: bool) -> Node:
+    child = Node()
+    if not register:
+        add_child(parent, child, register=register)
+    return child
+
+
+def flag_of_the_caller_kept(parent: Node, register: bool) -> Node:
+    child = Node()
+    add_child(parent, child, register=register)
+    return child
+
+
+def private_off(parent: Node) -> Node:
+    child = Node()
+    _add_child(parent, child, register=False)
+    return child
+
+
+def private_by_default_kept(parent: Node) -> Node:
+    child = Node()
+    _add_child(parent, child)
+    return child
+"#;
+
+/// A helper storing its parameter only where a flag is true and writing it after the store: a
+/// call passing `False`, also through a relay or behind a test of the caller's own flag, hands
+/// over a node nothing kept before the write, under an effect boundary and under a
+/// `write-owners` contract judging the private helper's write at its calls.
+#[test]
+fn a_write_after_a_store_a_call_turns_off_constructs_what_the_call_hands_over() {
+    let p = Project::new("guarded_keeps_writing_helpers");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\", \"MUT201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"no-parent\"\nscopes = [\"pkg.passes\"]\nforbid-writes = [\"Node.parent\"]\n\n[[tool.heki.write-owners]]\nname = \"parent\"\ntargets = [\"pkg.model.Node.parent\"]\nallowed-writers = [\"pkg.model.add_child\", \"pkg.model.Node.*\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", WRITING_HELPERS)
+    .write("pkg/passes.py", WRITING_PASSES);
+    let diags = diagnostics(&p);
+    let of = |code: &str| -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = (diags.iter())
+            .filter(|d| d["path"] == "pkg/passes.py" && d["rule_code"] == code)
+            .map(|d| {
+                let func = d["qualname"].as_str().unwrap().to_owned();
+                (func, d["line"].as_u64().unwrap())
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let at = |func: &str| {
+        (
+            func.to_owned(),
+            line_of(WRITING_PASSES, func, "(parent, child"),
+        )
+    };
+    let mut boundary: Vec<(String, u64)> = WRITING_PASSES
+        .lines()
+        .filter_map(|l| l.strip_prefix("def ")?.split_once('('))
+        .map(|(func, _)| func)
+        .filter(|func| func.ends_with("_kept"))
+        .map(at)
+        .collect();
+    boundary.sort();
+    assert_eq!(of("EFF201"), boundary);
+    assert_eq!(of("MUT201"), vec![at("private_by_default_kept")]);
+}
