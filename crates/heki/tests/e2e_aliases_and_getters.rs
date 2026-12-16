@@ -768,6 +768,59 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
     assert_eq!(found(&diagnostics(&p, &[])), vec![]);
 }
 
+const NEW_ORDER_USES: &str = r#"from pkg.model import Order
+
+QUEUE: list[Order] = []
+
+
+def by_method() -> None:
+    o = Order()
+    o.options().append(1)
+    QUEUE.append(o)
+
+
+def by_property() -> None:
+    o = Order()
+    o.opts.append(1)
+    QUEUE.append(o)
+
+
+def directly() -> None:
+    o = Order()
+    o.data["options"].append(1)
+    QUEUE.append(o)
+
+
+def kept_first() -> None:
+    o = Order()
+    QUEUE.append(o)
+    o.options().append(1)
+"#;
+
+/// A change through a getter of an entry of an object the function makes, while nothing else
+/// holds the object yet, constructs it (`fresh-objects = "allow"`), as the direct change and the
+/// property read do; once the object is kept, the change through the getter is reported.
+#[test]
+fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
+    let p = Project::new("getters_entry_new_object");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"order\"\ntargets = ['pkg.model.Order.data[\"options\"]']\nallowed-writers = [\"pkg.model\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", ENTRY_GETTERS)
+    .write("pkg/views.py", NEW_ORDER_USES);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![d(
+            "pkg/views.py",
+            27,
+            "MUT201",
+            r#"pkg.model.Order.data["options"]"#
+        )]
+    );
+}
+
 const BASES: &str = r#"import requests
 from vendor import CacheMixin
 

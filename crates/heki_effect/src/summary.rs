@@ -7773,7 +7773,8 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether a public function can construct what its contracts see: an object that may be
-    /// new is written (an attribute, `setattr`, a container one of its attributes holds),
+    /// new is written (an attribute, `setattr`, a container one of its attributes holds, also
+    /// one a getter gives back, `o.options().append(x)` with `return self.data["options"]`),
     /// handed to a helper whose writes are reported here, or returned (a factory). When a
     /// boundary follows public helpers, even a function with no parameters can hand a new
     /// object to one of them.
@@ -7798,6 +7799,13 @@ impl<'a> Extractor<'a> {
         let returned = self.f.blocks.iter().any(
             |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
         );
+        // A call or property read giving back part of an object that may be new
+        // ([`Self::part_handed_back`]), changed here: an attribute read of it changed, as below.
+        let changes_part_handed_back = |kind: &InstKind| {
+            kind.dst().is_some_and(|dst| mutated(&dst))
+                && (self.part_handed_back(kind))
+                    .is_some_and(|(_, holder, _)| self.may_be_new(holder))
+        };
         returned
             || self
                 .f
@@ -7805,6 +7813,7 @@ impl<'a> Extractor<'a> {
                 .iter()
                 .flat_map(|b| &b.insts)
                 .any(|i| match &i.kind {
+                    _ if changes_part_handed_back(&i.kind) => true,
                     InstKind::AttrStore { obj, .. } | InstKind::AttrDelete { obj, .. } => {
                         self.may_be_new(*obj)
                     }
