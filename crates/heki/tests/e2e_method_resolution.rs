@@ -2846,7 +2846,8 @@ fn a_union_parameter_runs_the_method_of_the_class_its_callers_pass() {
 /// a callable in an instance attribute. A method of the value an attribute holds (`self.cb(1)`,
 /// the `__call__` of an implementation of a protocol) runs on that value, whatever the
 /// receiver's class.
-const SHARED_METHODS: &str = r#"import time
+const SHARED_METHODS: &str = r#"import io
+import time
 from typing import Callable, Protocol
 
 
@@ -2943,6 +2944,27 @@ def store(cache: Memory | Synced):
 
 async def synced_memory():
     store(SyncedMemory())  # EFF101 [heuristic]
+
+
+class MemoryLog(io.StringIO):
+    pass
+
+
+class DiskLog:
+    def flush(self):
+        time.sleep(1)
+
+
+def drain(log: MemoryLog | DiskLog):
+    log.flush()
+
+
+async def drain_disk():
+    drain(DiskLog())  # EFF101 [heuristic]
+
+
+async def drain_memory():
+    drain(MemoryLog())
 "#;
 
 #[test]
