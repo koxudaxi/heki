@@ -1041,6 +1041,13 @@
           "$ref": "#/$defs/OnlyReads",
           "description": "The container parameters the function only reads."
         },
+        "patches": {
+          "description": "The function's own calls of library rows that change state a test or a scope undoes\nlater (`pytest.MonkeyPatch.setattr`, `delitem`, `syspath_prepend`, ...), each with what\nthe library puts back. Absent for none.",
+          "items": {
+            "$ref": "#/$defs/PatchInfo"
+          },
+          "type": "array"
+        },
         "purity": {
           "$ref": "#/$defs/Purity",
           "description": "Whether the function is pure, and why heki cannot tell."
@@ -1303,6 +1310,57 @@
         "direct",
         "chain",
         "at"
+      ],
+      "type": "object"
+    },
+    "PatchInfo": {
+      "additionalProperties": false,
+      "description": "A call of a library row that changes state which is undone later, and what is undone.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Location",
+          "description": "Where the call is."
+        },
+        "call": {
+          "description": "The library function, as its call resolves (`pytest.MonkeyPatch.delitem`).",
+          "type": "string"
+        },
+        "key": {
+          "description": "The key or attribute name, when the call spells it as a string constant.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raising_false": {
+          "description": "Whether the call passes `raising=False`.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the call changes when heki can name it: the container (`sys.modules`, `os.environ`), the object a string target names, or the process state (`sys.path`, `cwd`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "undo": {
+          "description": "What is undone: `old-value` (the old value, or its absence, is recorded whatever it was), `if-present` (recorded only when the name is present: a delete of an absent name with `raising=False` records nothing, and what the code then adds under it stays), `whole` (the whole container is restored), or `scope` (every call on the object it yields is undone when the block exits).",
+          "enum": [
+            "old-value",
+            "if-present",
+            "whole",
+            "scope"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "call",
+        "at",
+        "target",
+        "key",
+        "undo",
+        "raising_false"
       ],
       "type": "object"
     },
