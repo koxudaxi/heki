@@ -2696,7 +2696,8 @@ async def tp_plain(session: requests.Session, url):
         ]
     );
     // Across modules: a decorator handing its class by keyword to a helper it imports from
-    // another module, and a mount in a test module, which production code does not see.
+    // another module, and a mount and a decorated class in test modules, which production code
+    // does not see.
     assert_eq!(
         check_files(
             "cat_session_handed_across_modules",
@@ -2716,6 +2717,10 @@ async def tp_plain(session: requests.Session, url):
                 (
                     "tests/test_client.py",
                     "import requests\n\n\nclass Fake(requests.adapters.BaseAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n    def close(self):\n        pass\n\n\ndef test_fetch():\n    session = requests.Session()\n    session.mount(\"https://\", Fake())\n"
+                ),
+                (
+                    "tests/test_quiet.py",
+                    "import requests\n\nfrom app.decorators import quiet\n\n\n@quiet\nclass Recorded(requests.Session):\n    pass\n"
                 ),
             ],
             "EFF101",
