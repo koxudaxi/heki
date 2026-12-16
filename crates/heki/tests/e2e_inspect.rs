@@ -5195,7 +5195,10 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     for symbol in ["m.adds", "m.spawn_later"] {
         let r = report(&p, symbol);
         assert_eq!(r["purity"]["verdict"], "pure", "{symbol}: {r:#}");
-        assert!(r["starts"].as_array().unwrap().is_empty(), "{symbol}: {r:#}");
+        assert!(
+            r["starts"].as_array().unwrap().is_empty(),
+            "{symbol}: {r:#}"
+        );
     }
     // The object returned whole, kept in an attribute it is loaded from, or in a global. A
     // thread made by a project factory, or handed in, runs what heki does not see here.
