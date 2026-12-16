@@ -2038,7 +2038,7 @@ impl Certainty {
     }
 }
 
-/// The calls of a function, as its inference types them ([`open_values::Calls`]).
+/// The values and calls of a function, as its inference types them ([`open_values::Typed`]).
 struct TypedCalls<'r, 'e, 'a> {
     engine: &'r Engine<'e, 'a>,
     facts: &'r [Fact],
@@ -2053,7 +2053,17 @@ impl TypedCalls<'_, '_, '_> {
     }
 }
 
-impl open_values::Calls for TypedCalls<'_, '_, '_> {
+impl open_values::Typed for TypedCalls<'_, '_, '_> {
+    fn inert(&self, var: VarId) -> bool {
+        let scalar = |t: &Ty| {
+            !t.members().is_empty()
+                && (t.members().iter()).all(|o| invokes::SCALARS.contains(&o.class.as_str()))
+        };
+        self.ty(var).is_some_and(|t| {
+            scalar(t) || matches!(self.engine.cx.items(Some(t)), Elem::Of(item) if scalar(&item))
+        })
+    }
+
     /// A call of a function or class outside the project's modules, also through its module
     /// (`itertools.chain(...)`), gives back what it reads of the objects it is handed by position
     /// (`iter(xs)`, `next(it, default)`, `enumerate(xs)`, `getattr(obj, name)`, `chain(a, b)`,

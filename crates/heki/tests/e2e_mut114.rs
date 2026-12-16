@@ -3887,6 +3887,8 @@ class Fast(Cached):
 
 class Catalog(abc.ABC):
     name: str
+    names: list[str]
+    start: int
     stores: list[Fast]
 
     def provider(self) -> Fast | None:
@@ -4093,6 +4095,30 @@ def deferred_tested(source):
                 local.items("k").append("v")
 
         return refresh
+
+
+def numbered_from(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for i, store in enumerate(local, source.start):
+            store.items(str(i)).append("v")
+
+
+def paired_names(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store, name in list(zip(local, source.names)):
+            store.items(name).append("v")
+
+
+def indexed(source, local: Fast):
+    if isinstance(source, Catalog):
+        by_name = {source.name: local}
+        by_name[source.name].items("k").append("v")
+
+
+def labeled(source, local: Fast, backup: Fast):
+    if isinstance(source, Catalog):
+        for name, store in [(source.name, local), ("backup", backup)]:
+            store.items(name).append("v")
 "#;
 
 /// A value read from one a true `isinstance` test of an ABC let through stays open where it is
@@ -4109,44 +4135,50 @@ def deferred_tested(source):
 /// same flows: the patterns, the item beside an open one in a tuple display, also one bound to a
 /// name, or in what iterating `zip` yields, a builtin call, a lambda capturing a new instance, a
 /// comprehension, a call handed the open value by keyword (`sorted(..., reverse=...)`) or a method
-/// looking it up (`registry.get(key, ...)`), and a call whose callee fixes a builtin scalar result
-/// (`str(...)`) beside an ordinary value in a display. What `enumerate(zip(...))` yields holds the
-/// open column and the other alike.
+/// looking it up (`registry.get(key, ...)`), a call whose callee fixes a builtin scalar result
+/// (`str(...)`) beside an ordinary value in a display, and an open value of a builtin scalar class
+/// or holding only such values (`enumerate(local, source.start)`, `zip(local, source.names)`, a
+/// key or a label read from it in a display). What `enumerate(zip(...))` yields holds the open
+/// column and the other alike.
 #[test]
 fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
     let p = Project::new("mut114_open_value_derived");
     p.write("derived.py", OPEN_VALUE_DERIVED);
     let expected: &[(&str, u64, &str)] = &[
-        ("pattern_union", 43, "heuristic"),
-        ("either_test", 50, "heuristic"),
-        ("unpacked", 56, "heuristic"),
-        ("first", 61, "heuristic"),
-        ("numbered", 67, "heuristic"),
-        ("grouped", 74, "heuristic"),
-        ("dynamic", 80, "heuristic"),
-        ("deferred.<locals>.<lambda>", 86, "heuristic"),
-        ("chained", 92, "heuristic"),
-        ("filtered", 97, "heuristic"),
-        ("gathered", 104, "heuristic"),
-        ("captured_pattern", 111, "heuristic"),
-        ("zipped", 117, "heuristic"),
-        ("iterated_itself", 122, "heuristic"),
-        ("grown", 129, "heuristic"),
-        ("paired", 136, "heuristic"),
-        ("chained_after", 142, "heuristic"),
-        ("pattern_one", 155, "exact"),
-        ("pattern_union_plain", 161, "exact"),
-        ("unpacked_beside", 167, "exact"),
-        ("first_plain", 172, "exact"),
-        ("deferred_plain.<locals>.<lambda>", 178, "exact"),
-        ("filtered_plain", 183, "exact"),
-        ("pair", 189, "exact"),
-        ("zipped_beside", 195, "exact"),
-        ("ordered", 201, "exact"),
-        ("looked_up", 206, "exact"),
-        ("zipped_counted", 212, "heuristic"),
-        ("seeded", 218, "exact"),
-        ("deferred_tested.<locals>.refresh", 228, "exact"),
+        ("pattern_union", 45, "heuristic"),
+        ("either_test", 52, "heuristic"),
+        ("unpacked", 58, "heuristic"),
+        ("first", 63, "heuristic"),
+        ("numbered", 69, "heuristic"),
+        ("grouped", 76, "heuristic"),
+        ("dynamic", 82, "heuristic"),
+        ("deferred.<locals>.<lambda>", 88, "heuristic"),
+        ("chained", 94, "heuristic"),
+        ("filtered", 99, "heuristic"),
+        ("gathered", 106, "heuristic"),
+        ("captured_pattern", 113, "heuristic"),
+        ("zipped", 119, "heuristic"),
+        ("iterated_itself", 124, "heuristic"),
+        ("grown", 131, "heuristic"),
+        ("paired", 138, "heuristic"),
+        ("chained_after", 144, "heuristic"),
+        ("pattern_one", 157, "exact"),
+        ("pattern_union_plain", 163, "exact"),
+        ("unpacked_beside", 169, "exact"),
+        ("first_plain", 174, "exact"),
+        ("deferred_plain.<locals>.<lambda>", 180, "exact"),
+        ("filtered_plain", 185, "exact"),
+        ("pair", 191, "exact"),
+        ("zipped_beside", 197, "exact"),
+        ("ordered", 203, "exact"),
+        ("looked_up", 208, "exact"),
+        ("zipped_counted", 214, "heuristic"),
+        ("seeded", 220, "exact"),
+        ("deferred_tested.<locals>.refresh", 230, "exact"),
+        ("numbered_from", 238, "exact"),
+        ("paired_names", 244, "exact"),
+        ("indexed", 250, "exact"),
+        ("labeled", 256, "exact"),
     ];
     // Before Python 3.12 a comprehension runs in a frame of its own, called with what it
     // iterates, instead of appending to a list in the function.

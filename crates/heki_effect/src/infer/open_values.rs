@@ -10,7 +10,7 @@ use crate::types::{Change, Container, Elem, Operands};
 /// The owner of the steps of [`open_values`].
 const OPEN_VALUES_OWNER: &str = "heki_effect::infer::open_values";
 
-/// A call an instruction makes ([`Calls::gives_back`]).
+/// A call an instruction makes ([`Typed::gives_back`]).
 pub(super) struct Call<'i> {
     /// The value called, or the receiver of the method called.
     pub(super) callee: VarId,
@@ -20,8 +20,11 @@ pub(super) struct Call<'i> {
     pub(super) args: &'i [VarId],
 }
 
-/// What [`open_values`] reads of the calls of the function, as its inference types them.
-pub(super) trait Calls {
+/// What [`open_values`] reads of the function's values and calls, as its inference types them.
+pub(super) trait Typed {
+    /// Whether `var` is of a builtin scalar class (`str`, `int`, ...), or holds only values of
+    /// them: no call through what it gives runs code of the project, so it passes no class on.
+    fn inert(&self, var: VarId) -> bool;
     /// Whether `call` gives back what it reads of its argument `arg`.
     fn gives_back(&self, call: &Call<'_>, arg: VarId) -> bool;
     /// Whether calling `callee` calls `zip`, whose items are tuples of an item of each argument,
@@ -38,13 +41,14 @@ pub(super) trait Calls {
 /// a display the function adds one to ([`added_to`]: `display_of(var)` is the display built in
 /// the function that `var` holds, with its kind). Where a true test decides the class of such a
 /// value (`decided_at(bb, var)`), what is read from it there rests on that test alone, and so
-/// does a phi's input a test decides on the edge it comes in by (`decided_input(phi, pred)`).
+/// does a phi's input a test decides on the edge it comes in by (`decided_input(phi, pred)`). An
+/// open value of a builtin scalar class passes nothing on ([`Typed::inert`]).
 pub(super) fn open_values(
     shape: &FnShape<'_>,
     open_at: impl Fn(BlockId, VarId) -> bool,
     decided_at: impl Fn(BlockId, VarId) -> bool,
     decided_input: impl Fn(VarId, BlockId) -> bool,
-    calls: &impl Calls,
+    calls: &impl Typed,
     open_read: impl Fn(&InstKind) -> bool,
     display_of: impl Fn(VarId) -> Option<(VarId, BuiltinKind)>,
 ) -> FxHashSet<VarId> {
@@ -108,7 +112,7 @@ pub(super) fn open_values(
                 starts.extend(inst.kind.dst());
             }
             let mut open = inst.kind.operands();
-            open.retain(|v| open_at(b.id, *v));
+            open.retain(|v| open_at(b.id, *v) && !calls.inert(*v));
             for v in open {
                 into(&inst.kind, v, &mut starts);
             }
@@ -135,7 +139,11 @@ pub(super) fn open_values(
     let budget = Budget::of_function(OPEN_VALUES_OWNER, f);
     let _ = reach(&budget, starts, next, |v| {
         open.insert(v);
-        Visit::<()>::Expand
+        if calls.inert(v) {
+            Visit::<()>::Prune
+        } else {
+            Visit::Expand
+        }
     });
     open
 }
@@ -147,7 +155,7 @@ enum MadeOf<'i> {
     /// This operand.
     One(VarId),
     /// The callee or receiver of the call, and each argument the call gives back
-    /// ([`Calls::gives_back`]).
+    /// ([`Typed::gives_back`]).
     Called(Call<'i>),
 }
 
