@@ -703,10 +703,14 @@ impl Extractor<'_> {
                     Named::Under(head) => ImportedName::Under(head),
                 })
                 .collect(),
+            // A name the call imports relative to a package (`level` past 0) is no module a
+            // caller's constant names by itself.
             None => {
-                let param = passed
-                    .var(slot(&loads.name))
-                    .and_then(|v| self.own_param(v));
+                let absolute = (loads.level.as_ref().and_then(|l| passed.var(slot(l))))
+                    .is_none_or(|level| self.shape.int_const(level) == Some(0));
+                let param = (passed.var(slot(&loads.name)))
+                    .and_then(|v| self.own_param(v))
+                    .filter(|_| absolute);
                 vec![param.map_or(ImportedName::Unknown, ImportedName::Param)]
             }
         };
@@ -717,9 +721,9 @@ impl Extractor<'_> {
 
     /// Add the module `name` that the import `by` at `span` imports to the function's fact.
     fn imported_at(&mut self, name: ImportedName, by: &str, span: Span) {
-        let chain = vec![Arc::new(self.hop(by.to_owned(), span))];
+        let import = self.hop(by.to_owned(), span);
         let imported = self.summary.imported.get_or_insert_default();
-        imported.add(name, chain);
+        imported.add_own(name, import);
     }
 
     /// When code of the function at `span` runs, as an import statement there would: never

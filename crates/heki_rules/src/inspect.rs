@@ -1190,12 +1190,15 @@ impl<'i> Builder<'_, 'i> {
     /// The modules the function with the summary `summary` and the parameters `params` may
     /// import ([`Imports`]).
     fn imports(&self, summary: &heki_effect::EffectSummary, params: &[String]) -> Imports {
-        use heki_effect::imports::ImportedName;
-        let none = heki_effect::imports::ImportedModules::default();
+        use heki_effect::imports::{ImportedModules, ImportedName};
+        let none = ImportedModules::default();
         let imported = summary.imported.as_deref().unwrap_or(&none);
+        let index = self.inputs.index;
+        let fact_of = |k: &FuncKey| index.summary(k)?.imported.as_deref();
         let modules = (imported.modules.iter())
             .filter_map(|m| {
-                let (import, calls) = m.chain.split_last()?;
+                let way = ImportedModules::way(m, fact_of);
+                let (import, calls) = way.split_last()?;
                 let module = match &m.name {
                     ImportedName::Module(name) => Some(name.clone()),
                     ImportedName::Under(_) => m.name.keys()?.pop(),

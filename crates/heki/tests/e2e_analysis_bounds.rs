@@ -19189,3 +19189,49 @@ fn imported_modules_stop_at_sixteen_and_keep_one_way_down_a_long_chain() {
         "{text}"
     );
 }
+
+/// A ring of `n` parsers calling each other, each importing a module of its own: the modules
+/// go round the cycle on passes of their own, so that past their limit the members may import
+/// more, while the facts the cycle settles first (purity, the parameters only read, what may be
+/// raised) stay what they are without the imports, in time linear in the ring.
+#[test]
+fn imported_modules_around_a_long_cycle_leave_its_other_facts() {
+    let source = |n: usize| {
+        let mut lines = Vec::new();
+        for i in 0..n {
+            lines.push(format!("def parse{i:03}(tokens):"));
+            lines.push(format!("    import codec{i:03}"));
+            if i > 0 {
+                lines.push("    if tokens[0] == \"up\":".to_owned());
+                lines.push(format!("        return parse{:03}(tokens[1:])", i - 1));
+            }
+            if i + 1 < n {
+                lines.push("    if tokens[0] == \"down\":".to_owned());
+                lines.push(format!("        return parse{:03}(tokens[1:])", i + 1));
+            }
+        }
+        lines.join("\n") + "\n"
+    };
+    let (small, large) = timed_linear(32, 256, |n| {
+        let p = Project::new(&format!("bounds_imported_cycle_{n}"));
+        p.write("m.py", &source(n));
+        let ((v, _), took) = common::timed(|| inspect_counted(&p, "m.parse000"));
+        let found = (
+            v["purity"]["verdict"].clone(),
+            v["only_reads"]["reads"].clone(),
+            v["raises"]["open"].clone(),
+            v["imports"]["modules"][0]["module"].clone(),
+        );
+        (found, took)
+    });
+    assert_eq!(
+        small,
+        (
+            json!("pure"),
+            json!({"tokens": ["item access"]}),
+            json!(false),
+            json!("codec000")
+        )
+    );
+    assert_eq!(large, small);
+}

@@ -4618,6 +4618,22 @@ else:
 
 def load_prefixed(name):
     return importlib.import_module(f"toy_{name}")
+
+
+def load_level(name):
+    return __import__(name, globals(), locals(), [], 1)
+
+
+def walk_a(name, depth):
+    import toy_a
+    if depth:
+        return walk_b(name, depth - 1)
+    return importlib.import_module(name)
+
+
+def walk_b(name, depth):
+    import toy_b
+    return walk_a(name, depth)
 "#;
 
 const IMPORTING_USE: &str = r#"from concurrent.futures import ProcessPoolExecutor
@@ -4661,6 +4677,10 @@ def defaulted():
 def twice():
     through("toy_twice")
     return run.load("toy_twice")
+
+
+def walk():
+    return run.walk_a("toy_c", 2)
 "#;
 
 /// Each module of `imports` as `name by at [chain] keys`, the name being the module, `<param>`,
@@ -4786,6 +4806,28 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
         imported(&report(&p, "pkg.use.defaulted")),
         [
             "toy_default by importlib.import_module at pkg/run.py:23 [36 pkg.run.load_default] toy_default"
+        ]
+    );
+    // A name imported relative to a package is no module a caller's constant names.
+    assert_eq!(
+        imported(&report(&p, "pkg.run.load_level")),
+        ["? by builtins.__import__ at pkg/run.py:58 [] "]
+    );
+    // Around a call cycle, each member's own imports and the other's.
+    assert_eq!(
+        imported(&report(&p, "pkg.run.walk_b")),
+        [
+            "toy_a by import at pkg/run.py:62 [70 pkg.run.walk_a] toy_a",
+            "toy_b by import at pkg/run.py:69 [] toy_b",
+            "<name> by importlib.import_module at pkg/run.py:65 [70 pkg.run.walk_a] ",
+        ]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.use.walk")),
+        [
+            "toy_a by import at pkg/run.py:62 [45 pkg.run.walk_a] toy_a",
+            "toy_b by import at pkg/run.py:69 [45 pkg.run.walk_a, 64 pkg.run.walk_b] toy_b",
+            "toy_c by importlib.import_module at pkg/run.py:65 [45 pkg.run.walk_a] toy_c",
         ]
     );
     // Of two ways to one module, the shorter one, also when it comes second.
