@@ -16931,6 +16931,36 @@ fn searches_past_allowed_helpers_pay_for_the_callees_they_check() {
     );
 }
 
+/// `classes` classes `Model{i}` with the fields `id` and `token`, each with a scope function
+/// reading `id` off a parameter of unknown class, under a boundary forbidding the reads of every
+/// field of the family, allowing `id` of every class and `token` of one, and judging its
+/// allowances.
+fn reads_of_one_name_on_unknown_objects(classes: usize) -> Project {
+    let p = Project::new(&format!("bounds_unknown_reads_{classes}"));
+    let models: String = (0..classes)
+        .map(|i| {
+            format!(
+                "class Model{i}:\n    id: int\n    token: str\n\n\ndef read{i}(row):\n    return row.id\n\n\n"
+            )
+        })
+        .collect();
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"export\"\nscopes = [\"m.read*\"]\nforbid-reads = [\"Model*.*\"]\nallow-reads = [\"Model*.id\", \"Model0.token\"]\nunresolved = \"report\"\nunused-allowances = \"warning\"\n",
+    )
+    .write("m.py", &models);
+    p
+}
+
+/// Each read of `id` on an object of unknown class is one the allowances cover for every class
+/// of the family: the allowances naming the name for one of its classes are found once, not
+/// once per read.
+#[test]
+fn reads_of_one_name_on_unknown_objects_find_the_allowances_they_use_once() {
+    let found = check_linear(2_000, reads_of_one_name_on_unknown_objects);
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// A standard-library stub tree of `builtins` and `modules`, and the rows the declaration
 /// reader gives for it (`heki dump-library-types --stdlib`).
 fn library_rows(name: &str, modules: &[(String, String)]) -> Vec<String> {

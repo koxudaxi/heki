@@ -1485,6 +1485,13 @@ struct Boundary {
     /// Whether the allowances name the member (`None`: any member) for every class of an
     /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
     covered: RefCell<FxHashMap<CoverKey, bool>>,
+    /// The allowances naming the member for some class of an entry's family, by the same key:
+    /// what an access on an object of unknown class that the allowances cover marks, found once
+    /// for the check ([`Self::allows_unresolved`]). Thousands of reads of one name would
+    /// otherwise each ask every allowance about every class of a family of thousands.
+    allowing: RefCell<FxHashMap<CoverKey, Vec<usize>>>,
+    /// A step for each class of an entry's family and allowance [`Self::allowing`] asks about.
+    allowing_steps: Budget,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -1914,6 +1921,8 @@ impl Boundary {
             scopes_held,
             place,
             covered: RefCell::default(),
+            allowing: RefCell::default(),
+            allowing_steps: Budget::unmetered("eff_rules::Boundary::allowing"),
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
@@ -2210,8 +2219,21 @@ impl Boundary {
             })
         };
         if allows && marks.is_on() {
-            let classes = entries.iter().flat_map(|t| &t.classes);
-            classes.for_each(|c| mark(MemberHolder::Class(c)));
+            let mut allowing = self.allowing.borrow_mut();
+            for t in &entries {
+                let key = (list, t.text.clone(), attr.map(str::to_owned));
+                let positions = allowing.entry(key).or_insert_with(|| {
+                    self.allowing_steps.take(t.classes.len() * allowances.len());
+                    let names = |a: &ContractTarget| {
+                        (t.classes.iter()).any(|c| a.allows_member(MemberHolder::Class(c), attr))
+                    };
+                    (allowances.iter().enumerate())
+                        .filter(|(_, a)| names(a))
+                        .map(|(position, _)| position)
+                        .collect()
+                });
+                positions.iter().for_each(|&position| marks.set(position));
+            }
         }
         allows
     }
@@ -2335,7 +2357,7 @@ impl Boundary {
 }
 
 /// An allowance list, an entry's text, and a member (`None`: any member) of
-/// [`Boundary::covered`].
+/// [`Boundary::covered`] and [`Boundary::allowing`].
 type CoverKey = (AllowList, String, Option<String>);
 
 /// An entry of a boundary by its list and its place there ([`BoundaryContract::read_entries`],
