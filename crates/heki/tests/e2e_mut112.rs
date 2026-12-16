@@ -3014,7 +3014,8 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 /// from a global the function rebinds first, one whose result the function keeps, a `pop` a
 /// `dict` subclass replaces, in its body or after it, a cache the callee fills with an object
 /// another global holds before reading it back, or with a new object it stores in another global
-/// as well, and a result the caller stores elsewhere before the removal.
+/// as well (also through `setdefault`), and a result the caller stores elsewhere before the
+/// removal.
 const REMOVED_FROM_THE_CACHE: &str = r#"from typing import cast
 
 _context = {}
@@ -3301,6 +3302,36 @@ def refill_kept(fresh, ip):
     hosts = _kept_twice(fresh)
     _context.pop("hosts", None)
     hosts.setdefault(ip, [])
+
+
+_all = []
+
+
+def _batched(fresh):
+    if fresh:
+        return {}
+    batch = {}
+    _all.append(batch)
+    return _context.setdefault("hosts", batch)
+
+
+def add_batched(fresh, ip):
+    hosts = _batched(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _defaulted(fresh):
+    if fresh:
+        return {}
+    _context.setdefault("hosts", _defaults["hosts"])
+    return _context["hosts"]
+
+
+def add_defaulted(fresh, ip):
+    hosts = _defaulted(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
 "#;
 
 const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
@@ -3341,6 +3372,8 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
             d(s, 259, "refill", "hosts"),
             d(s, 266, "rollover", "hosts"),
             d(s, 286, "refill_kept", "hosts"),
+            d(s, 303, "add_batched", "hosts"),
+            d(s, 316, "add_defaulted", "hosts"),
         ],
         "{diags:#?}"
     );

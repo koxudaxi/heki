@@ -840,14 +840,20 @@ fn item_key<'i>(
         InstKind::MethodCall { method, args, .. }
             if method != "setdefault" || args.get(1).is_none_or(|d| fresh(*d)) =>
         {
-            match defs.get(args.first()?).map(|i| &i.kind) {
-                Some(InstKind::Const {
-                    literal: heki_ir::ConstLiteral::Str(k),
-                    ..
-                }) => Some(k.as_str()),
-                _ => None,
-            }
+            str_const(defs, *args.first()?)
         }
+        _ => None,
+    }
+}
+
+/// The text of the string literal the value `var` holds (`"hosts"`): the key an item method
+/// (`get`, `pop`, `setdefault`) names.
+pub(crate) fn str_const<'i>(defs: &FxHashMap<VarId, &'i Inst>, var: VarId) -> Option<&'i str> {
+    match defs.get(&var).map(|i| &i.kind) {
+        Some(InstKind::Const {
+            literal: heki_ir::ConstLiteral::Str(k),
+            ..
+        }) => Some(k.as_str()),
         _ => None,
     }
 }
