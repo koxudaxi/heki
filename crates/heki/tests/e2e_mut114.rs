@@ -4222,6 +4222,9 @@ class Catalog(abc.ABC):
     def provider(self) -> Fast:
         return Fast()
 
+    def fill(self, found: list[Fast]) -> None:
+        found.append(self.store)
+
 
 class Plain:
     stores: list[Fast]
@@ -4234,13 +4237,18 @@ class Registry(dict[str, Fast]):
     pass
 
 
-def keep(store: Fast) -> Fast:
-    return store
-
-
 def add(found, store=None):
     found.append(store)
     raise ValueError
+
+
+def add_at(found, store):
+    found.insert(0, store)
+
+
+def check(found, stores):
+    if len(found) > len(stores[0].items("k")):
+        raise ValueError
 
 
 def chosen(source):
@@ -4288,9 +4296,25 @@ def named(source):
         dict(main=source.store)["main"].items("k").append("v")
 
 
-def kept(source):
+def inserted(source, local: Fast):
     if isinstance(source, Catalog):
-        keep(source.store).items("k").append("v")
+        found = [local]
+        add_at(found, source.store)
+        found[0].items("k").append("v")
+
+
+def handed(source, local: Fast, handler):
+    if isinstance(source, Catalog):
+        found = [local]
+        handler(found, source.store)
+        found[0].items("k").append("v")
+
+
+def filled(source, local: Fast):
+    if isinstance(source, Catalog):
+        found = [local]
+        source.fill(found)
+        found[0].items("k").append("v")
 
 
 def indirect(source):
@@ -4339,9 +4363,11 @@ def named_plain(source, local: Fast):
         dict(main=local)["main"].items(source.name).append("v")
 
 
-def kept_plain(source, local: Fast):
+def checked(source, local: Fast):
     if isinstance(source, Catalog):
-        keep(local).items(source.name).append("v")
+        found = [local]
+        check(found, source.stores)
+        found[0].items("k").append("v")
 
 
 def indirect_plain(source):
@@ -4376,16 +4402,17 @@ def elsewhere_plain(source):
 "#;
 
 /// A value read from one a true `isinstance` test of an ABC let through stays open where a call
-/// is handed it, by position or by keyword, and gives it back: a library method of a display
-/// (`found.get(key, default)`, `kept.intersection(...)`), one a project `dict` subclass inherits
-/// (`registry.pop(key, default)`), a library class (`dict(main=...)`), and a project function
-/// returning its argument. It stays open in the scope of a generator expression iterating it,
-/// in a display handed beside it to a project function that appends it there (also where that
-/// function then raises and the caller catches it), and in what a function returns of a value
-/// its own test left open, for a caller in the same module or in another one. The same flows
-/// keep the claim exact for a value of an ordinary class, an open value of a builtin scalar class
-/// (a key, a label) beside one, and a true test of an ordinary class inside the generator
-/// expression.
+/// of library code is handed it, by position or by keyword, and gives it back: a method of a
+/// display (`found.get(key, default)`, `kept.intersection(...)`), one a project `dict` subclass
+/// inherits (`registry.pop(key, default)`), a library class (`dict(main=...)`). It stays open in
+/// the scope of a generator expression iterating it, in a display handed beside it to a project
+/// function that appends or inserts it (also where that function then raises and the caller
+/// catches it), to a callable of unknown class, or to a method of the open value itself, and in
+/// what a function returns of a value its own test left open, for a caller in the same module or
+/// in another one. The same flows keep the claim exact for a value of an ordinary class, an open
+/// value of a builtin scalar class (a key, a label) beside one, a display handed beside an open
+/// value to a project function that only reads what it is handed, and a true test of an ordinary
+/// class inside the generator expression.
 #[test]
 fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() {
     let p = Project::new("mut114_open_value_handed");
@@ -4394,30 +4421,32 @@ fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() 
     let expected: &[(&str, &str, u64, &str)] = &[
         ("caller.py", "elsewhere", 5, "heuristic"),
         ("caller.py", "elsewhere_plain", 9, "exact"),
-        ("handed.py", "summed.<locals>.<genexpr>", 58, "heuristic"),
-        ("handed.py", "defaulted", 64, "heuristic"),
-        ("handed.py", "shared", 70, "heuristic"),
-        ("handed.py", "popped", 75, "heuristic"),
-        ("handed.py", "numbered_pairs", 81, "heuristic"),
-        ("handed.py", "named", 86, "heuristic"),
-        ("handed.py", "kept", 91, "heuristic"),
-        ("handed.py", "indirect", 95, "heuristic"),
-        ("handed.py", "recovered", 104, "heuristic"),
-        ("handed.py", "replaced", 111, "heuristic"),
-        ("handed.py", "summed_plain.<locals>.<genexpr>", 116, "exact"),
+        ("handed.py", "summed.<locals>.<genexpr>", 66, "heuristic"),
+        ("handed.py", "defaulted", 72, "heuristic"),
+        ("handed.py", "shared", 78, "heuristic"),
+        ("handed.py", "popped", 83, "heuristic"),
+        ("handed.py", "numbered_pairs", 89, "heuristic"),
+        ("handed.py", "named", 94, "heuristic"),
+        ("handed.py", "inserted", 101, "heuristic"),
+        ("handed.py", "handed", 108, "heuristic"),
+        ("handed.py", "filled", 115, "heuristic"),
+        ("handed.py", "indirect", 119, "heuristic"),
+        ("handed.py", "recovered", 128, "heuristic"),
+        ("handed.py", "replaced", 135, "heuristic"),
+        ("handed.py", "summed_plain.<locals>.<genexpr>", 140, "exact"),
         (
             "handed.py",
             "summed_tested.<locals>.<genexpr>",
-            121,
+            145,
             "exact",
         ),
-        ("handed.py", "defaulted_plain", 127, "exact"),
-        ("handed.py", "popped_plain", 132, "exact"),
-        ("handed.py", "named_plain", 137, "exact"),
-        ("handed.py", "kept_plain", 142, "exact"),
-        ("handed.py", "indirect_plain", 146, "exact"),
-        ("handed.py", "recovered_plain", 155, "exact"),
-        ("handed.py", "replaced_plain", 162, "exact"),
+        ("handed.py", "defaulted_plain", 151, "exact"),
+        ("handed.py", "popped_plain", 156, "exact"),
+        ("handed.py", "named_plain", 161, "exact"),
+        ("handed.py", "checked", 168, "exact"),
+        ("handed.py", "indirect_plain", 172, "exact"),
+        ("handed.py", "recovered_plain", 181, "exact"),
+        ("handed.py", "replaced_plain", 188, "exact"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let mut reports: Vec<(&str, &str, u64, &str)> = diags
@@ -4431,7 +4460,7 @@ fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() 
             )
         })
         .collect();
-    reports.sort_unstable();
+    reports.sort_unstable_by_key(|r| (r.0, r.2));
     assert_eq!(reports, expected, "{diags:#?}");
 }
 

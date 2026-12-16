@@ -20,6 +20,8 @@ pub(super) struct Call<'i> {
     pub(super) args: &'i [VarId],
     /// The keyword arguments, `None` for an unpacked mapping (`**kw`).
     pub(super) kwargs: &'i [(Option<String>, VarId)],
+    /// The index of the first positional argument unpacked with `*`.
+    pub(super) star_from: Option<u8>,
 }
 
 impl Call<'_> {
@@ -30,19 +32,16 @@ impl Call<'_> {
 }
 
 /// What a call runs, as far as what it gives back of what it is handed goes ([`Typed::runs`]).
-/// Each but [`Runs::Scalar`] may give back what it reads of each argument, by position or by
-/// keyword: a library function as the builtins heki types do (`next(it, default)`,
-/// `found.get(key, default)`), a function of the project as what it returns may be what it is
-/// handed (`return store`).
 #[derive(PartialEq, Eq)]
 pub(super) enum Runs {
-    /// Code outside the project.
+    /// Code outside the project that gives back what it reads of each argument, by position or
+    /// by keyword, as the builtins heki types do (`next(it, default)`, `found.get(key, default)`).
     Outside,
     /// Code outside the project that fixes the class of what it gives to a builtin scalar,
     /// whatever it is handed.
     Scalar,
-    /// Code of the project, or code heki does not resolve: it may also add what it is handed to
-    /// a container it is handed too.
+    /// Code of the project, or code heki does not resolve: it may add what it is handed to a
+    /// container it is handed too ([`Typed::keeps`]).
     Other,
 }
 
@@ -53,6 +52,9 @@ pub(super) trait Typed {
     fn inert(&self, var: VarId) -> bool;
     /// What `call` runs.
     fn runs(&self, call: &Call<'_>) -> Runs;
+    /// Whether `call`, of code of the project or code heki does not resolve ([`Runs::Other`]),
+    /// may keep its argument `arg`: store it or hand it to another call.
+    fn keeps(&self, call: &Call<'_>, arg: VarId) -> bool;
     /// Whether calling `callee` calls `zip`, whose items are tuples of an item of each argument,
     /// by position.
     fn zips(&self, callee: VarId) -> bool;
@@ -112,7 +114,7 @@ pub(super) fn open_values(
     let flows = |made: &MadeOf<'_>, v: VarId| match made {
         MadeOf::One(from) => *from == v,
         MadeOf::Every => true,
-        MadeOf::Called(call) => call.callee == v || calls.runs(call) != Runs::Scalar,
+        MadeOf::Called(call) => call.callee == v || calls.runs(call) == Runs::Outside,
     };
     // The values `kind` makes of its operand `v`.
     let into = |kind: &InstKind, v: VarId, out: &mut Vec<VarId>| {
@@ -212,16 +214,23 @@ fn made_from(kind: &InstKind) -> Option<(VarId, MadeOf<'_>)> {
             callee_var: Some(callee),
             args,
             kwargs,
+            star_from,
             ..
-        } => (*dst, *callee, None, (args, kwargs)),
+        } => (*dst, *callee, None, (args, kwargs, *star_from)),
         InstKind::MethodCall {
             dst,
             recv,
             method,
             args,
             kwargs,
+            star_from,
             ..
-        } => (*dst, *recv, Some(method.as_str()), (args, kwargs)),
+        } => (
+            *dst,
+            *recv,
+            Some(method.as_str()),
+            (args, kwargs, *star_from),
+        ),
         _ => return read_through_class(kind).map(|(dst, from)| (dst, MadeOf::One(from))),
     };
     let call = Call {
@@ -229,6 +238,7 @@ fn made_from(kind: &InstKind) -> Option<(VarId, MadeOf<'_>)> {
         method,
         args: args.0,
         kwargs: args.1,
+        star_from: args.2,
     };
     Some((dst, MadeOf::Called(call)))
 }
@@ -249,8 +259,8 @@ fn added_to(
 
 /// The displays built in the function (`display_of`) that `call`, handed the open value `v`
 /// (as its callee, its receiver or an argument), is handed as arguments, where it runs code that
-/// may add `v` to them ([`Runs::Other`]: `register(found, item=source.store)` appending its
-/// `item` to `found`).
+/// may add `v` to them ([`Runs::Other`], [`Typed::keeps`]: `register(found, item=source.store)`
+/// appending its `item` to `found`). An open callee or receiver may run any code.
 fn handed_with(
     call: &Call<'_>,
     v: VarId,
@@ -260,9 +270,10 @@ fn handed_with(
     let displays: Vec<VarId> = (call.handed().filter(|a| *a != v))
         .filter_map(|a| Some(display_of(a)?.0))
         .collect();
+    let keeps = || call.callee == v || calls.keeps(call, v);
     match calls.runs(call) {
-        Runs::Other => displays,
-        Runs::Outside | Runs::Scalar => Vec::new(),
+        Runs::Other if keeps() => displays,
+        _ => Vec::new(),
     }
 }
 

@@ -2244,6 +2244,40 @@ impl open_values::Typed for TypedCalls<'_, '_, '_> {
         }
     }
 
+    /// A call of code heki does not resolve may keep any argument. A call of functions of the
+    /// project keeps one where a function stores the parameter it binds or hands it to another
+    /// call ([`resolver::FunctionDecl::passes_params`]: `found.append(item)`), or where no
+    /// declared parameter binds it (`*args`, `**kwargs`, an argument past an unpacked one).
+    fn keeps(&self, call: &open_values::Call<'_>, arg: VarId) -> bool {
+        let cx = self.engine.cx;
+        let callee = self.ty(call.callee).and_then(Ty::val);
+        let resolved = match call.method {
+            None => cx.resolve_call(callee.as_ref()),
+            Some(method) => cx.resolve_method(callee.as_ref(), method),
+        };
+        let position = (call.args.iter().position(|a| *a == arg))
+            .and_then(|i| u8::try_from(i).ok())
+            .filter(|i| call.star_from.is_none_or(|s| *i < s));
+        let keyword = (call.kwargs.iter()).find_map(|(k, a)| (*a == arg).then_some(k.as_deref()));
+        // The parameter `arg` binds in `d`, the receiver first where the call binds it.
+        let param = |d: &resolver::FunctionDecl, first: u8| match position {
+            Some(i) => Some(i.saturating_add(first)).filter(|p| *p < d.positional_params),
+            None => (keyword.flatten())
+                .and_then(|name| d.param_names.iter().position(|n| n == name))
+                .and_then(|p| u8::try_from(p).ok())
+                .filter(|p| *p >= d.positional_only && *p < d.named_params),
+        };
+        resolved.into_project().is_none_or(|(keys, binds)| {
+            keys.iter().any(|key| {
+                cx.project.function_decl(key).is_none_or(|d| {
+                    param(d, u8::from(binds)).is_none_or(|p| {
+                        (d.passes_params.checked_shr(p.into())).is_none_or(|m| m & 1 == 1)
+                    })
+                })
+            })
+        })
+    }
+
     fn zips(&self, callee: VarId) -> bool {
         matches!(self.ty(callee), Some(Ty::Ref(fqn)) if fqn == ZIP)
     }
