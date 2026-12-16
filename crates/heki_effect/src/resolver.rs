@@ -302,6 +302,12 @@ pub const DISPATCH_CLASS_LIMIT: usize = 64;
 /// look up, so a class with hundreds of such parts and hundreds of names would take their product.
 const SUPER_TAIL_LIMIT: usize = 32;
 
+/// The most MROs a class may have at run time that heki lists, one per combination of the
+/// `class` statements of the classes along them ([`ProjectDecls::mros_on_paths`]). A platform
+/// or version switch makes two of one class. Past the limit, a base heki knows nothing of stands
+/// for the rest.
+const PATH_MRO_LIMIT: usize = 16;
+
 /// Upper bound on re-export alias chasing (`pkg.__init__` re-exporting `pkg.sub.Foo`).
 const MAX_ALIAS_CHASE: usize = 8;
 
@@ -5157,7 +5163,10 @@ pub struct ProjectDecls {
     /// The MROs computed so far, by how the bases are named (`Self::mro`,
     /// `Self::declared_mro`) and class; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
-    mros: KeptAnswers<(Chase, String), Arc<[String]>>,
+    mros: KeptAnswers<(Chase, String), KeptMro>,
+    /// The MROs of [`Self::mros_on_paths`] so far for the classes with more than one, by how the
+    /// bases are named and class, cleared with the indexes they read.
+    path_mros: KeptAnswers<(Chase, String), PathMros>,
     /// One shared [`crate::ClassLine`] per class (`Self::lineage`); cleared with the indexes.
     lines: RwLock<Metered<FxHashMap<String, crate::SharedLine>, tables::Lines>>,
     /// The answers of [`Self::class_str_constant`] so far, by class, name, whether the object
@@ -5191,6 +5200,9 @@ pub struct ProjectDecls {
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
     first_definitions: KeptAnswers<(Chase, String, String, bool), Lookup>,
+    /// The lookups of [`Self::lookups_on_paths`] along the MROs past the first so far, for the
+    /// classes with more than one, keyed and cleared as `first_definitions`.
+    path_lookups: KeptAnswers<(Chase, String, String, bool), Arc<[Lookup]>>,
     /// The answers of [`Self::family_private`] so far, by class; cleared with the indexes.
     private_families: KeptAnswers<String, bool>,
     /// The answers of [`Self::super_definitions`] so far, by owner, name, and asker; cleared with
@@ -5599,6 +5611,35 @@ type SuperFinds = Option<Arc<[SuperLookup]>>;
 /// ([`ProjectDecls::first_subclasses_of_both`]).
 type FirstOfBoth = Option<Arc<[String]>>;
 
+/// An MRO [`ProjectDecls::mro_with`] keeps: the order, and whether a class along it has other
+/// `class` statements than its last ([`ClassDecl::other_bases`]).
+#[derive(Debug, Clone)]
+struct KeptMro {
+    order: Arc<[String]>,
+    switched: bool,
+}
+
+/// The MROs a class with other `class` statements may have at run time
+/// ([`ProjectDecls::mros_on_paths`]).
+type PathMros = Arc<[Arc<[String]>]>;
+
+/// The MROs an instance of a class may have at run time ([`ProjectDecls::mros_on_paths`]).
+enum OnPaths {
+    /// The one its classes' last `class` statements make.
+    One(Arc<[String]>),
+    /// That one first, then one per other combination of their statements.
+    Many(PathMros),
+}
+
+impl OnPaths {
+    fn all(&self) -> &[Arc<[String]>] {
+        match self {
+            Self::One(order) => std::slice::from_ref(order),
+            Self::Many(orders) => orders,
+        }
+    }
+}
+
 impl ProjectDecls {
     pub fn new(modules: impl IntoIterator<Item = impl Into<Arc<ModuleDecls>>>) -> Self {
         let mut out = Self::default();
@@ -5679,6 +5720,7 @@ impl ProjectDecls {
             families,
             recorder: Default::default(),
             mros: Default::default(),
+            path_mros: Default::default(),
             lines: Default::default(),
             class_constants: Default::default(),
             attr_joins: Default::default(),
@@ -5690,6 +5732,7 @@ impl ProjectDecls {
             overriding: Default::default(),
             first_of_both: Default::default(),
             first_definitions: Default::default(),
+            path_lookups: Default::default(),
             private_families: Default::default(),
             super_runs: Default::default(),
             super_lookups: Default::default(),
@@ -5964,7 +6007,9 @@ impl ProjectDecls {
     /// those: a lookup while the indexes are built answers as it did with what was built then.
     fn forget_class_reads(&mut self) {
         self.mros.clear();
+        self.path_mros.clear();
         self.first_definitions.clear();
+        self.path_lookups.clear();
         self.attr_reads.clear();
     }
 
@@ -10283,28 +10328,117 @@ impl ProjectDecls {
     /// reads is built again ([`Self::forget_class_reads`]): the call sites on a class deep in a
     /// long chain of bases walk the chain once.
     fn mro_with(&self, class: &str, how: Chase) -> Arc<[String]> {
+        self.kept_mro(class, how).order
+    }
+
+    /// [`Self::mro_with`] with whether a class along it has other `class` statements.
+    fn kept_mro(&self, class: &str, how: Chase) -> KeptMro {
         let class = self.canonical(class);
-        let linearize = || -> Arc<[String]> {
-            let (order, multiple) = self.depth_first_bases(&class, how);
-            // Without multiple inheritance, the depth-first order is the linearization.
-            if !multiple {
-                return order.into();
-            }
-            let mut done = FxHashMap::default();
-            (self.c3(&class, how, &mut done, &mut Vec::new()))
-                .unwrap_or(order)
-                .into()
-        };
+        let linearize = || self.linearize(&class, how, &[]);
         self.kept(&self.mros, (how, class.clone()), linearize)
     }
 
+    /// The MRO of the canonical class `class` with the bases chased as `how` says, each class
+    /// taking the bases of the `class` statement `picked` names for it ([`Self::statement_bases`]).
+    fn linearize(&self, class: &str, how: Chase, picked: &[(String, usize)]) -> KeptMro {
+        let (order, multiple, switched) = self.depth_first_bases(class, how, picked);
+        // Without multiple inheritance, the depth-first order is the linearization.
+        let order = if multiple {
+            let mut done = FxHashMap::default();
+            (self.c3(class, how, picked, &mut done, &mut Vec::new())).unwrap_or(order)
+        } else {
+            order
+        };
+        KeptMro {
+            order: order.into(),
+            switched,
+        }
+    }
+
+    /// The bases of the project class `class` chased as `how` says: those of its `class`
+    /// statement that `picked` names (an index into [`ClassDecl::other_bases`], the last
+    /// statement past them), else those of its last statement ([`ClassDecl::bases`]), with
+    /// whether it has other statements. `None` for a class outside the project.
+    fn statement_bases(
+        &self,
+        class: &str,
+        how: Chase,
+        picked: &[(String, usize)],
+    ) -> Option<(Vec<String>, bool)> {
+        let decl = self.class(class)?;
+        let statement = (picked.iter().find(|(c, _)| c == class))
+            .and_then(|(_, at)| decl.other_bases.get(*at))
+            .unwrap_or(&decl.bases);
+        let bases = statement.iter().map(|b| self.chase(b, how)).collect();
+        Some((bases, !decl.other_bases.is_empty()))
+    }
+
+    /// Every MRO an instance of `class` may have at run time with the bases chased as `how`
+    /// says: [`Self::mro_with`]'s first, then one for each other combination of the `class`
+    /// statements the module ran of the classes along them (a platform or version switch,
+    /// [`ClassDecl::other_bases`]), the first again where another combination gives it (its
+    /// classes are not all their last statements' there). Past [`PATH_MRO_LIMIT`] combinations,
+    /// the class followed by a base heki knows nothing of ([`UNKNOWN_BASE`]) stands for those it
+    /// does not list. Kept as the MRO is.
+    fn mros_on_paths(&self, class: &str, how: Chase) -> OnPaths {
+        let kept = self.kept_mro(class, how);
+        if !kept.switched {
+            return OnPaths::One(kept.order);
+        }
+        let class = self.canonical(class);
+        OnPaths::Many(self.kept(&self.path_mros, (how, class.clone()), || {
+            // The classes with other statements found so far, each with its count of them. Each
+            // round finds one more at least, doubling the combinations, so the rounds end before
+            // the limit does.
+            let mut switched: Vec<(String, usize)> = Vec::new();
+            let mut orders: Vec<Arc<[String]>> = vec![kept.order];
+            for _ in 0..=PATH_MRO_LIMIT.ilog2() {
+                let known = switched.len();
+                for c in orders.iter().flat_map(|o| o.iter()) {
+                    let statements = self.class(c).map_or(1, |d| d.other_bases.len() + 1);
+                    if statements > 1 && !switched.iter().any(|(s, _)| s == c) {
+                        switched.push((c.clone(), statements));
+                    }
+                }
+                if switched.len() == known {
+                    break;
+                }
+                let combinations =
+                    (switched.iter()).fold(1usize, |all, (_, n)| all.saturating_mul(*n));
+                if combinations > PATH_MRO_LIMIT {
+                    orders.push([class.clone(), format!("{UNKNOWN_BASE} {class} paths>")].into());
+                    break;
+                }
+                // Combination 0 takes every last statement: the order of `kept` stays first.
+                orders.clear();
+                for combination in 0..combinations {
+                    let mut rest = combination;
+                    let picked: Vec<(String, usize)> = (switched.iter())
+                        .map(|(c, n)| {
+                            let at = n - 1 - rest % n;
+                            rest /= n;
+                            (c.clone(), at)
+                        })
+                        .collect();
+                    let order = self.linearize(&class, how, &picked).order;
+                    if combination == 0 || !orders[1..].contains(&order) {
+                        orders.push(order);
+                    }
+                }
+            }
+            orders.into()
+        }))
+    }
+
     /// [`Self::mro`] by C3: `class` followed by the merge of its bases' linearizations and the
-    /// list of its bases. `done` holds the linearizations computed so far, `open` the classes
-    /// being linearized (a cycle has none).
+    /// list of its bases, each class with the bases of the `class` statement `picked` names for
+    /// it. `done` holds the linearizations computed so far, `open` the classes being linearized
+    /// (a cycle has none).
     fn c3(
         &self,
         class: &str,
         how: Chase,
+        picked: &[(String, usize)],
         done: &mut FxHashMap<String, Vec<String>>,
         open: &mut Vec<String>,
     ) -> Option<Vec<String>> {
@@ -10314,14 +10448,11 @@ impl ProjectDecls {
         if open.iter().any(|c| c == class) {
             return None;
         }
-        let bases: Vec<String> = self
-            .class(class)
-            .map(|d| d.bases.iter().map(|b| self.chase(b, how)).collect())
-            .unwrap_or_default();
+        let bases = (self.statement_bases(class, how, picked)).map_or_else(Vec::new, |(b, _)| b);
         open.push(class.to_owned());
         let mut seqs: Vec<std::collections::VecDeque<String>> = Vec::new();
         for base in &bases {
-            seqs.push(self.c3(base, how, done, open)?.into());
+            seqs.push(self.c3(base, how, picked, done, open)?.into());
         }
         open.pop();
         seqs.push(bases.into());
@@ -10350,26 +10481,31 @@ impl ProjectDecls {
         Some(out)
     }
 
-    /// Depth-first, left-to-right base order (project and external classes), and whether a
-    /// class along it has more than one base.
-    fn depth_first_bases(&self, class: &str, how: Chase) -> (Vec<String>, bool) {
+    /// Depth-first, left-to-right base order (project and external classes), each class with the
+    /// bases of the `class` statement `picked` names for it, with whether a class along it has
+    /// more than one base and whether one has other `class` statements.
+    fn depth_first_bases(
+        &self,
+        class: &str,
+        how: Chase,
+        picked: &[(String, usize)],
+    ) -> (Vec<String>, bool, bool) {
         let mut out = Vec::new();
-        let mut multiple = false;
+        let (mut multiple, mut switched) = (false, false);
         let mut seen = FxHashSet::default();
         let mut stack = vec![class.to_owned()];
         while let Some(c) = stack.pop() {
             if !seen.insert(c.clone()) {
                 continue;
             }
-            if let Some(decl) = self.class(&c) {
-                multiple |= decl.bases.len() > 1;
-                for base in decl.bases.iter().rev() {
-                    stack.push(self.chase(base, how));
-                }
+            if let Some((bases, other)) = self.statement_bases(&c, how, picked) {
+                multiple |= bases.len() > 1;
+                switched |= other;
+                stack.extend(bases.into_iter().rev());
             }
             out.push(c);
         }
-        (out, multiple)
+        (out, multiple, switched)
     }
 
     /// Whether calling the class `class` may return an existing instance, or one of another
@@ -10856,11 +10992,47 @@ impl ProjectDecls {
     fn first_lookup(&self, class: &str, name: &str, skip_self: bool, how: Chase) -> Lookup {
         let key = (how, self.canonical(class), name.to_owned(), skip_self);
         self.kept(&self.first_definitions, key, || {
-            let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
-            // Unmetered: one step per class of the MRO, once per class and name.
-            let mro = self.mro_with(class, how);
-            let classes = mro.iter().skip(usize::from(skip_self));
-            self.first_binding(classes.inspect(|_| _ = budget.take(1)), name)
+            self.lookup_along(&self.mro_with(class, how), name, skip_self)
+        })
+    }
+
+    /// [`Self::first_lookup`] along the MRO `mro`, past its first class with `skip_self`.
+    fn lookup_along(&self, mro: &[String], name: &str, skip_self: bool) -> Lookup {
+        let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
+        // Unmetered: one step per class of the MRO, once per class and name.
+        let classes = mro.iter().skip(usize::from(skip_self));
+        self.first_binding(classes.inspect(|_| _ = budget.take(1)), name)
+    }
+
+    /// [`Self::first_lookup`] along each MRO an instance of `class` may have at run time
+    /// ([`Self::mros_on_paths`], the last `class` statements' first), each with its MRO. Each
+    /// class along one binds what heki reads of its body, which is its last statement's
+    /// ([`Self::own_binding`]). The lookups past the first are kept as the first is.
+    fn lookups_on_paths(
+        &self,
+        class: &str,
+        name: &str,
+        skip_self: bool,
+        how: Chase,
+    ) -> impl Iterator<Item = (Arc<[String]>, Lookup)> {
+        let paths = self.mros_on_paths(class, how);
+        let first = self.first_lookup(class, name, skip_self, how);
+        let others: Option<Arc<[Lookup]>> = match &paths {
+            OnPaths::One(_) => None,
+            OnPaths::Many(orders) => {
+                let key = (how, self.canonical(class), name.to_owned(), skip_self);
+                Some(self.kept(&self.path_lookups, key, || {
+                    let along = |order: &Arc<[String]>| self.lookup_along(order, name, skip_self);
+                    orders[1..].iter().map(along).collect()
+                }))
+            }
+        };
+        (0..paths.all().len()).map(move |at| {
+            let lookup = match &others {
+                Some(others) if at > 0 => others[at - 1].clone(),
+                _ => first.clone(),
+            };
+            (Arc::clone(&paths.all()[at]), lookup)
         })
     }
 
@@ -11168,16 +11340,31 @@ impl ProjectDecls {
             let candidates = lookups.flat_map(Lookup::candidates).filter(|k| keep(k));
             found.extend(candidates.cloned());
         } else if let Some((asker, excluded)) = subclasses {
-            let overriding = self.overriding_definitions(class, name, asker);
-            // A subclass of a class ruled out is ruled out too ([`Self::rules_out`]). The walk
-            // is shared by every exclusion, which only filters its answer.
-            let kept = (overriding.iter())
-                .filter(|(definer, k)| !self.rules_out(excluded, definer) && keep(k));
-            found.extend(kept.map(|(_, k)| k.clone()));
+            found.extend(self.overrides_kept(class, name, asker, excluded, &keep));
         }
         found.sort();
         found.dedup();
         found
+    }
+
+    /// The definitions of `name` in the project subclasses of the canonical class `class` that
+    /// override it for the code `asker` names ([`Self::overriding_definitions`]), past those a
+    /// class `excluded` rules out, each one kept when `keep` accepts it.
+    fn overrides_kept(
+        &self,
+        class: &str,
+        name: &str,
+        asker: Asker,
+        excluded: &Excluded,
+        keep: &dyn Fn(&FuncKey) -> bool,
+    ) -> Vec<FuncKey> {
+        let overriding = self.overriding_definitions(class, name, asker);
+        // A subclass of a class ruled out is ruled out too ([`Self::rules_out`]). The walk is
+        // shared by every exclusion, which only filters its answer.
+        (overriding.iter())
+            .filter(|(definer, k)| !self.rules_out(excluded, definer) && keep(k))
+            .map(|(_, k)| k.clone())
+            .collect()
     }
 
     /// The definitions of `name` in the project subclasses of the canonical class `class` that
@@ -11664,19 +11851,20 @@ impl ProjectDecls {
         None
     }
 
-    /// Whether no class of the MRO of the project class `class` has the member `name`: no
-    /// project class defines it, and every base outside the project is a builtin type that
-    /// does not ([`Self::inherited_external`]).
+    /// Whether no class of any MRO the project class `class` may have at run time has the
+    /// member `name` ([`Self::lookups_on_paths`]): no project class binds it, and every base
+    /// outside the project is a builtin type that does not ([`Self::inherited_external`]).
     pub(crate) fn lacks_member(&self, class: &str, name: &str, kb: &EffectiveEcosystemKb) -> bool {
         let class = self.canonical(class);
-        self.is_project_class(&class) && {
-            self.first_lookup(&class, name, false, Chase::Reexports)
-                .unbound()
+        let lacks = |(order, lookup): (Arc<[String]>, Lookup)| {
+            lookup.unbound()
                 && matches!(
-                    self.inherited_external(&self.mro(&class), name, false, kb),
+                    self.inherited_external(&order, name, false, kb),
                     Inherited::Absent
                 )
-        }
+        };
+        self.is_project_class(&class)
+            && (self.lookups_on_paths(&class, name, false, Chase::Reexports)).all(lacks)
     }
 
     /// Whether no instance of `class` can be awaited: a builtin type but `object` (none of them
@@ -11988,8 +12176,9 @@ impl ProjectDecls {
     /// Resolve `instance_of(class).method(...)`: MRO definition plus overriding project
     /// subclasses (Priority 4 CHA). A method no project class defines is the symbol of the
     /// base outside the project that defines it ([`Self::inherited_external`]), or unresolved.
-    /// The MRO is the one a type checker reads ([`Self::declared_mro`]). No override a class
-    /// `excluded` rules out counts ([`Self::rules_out`]).
+    /// The MRO is the one a type checker reads ([`Self::declared_mro`]), each one the class may
+    /// have at run time ([`Self::targets_on_paths`]). No override a class `excluded` rules out
+    /// counts ([`Self::rules_out`]).
     pub(crate) fn method_targets(
         &self,
         class: &str,
@@ -12005,29 +12194,129 @@ impl ProjectDecls {
         }
         // `super()` runs a definition after the class, never a subclass's override: on an
         // instance of a subclass, the one the subclass's MRO puts after the class.
-        let subclasses = Some((asker, excluded));
-        let how = Chase::Bases;
-        let mut found =
-            self.definitions_along(how, &class, method, skip_self, subclasses, |_| true);
-        let inherited =
-            || self.inherited_external(&self.declared_mro(&class), method, skip_self, kb);
-        // Past the class, what its own MRO finds stays the target, with no exact claim, where
-        // the subclasses' MROs give more candidates than the limit, or the class's own MRO
-        // reaches a library member: a call cannot name both.
         if skip_self {
-            let own = self.definitions_along(how, &class, method, true, None, |_| true);
-            let library = || matches!(inherited(), Inherited::External(_));
-            if found.len() > CHA_CANDIDATE_LIMIT || (own.is_empty() && library()) {
-                found = own;
-            }
+            return self.super_targets(&class, method, asker, kb);
         }
-        if found.len() > CHA_CANDIDATE_LIMIT {
-            return Callee::TooMany(Some(found.into()));
-        }
-        if found.is_empty() {
-            return inherited().callee(self);
+        let overriding = self.overrides_kept(&class, method, asker, excluded, &|_| true);
+        self.targets_on_paths(&class, method, false, overriding, kb)
+    }
+
+    /// The targets of `super().method(...)` in the canonical project class `class`: what each
+    /// MRO the class may have at run time finds past it ([`Self::targets_on_paths`]), with the
+    /// definitions the MROs of the project subclasses whose instances the code `asker` names may
+    /// hold find past it before any base outside the project ([`Self::definitions_along`]). What
+    /// the class's own MROs find stays the target, with no exact claim, where the subclasses'
+    /// MROs give more candidates than the limit, or the class's own MROs reach a library member:
+    /// a call cannot name both.
+    fn super_targets(
+        &self,
+        class: &str,
+        method: &str,
+        asker: Asker,
+        kb: &EffectiveEcosystemKb,
+    ) -> Callee {
+        let own = self.targets_on_paths(class, method, true, Vec::new(), kb);
+        let mut found = match &own {
+            Callee::Project(keys, _) => keys.clone(),
+            Callee::Unresolved => Vec::new(),
+            _ => return own,
+        };
+        let subclasses = Some((asker, Excluded::NONE));
+        let how = Chase::Bases;
+        found.extend(self.definitions_along(how, class, method, true, subclasses, |_| true));
+        found.sort();
+        found.dedup();
+        if found.is_empty() || found.len() > CHA_CANDIDATE_LIMIT {
+            return own;
         }
         Callee::Project(found, true)
+    }
+
+    /// The targets of calling `method` on an instance of the canonical project class `class`
+    /// (past `class` itself with `skip_self`) that overrides `overriding` of its subclasses may
+    /// run as well: those of each MRO the class may have at run time ([`Self::path_targets`]),
+    /// joined as the targets of a value of one of several classes are ([`join_all`]), with the
+    /// overrides. A library method beside project ones, or another library method, joins none:
+    /// the call runs one of them ([`Self::alternative_path_targets`]). Beside an override, a
+    /// library method is no target heki lists, and [`Self::runs_a_target`] finds the targets
+    /// incomplete.
+    fn targets_on_paths(
+        &self,
+        class: &str,
+        method: &str,
+        skip_self: bool,
+        overriding: Vec<FuncKey>,
+        kb: &EffectiveEcosystemKb,
+    ) -> Callee {
+        let paths = self.path_targets(class, method, skip_self, !overriding.is_empty(), kb);
+        let mut keys = match join_all(None, paths) {
+            Some(Callee::Project(keys, _)) => keys,
+            None => Vec::new(),
+            Some(other) => return other,
+        };
+        keys.extend(overriding);
+        keys.sort();
+        keys.dedup();
+        match keys.len() {
+            0 => Callee::Unresolved,
+            n if n > CHA_CANDIDATE_LIMIT => Callee::TooMany(Some(keys.into())),
+            _ => Callee::Project(keys, true),
+        }
+    }
+
+    /// The targets of calling `method` on an instance of the canonical project class `class`
+    /// (past `class` itself with `skip_self`) on each MRO it may have at run time, from the
+    /// lookup along it ([`Self::lookups_on_paths`], the bases a type checker reads): the methods
+    /// the lookup may find, else, unless a subclass overrides the method (`overridden`), the base
+    /// outside the project the MRO takes it from. An MRO no class of which has the method adds
+    /// none: the call raises there. Along the last `class` statements' MRO the methods are the
+    /// candidates of the lookup, also past a binding heki does not name ([`Lookup::candidates`]),
+    /// which the class alias lookup and [`Self::runs_a_target`] read there. Along another, heki
+    /// follows no binding but a method ([`Lookup::methods`]): another one is a target it does
+    /// not resolve.
+    fn path_targets<'s>(
+        &'s self,
+        class: &'s str,
+        method: &'s str,
+        skip_self: bool,
+        overridden: bool,
+        kb: &'s EffectiveEcosystemKb,
+    ) -> impl Iterator<Item = Callee> + 's {
+        let paths = self.lookups_on_paths(class, method, skip_self, Chase::Bases);
+        paths
+            .enumerate()
+            .filter_map(move |(at, (order, lookup))| {
+                let found: Vec<FuncKey> = match at {
+                    0 => lookup.candidates().cloned().collect(),
+                    _ => lookup.methods().cloned().collect(),
+                };
+                match found.is_empty() {
+                    false => Some(Callee::Project(found, true)),
+                    true if overridden => None,
+                    true if at > 0 && !lookup.unbound() => Some(Callee::Unresolved),
+                    true => match self.inherited_external(&order, method, skip_self, kb) {
+                        Inherited::Absent => None,
+                        inherited => Some(inherited.callee(self)),
+                    },
+                }
+            })
+    }
+
+    /// The targets a call of `method` on an instance of the project class `class` (past `class`
+    /// itself with `skip_self`) runs one of when the MROs it may have at run time give targets
+    /// that join into no one callee ([`Self::targets_on_paths`]): each MRO's
+    /// ([`Self::path_targets`]). `None` for a class with one MRO.
+    pub(crate) fn alternative_path_targets(
+        &self,
+        class: &str,
+        method: &str,
+        skip_self: bool,
+        kb: &EffectiveEcosystemKb,
+    ) -> Option<Vec<Callee>> {
+        let class = self.canonical(class);
+        let several = self.is_project_class(&class)
+            && matches!(self.mros_on_paths(&class, Chase::Bases), OnPaths::Many(_));
+        several.then(|| (self.path_targets(&class, method, skip_self, false, kb)).collect())
     }
 
     /// Whether `callee`, the targets of calling `method` on an instance of `class`, are every
@@ -12060,7 +12349,7 @@ impl ProjectDecls {
                 }
                 visited += 1;
                 if visited > DISPATCH_CLASS_LIMIT
-                    || !self.runs_a_target((c, on), method, callee, kb, asker)
+                    || !self.runs_a_target((c, on), &class, method, callee, kb, asker)
                 {
                     Visit::Stop(())
                 } else {
@@ -12082,7 +12371,8 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
-        self.runs_a_target((&class, LookupOn::Instance), method, callee, kb, asker)
+        let on = (&*class, LookupOn::Instance);
+        self.runs_a_target(on, &class, method, callee, kb, asker)
     }
 
     /// Whether calling the project class `class` by name makes an instance of exactly that class
@@ -12339,10 +12629,12 @@ impl ProjectDecls {
     /// as the call's single target, and only when the class binds none of the names the library
     /// method looks up on the instance, [`Self::replaces_delegate`]), or it has none and the call
     /// raises. A protocol has implementations no class names, and a base heki knows nothing of
-    /// may define the method.
+    /// may define the method. Every `class` statement an instance of `through` that is one of
+    /// `class` may come from must be the last of its class ([`Self::known_by_last_statements`]).
     fn runs_a_target(
         &self,
         (class, on): (&str, LookupOn),
+        through: &str,
         method: &str,
         callee: &Callee,
         kb: &EffectiveEcosystemKb,
@@ -12351,7 +12643,9 @@ impl ProjectDecls {
         if self.protocol(class).is_some() {
             return false;
         }
-        if self.rebound_on((class, on), false, method, asker) {
+        if self.rebound_on((class, on), false, method, asker)
+            || !self.known_by_last_statements(class, through)
+        {
             return false;
         }
         let mro = self.mro(class);
@@ -12398,6 +12692,23 @@ impl ProjectDecls {
                 // A binding heki does not name may hold any object.
                 _ => false,
             }
+    }
+
+    /// Whether every `class` statement an instance of `class` that is an instance of `through`
+    /// may come from, of `class` and of the classes along its MRO, is the last of its class: no
+    /// MRO the class may have at run time through `through` but the last statements' one
+    /// ([`Self::mros_on_paths`], which lists that one again where other statements give it
+    /// too). Of a class defined in more than one statement (both branches of an `if`), heki
+    /// reads the bases of each statement but the body, and what binds its names, of the last
+    /// only: what another statement's class runs is no exact claim.
+    pub(crate) fn known_by_last_statements(&self, class: &str, through: &str) -> bool {
+        let through = self.canonical(through);
+        match self.mros_on_paths(class, Chase::Reexports) {
+            OnPaths::One(_) => true,
+            OnPaths::Many(orders) => {
+                !(orders[1..].iter()).any(|o| o.iter().any(|c| *c == through || is_unknown_base(c)))
+            }
+        }
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
@@ -12478,8 +12789,8 @@ impl ProjectDecls {
     /// (`Base.method(obj)`, and the `__init__` of constructing it) or an instance of exactly the
     /// class ([`Recv::Exact`]). The definition its MRO finds first ([`Self::declared_mro`]), with
     /// those of the classes before it that bind the name on some paths only
-    /// ([`Self::first_lookup`]). The overrides of subclasses do not count, as the object is no
-    /// subclass's.
+    /// ([`Self::first_lookup`]), on each MRO it may have at run time ([`Self::targets_on_paths`]).
+    /// The overrides of subclasses do not count, as the object is no subclass's.
     pub(crate) fn class_targets(
         &self,
         class: &str,
@@ -12487,14 +12798,7 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> Callee {
         let class = self.canonical(class);
-        let lookup = self.first_lookup(&class, method, false, Chase::Bases);
-        let mut found: Vec<FuncKey> = lookup.candidates().cloned().collect();
-        if found.is_empty() {
-            return (self.inherited_external(&self.declared_mro(&class), method, false, kb))
-                .callee(self);
-        }
-        found.sort();
-        Callee::Project(found, true)
+        self.targets_on_paths(&class, method, false, Vec::new(), kb)
     }
 
     /// Whether calling `class` runs one of the `__init__`s `callee` holds when it constructs a
@@ -18420,6 +18724,16 @@ impl Lookup {
         found.chain(stand_in.into_iter().flatten())
     }
 
+    /// The methods the lookup finds following no binding but a `def`, in MRO order: those of
+    /// the classes binding the name on some paths only, then the one `own` holds.
+    fn methods(&self) -> impl Iterator<Item = &FuncKey> {
+        let own = match &self.own {
+            Own::Method(k) => Some(k),
+            _ => None,
+        };
+        self.partly.iter().chain(own)
+    }
+
     /// Whether no class along the MRO binds the name, also for type checkers.
     fn unbound(&self) -> bool {
         self.partly.is_empty() && self.own == Own::Unbound && self.declared.is_none()
@@ -19287,9 +19601,11 @@ impl<'a> TypeCtx<'a> {
 
     /// [`Self::alternative_callees`] of a call of the member `method` of `recv`, one of several
     /// named objects (`_http.get(url)`, where `_http` is `curl_cffi.requests` or, in the
-    /// `ImportError` fallback, `requests`) or an instance of one of several classes (what
-    /// `_http.Session()` makes) no one callee covers ([`union_targets`]). An object or a class
-    /// with no such member adds no target, as in [`Self::resolve_method`]. The targets are every
+    /// `ImportError` fallback, `requests`), an instance of one of several classes (what
+    /// `_http.Session()` makes) no one callee covers ([`union_targets`]), or of a class with
+    /// several MROs whose methods no one callee covers (a class defined in both branches of an
+    /// `if`, [`ProjectDecls::alternative_path_targets`]). An object or a class with no such
+    /// member adds no target, as in [`Self::resolve_method`]. The targets are every
     /// implementation the call can run as [`Self::method_targets_complete`] judges each object
     /// or class: a protocol's implementations, a project subclass's override of a library
     /// class's method, a class heki finds no such method on, or a library class with catalog
@@ -19311,9 +19627,14 @@ impl<'a> TypeCtx<'a> {
                 (callees, complete)
             }
             _ => {
-                let classes = self.dispatch_classes(Some(recv))?;
+                // A class with several MROs: what another `class` statement's class runs is no
+                // exact claim ([`ProjectDecls::known_by_last_statements`]).
+                let Some(classes) = self.dispatch_classes(Some(recv)) else {
+                    let callees = self.path_alternatives(recv.recv()?, method)?;
+                    return alternatives(callees.into_iter(), false);
+                };
                 let callees: Vec<Callee> = (classes.iter().filter(has))
-                    .map(|c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method))
+                    .flat_map(|c| self.targets_each(c, method))
                     .collect();
                 // An instance of a library class whose catalog tells states apart (a client's
                 // transport, a connection's database), or of a project class deriving from one,
@@ -19329,6 +19650,46 @@ impl<'a> TypeCtx<'a> {
             }
         };
         alternatives(callees.into_iter(), complete)
+    }
+
+    /// [`Self::alternative_method_callees`] of `recv.method(...)` on a receiver of one class with
+    /// several MROs at run time whose methods no one callee covers (a class defined in both
+    /// branches of an `if`): each MRO's targets ([`ProjectDecls::alternative_path_targets`]),
+    /// the receiver read as [`Self::method_call_targets`] reads it (a name holding an instance,
+    /// a class object).
+    fn path_alternatives(&self, recv: Recv<'_>, method: &str) -> Option<Vec<Callee>> {
+        let declared = match recv {
+            Recv::Ref(fqn) => self.followed_class(fqn, method),
+            _ => None,
+        };
+        let on = (declared.as_deref()).map_or(recv, |c| Recv::Inst(c, Excluded::NONE));
+        let (Recv::Inst(class, _)
+        | Recv::Exact(class)
+        | Recv::Class(class)
+        | Recv::Super(class)
+        | Recv::Ref(class)) = on;
+        let class_object = matches!(on, Recv::Class(_) | Recv::Ref(_));
+        let skip_self = matches!(on, Recv::Super(_));
+        let callees = (self.project).alternative_path_targets(class, method, skip_self, self.kb)?;
+        let through = |c| match class_object {
+            true => self.through_class(c),
+            false => c,
+        };
+        Some(callees.into_iter().map(through).collect())
+    }
+
+    /// The targets a call of `method` on an instance of `class` runs one of: the callee
+    /// [`Self::method_call_targets`] resolves it to, or, resolving none, those of each MRO the
+    /// class may have at run time ([`ProjectDecls::alternative_path_targets`]).
+    fn targets_each(&self, class: &str, method: &str) -> Vec<Callee> {
+        let own = self.method_call_targets(Some(Recv::Inst(class, Excluded::NONE)), method);
+        let on_paths = match own {
+            Callee::Unresolved => {
+                (self.project).alternative_path_targets(class, method, false, self.kb)
+            }
+            _ => None,
+        };
+        on_paths.unwrap_or(vec![own])
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
@@ -19578,7 +19939,9 @@ impl<'a> TypeCtx<'a> {
     /// declares is ([`Self::call_targets_complete`]). A call of an attribute's value
     /// ([`Self::attribute_value`]) never is: the instance holds its own value of the name, which
     /// only the declaration ties to a class, and a class the receiver may be (R2) can define a
-    /// method of the name.
+    /// method of the name. A class or `super()` read by name runs what its last `class`
+    /// statement's class does only where every statement it may come from is the last
+    /// ([`ProjectDecls::known_by_last_statements`]).
     fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
         if let Some(value) = self.property_value(recv, method) {
             return self.call_targets_complete(value.as_ref(), callee);
@@ -19617,6 +19980,7 @@ impl<'a> TypeCtx<'a> {
                         &format!("{}.{method}", self.project.canonical(owner)),
                         self.asker(),
                     )
+                    && self.project.known_by_last_statements(owner, owner)
             }
             Recv::Ref(owner) => match self.followed_class(owner, method) {
                 Some(declared) => (self.project).instance_targets_complete(
@@ -19653,6 +20017,7 @@ impl<'a> TypeCtx<'a> {
                         self.kb,
                         self.asker(),
                     )
+                    && self.project.known_by_last_statements(&owner, &owner)
             }
         }
     }

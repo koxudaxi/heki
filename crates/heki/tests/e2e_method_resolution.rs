@@ -1036,6 +1036,520 @@ fn super_finds_what_the_mro_of_each_subclass_puts_after_the_class() {
     );
 }
 
+/// A class the module defines in both branches of an `if` (a platform switch) runs the method
+/// the bases of each `class` statement give: the call runs one of them, each a heuristic
+/// target, whichever branch comes last, through an annotated parameter, an instance of exactly
+/// the class, a module global holding one, and the class object (also `type(box)` and `cls`).
+/// Heki reads the body of the last statement only, so no exact claim rests on the class, also
+/// where every branch waits. A class defined without the method on the last branch has it on
+/// the other, also in a union whose methods join into no one callee. A union of the library
+/// classes the switched class derives from keeps its claim: on each branch the instance runs a
+/// method of the union.
+const BRANCHES: &str = r#"import ftplib
+import sys
+import time
+from queue import Queue, SimpleQueue
+
+
+class Local:
+    def get(self):
+        return None
+
+
+class Slow:
+    def get(self):
+        time.sleep(1)
+
+
+if sys.platform == "emscripten":
+
+    class Inbox(Local):
+        pass
+
+else:
+
+    class Inbox(Queue):
+        pass
+
+
+if sys.platform == "emscripten":
+
+    class Outbox(Queue):
+        pass
+
+else:
+
+    class Outbox(Local):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Pipe(SimpleQueue):
+        pass
+
+else:
+
+    class Pipe(Queue):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Reader(Local):
+        pass
+
+else:
+
+    class Reader(Slow):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Writer(Slow):
+        pass
+
+else:
+
+    class Writer(Local):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Shelf(Slow):
+        pass
+
+else:
+
+    class Shelf:
+        pass
+
+
+if sys.platform == "win32":
+
+    class Box(ftplib.FTP_TLS):
+        pass
+
+else:
+
+    class Box(ftplib.FTP):
+        pass
+
+
+BOX = Box()
+
+
+async def receive(inbox: Inbox):
+    return inbox.get()  # EFF101 [heuristic]
+
+
+async def send(outbox: Outbox):
+    return outbox.get()  # EFF101 [heuristic]
+
+
+async def drain(pipe: Pipe):
+    return pipe.get()  # EFF101 [heuristic]
+
+
+async def read(reader: Reader):
+    reader.get()  # EFF101 [heuristic]
+
+
+async def write(writer: Writer):
+    writer.get()  # EFF101 [heuristic]
+
+
+async def built():
+    Reader().get()  # EFF101 [heuristic]
+
+
+async def either(inbox: Outbox | Local):
+    inbox.get()  # EFF101 [heuristic]
+
+
+async def look_up(shelf: Shelf | dict):
+    shelf.get("k")  # EFF101 [heuristic]
+
+
+async def log_in(box: Box):
+    box.login("u")  # EFF101 [heuristic]
+
+
+async def log_in_built():
+    Box().login("u")  # EFF101 [heuristic]
+
+
+async def log_in_global():
+    BOX.login("u")  # EFF101 [heuristic]
+
+
+async def log_in_on_class(box: Box):
+    Box.login(box, "u")  # EFF101 [heuristic]
+
+
+async def log_in_either(client: ftplib.FTP | ftplib.FTP_TLS):
+    client.login("u")  # EFF101
+
+
+async def log_in_by_type(box: Box):
+    type(box).login(box, "u")  # EFF101 [heuristic]
+
+
+class Session(Box):
+    @classmethod
+    async def open(cls, box):
+        cls.login(box, "u")  # EFF101 [heuristic]
+"#;
+
+/// `super()` in a subclass of a class defined in both branches of an `if` runs the method of
+/// each branch's base, a heuristic claim.
+const BRANCHES_SUPER: &str = r#"import ftplib
+import sys
+
+if sys.platform == "win32":
+
+    class Vault(ftplib.FTP_TLS):
+        pass
+
+else:
+
+    class Vault(ftplib.FTP):
+        pass
+
+
+class SecureVault(Vault):
+    def login(self, user="", passwd=""):
+        return super().login(user, passwd)
+
+
+async def log_in(vault: SecureVault):
+    vault.login("u")  # EFF101 [heuristic]
+"#;
+
+/// A base of one branch binding the method's name to another function in its body runs that
+/// function, not the method of its own base.
+const BRANCH_ALIASES: &str = r#"import sys
+import time
+
+
+def fast(self):
+    return None
+
+
+class Slow:
+    def get(self):
+        time.sleep(1)
+
+
+class Local(Slow):
+    get = fast
+
+
+class Static(Slow):
+    get = staticmethod(fast)
+
+
+if sys.platform == "win32":
+
+    class Box(Local):
+        pass
+
+    class Crate(Static):
+        pass
+
+else:
+
+    class Box:
+        pass
+
+    class Crate:
+        pass
+
+
+async def run():
+    try:
+        Box().get()
+    except AttributeError:
+        return None
+
+
+async def run_static():
+    try:
+        Crate().get()
+    except AttributeError:
+        return None
+"#;
+
+/// A project class taking a library method on one branch and a project adapter that calls it on
+/// the other: each waits, a heuristic claim on the class defined twice.
+const BRANCH_ADAPTER: &str = r#"import ftplib
+import sys
+
+
+class Proxy:
+    def __init__(self, client: ftplib.FTP):
+        self.client = client
+
+    def login(self, user):
+        return self.client.login(user)
+
+
+if sys.platform == "win32":
+
+    class Client(Proxy):
+        pass
+
+else:
+
+    class Client(ftplib.FTP):
+        pass
+
+
+async def connect(client: Client):
+    client.login("guest")  # EFF101 [heuristic]
+"#;
+
+/// What heki reads of the last `class` statement only (its body, an instance store, a store after
+/// a base's body) gives no exact claim on a class defined in both branches of an `if`: an
+/// instance store, a rebinding after a base's body reached through `super()` and the class
+/// object, and an alias in the other statement's body leave heuristic reports. A value of a class
+/// defined once keeps its claim where the other branch's class derives from another class
+/// (`client: Remote`). A class defined twice reaching a blocking alias or an annotated name on
+/// one branch is heuristic.
+const BRANCH_FACTS: &[(&str, &str)] = &[
+    (
+        "pkg/stored.py",
+        r#"import sys
+import time
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+if sys.platform == "win32":
+
+    class Box(Remote):
+        pass
+
+else:
+
+    class Box:
+        pass
+
+
+async def run():
+    box = Box()
+    box.get = lambda: 0
+    box.get()  # EFF101 [heuristic]
+"#,
+    ),
+    (
+        "pkg/rebound.py",
+        r#"import sys
+import time
+
+
+class Backend:
+    def flush(self):
+        time.sleep(1)
+
+
+def noop(self):
+    pass
+
+
+Backend.flush = noop
+
+if sys.platform == "win32":
+
+    class Client(Backend):
+        pass
+
+else:
+
+    class Client:
+        pass
+
+
+class Child(Client):
+    async def close(self):
+        try:
+            super().flush()  # EFF101 [heuristic]
+        except AttributeError:
+            pass
+
+
+async def close(client: Client):
+    try:
+        Client.flush(client)  # EFF101 [heuristic]
+    except AttributeError:
+        pass
+"#,
+    ),
+    (
+        "pkg/aliased.py",
+        r#"import sys
+import time
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+def cached(self):
+    return 0
+
+
+if sys.platform == "win32":
+
+    class Box(Remote):
+        get = cached
+
+else:
+
+    class Box:
+        pass
+
+
+async def run():
+    try:
+        Box().get()  # EFF101 [heuristic]
+    except AttributeError:
+        pass
+"#,
+    ),
+    (
+        "pkg/other_base.py",
+        r#"import sys
+import time
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+class Local:
+    pass
+
+
+def cached(self):
+    return 0
+
+
+Local.get = cached
+
+if sys.platform == "win32":
+
+    class Client(Local):
+        pass
+
+else:
+
+    class Client(Remote):
+        pass
+
+
+async def run(client: Remote):
+    client.get()  # EFF101
+"#,
+    ),
+    (
+        "pkg/adapters.py",
+        r#"import sys
+import time
+from typing import Callable
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+def fetch(self):
+    time.sleep(2)
+
+
+class Adapter(Remote):
+    get = fetch
+
+
+class Typed(Remote):
+    get: Callable[[], None]
+
+
+if sys.platform == "win32":
+
+    class Client(Adapter):
+        pass
+
+    class Service(Typed):
+        pass
+
+else:
+
+    class Client(Remote):
+        pass
+
+    class Service(Remote):
+        pass
+
+
+async def run():
+    Client().get()  # EFF101 [heuristic]
+    Service().get()  # EFF101 [heuristic]
+"#,
+    ),
+];
+
+#[test]
+fn a_class_defined_in_both_branches_of_an_if_runs_the_method_of_each() {
+    check_marks(
+        "mro_branches",
+        &[("pkg/branches.py", BRANCHES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "mro_branches_super",
+        &[("pkg/branches.py", BRANCHES_SUPER)],
+        &["EFF101"],
+    );
+    check_marks(
+        "mro_branches_aliases",
+        &[("pkg/branches.py", BRANCH_ALIASES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "mro_branches_adapter",
+        &[("pkg/branches.py", BRANCH_ADAPTER)],
+        &["EFF101"],
+    );
+    check_marks("mro_branches_facts", BRANCH_FACTS, &["EFF101"]);
+}
+
+/// A class deriving from 64 classes each defined in both branches of an `if` has more MROs than
+/// heki lists (and than a count of them holds): a base heki knows nothing of stands for the rest.
+#[test]
+fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base() {
+    let mut text = String::from("import sys\n\n\nclass WindowsMixin:\n    pass\n\n");
+    for i in 0..64 {
+        text.push_str(&format!(
+            "\nif sys.platform == \"win32\":\n\n    class Group{i}(WindowsMixin):\n        pass\n\nelse:\n\n    class Group{i}:\n        pass\n\n"
+        ));
+    }
+    let bases: Vec<String> = (0..64).map(|i| format!("Group{i}")).collect();
+    text.push_str(&format!(
+        "\nclass Client({}):\n    pass\n\n\nclient = Client()\n",
+        bases.join(", ")
+    ));
+    check_marks("mro_branches_many", &[("pkg/many.py", &text)], &["EFF101"]);
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time

@@ -4598,3 +4598,91 @@ fn mut114_names_no_cache_a_name_bound_on_several_paths() {
         "{diags:#?}"
     );
 }
+
+/// A call on a class the module defines in both branches of an `if` (a platform switch) runs the
+/// method each definition's bases give: with `Fresh` on one branch and `Cached` on the other, the
+/// cached method is one target among two, through an annotated parameter, an instance of exactly
+/// the class, and a subclass of it in another module. Both branches reaching the cached method
+/// are a heuristic claim too, also through `super()` in a subclass (heki reads the body of the
+/// last statement only), and a class defined once keeps it. Where the branches' methods join into
+/// no one callee (a value the class binds of its own, a library method, a base heki knows nothing
+/// of past the MROs it lists), the call runs one of several targets, which names no cached
+/// result: no report, as for such a call on a union.
+#[test]
+fn mut114_resolves_a_method_on_each_definition_of_a_class() {
+    let p = Project::new("mut114_class_on_paths");
+    p.write(
+        "base.py",
+        "from functools import cache\n\n\nclass Cached:\n    @cache\n    def parts(self, s: str) -> list[str]:\n        return s.split()\n\n\nclass Fresh:\n    def parts(self, s: str) -> list[str]:\n        return s.split()\n\n\nclass Mixin:\n    pass\n",
+    );
+    let switched = |bases: [&str; 2], body: &str| {
+        format!(
+            "import sys\n\nfrom base import Cached, Fresh, Mixin\n\nif sys.platform == \"linux\":\n\n    class Parser({}):\n        pass\n\nelse:\n\n    class Parser({}):\n        pass\n\n\n{body}",
+            bases[0], bases[1]
+        )
+    };
+    let annotated = "def update(p: Parser):\n    p.parts(\"a\").append(\"b\")\n";
+    let built = "def update():\n    p = Parser()\n    p.parts(\"a\").append(\"b\")\n";
+    p.write("switched.py", &switched(["Fresh", "Cached"], annotated));
+    p.write("exact.py", &switched(["Fresh", "Cached"], built));
+    p.write("same.py", &switched(["Cached", "Cached, Mixin"], annotated));
+    // The last statement binds the name to a value of its own, which the call runs there.
+    p.write(
+        "attribute.py",
+        "import sys\n\nfrom base import Cached\n\nif sys.platform == \"linux\":\n\n    class Parser(Cached):\n        pass\n\nelse:\n\n    class Parser:\n        parts = staticmethod(str.split)\n\n\ndef update():\n    Parser().parts(\"a\").append(\"b\")\n",
+    );
+    p.write(
+        "sub.py",
+        "from switched import Parser\n\n\nclass Mine(Parser):\n    pass\n\n\ndef update(p: Mine):\n    p.parts(\"a\").append(\"b\")\n",
+    );
+    p.write(
+        "single.py",
+        "from base import Cached\n\n\nclass Parser(Cached):\n    pass\n\n\ndef update(p: Parser):\n    p.parts(\"a\").append(\"b\")\n",
+    );
+    // `super()` in a subclass finds `dict.get` on one branch, the cached `get` on the other, or
+    // the cached `get` on both.
+    let store = |bases: &str| {
+        format!(
+            "import sys\nfrom functools import cache\n\n\nclass Cached:\n    @cache\n    def get(self, key: str) -> list[str]:\n        return key.split()\n\n\nclass Mixin:\n    pass\n\n\nif sys.platform == \"win32\":\n\n    class Store({bases}):\n        pass\n\nelse:\n\n    class Store(Cached):\n        pass\n\n\nclass Client(Store):\n    def update(self, key):\n        super().get(key).append(\"x\")\n"
+        )
+    };
+    p.write("super_dict.py", &store("dict"));
+    p.write("super_same.py", &store("Cached, Mixin"));
+    let mut deep = String::from("import sys\n\nfrom base import Cached\n\n");
+    for i in 1..=5 {
+        deep.push_str(&format!("\nclass M{i}:\n    pass\n\n"));
+    }
+    deep.push_str("\nif sys.platform == \"linux\":\n");
+    for (i, base) in ["Cached", "L1", "L2", "L3", "L4"].iter().enumerate() {
+        deep.push_str(&format!("\n    class L{}({base}):\n        pass\n", i + 1));
+    }
+    deep.push_str("\nelse:\n");
+    for (i, base) in ["Cached", "L1", "L2", "L3", "L4"].iter().enumerate() {
+        let n = i + 1;
+        deep.push_str(&format!("\n    class L{n}({base}, M{n}):\n        pass\n"));
+    }
+    deep.push_str("\n\ndef update(p: L5):\n    p.parts(\"a\").append(\"b\")\n");
+    p.write("deep.py", &deep);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("exact.py", "heuristic"),
+            ("same.py", "heuristic"),
+            ("single.py", "exact"),
+            ("sub.py", "heuristic"),
+            ("super_same.py", "heuristic"),
+            ("switched.py", "heuristic"),
+        ],
+        "{diags:#?}"
+    );
+}
