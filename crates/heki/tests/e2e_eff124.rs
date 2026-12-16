@@ -1426,6 +1426,141 @@ fn checks_through_calls_that_may_bind_it_elsewhere_keep_the_report() {
     assert_eq!(reports(&p), expected);
 }
 
+/// A raise of what a call hands back raises the class of the exception the call is handed: a
+/// method typed with a `TypeVar` bound to a base class, and a `functools.partial` object of a
+/// function so typed. The call is no retry of `DecodeError`. An exception of the bound class
+/// itself, and one a method makes anew, are of the class the method declares.
+const HANDED_BACK: &str = r#"import functools
+from typing import TypeVar
+
+
+class SDKError(Exception):
+    pass
+
+
+class Interrupted(SDKError):
+    pass
+
+
+class DecodeError(SDKError):
+    pass
+
+
+ErrorT = TypeVar("ErrorT", bound=SDKError)
+
+
+def _noted(position: int, error: ErrorT) -> ErrorT:
+    error.add_note(str(position))
+    return error
+
+
+class Stream:
+    def __init__(self, frames: list[str]) -> None:
+        self.frames = frames
+        self.position = 0
+        self.sequence = 0
+
+    def _stamped(self, error: ErrorT) -> ErrorT:
+        error.add_note(str(self.position))
+        return error
+
+    def _wrapped(self, error: SDKError) -> SDKError:
+        return SDKError(str(error))
+
+    def _read_stamped(self) -> str:
+        if self.position >= len(self.frames):
+            raise Interrupted("eof")
+        frame = self.frames[self.position]
+        self.position += 1
+        self.sequence += 1
+        if not frame:
+            raise self._stamped(DecodeError("empty"))
+        return frame
+
+    def _read_noted(self) -> str:
+        if self.position >= len(self.frames):
+            raise Interrupted("eof")
+        frame = self.frames[self.position]
+        self.position += 1
+        self.sequence += 1
+        noted = functools.partial(_noted, self.position)
+        if not frame:
+            raise noted(DecodeError("empty"))
+        return frame
+
+    def _read_base(self) -> str:
+        if self.position >= len(self.frames):
+            raise Interrupted("eof")
+        frame = self.frames[self.position]
+        self.position += 1
+        self.sequence += 1
+        if not frame:
+            raise self._stamped(SDKError("empty"))
+        return frame
+
+    def _read_wrapped(self) -> str:
+        if self.position >= len(self.frames):
+            raise Interrupted("eof")
+        frame = self.frames[self.position]
+        self.position += 1
+        self.sequence += 1
+        if not frame:
+            raise self._wrapped(DecodeError("empty"))
+        return frame
+
+    def reopen(self) -> None:
+        self.position = 0
+
+    def step_stamped(self) -> str:
+        while True:
+            try:
+                return self._read_stamped()
+            except Exception as error:
+                if not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_noted(self) -> str:
+        while True:
+            try:
+                return self._read_noted()
+            except Exception as error:
+                if not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_base(self) -> str:
+        while True:
+            try:
+                return self._read_base()
+            except Exception as error:
+                if not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+
+    def step_wrapped(self) -> str:
+        while True:
+            try:
+                return self._read_wrapped()
+            except Exception as error:
+                if not isinstance(error, Interrupted):
+                    raise
+            self.reopen()
+"#;
+
+#[test]
+fn a_raise_of_an_exception_handed_back_raises_its_class() {
+    let p = Project::new("eff124_handed_back");
+    p.write("pyproject.toml", PYPROJECT);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/stream.py", HANDED_BACK);
+    let expected = [
+        "pkg/stream.py:103: This retried call of `_read_base` may repeat in its next iteration what it changed before it raised `SDKError`: `self.position`, `self.sequence`",
+        "pkg/stream.py:112: This retried call of `_read_wrapped` may repeat in its next iteration what it changed before it raised `SDKError`: `self.position`, `self.sequence`",
+    ];
+    assert_eq!(reports(&p), expected);
+}
+
 #[test]
 fn the_rule_is_opt_in() {
     let p = Project::new("eff124_opt_in");

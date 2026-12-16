@@ -1650,6 +1650,10 @@ const REC_REPORT: &str =
 const REC_REPORT_TEXT: &str =
     "import traceback\n\n\ndef failed():\n    traceback.print_exc()\n    return \"failed\"\n";
 const REC_CLI: &str = "from pkg.rec_report import failed\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node):\n    try:\n        visit(node)\n        return 0\n    except Exception:\n        return failed()\n";
+// A handler returning the status a helper of another module hands back (`EFF114`): the helper
+// returns its argument, or text made of it.
+const REC_SETTLE: &str = "def settle(lock, result):\n    lock.release()\n    return result\n";
+const REC_SETTLED: &str = "from pkg.rec_report import failed\nfrom pkg.rec_settle import settle\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node, lock):\n    try:\n        visit(node)\n        return 0\n    except Exception:\n        return settle(lock, failed())\n";
 const REC_EXITS: &str =
     "from enum import IntEnum\n\n\nclass Exit(IntEnum):\n    OK = 0\n    FAILED = 4\n";
 const REC_EXITS_TEXT: &str = "from enum import StrEnum\n\n\nclass Exit(StrEnum):\n    OK = \"ok\"\n    FAILED = \"failed\"\n";
@@ -1917,6 +1921,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/rec_status_codes.py", REC_STATUS_CODES),
         ("pkg/rec_report.py", REC_REPORT),
         ("pkg/rec_cli.py", REC_CLI),
+        ("pkg/rec_settle.py", REC_SETTLE),
+        ("pkg/rec_settled.py", REC_SETTLED),
         ("pkg/rec_exits.py", REC_EXITS),
         ("pkg/rec_enum.py", REC_ENUM),
         ("pkg/coro_jobs.py", CORO_JOBS),
@@ -12328,8 +12334,9 @@ fn steps_eff112() -> Vec<Step> {
 /// `EFF114`: whether a call in the `try` body runs a call cycle comes from the summaries of the
 /// functions it calls (`EffectSummary::call_cycle`): the module below starts calling back into
 /// the handler's module, closing a cycle, and stops again. Whether a handler is a CLI boundary
-/// comes from the helper it returns the result of (`EffectSummary::error_report`) and from the
-/// enumeration whose member it returns, both in another module.
+/// comes from the helper it returns the result of (`EffectSummary::error_report`), from a helper
+/// handing back the status it is passed (`FunctionDecl::returns_param`), and from the
+/// enumeration whose member it returns, all in another module.
 fn steps_eff114() -> Vec<Step> {
     vec![
         Step::new(
@@ -12372,6 +12379,19 @@ fn steps_eff114() -> Vec<Step> {
             vec![save("pkg/rec_report.py", REC_REPORT)],
         )
         .absent(&[("pkg/rec_cli.py", "EFF114")]),
+        Step::new(
+            "the helper of another module returns text made of its argument",
+            vec![save(
+                "pkg/rec_settle.py",
+                &REC_SETTLE.replace("return result", "return str(result)"),
+            )],
+        )
+        .present(&[("pkg/rec_settled.py", "EFF114")]),
+        Step::new(
+            "it returns its argument again",
+            vec![save("pkg/rec_settle.py", REC_SETTLE)],
+        )
+        .absent(&[("pkg/rec_settled.py", "EFF114")]),
         Step::new(
             "the enumeration of another module holds text",
             vec![save("pkg/rec_exits.py", REC_EXITS_TEXT)],

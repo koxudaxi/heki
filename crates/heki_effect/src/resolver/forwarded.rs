@@ -8,8 +8,8 @@ use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol};
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
 use heki_ir::walk::{Budget, Facts, Join, Sparse, Visit, fixpoint, reach};
-use heki_ir::{InstKind, VarId};
-use rustc_hash::FxHashMap;
+use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, VarId};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 /// The owner of the budget of a module's [`complete`].
@@ -59,13 +59,6 @@ impl ForwardingCall {
         decls: &ModuleDecls,
         param: &mut dyn FnMut(VarId) -> Option<u8>,
     ) -> Option<Self> {
-        let global = |var: &VarId| match defs.get(var) {
-            Some(InstKind::LoadGlobal { name, .. }) => Some(name.as_str()),
-            _ => None,
-        };
-        // An import the module binds again may hold another object when the call runs.
-        let imported = |name: &&str| decls.fixed_import(name).is_some();
-        let own = |name: &&str| !decls.imports.contains_key(*name) && decls.binds(name);
         let module = &decls.module_name;
         let (callee, args, kwargs, star_from) = match kind {
             InstKind::Call {
@@ -75,8 +68,7 @@ impl ForwardingCall {
                 star_from,
                 ..
             } => {
-                let name = global(c)
-                    .filter(|n| (imported(n) || own(n)) && !decls.classes.contains_key(*n))?;
+                let name = called_global(*c, defs, decls)?;
                 (format!("{module}.{name}"), args, kwargs, *star_from)
             }
             InstKind::MethodCall {
@@ -87,7 +79,7 @@ impl ForwardingCall {
                 star_from,
                 ..
             } => {
-                let name = global(recv).filter(imported)?;
+                let name = global(*recv, defs).filter(|n| decls.fixed_import(n).is_some())?;
                 (
                     format!("{module}.{name}.{method}"),
                     args,
@@ -97,8 +89,89 @@ impl ForwardingCall {
             }
             _ => return None,
         };
+        Self::binding(callee, Vec::new(), args, kwargs, star_from, param)
+    }
+
+    /// The call `kind` of a `functools.partial` object holding a module global and no `*`
+    /// unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of the
+    /// global it makes (`settle(lock, value)`), each argument the parameter `param` says it is
+    /// ([`Self::of`]). A keyword the object holds passes none of the function's parameters. The
+    /// object is made in the function `f`, or held by a closure cell the function around `f`
+    /// binds once ([`Cells::binding`]). An argument that function holds in it is none of `f`'s
+    /// parameters.
+    pub(super) fn through_partial<'i>(
+        kind: &InstKind,
+        f: &'i IrFunction,
+        cells: &mut Cells<'i>,
+        defs: &FxHashMap<VarId, &'i InstKind>,
+        decls: &ModuleDecls,
+        param: &mut dyn FnMut(VarId) -> Option<u8>,
+    ) -> Option<Self> {
+        let InstKind::Call {
+            callee_var: Some(c),
+            args,
+            kwargs,
+            star_from,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let (object, defs, own) = match defs.get(c) {
+            Some(InstKind::LoadDeref { name, .. }) => {
+                let (object, outer) = cells.binding(f, name)?;
+                (object, outer, false)
+            }
+            _ => (*c, defs, true),
+        };
+        let mut object = object;
+        while let Some(InstKind::Copy { src, .. }) = defs.get(&object) {
+            object = *src;
+        }
+        let functools = |var: &VarId, fqn: &str| {
+            global(*var, defs)
+                .and_then(|n| decls.fixed_import(n))
+                .map(String::as_str)
+                == Some(fqn)
+        };
+        let held = match defs.get(&object)? {
+            InstKind::Call {
+                callee_var: Some(p),
+                args,
+                star_from: None,
+                ..
+            } if functools(p, "functools.partial") => args,
+            InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                star_from: None,
+                ..
+            } if method == "partial" && functools(recv, "functools") => args,
+            _ => return None,
+        };
+        let (callable, held) = held.split_first()?;
+        let name = called_global(*callable, defs, decls)?;
+        let held = (held.iter())
+            .map(|a| if own { param(*a) } else { None })
+            .collect();
+        let callee = format!("{}.{name}", decls.module_name);
+        Self::binding(callee, held, args, kwargs, *star_from, param)
+    }
+
+    /// The call of `callee` passing the arguments `held` says first, then `args` and `kwargs`,
+    /// as [`Self::of`] records it: `None` when it passes no parameter.
+    fn binding(
+        callee: String,
+        held: Vec<Option<u8>>,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
+        param: &mut dyn FnMut(VarId) -> Option<u8>,
+    ) -> Option<Self> {
         let before_star = star_from.map_or(args.len(), |s| args.len().min(usize::from(s)));
-        let positional: Box<[Option<u8>]> = args[..before_star].iter().map(|a| param(*a)).collect();
+        let mut positional = held;
+        positional.extend(args[..before_star].iter().map(|a| param(*a)));
         let keywords: Box<[(Box<str>, u8)]> = if star_from.is_some() {
             Box::default()
         } else {
@@ -108,7 +181,7 @@ impl ForwardingCall {
         };
         (positional.iter().any(Option::is_some) || !keywords.is_empty()).then(|| Self {
             callee: callee.into(),
-            positional,
+            positional: positional.into(),
             keywords,
         })
     }
@@ -134,6 +207,94 @@ impl ForwardingCall {
             Bound::Keyword(i) => Some(self.keywords[i].1),
             Bound::Twice | Bound::Unpacked | Bound::Unbound => None,
         }
+    }
+}
+
+/// The module global `var` loads (`defs` defines the function's values).
+fn global<'d>(var: VarId, defs: &FxHashMap<VarId, &'d InstKind>) -> Option<&'d str> {
+    match defs.get(&var) {
+        Some(InstKind::LoadGlobal { name, .. }) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The module global a call of `var` calls, when it may return what a call of it returns: an
+/// import the module never binds again, or a definition of the module, but no class (calling
+/// one makes another object).
+fn called_global<'d>(
+    var: VarId,
+    defs: &FxHashMap<VarId, &'d InstKind>,
+    decls: &ModuleDecls,
+) -> Option<&'d str> {
+    // An import the module binds again may hold another object when the call runs.
+    let imported = |name: &&str| decls.fixed_import(name).is_some();
+    let own = |name: &&str| !decls.imports.contains_key(*name) && decls.binds(name);
+    global(var, defs).filter(|n| (imported(n) || own(n)) && !decls.classes.contains_key(*n))
+}
+
+/// What the functions of a module bind to the closure cells their nested scopes read, found once
+/// per enclosing function for every closure of the module ([`ForwardingCall::through_partial`]).
+pub(super) struct Cells<'i> {
+    ir: &'i ModuleIr,
+    /// The cells a scope nested in the function binding them binds again (`nonlocal`, or an
+    /// assignment expression in a comprehension), by that function and name: such a cell may
+    /// hold what the nested scope stored.
+    rebound: Option<FxHashSet<(FunctionId, &'i str)>>,
+    /// Per enclosing function, the variables binding each of its cells
+    /// ([`crate::infer::cell_bindings`]) and the instruction defining each of its values.
+    outer: FxHashMap<FunctionId, OuterCells<'i>>,
+}
+
+/// [`Cells::outer`] of one function.
+type OuterCells<'i> = (
+    FxHashMap<&'i str, Vec<VarId>>,
+    FxHashMap<VarId, &'i InstKind>,
+);
+
+impl<'i> Cells<'i> {
+    pub(super) fn new(ir: &'i ModuleIr) -> Self {
+        Self {
+            ir,
+            rebound: None,
+            outer: FxHashMap::default(),
+        }
+    }
+
+    /// The one variable the nearest function around `f` capturing the cell `name` binds it to,
+    /// with the instructions defining that function's values. `None` when it binds the cell more
+    /// than once, or another scope may rebind it.
+    fn binding(
+        &mut self,
+        f: &'i IrFunction,
+        name: &str,
+    ) -> Option<(VarId, &FxHashMap<VarId, &'i InstKind>)> {
+        let ir = self.ir;
+        let binder = |g: &'i IrFunction, name: &str| {
+            (ir.enclosing_functions(g)).find(|o| o.captured_vars.iter().any(|n| n == name))
+        };
+        let rebound = self.rebound.get_or_insert_with(|| {
+            let stores = ir.functions.iter().flat_map(|g| {
+                (g.blocks.iter().flat_map(|b| &b.insts)).filter_map(move |i| match &i.kind {
+                    InstKind::StoreDeref { name, .. } => Some((g, name.as_str())),
+                    _ => None,
+                })
+            });
+            (stores.filter_map(|(g, name)| Some((binder(g, name)?.id, name)))).collect()
+        });
+        let outer = binder(f, name)?;
+        if rebound.contains(&(outer.id, name)) {
+            return None;
+        }
+        let (bindings, defs) = self.outer.entry(outer.id).or_insert_with(|| {
+            let defs = (outer.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
+                .collect();
+            (crate::infer::cell_bindings(outer), defs)
+        });
+        let [object] = bindings.get(name)?[..] else {
+            return None;
+        };
+        Some((object, defs))
     }
 }
 

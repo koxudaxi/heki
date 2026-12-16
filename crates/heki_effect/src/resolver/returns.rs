@@ -279,7 +279,7 @@ impl TypeCtx<'_> {
     }
 
     /// The `functools.partial` object this function makes that `v` holds ([`Partial::of`]).
-    fn partial_object<'i>(
+    pub(crate) fn partial_object<'i>(
         &self,
         types: &FxHashMap<VarId, Val>,
         def: &dyn Fn(VarId) -> Option<&'i Inst>,
@@ -535,8 +535,10 @@ impl TypeCtx<'_> {
         self_ty: &Ty,
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
-        let fact = found.returns.as_deref()?;
-        if fact.self_attr.is_none() && fact.ty.is_none() {
+        let handed = matches!(found.returns_param, Some((_, None)));
+        let facts =
+            (found.returns.as_deref()).is_some_and(|r| r.self_attr.is_some() || r.ty.is_some());
+        if !handed && !facts {
             return None;
         }
         let project = self.project;
@@ -567,11 +569,12 @@ impl TypeCtx<'_> {
             let attr = d.returns.as_deref().and_then(|r| r.self_attr.as_deref());
             let first = u8::from(!d.is_staticmethod);
             let inferred = d.forwarded_return(project, self.asker(), first, &mut arg);
-            let returned = match (attr, inferred) {
-                (Some(attr), _) => project.held_attr(class, attr)?,
-                (None, Some(t)) => project.declared_ty(&t)?,
-                (None, None) => project.declared_ty(d.return_type.as_ref()?)?,
+            let declared = match (attr, inferred) {
+                (Some(attr), _) => project.held_attr(class, attr),
+                (None, Some(t)) => project.declared_ty(&t),
+                (None, None) => d.return_type.as_ref().and_then(|t| project.declared_ty(t)),
             };
+            let returned = d.handed_back_for(project, self.kb, first, declared, &mut arg)?;
             each.push(d.call_type(returned.bind_self(Some(self_ty))?));
         }
         let first = each.pop()?;
@@ -808,6 +811,7 @@ fn returned_self_attrs<'f>(
     decls: &ModuleDecls,
 ) -> Vec<(&'f str, Box<str>)> {
     let mut each: FxHashMap<&str, Option<Box<str>>> = FxHashMap::default();
+    let mut cells = super::forwarded::Cells::new(input.ir);
     for f in input
         .ir
         .functions
@@ -816,7 +820,7 @@ fn returned_self_attrs<'f>(
     {
         let on_instance = (decls.functions.get(&f.qualname))
             .is_some_and(|d| d.is_method && !d.is_staticmethod && !d.is_classmethod);
-        let attr = match on_instance.then(|| super::handed_back_param(f, decls)) {
+        let attr = match on_instance.then(|| super::handed_back_param(f, &mut cells, decls)) {
             Some(Some((0, Some(attr)))) => Some(Box::from(attr)),
             _ => None,
         };
