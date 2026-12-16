@@ -93,15 +93,16 @@ impl ForwardingCall {
         Self::binding(callee, Vec::new(), args, kwargs, star_from, param)
     }
 
-    /// The call `kind` of a function an undecorated `def` of the module makes (`settle(value)`
-    /// calling the `def settle` of the function around a nested `finish`), named by its qualname
-    /// as a global of the module, or of a `functools.partial` object holding a module global and
-    /// no `*` unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as the call of
-    /// the global it makes (`settle(lock, value)`), each argument the parameter `param` says it
-    /// is ([`Self::of`]). A keyword the object holds passes none of the function's parameters.
-    /// The function or object is made in the function `f`, or held by a closure cell the
-    /// function around `f` binds once ([`Cells::binding`]). An argument that function holds in
-    /// it is none of `f`'s parameters.
+    /// The call `kind` of a function an undecorated `def` or a `lambda` of the module makes, when
+    /// no other function of the module has its qualname ([`Cells::defined_once`]): `settle(value)`
+    /// calling the `def settle` of the function around a nested `finish`, named by its qualname
+    /// as a global of the module. Or the call of a `functools.partial` object holding a module
+    /// global and no `*` unpacking (`finish = partial(settle, lock)`, then `finish(value)`), as
+    /// the call of the global it makes (`settle(lock, value)`). Each argument is the parameter
+    /// `param` says it is ([`Self::of`]); a keyword the object holds passes none of the
+    /// function's parameters. The function or object is made in the function `f`, or held by a
+    /// closure cell the function around `f` binds once ([`Cells::binding`]). An argument that
+    /// function holds in it is none of `f`'s parameters.
     pub(super) fn through_closure<'i>(
         kind: &InstKind,
         f: &'i IrFunction,
@@ -132,6 +133,19 @@ impl ForwardingCall {
         while let Some(InstKind::Copy { src, .. }) = defs.get(&object) {
             object = *src;
         }
+        if let Some(InstKind::MakeClosure {
+            func_id: Some(id), ..
+        }) = defs.get(&object)
+        {
+            // Calling a class statement's object makes another object. A decorator of a nested
+            // `def` is a name of the function around it, which
+            // `decorators::keeps_returned_value` does not read.
+            let made = Some(ir.function(*id))
+                .filter(|g| !g.is_class_body && g.decorators.is_empty())
+                .filter(|g| cells.defined_once(g))?;
+            let callee = format!("{}.{}", decls.module_name, made.qualname);
+            return Self::binding(callee, Vec::new(), args, kwargs, *star_from, param);
+        }
         let functools = |var: &VarId, fqn: &str| {
             global(*var, defs)
                 .and_then(|n| decls.fixed_import(n))
@@ -139,19 +153,6 @@ impl ForwardingCall {
                 == Some(fqn)
         };
         let held = match defs.get(&object)? {
-            InstKind::MakeClosure {
-                func_id: Some(id), ..
-            } => {
-                // Calling a class statement's object makes another object. The lambdas of a
-                // function share one declaration, whose parameter names are one lambda's. A
-                // decorator of a nested `def` is a name of the function around it, which
-                // `decorators::keeps_returned_value` does not read.
-                let made = Some(ir.function(*id)).filter(|g| {
-                    !g.is_class_body && g.name != "<lambda>" && g.decorators.is_empty()
-                })?;
-                let callee = format!("{}.{}", decls.module_name, made.qualname);
-                return Self::binding(callee, Vec::new(), args, kwargs, *star_from, param);
-            }
             InstKind::Call {
                 callee_var: Some(p),
                 args,
@@ -260,6 +261,8 @@ pub(super) struct Cells<'i> {
     /// Per enclosing function, the variables binding each of its cells
     /// ([`crate::infer::cell_bindings`]) and the instruction defining each of its values.
     outer: FxHashMap<FunctionId, OuterCells<'i>>,
+    /// The qualnames more than one function of the module has ([`Self::defined_once`]).
+    shared: Option<FxHashSet<&'i str>>,
 }
 
 /// [`Cells::outer`] of one function.
@@ -274,7 +277,23 @@ impl<'i> Cells<'i> {
             ir,
             rebound: None,
             outer: FxHashMap::default(),
+            shared: None,
         }
+    }
+
+    /// Whether `g` is the one function of the module with its qualname. Functions sharing one
+    /// (the lambdas of a function, a `def` on both branches of an `if`) share a declaration,
+    /// which joins their facts and holds one definition's parameter names.
+    fn defined_once(&mut self, g: &IrFunction) -> bool {
+        let ir = self.ir;
+        let shared = self.shared.get_or_insert_with(|| {
+            let mut seen = FxHashSet::default();
+            (ir.functions.iter())
+                .map(|f| f.qualname.as_str())
+                .filter(|q| !seen.insert(*q))
+                .collect()
+        });
+        !shared.contains(g.qualname.as_str())
     }
 
     /// The one variable the nearest function around `f` capturing the cell `name` binds it to,

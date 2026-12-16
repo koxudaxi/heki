@@ -1300,13 +1300,14 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
 /// A call handing back the argument it is handed returns the status the clause passes it: a
 /// helper returning its parameter (a method too), a `functools.partial` object of one, a
 /// closure returning a call of such an object the function around it makes (one holding a
-/// keyword too), or of a function nested beside it, a helper returning a call of a partial
-/// object or a nested function it makes, and a reporting helper returning a status through one.
-/// A text handed back, a helper returning another value, a closure returning a call of a nested
-/// function returning another value, of a decorated one, or of a lambda (the lambdas of a
-/// function share one declaration, here with the other lambda's parameter names), and a closure
-/// over a name bound to two partial objects or two functions, or one another scope binds with
-/// `nonlocal`, keep the report.
+/// keyword too), or of a function or lambda nested beside it, a helper returning a call of a
+/// partial object or a nested function it makes, and a reporting helper returning a status
+/// through one. A text handed back, a helper returning another value, a closure returning a call
+/// of a nested function returning another value or of a decorated one, a closure over a name
+/// bound to two partial objects or two functions, or one another scope binds with `nonlocal`,
+/// and a call of one of two functions sharing a qualname (two lambdas of a function, a `def` on
+/// both branches of an `if`), whose declaration holds the other one's parameter names, keep the
+/// report.
 const HANDED_BACK: &str = r#"import functools
 import traceback
 from functools import partial
@@ -1616,6 +1617,40 @@ def through_a_closure_over_a_lambda_called_by_keyword(children, lock):
         return Exit.OK
     except Exception:
         return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_a_lambda(children, lock):
+    settle = lambda result: _settle(lock, result)
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def _picked(result, verbose):
+    if verbose:
+        def pick(text, status):
+            return text
+
+        return pick(status=result, text=str(result))
+
+    def pick(status, text):
+        return status
+
+    return pick(status=result, text=str(result))
+
+
+def through_a_helper_calling_one_of_two_nested_helpers(children, verbose):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _picked(_error_with_traceback(), verbose)
 "#;
 
 #[test]
@@ -1643,6 +1678,7 @@ fn a_status_handed_back_through_a_call_makes_a_cli_boundary() {
             "through_a_closure_over_two_nested_helpers",
             "through_a_closure_over_a_decorated_nested_helper",
             "through_a_closure_over_a_lambda_called_by_keyword",
+            "through_a_helper_calling_one_of_two_nested_helpers",
         ]
     );
 }
