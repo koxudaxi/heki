@@ -4351,6 +4351,128 @@ fn raises_through_calls_and_except_clauses() {
     );
 }
 
+const MORE_CALLERS: &str = r#"
+
+def parse(x):
+    if x < 0:
+        raise ValueError("negative")
+    try:
+        many(x)
+    except ValueError:
+        return None
+    return x
+
+
+def by_base(x):
+    if x < 0:
+        raise AppError("negative")
+    try:
+        many_app(x)
+    except Exception:
+        return None
+    return x
+
+
+def by_tuple(x):
+    if x < 0:
+        raise ValueError("negative")
+    try:
+        many(x)
+    except (KeyError, ValueError):
+        return None
+    return x
+
+
+def other_clause(x):
+    try:
+        many(x)
+    except KeyError:
+        return None
+    return x
+
+
+def handed_on(x):
+    try:
+        many(x)
+    except ValueError:
+        print("failed")
+        raise
+    return x
+
+
+def doubtful(x, errors: type[Exception]):
+    try:
+        many(x)
+    except errors:
+        return None
+    return x
+
+
+def cleanup(x):
+    try:
+        many(x)
+    finally:
+        print("done")
+
+
+def outer_taken(x):
+    return parse(x)
+
+
+def outer_other(x):
+    return other_clause(x)
+"#;
+
+/// `more` of a class says ways that may leave the function were left out: ways a callee left
+/// out count only where the caller's clauses let the class through, and a clause heki cannot
+/// decide lets it through.
+#[test]
+fn more_says_ways_left_out_that_may_leave_the_function() {
+    let p = Project::new("inspect_more_ways");
+    let mut src = String::from("class AppError(Exception):\n    pass\n\n\ndef many(x):\n");
+    for i in 0..5 {
+        src.push_str(&format!(
+            "    if x == {i}:\n        raise ValueError(\"{i}\")\n"
+        ));
+    }
+    src.push_str("\n\ndef many_app(x):\n");
+    for i in 0..5 {
+        src.push_str(&format!(
+            "    if x == {i}:\n        raise AppError(\"{i}\")\n"
+        ));
+    }
+    src.push_str(MORE_CALLERS);
+    p.write("pkg/__init__.py", "").write("pkg/m.py", &src);
+    // The ways kept of the class, whether `more` is set, and whether every way may be taken.
+    let class = |symbol: &str, name: &str| {
+        let r = report(&p, &format!("pkg.m.{symbol}"));
+        let c = (r["raises"]["classes"].as_array().unwrap().iter())
+            .find(|c| c["class"] == json!(name))
+            .unwrap_or_else(|| panic!("{symbol}: no {name} in {r:#}"))
+            .clone();
+        let ways = c["ways"].as_array().unwrap();
+        let doubt = ways.iter().all(|w| w["maybe_taken"] == json!(true));
+        (ways.len(), c["more"].as_bool().unwrap(), doubt)
+    };
+    let value = "builtins.ValueError";
+    let app = "pkg.m.AppError";
+    // The callees themselves left ways out.
+    assert_eq!(class("many", value), (4, true, false));
+    assert_eq!(class("many_app", app), (4, true, false));
+    // Every way left out is taken: the one way out of the function is its own raise.
+    assert_eq!(class("parse", value), (1, false, false));
+    assert_eq!(class("by_base", app), (1, false, false));
+    assert_eq!(class("by_tuple", value), (1, false, false));
+    assert_eq!(class("outer_taken", value), (1, false, false));
+    // A clause of another class, a clause that raises again, and no clause let them through.
+    assert_eq!(class("other_clause", value), (4, true, false));
+    assert_eq!(class("handed_on", value), (4, true, false));
+    assert_eq!(class("cleanup", value), (4, true, false));
+    assert_eq!(class("outer_other", value), (4, true, false));
+    // A clause heki cannot decide may take every one of them, or none.
+    assert_eq!(class("doubtful", value), (4, true, true));
+}
+
 const WRITES_OUTPUT: &str = r#"import logging
 import sys
 import warnings

@@ -17,7 +17,8 @@
 //!   value of no known class, or a component past its pass limit makes the fact open.
 //! - **Bounds**: at most [`MAX_WAYS`] ways per class and kind of origin (a `raise`, a call
 //!   given a value that is no constant, a call given only constants), one per origin, the
-//!   shortest kept; a class that had more says so ([`ClassWays::more`]).
+//!   shortest kept; a class that had more ways leaving the function says so
+//!   ([`ClassWays::more`]).
 //!
 //! - **Effects around raises** ([`Around`]): per class, the outliving effects that may run
 //!   before a raise of it (`before`) and those past it that a raise there skips (`after`). The
@@ -305,7 +306,8 @@ pub struct ClassWays {
     /// At most [`MAX_WAYS`] of each kind of origin, one per origin, those with no doubt first,
     /// then the shortest.
     pub ways: Vec<RaiseWay>,
-    /// Ways were left out past [`MAX_WAYS`] of their kind.
+    /// Ways that may leave the function were left out past [`MAX_WAYS`] of their kind: those a
+    /// callee left out count only where the clauses around its call let the class through.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
 }
@@ -465,10 +467,12 @@ impl MayRaise {
         self.open |= callee.open;
         let levels = self.catches_at(span);
         for (class, ways) in &callee.classes {
+            // What the clauses do depends on the class only: it holds for every way of it, the
+            // ones left out too, which so leave the function (`more`) exactly when these do.
+            let Some(doubt) = past(&levels, ways.mro.as_deref()) else {
+                continue;
+            };
             for way in &ways.ways {
-                let Some(doubt) = past(&levels, ways.mro.as_deref()) else {
-                    continue;
-                };
                 let mut chain = Vec::with_capacity(way.chain.len() + 1);
                 chain.push(hop.clone());
                 chain.extend(way.chain.iter().cloned());

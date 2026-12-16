@@ -1469,7 +1469,7 @@
           "type": "string"
         },
         "more": {
-          "description": "More ways were left out.",
+          "description": "More ways of the class than `ways` lists may leave the function: some were left out past the bound of their kind.",
           "type": "boolean"
         },
         "ways": {

@@ -445,7 +445,7 @@ pub struct RaisedClass {
     pub class: String,
     /// At most four ways of each kind (a `raise` of the project, a call given a value that is no constant, a call given only constants), one per place it is raised: those no clause may take first, then the shortest.
     pub ways: Vec<RaiseWay>,
-    /// More ways were left out.
+    /// More ways of the class than `ways` lists may leave the function: some were left out past the bound of their kind.
     pub more: bool,
     /// What outlives the call that may change before a raise of the class.
     pub before: RaiseEffects,
