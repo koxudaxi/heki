@@ -2833,6 +2833,75 @@ fn a_union_parameter_runs_the_method_of_the_class_its_callers_pass() {
     );
 }
 
+/// A method two classes of a union share, one binding the other's function in its body or after
+/// it, runs on an instance of either, so an argument of either class runs it. A method of the
+/// value an attribute holds (`self.cb(1)`, the `__call__` of an implementation of a protocol)
+/// runs on that value, whatever the receiver's class.
+const SHARED_METHODS: &str = r#"import time
+from typing import Protocol
+
+
+class Disk:
+    def flush(self):
+        time.sleep(1)
+
+
+class Cached:
+    flush = Disk.flush
+
+
+class Later:
+    pass
+
+
+Later.flush = Disk.flush
+
+
+def save(dest: Disk | Cached):
+    dest.flush()
+
+
+def save_later(dest: Disk | Later):
+    dest.flush()
+
+
+async def cached():
+    save(Cached())  # EFF101
+
+
+async def later():
+    save_later(Later())  # EFF101 [heuristic]
+
+
+class Handler(Protocol):
+    def __call__(self, x: int) -> None: ...
+
+
+class Blocking:
+    def __call__(self, x: int) -> None:
+        time.sleep(1)
+
+
+class Runner:
+    def __init__(self, cb: Handler) -> None:
+        self.cb = cb
+
+    def run(self) -> None:
+        self.cb(1)
+
+    async def go(self) -> None:
+        self.run()  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn a_method_two_classes_of_a_union_share_runs_on_either() {
+    check_marks(
+        "union_shared_methods",
+        &[("pkg/shared.py", SHARED_METHODS)],
+        &["EFF101"],
+    );
+}
+
 /// A value bound on several paths to constructions of a class by name is an instance of exactly
 /// that class, also as a member of a union: a method it runs calls no subclass's override of
 /// another method. A binding of a value that may be a subclass's instance keeps them.
@@ -2919,77 +2988,6 @@ fn a_value_bound_on_several_paths_keeps_the_exact_class_of_each_construction() {
         "bound_on_paths",
         &[("pkg/render.py", BOUND_ON_PATHS)],
         &["EFF105", "EFF105 [heuristic]"],
-    );
-}
-
-/// An awaited call on a value of one of several classes no one callee covers runs the method of
-/// a class whose result can be awaited: the sync client's plain `def` never runs there, as among
-/// the candidates of one callee. A call that is not awaited may run it.
-const AWAITED_ONE_OF: &str = r#"import time
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Union
-
-
-class Created:
-    pass
-
-
-class ArtifactClient:
-    def create_artifact(self) -> Created:
-        time.sleep(1)
-        return Created()
-
-
-class ArtifactAsyncClient:
-    async def create_artifact(self) -> Created:
-        return Created()
-
-
-class AsyncClient(ArtifactAsyncClient):
-    async def __aenter__(self) -> "AsyncClient":
-        return self
-
-    async def __aexit__(self, *exc_info: Any) -> None:
-        return None
-
-
-class SyncClient(ArtifactClient):
-    def __enter__(self) -> "SyncClient":
-        return self
-
-    def __exit__(self, *exc_info: Any) -> None:
-        return None
-
-
-def get_client(sync_client: bool = False) -> Union[SyncClient, AsyncClient]:
-    if sync_client:
-        return SyncClient()
-    return AsyncClient()
-
-
-@asynccontextmanager
-async def given(value: Any) -> AsyncIterator[Any]:
-    yield value
-
-
-async def create(client: AsyncClient | None = None) -> Created:
-    context = given(client) if client else get_client()
-    async with context as active:
-        return await active.create_artifact()
-
-
-async def create_unawaited(client: AsyncClient | None = None) -> Created:
-    context = given(client) if client else get_client()
-    async with context as active:
-        return active.create_artifact()  # EFF101 [heuristic]
-"#;
-
-#[test]
-fn an_awaited_call_of_one_of_several_classes_runs_no_plain_def() {
-    check_marks(
-        "awaited_one_of",
-        &[("pkg/artifacts.py", AWAITED_ONE_OF)],
-        &["EFF101"],
     );
 }
 

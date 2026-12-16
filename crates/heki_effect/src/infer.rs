@@ -277,6 +277,8 @@ fn exact_instances(
         _ => None,
     };
     let mut made: FxHashMap<VarId, &str> = FxHashMap::default();
+    // The instances of a class outside the project its name constructs: no project class's.
+    let mut foreign: FxHashSet<VarId> = FxHashSet::default();
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         let (dst, class) = match &inst.kind {
             InstKind::Call {
@@ -288,6 +290,11 @@ fn exact_instances(
                 let Fact::Known(Ty::Ref(fqn)) = fact(*c) else {
                     continue;
                 };
+                let class = project.canonical(fqn);
+                if instance_class(*dst) == Some(class.as_str()) && !project.is_project_class(&class)
+                {
+                    foreign.insert(*dst);
+                }
                 // The name the callee is read under: a global of the function's module, what
                 // an import in the function binds, or a member of a module.
                 let read = match shape.inst(shape.copy_root(*c)).map(|i| &i.kind) {
@@ -316,6 +323,13 @@ fn exact_instances(
                 is_awaited: false,
                 ..
             } => {
+                if let (Fact::Known(Ty::Ref(module)), Some(class)) =
+                    (fact(*recv), instance_class(*dst))
+                    && !project.is_project_class(class)
+                    && project.canonical(&format!("{module}.{method}")) == class
+                {
+                    foreign.insert(*dst);
+                }
                 let (Some(module), Some(class)) = (module_named(*recv), instance_class(*dst))
                 else {
                     continue;
@@ -332,7 +346,7 @@ fn exact_instances(
     if made.is_empty() {
         return ExactInstances::default();
     }
-    let joined = joined_exact_classes(f, shape, facts, &made);
+    let joined = joined_exact_classes(f, shape, facts, (&made, &foreign), project);
     let mut out = ExactInstances::default();
     for v in (0u32..).take(facts.len()).map(VarId) {
         let root = shape.copy_root(v);
@@ -370,47 +384,58 @@ struct ExactInstances {
 }
 
 /// For each phi of `f`, the classes it holds an instance of exactly: those an input binds
-/// exactly (`made`, through copies) and no input binds otherwise. A value bound on several paths
-/// holds what each path binds, so a member of the union it holds keeps the exact class its own
-/// construction gives. The phis are read once, in reverse postorder, so a phi joining an earlier
-/// one takes its classes. One joining a phi a loop carries back, read later, takes none from it.
+/// exactly (`made`, through copies) where no input may bind an instance of the class otherwise,
+/// one of it or of a base of it (an input of the class or a base as declared, narrowed or
+/// joined, or of unknown class). An instance of a class outside the project its name constructs
+/// (`foreign`) is no project class's. A value bound on several paths holds what each path
+/// binds, so a member of the union it holds keeps the exact class its own construction gives.
+/// The phis are read once, in reverse postorder, so a phi joining an earlier one takes its
+/// classes. One joining a phi a loop carries back, read later, takes its declared classes.
 fn joined_exact_classes<'f>(
     f: &IrFunction,
     shape: &FnShape<'_>,
     facts: &'f [Fact],
-    made: &FxHashMap<VarId, &'f str>,
+    (made, foreign): (&FxHashMap<VarId, &'f str>, &FxHashSet<VarId>),
+    project: &ProjectDecls,
 ) -> FxHashMap<VarId, Vec<&'f str>> {
-    let classes_of = |v: VarId| -> &'f [Obj] {
+    // The classes of the instances a value may be; `None` for a value of unknown class.
+    let classes_of = |v: VarId| -> Option<&'f [Obj]> {
         match &facts[v.0 as usize] {
-            Fact::Known(Ty::Inst(o)) => std::slice::from_ref(o),
-            Fact::Known(Ty::Union(os)) => os,
-            _ => &[],
+            Fact::Known(Ty::Inst(o)) => Some(std::slice::from_ref(o)),
+            Fact::Known(Ty::Union(os)) => Some(os),
+            Fact::Unknown => None,
+            Fact::Unset | Fact::Known(_) => Some(&[]),
         }
     };
     let mut joined: FxHashMap<VarId, Vec<&'f str>> = FxHashMap::default();
     for b in shape.rpo() {
         for phi in &f.block(*b).phis {
-            let exact_of = |x: VarId| -> Vec<&'f str> {
-                let root = shape.copy_root(x);
-                let made = made
-                    .get(&root)
-                    .filter(|c| classes_of(x).iter().any(|o| o.class == **c));
-                (joined.get(&root).cloned())
-                    .or_else(|| made.map(|class| vec![*class]))
-                    .unwrap_or_default()
-            };
-            let inputs: Vec<(&[Obj], Vec<&str>)> = (phi.incoming.iter())
-                .map(|(_, x)| (classes_of(*x), exact_of(*x)))
+            // Each input's classes, each with whether the input is an instance of exactly it.
+            let inputs: Vec<Option<Vec<(&str, bool)>>> = (phi.incoming.iter())
+                .map(|(_, x)| {
+                    let root = shape.copy_root(*x);
+                    let exact = (joined.get(&root).map(Vec::as_slice))
+                        .or_else(|| made.get(&root).map(std::slice::from_ref))
+                        .unwrap_or_default();
+                    let made_here = foreign.contains(&root) || made.contains_key(&root);
+                    let classes = classes_of(*x)?.iter().map(|o| o.class.as_str());
+                    let held = classes.filter(|c| !made_here || exact.contains(c));
+                    Some(held.map(|c| (c, exact.contains(&c))).collect())
+                })
                 .collect();
-            let exact: Vec<&'f str> = (classes_of(phi.dst).iter())
+            let exact: Vec<&'f str> = (classes_of(phi.dst).unwrap_or_default().iter())
                 .map(|o| o.class.as_str())
                 .filter(|class| {
-                    let held = |(classes, _): &&(&[Obj], Vec<&str>)| {
-                        classes.iter().any(|o| o.class == *class)
-                    };
-                    let exactly = |(_, exact): &&(&[Obj], Vec<&str>)| exact.contains(class);
-                    inputs.iter().filter(held).all(|i| exactly(&i))
-                        && inputs.iter().any(|i| exactly(&i))
+                    let line = project.lineage(class, true);
+                    // `object` and `Any` are bases of every class.
+                    let base =
+                        |c: &str| resolver::of_any_class(c) || line.mro.iter().any(|m| m == c);
+                    let otherwise = |(c, exact): &(&str, bool)| !exact && base(c);
+                    let constructed = |(c, exact): &(&str, bool)| *exact && c == class;
+                    inputs
+                        .iter()
+                        .all(|i| i.as_ref().is_some_and(|i| !i.iter().any(otherwise)))
+                        && inputs.iter().flatten().flatten().any(constructed)
                 })
                 .collect();
             joined.insert(phi.dst, exact);

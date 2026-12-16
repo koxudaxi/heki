@@ -298,6 +298,12 @@ pub struct Need {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<Box<str>>,
     pub provider: SharedLine,
+    /// The parameter is typed with a union of classes, of which `provider` is one or derives from
+    /// one ([`Dispatch::of_union`]): an argument the caller types with a class that neither
+    /// derives from `provider` nor is derived from it is an instance of another class of the
+    /// union ([`callgraph::needs_at_call`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_union: bool,
 }
 
 /// What the construction of an argument in view bound to one of its attributes
@@ -708,6 +714,10 @@ pub struct Dispatch {
     /// The parameter of the caller the receiver is when there are `providers` (`self`: 0).
     #[serde(default)]
     pub receiver_param: u8,
+    /// The receiver is typed with a union of classes, each provider being the class one of them
+    /// runs the callee on ([`Need::of_union`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_union: bool,
     /// The loops around the call (bit `d - 1`: the one at depth `d`) whose item the receiver is
     /// (the loop's target, or a part of it the target unpacks), when some callees are overrides
     /// of subclasses of the receiver's class: each iteration runs the implementation of its own
@@ -4140,6 +4150,7 @@ impl CallSite {
                 param: dispatch.receiver_param,
                 field: dispatch.receiver_field.clone(),
                 provider: Arc::clone(line),
+                of_union: dispatch.of_union,
             })
     }
 
