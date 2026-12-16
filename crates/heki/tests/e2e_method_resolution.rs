@@ -403,10 +403,8 @@ class Typed(Backend):
         def flush(self) -> None: ...
 
 
-class Checked(Quiet):
-    if TYPE_CHECKING:
-        def flush(self) -> None: ...
-    else:
+class Runtime(Quiet):
+    if not TYPE_CHECKING:
         def flush(self):
             time.sleep(1)
 
@@ -467,8 +465,8 @@ async def only_for_type_checkers():
     Typed().flush()  # EFF101
 
 
-async def the_runtime_branch():
-    Checked().flush()  # EFF101
+async def only_at_run_time():
+    Runtime().flush()  # EFF101
 
 
 async def on_every_path():
@@ -483,8 +481,8 @@ async def raises_on_the_other_paths():
 /// `try` whose handler finishes the body) leaves the bases' method of the name on the others:
 /// both are candidates, and the call is exact only when both wait. Defined on both branches of
 /// an `if`, the name holds one of the class's `def`s, never the base's. A `def` under
-/// `if TYPE_CHECKING:` never runs: the base's method does (the `else:` branch's `def` runs on
-/// every path). A path where no class binds the name raises at the call.
+/// `if TYPE_CHECKING:` never runs: the base's method does (one under `if not TYPE_CHECKING:`
+/// runs on every path). A path where no class binds the name raises at the call.
 #[test]
 fn a_def_on_some_paths_leaves_the_bases_method_on_the_others() {
     check_marks(
