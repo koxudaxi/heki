@@ -521,7 +521,7 @@ pub struct RaiseWay {
     pub maybe_taken: bool,
 }
 
-/// The modules a function may import when it runs (`heki_effect::imports::ImportedModules`).
+/// The modules a function may import when it runs.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct Imports {
@@ -531,11 +531,11 @@ pub struct Imports {
     pub modules: Vec<ImportedModuleInfo>,
 }
 
-/// A module a function may import, with the shortest way to the import ([`Imports::modules`]).
+/// A module a function may import, with the shortest way to the import.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ImportedModuleInfo {
-    /// The module's absolute name, or a package and `*` for a module under it (`pkg.plugins.*` of `import_module(f"pkg.plugins.{name}")`). None when a parameter names it or heki cannot tell.
+    /// The module's absolute name, or the start of its name and `*` where the code fixes only that (`pkg.plugins.*` of `import_module(f"pkg.plugins.{name}")`), null when a parameter names it or heki cannot tell.
     pub module: Option<String>,
     /// The parameter whose value names the module, as each call passes it (`name` of `import_module(name)`).
     pub param: Option<String>,

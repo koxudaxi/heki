@@ -959,6 +959,79 @@
       ],
       "type": "object"
     },
+    "ImportedModuleInfo": {
+      "additionalProperties": false,
+      "description": "A module a function may import, with the shortest way to the import ([`Imports::modules`]).",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Location",
+          "description": "Where the import is."
+        },
+        "by": {
+          "description": "`import` for an import statement, else the function that imports by name (`importlib.import_module`, `builtins.__import__`).",
+          "type": "string"
+        },
+        "chain": {
+          "description": "The calls from the function to the function holding the import, empty for its own.",
+          "items": {
+            "$ref": "#/$defs/Hop"
+          },
+          "type": "array"
+        },
+        "keys": {
+          "description": "The keys of `sys.modules` the import sets, the top-level package first: the module's name and each package's above it. Each but the first is also bound as an attribute of the one before it. Empty while the name is not known.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "module": {
+          "description": "The module's absolute name, or a package and `*` for a module under it (`pkg.plugins.*` of `import_module(f\"pkg.plugins.{name}\")`). None when a parameter names it or heki cannot tell.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "param": {
+          "description": "The parameter whose value names the module, as each call passes it (`name` of `import_module(name)`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "module",
+        "param",
+        "keys",
+        "by",
+        "at",
+        "chain"
+      ],
+      "type": "object"
+    },
+    "Imports": {
+      "additionalProperties": false,
+      "description": "The modules a function may import when it runs (`heki_effect::imports::ImportedModules`).",
+      "properties": {
+        "modules": {
+          "description": "One per module, by name: a module whose name heki knows, then those the parameters name, then one whose name heki cannot tell.",
+          "items": {
+            "$ref": "#/$defs/ImportedModuleInfo"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "It may import more modules than `modules` lists: past the bound of 16 modules, or in a call cycle past its pass limit.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "more",
+        "modules"
+      ],
+      "type": "object"
+    },
     "InspectError": {
       "additionalProperties": false,
       "description": "The object `heki inspect --output-format json` prints for a symbol that names no single\nfunction (an array of reports and these objects for `-`).",
@@ -1036,6 +1109,10 @@
         "heki": {
           "description": "The version of heki that wrote the report.",
           "type": "string"
+        },
+        "imports": {
+          "$ref": "#/$defs/Imports",
+          "description": "The modules the function may import when it runs, itself or in the functions its calls\nrun. An import sets `sys.modules` under the module's name and each package's above it;\nthe entries stay after the call. Not an effect: it leaves the purity verdict as it is."
         },
         "only_reads": {
           "$ref": "#/$defs/OnlyReads",
@@ -1134,7 +1211,8 @@
         "reports",
         "contracts",
         "registered",
-        "raises"
+        "raises",
+        "imports"
       ],
       "type": "object"
     },
