@@ -1233,3 +1233,46 @@ fn a_plugin_fixture_overriding_a_builtin_gets_the_original() {
         "{got:?}"
     );
 }
+
+/// A class fixture overriding a module fixture of its name gets the module's, whichever test
+/// requests it: another class's fixture of the name is no value of its parameter.
+const CLASS_OVERRIDES: &str = r#"import pytest
+
+from pkg.db import Db
+
+
+class Local:
+    def save(self) -> None:
+        pass
+
+
+@pytest.fixture
+def db() -> Local:
+    return Local()
+
+
+class TestLocal:
+    @pytest.fixture
+    def db(self, db):
+        db.save()
+        return db
+
+    def test_saved(self, db):
+        assert db
+
+
+class TestStored:
+    @pytest.fixture
+    def db(self) -> Db:
+        return Db()
+
+    def test_stored(self, db):
+        assert db
+"#;
+
+#[test]
+fn a_class_fixture_overriding_a_module_one_gets_the_module_one() {
+    let p = project("pytest_fixtures_class_override", "[project]\nname = \"t\"\n");
+    p.write("tests/test_local.py", CLASS_OVERRIDES);
+    assert_eq!(reports(&p), []);
+}

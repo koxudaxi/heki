@@ -885,12 +885,13 @@ impl TypeCtx<'_> {
         };
         // Any other fixture of the name may be the one a test requesting this fixture sees, and
         // so may what the lookup finds from a module registering it by binding it. A fixture
-        // requesting the name it defines is given another one, never itself.
-        let itself = requester.overriding;
-        let others = [
-            self.fixtures_named(name, itself)?,
-            self.binders_lookup(own, name)?,
-        ];
+        // requesting the name it defines is given the one before it, which the lookup from its
+        // own place finds whichever test requests it.
+        let named = match requester.overriding {
+            Some(_) => None,
+            None => self.fixtures_named(name)?,
+        };
+        let others = [named, self.binders_lookup(own, name)?];
         (others.into_iter().flatten()).try_fold(nearest, |joined, ty| joined.join(&ty))
     }
 
@@ -1058,26 +1059,17 @@ impl TypeCtx<'_> {
     }
 
     /// The join of the types of every project fixture pytest may register as `name` (the
-    /// fixture asking among them, which only widens it, but `itself`, a fixture of this module
-    /// requesting the name it defines; `Some(None)` when there is none): each fixture of that
-    /// name, and each fixture a module binds to the name ([`bindings`]), once per module. Each
-    /// fixture visited is a step of a budget proportional to the module: fixtures of one name in
-    /// many modules that all request it would otherwise make every module join all of them.
-    fn fixtures_named(&self, name: &str, itself: Option<&Fixture>) -> Option<Option<Ty>> {
-        if itself.is_none()
-            && let Some(joined) = self.fixture_joins.borrow().get(name)
-        {
+    /// fixture asking among them, which only widens it; `Some(None)` when there is none): each
+    /// fixture of that name, and each fixture a module binds to the name ([`bindings`]), once
+    /// per module. Each fixture visited is a step of a budget proportional to the module:
+    /// fixtures of one name in many modules that all request it would otherwise make every
+    /// module join all of them.
+    fn fixtures_named(&self, name: &str) -> Option<Option<Ty>> {
+        if let Some(joined) = self.fixture_joins.borrow().get(name) {
             return joined.clone();
         }
-        let is_itself = |module: &str, fixture: &Fixture| {
-            itself
-                .is_some_and(|own| module == self.module_name() && fixture.function == own.function)
-        };
         let mut joined: Option<Ty> = None;
         let visited = self.each_fixture_named(name, &mut |module, fixture| {
-            if is_itself(module, fixture) {
-                return Some(());
-            }
             let ty = self.fixture_ty(module, fixture)?;
             joined = Some(match joined.take() {
                 Some(before) => before.join(&ty)?,
@@ -1086,9 +1078,7 @@ impl TypeCtx<'_> {
             Some(())
         });
         let joined = visited.map(|()| joined);
-        if itself.is_none() {
-            (self.fixture_joins.borrow_mut()).insert(name.to_owned(), joined.clone());
-        }
+        (self.fixture_joins.borrow_mut()).insert(name.to_owned(), joined.clone());
         joined
     }
 
