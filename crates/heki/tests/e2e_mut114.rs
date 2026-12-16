@@ -3867,6 +3867,7 @@ const OPEN_VALUE_DERIVED: &str = r#"import abc
 import itertools
 from collections.abc import Iterator
 from functools import cache
+from itertools import chain
 
 
 class Cached:
@@ -3993,6 +3994,19 @@ def grown(source):
         found[0].items(str(not source.stores)).append("v")
 
 
+def paired(source):
+    if isinstance(source, Catalog):
+        pairs = list(zip(["k"], source.stores))
+        for key, store in pairs:
+            store.items(key).append("v")
+
+
+def chained_after(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store in chain(local, source.stores):
+            store.items("k").append("v")
+
+
 def handed(source, handler):
     if isinstance(source, Catalog):
         handler(source.stores).items("k").append("v")
@@ -4067,55 +4081,72 @@ def seeded(source, primary: Fast, backup: Fast):
     if isinstance(source, Catalog):
         for label, store in [(str(source.name), primary), ("backup", backup)]:
             store.items(label).append("v")
+
+
+def deferred_tested(source):
+    if isinstance(source, Catalog):
+        store = source.stores[0]
+
+        def refresh():
+            local = store
+            if isinstance(local, Fast):
+                local.items("k").append("v")
+
+        return refresh
 "#;
 
 /// A value read from one a true `isinstance` test of an ABC let through stays open where it is
 /// unpacked from a tuple display or from what `zip` yields, read back from a dict display, handed
-/// first to a builtin or a library function (`next(iter(...))`, `enumerate`, `getattr`,
-/// `itertools.chain`), collected by a comprehension (appended to the list it builds, or, before
-/// Python 3.12, in a frame of its own), added to a list with `+=`, or captured by a lambda, and so
-/// does the tested value appended to a list or iterated itself. A call of a callable of unknown
-/// class it is handed claims nothing. Class
-/// patterns of several classes (`case Fast() | Live():`, also with `as`, and two tests joined by
-/// `or`) decide only that the value is one of them, so the class it held before them stays open.
-/// One class pattern decides the class, and a value of an ordinary class keeps the claim exact
-/// through the same flows: the patterns, the item beside an open one in a tuple display, also one
-/// bound to a name, or in what `zip` yields, also counted by `enumerate`, a builtin call, a lambda
-/// capturing a new instance, a comprehension, a call handed the open value after another
-/// (`sorted(..., reverse=...)`) or a method looking it up (`registry.get(key, ...)`), and a call
-/// whose callee fixes a builtin scalar result (`str(...)`) beside an ordinary value in a display.
+/// by position to a builtin or a library function (`next(iter(...))`, `enumerate`, `getattr`,
+/// `itertools.chain`, also after another argument, `list(zip(...))`), collected by a
+/// comprehension (appended to the list it builds, or, before Python 3.12, in a frame of its own),
+/// added to a list with `+=`, or captured by a lambda, and so does the tested value appended to a
+/// list or iterated itself. A call of a callable of unknown class it is handed claims nothing.
+/// Class patterns of several classes (`case Fast() | Live():`, also with `as`, and two tests
+/// joined by `or`) decide only that the value is one of them, so the class it held before them
+/// stays open. One class pattern decides the class, also of a copy in a nested function of a value
+/// it reads from a closure cell, and a value of an ordinary class keeps the claim exact through the
+/// same flows: the patterns, the item beside an open one in a tuple display, also one bound to a
+/// name, or in what iterating `zip` yields, a builtin call, a lambda capturing a new instance, a
+/// comprehension, a call handed the open value by keyword (`sorted(..., reverse=...)`) or a method
+/// looking it up (`registry.get(key, ...)`), and a call whose callee fixes a builtin scalar result
+/// (`str(...)`) beside an ordinary value in a display. What `enumerate(zip(...))` yields holds the
+/// open column and the other alike.
 #[test]
 fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
     let p = Project::new("mut114_open_value_derived");
     p.write("derived.py", OPEN_VALUE_DERIVED);
     let expected: &[(&str, u64, &str)] = &[
-        ("pattern_union", 42, "heuristic"),
-        ("either_test", 49, "heuristic"),
-        ("unpacked", 55, "heuristic"),
-        ("first", 60, "heuristic"),
-        ("numbered", 66, "heuristic"),
-        ("grouped", 73, "heuristic"),
-        ("dynamic", 79, "heuristic"),
-        ("deferred.<locals>.<lambda>", 85, "heuristic"),
-        ("chained", 91, "heuristic"),
-        ("filtered", 96, "heuristic"),
-        ("gathered", 103, "heuristic"),
-        ("captured_pattern", 110, "heuristic"),
-        ("zipped", 116, "heuristic"),
-        ("iterated_itself", 121, "heuristic"),
-        ("grown", 128, "heuristic"),
-        ("pattern_one", 141, "exact"),
-        ("pattern_union_plain", 147, "exact"),
-        ("unpacked_beside", 153, "exact"),
-        ("first_plain", 158, "exact"),
-        ("deferred_plain.<locals>.<lambda>", 164, "exact"),
-        ("filtered_plain", 169, "exact"),
-        ("pair", 175, "exact"),
-        ("zipped_beside", 181, "exact"),
-        ("ordered", 187, "exact"),
-        ("looked_up", 192, "exact"),
-        ("zipped_counted", 198, "exact"),
-        ("seeded", 204, "exact"),
+        ("pattern_union", 43, "heuristic"),
+        ("either_test", 50, "heuristic"),
+        ("unpacked", 56, "heuristic"),
+        ("first", 61, "heuristic"),
+        ("numbered", 67, "heuristic"),
+        ("grouped", 74, "heuristic"),
+        ("dynamic", 80, "heuristic"),
+        ("deferred.<locals>.<lambda>", 86, "heuristic"),
+        ("chained", 92, "heuristic"),
+        ("filtered", 97, "heuristic"),
+        ("gathered", 104, "heuristic"),
+        ("captured_pattern", 111, "heuristic"),
+        ("zipped", 117, "heuristic"),
+        ("iterated_itself", 122, "heuristic"),
+        ("grown", 129, "heuristic"),
+        ("paired", 136, "heuristic"),
+        ("chained_after", 142, "heuristic"),
+        ("pattern_one", 155, "exact"),
+        ("pattern_union_plain", 161, "exact"),
+        ("unpacked_beside", 167, "exact"),
+        ("first_plain", 172, "exact"),
+        ("deferred_plain.<locals>.<lambda>", 178, "exact"),
+        ("filtered_plain", 183, "exact"),
+        ("pair", 189, "exact"),
+        ("zipped_beside", 195, "exact"),
+        ("ordered", 201, "exact"),
+        ("looked_up", 206, "exact"),
+        ("zipped_counted", 212, "heuristic"),
+        ("seeded", 218, "exact"),
+        ("deferred_tested.<locals>.refresh", 228, "exact"),
     ];
     // Before Python 3.12 a comprehension runs in a frame of its own, called with what it
     // iterates, instead of appending to a list in the function.

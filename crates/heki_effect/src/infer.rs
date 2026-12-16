@@ -443,7 +443,13 @@ impl Inferred {
         });
         let (value_of, tested, opened) = if by_value.iter().all(VarMap::is_empty) {
             by_value.clear();
-            Default::default()
+            // The decisions on open values read a copy as the value it names.
+            let value_of = (!self.open_values.is_empty()).then(|| self.value_of.clone());
+            (
+                value_of.unwrap_or_default(),
+                Default::default(),
+                Default::default(),
+            )
         } else {
             (
                 self.value_of.clone(),
@@ -2049,11 +2055,11 @@ impl TypedCalls<'_, '_, '_> {
 
 impl open_values::Calls for TypedCalls<'_, '_, '_> {
     /// A call of a function or class outside the project's modules, also through its module
-    /// (`itertools.chain(...)`), gives back what it reads of the object it is first handed
-    /// (`iter(xs)`, `next(it)`, `enumerate(xs)`, `getattr(obj, name)`, `copy.copy(x)`), as the
-    /// builtins heki types do, unless the callee fixes the class of what it gives to a builtin
-    /// scalar. `zip` gives back its arguments' items by position only ([`Self::zips`]), and a
-    /// method of an instance what it reads of the instance.
+    /// (`itertools.chain(...)`), gives back what it reads of the objects it is handed by position
+    /// (`iter(xs)`, `next(it, default)`, `enumerate(xs)`, `getattr(obj, name)`, `chain(a, b)`,
+    /// `zip(a, b)`), as the builtins heki types do, unless the callee fixes the class of what it
+    /// gives to a builtin scalar. A method of an instance gives back what it reads of the
+    /// instance.
     fn gives_back(&self, call: &open_values::Call<'_>, arg: VarId) -> bool {
         let cx = self.engine.cx;
         // A builtin scalar whatever the call is handed (`str(x)`, `len(x)`): the callee fixes
@@ -2064,10 +2070,9 @@ impl open_values::Calls for TypedCalls<'_, '_, '_> {
                     && (t.members().iter()).all(|o| invokes::SCALARS.contains(&o.class.as_str()))
             })
         };
-        let gives =
-            |fqn: &str| !cx.project.in_project_module(fqn) && fqn != ZIP && !fixes_scalar(fqn);
+        let gives = |fqn: &str| !cx.project.in_project_module(fqn) && !fixes_scalar(fqn);
         let callee = self.ty(call.callee);
-        call.args.first() == Some(&arg)
+        call.args.contains(&arg)
             && match call.method {
                 None => matches!(callee.map(Ty::named), Some([fqn]) if gives(fqn)),
                 Some(method) => {
@@ -2901,8 +2906,13 @@ impl<'e, 'a> Engine<'e, 'a> {
             decided = VarMap::filter_map_each(&entries, |_, (_, certainty)| {
                 (*certainty == Certainty::Decided).then_some(())
             });
-            if narrowed.iter().any(|m| !m.is_empty()) {
+            let narrows = narrowed.iter().any(|m| !m.is_empty());
+            // A test deciding the class a value already has still reads a copy as the value it
+            // names ([`open_values::open_values`], [`NarrowedVals::certain_val_at`]).
+            if narrows || decided.iter().any(|m| !m.is_empty()) {
                 value_of = n.value_of;
+            }
+            if narrows {
                 tested = n.tested.into_inner();
             } else {
                 narrowed.clear();
