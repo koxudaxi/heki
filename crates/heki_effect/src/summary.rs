@@ -1673,19 +1673,12 @@ struct Extractor<'a> {
     param_origins: Vec<ArgOrigin>,
     /// Unresolved writes waiting for the answer of their construction query.
     pending_unresolved: Vec<(UnresolvedWriteSite, usize)>,
-    /// Whether the visit records the allocations and escapes the construction queries are
-    /// answered from, and asks them: the function may allocate (a call returning an instance, a
-    /// copy), or it is a private helper (its writes to its parameters are reported at callers
-    /// that may hand it new objects), or an effect boundary judges the objects the calls into a
-    /// function hand it ([`Contracts::judges_handed_objects`]) and the function has parameters.
+    /// Whether the construction queries can be answered with anything but "no": the function
+    /// allocates (a call returning a project-class instance, a copy), or it is a private helper
+    /// (its writes to its parameters are reported at callers that may hand it new objects), or an
+    /// effect boundary judges the objects the calls into a function hand it
+    /// ([`Contracts::judges_handed_objects`]) and the function has parameters or allocates.
     track: bool,
-    /// Whether the answers of the construction queries are kept; otherwise each is "no". Set
-    /// before the visit for a private helper, a function a boundary judging handed objects
-    /// calls with parameters, and one that hands an object that may be new to a helper or
-    /// returns one ([`Self::constructs_something`]); and by the visit at a write it asks about
-    /// on an object that may be new ([`Self::write_query`]), so the change is the one the write
-    /// site records.
-    constructs: bool,
     /// Variables that may hold what a call returns that may be a new object (a superset of the
     /// allocations `Recorder` learns while visiting), through copies and phis: only they and the
     /// parameters are asked about.
@@ -2250,7 +2243,6 @@ impl<'a> Extractor<'a> {
             param_origins: Vec::new(),
             pending_unresolved: Vec::new(),
             track: false,
-            constructs: false,
             maybe_new: FxHashSet::default(),
             unpacked: FxHashMap::default(),
             unpacked_displays: FxHashSet::default(),
@@ -2291,9 +2283,7 @@ impl<'a> Extractor<'a> {
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects());
-        if ex.ownership {
-            ex.may_construct(handed);
-        }
+        ex.track = ex.ownership && ex.may_construct(handed);
         ex.build_same_objects();
         ex.build_may_params();
         ex.build_fresh();
@@ -7569,17 +7559,6 @@ impl<'a> Extractor<'a> {
     /// construction of its typed writes, `ArgOrigin::new_object` of its call arguments, and
     /// `EffectSummary::returns_new`.
     fn resolve_construction(&mut self) {
-        // A function that constructs nothing its contracts see answers every query "no", as
-        // one whose visit asked none.
-        if !self.constructs {
-            let sites = std::mem::take(&mut self.pending_sites).into_iter();
-            (self.summary.typed_field_write_sites).extend(sites.map(|p| p.site));
-            let unresolved = std::mem::take(&mut self.pending_unresolved).into_iter();
-            (self.summary.unresolved_write_sites).extend(unresolved.map(|(site, _)| site));
-            self.pending_receivers.clear();
-            self.pending_args.clear();
-            return;
-        }
         let mut rec = std::mem::take(&mut self.rec);
         for (item, elem) in &self.unpacked {
             rec.handed_back(*item, *elem);
@@ -7818,9 +7797,8 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// [`Self::track`] and [`Self::constructs`] as known before the visit, and
-    /// [`Self::maybe_new`] when it is set.
-    fn may_construct(&mut self, handed: bool) {
+    /// [`Self::track`], and [`Self::maybe_new`] when it is set.
+    fn may_construct(&mut self, handed: bool) -> bool {
         self.build_unpacked_displays();
         let mut seeds: FxHashSet<VarId> = FxHashSet::default();
         for i in self.f.blocks.iter().flat_map(|b| &b.insts) {
@@ -7848,63 +7826,7 @@ impl<'a> Extractor<'a> {
         let synthetic = name.rsplit('.').next().is_some_and(|n| n.starts_with('<'));
         let private = crate::callgraph::is_private_name(name) || synthetic && name != "<module>";
         self.maybe_new = seeds;
-        let always = private || handed && !self.f.params.is_empty();
-        self.track = always || !self.maybe_new.is_empty();
-        self.constructs = always || !self.maybe_new.is_empty() && self.constructs_something(handed);
-    }
-
-    /// Whether a public function constructs what its contracts see by handing an object that
-    /// may be new to a helper whose writes are reported here, or by returning one (a factory),
-    /// as known before its visit. When a boundary follows public helpers, even a function with
-    /// no parameters can hand a new object to one of them. A write of an object that may be new
-    /// is the visit's to tell ([`Self::write_query`]).
-    fn constructs_something(&self, handed: bool) -> bool {
-        let helper = |name: &str| handed || crate::callgraph::is_private_name(name);
-        let new_argument = |args: &[VarId], kwargs: &[(Option<String>, VarId)]| {
-            args.iter()
-                .chain(kwargs.iter().map(|(_, v)| v))
-                .any(|a| self.may_be_new(*a))
-        };
-        let returned = self.f.blocks.iter().any(
-            |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
-        );
-        returned
-            || self
-                .f
-                .blocks
-                .iter()
-                .flat_map(|b| &b.insts)
-                .any(|i| match &i.kind {
-                    InstKind::MethodCall {
-                        recv,
-                        method,
-                        args,
-                        kwargs,
-                        ..
-                    } => helper(method) && (self.may_be_new(*recv) || new_argument(args, kwargs)),
-                    InstKind::Call {
-                        callee,
-                        args,
-                        kwargs,
-                        ..
-                    } => {
-                        let last = callee.rsplit('.').next().unwrap_or(callee);
-                        (helper(last) || last == "setattr") && new_argument(args, kwargs)
-                    }
-                    _ => false,
-                })
-    }
-
-    /// The construction query of a write of the object `var` holds, when one may be answered
-    /// with anything but "no" ([`Self::trackable`]). A write of an object that may be new keeps
-    /// the function's answers ([`Self::constructs`]): the visit, which normalizes the receiver
-    /// of each change and follows the values a getter hands out, tells which writes those are.
-    fn write_query(&mut self, var: VarId) -> Option<usize> {
-        if !(self.track && self.trackable(var)) {
-            return None;
-        }
-        self.constructs |= self.may_be_new(var);
-        Some(self.rec.query(self.at(), var))
+        private || handed && !self.f.params.is_empty() || !self.maybe_new.is_empty()
     }
 
     /// Whether `var` may hold what a call in [`Self::maybe_new`] returned: through copies; a
@@ -9540,7 +9462,8 @@ impl<'a> Extractor<'a> {
             passed: false,
         };
         // A site waiting for its answer joins the summary once the function is visited.
-        if let Some(query) = obj.holder.and_then(|h| self.write_query(h)) {
+        if let Some(holder) = obj.holder.filter(|h| self.track && self.trackable(*h)) {
+            let query = self.rec.query(self.at(), holder);
             self.pending_sites.push(PendingSite {
                 site,
                 query,
@@ -9919,7 +9842,8 @@ impl<'a> Extractor<'a> {
             name_param,
             entry: entry.map(Box::new),
         };
-        if let Some(query) = obj.and_then(|o| self.write_query(o)) {
+        if let Some(obj) = obj.filter(|o| self.track && self.trackable(*o)) {
+            let query = self.rec.query(self.at(), obj);
             self.pending_unresolved.push((site, query));
             return;
         }
