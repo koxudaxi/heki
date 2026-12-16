@@ -5921,7 +5921,7 @@ impl Outcomes {
 
     /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
     /// one condition. An outcome on the way to both has its other outcome on the way to `at` when
-    /// the outermost block entered by such a pair dominates `pred`; the outcomes on the way to
+    /// the outermost block entered by such a pair dominates `pred`. The outcomes on the way to
     /// `pred` alone are read up from `pred` to the first block also on the way to `at`.
     fn contradict(&self, pred: BlockId, at: BlockId, dominators: &DominatorTree) -> bool {
         self.steps.take(1);
