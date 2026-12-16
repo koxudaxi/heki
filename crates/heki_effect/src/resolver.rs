@@ -1181,7 +1181,8 @@ pub struct ClassDecl {
     /// The bases of the module's other `class` statements of the qualname that name other bases
     /// than the last one (`if sys.platform == "linux": class Busy(Retry)`, else `class
     /// Busy(Exception)`), each statement's as [`Self::bases`] holds them: the class is the one
-    /// the statement the module ran made ([`ProjectDecls::other_bases`]).
+    /// the statement the module ran made ([`ProjectDecls::other_bases`]). A statement before one
+    /// the module body runs on every path is none of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_bases: Vec<Vec<String>>,
     /// The declared instance attribute types, `attr -> type`: annotations in the class body or
@@ -13201,9 +13202,16 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }));
         // The entry the first pass made for every class statement.
         let c = decls.classes.entry(class.qualname.clone()).or_default();
-        // A class statement under `if TYPE_CHECKING:` never runs.
+        // A class statement under `if TYPE_CHECKING:` never runs. One the module body runs on
+        // every path replaces the classes the statements before it made.
         let runs = !semantic.in_type_checking(class.span.start);
-        if runs && !stated.insert(class.qualname.as_str()) && c.bases != bases {
+        let again = runs && !stated.insert(class.qualname.as_str());
+        let replaces =
+            again && in_module_body && bindings.always_binds_at(&class.name, class.span.start);
+        if replaces {
+            c.other_bases.clear();
+        }
+        if again && !replaces && c.bases != bases {
             c.other_bases.push(std::mem::replace(&mut c.bases, bases));
         } else {
             c.bases = bases;
@@ -15642,6 +15650,16 @@ impl<'i> BodyBindings<'i> {
         (self.by_name.get(name)?.at.iter())
             .map(|&(_, start)| start)
             .min()
+    }
+
+    /// Whether the module body's binding of `name` by the statement starting at `start` runs on
+    /// every path ([`LastBindings::always_runs`]): no binding before it is the name's once the
+    /// body has run.
+    fn always_binds_at(&self, name: &str, start: u32) -> bool {
+        self.by_name.get(name).is_some_and(|binds| {
+            (binds.at.iter())
+                .any(|&(block, s)| s == start && self.last().always_runs(&self.shape, block))
+        })
     }
 
     /// Whether the module body binds `name` on every path ([`LastBindings::always_runs`]).
