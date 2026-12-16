@@ -3008,7 +3008,10 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 /// the call and before the change, on every path, changes an object nothing else holds. A removal
 /// before the call, of another key, on one branch, after the change, or of another module's
 /// global leaves the report, and so does a callee that may also return state kept elsewhere (an
-/// item of its `*args`, an attribute, a global it rebinds) or what another call returns.
+/// item of its `*args`, an attribute, a global it rebinds, an object another global holds that
+/// it stores in the item or hands `setdefault`) or what another call returns. So does a removal
+/// from a global the function rebinds first, one whose result the function keeps, and a `pop`
+/// a `dict` subclass replaces.
 const REMOVED_FROM_THE_CACHE: &str = r#"_context = {}
 
 
@@ -3134,6 +3137,73 @@ def add_wrapped(path, ip):
     hosts = _wrapped(path)
     _context.pop("hosts", None)
     hosts.setdefault(ip, [])
+
+
+_defaults = {"hosts": {}}
+
+
+def rotate(path, ip):
+    global _context
+    hosts = _list_hosts(path)
+    old = _context
+    _context = old.copy()
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+    return old
+
+
+def archive(path, ip):
+    hosts = _list_hosts(path)
+    _context["previous"] = _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _load(fresh):
+    if fresh:
+        return {}
+    hosts = _defaults["hosts"]
+    _context["hosts"] = hosts
+    return hosts
+
+
+def build(fresh, ip):
+    hosts = _load(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _lookup(fresh):
+    if fresh:
+        return {}
+    return _context.setdefault("hosts", _defaults["hosts"])
+
+
+def render(fresh, ip):
+    hosts = _lookup(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+class Guarded(dict):
+    locked = True
+
+    def pop(self, key, default=None):
+        if self.locked:
+            return default
+        return super().pop(key, default)
+
+
+_pending = Guarded(hosts={})
+
+
+def _pending_hosts():
+    return _pending.get("hosts", {})
+
+
+def flush(ip):
+    hosts = _pending_hosts()
+    _pending.pop("hosts", None)
+    hosts.setdefault(ip, [])
 "#;
 
 const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
@@ -3165,6 +3235,11 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
             d(s, 89, "popped_after", "hosts"),
             d(s, 115, "add_mixed", "hosts"),
             d(s, 125, "add_wrapped", "hosts"),
+            d(s, 137, "rotate", "hosts"),
+            d(s, 144, "archive", "hosts"),
+            d(s, 158, "build", "hosts"),
+            d(s, 170, "render", "hosts"),
+            d(s, 192, "flush", "hosts"),
         ],
         "{diags:#?}"
     );

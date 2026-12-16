@@ -682,6 +682,14 @@ pub(crate) fn origins_of<'i>(
     let mut work: Vec<(Root, Option<&str>)> = roots.iter().map(|r| (*r, None)).collect();
     // Per held object found, the item of a global it is (`None`: one held elsewhere).
     let mut slots: Vec<Option<(&str, &str)>> = Vec::new();
+    // Whether `v` holds an object the function makes, through copies of the reference: one it
+    // stores in an item is held by that item alone.
+    let fresh = |mut v: VarId| loop {
+        match defs.get(&v).map(|i| source_of(i)) {
+            Some(Source::Same(w)) => v = w,
+            found => return matches!(found, Some(Source::New | Source::Copy(_))),
+        }
+    };
     while let Some(((var, part, at), key)) = work.pop() {
         if !seen.insert(((var, part, at), key)) {
             continue;
@@ -689,7 +697,7 @@ pub(crate) fn origins_of<'i>(
         nodes.steps += 1;
         // The key of the item `var`'s definition reads, for a step into the items of its operand.
         let item = || match part {
-            Part::Object => defs.get(&var).and_then(|i| item_key(defs, &i.kind)),
+            Part::Object => defs.get(&var).and_then(|i| item_key(defs, &i.kind, &fresh)),
             Part::Element => None,
         };
         if let Some(role) = param_of(var) {
@@ -719,6 +727,10 @@ pub(crate) fn origins_of<'i>(
                 }
             }
             if stored {
+                // An object the function did not make has another holder as well.
+                if part == Part::Object && !fresh(var) {
+                    slots.push(None);
+                }
                 continue;
             }
         }
@@ -781,17 +793,27 @@ pub(crate) fn origins_of<'i>(
 }
 
 /// The constant string key the item load `kind` reads: `obj["k"]`, or `obj.get("k")`,
-/// `obj.pop("k")`, `obj.setdefault("k", d)` with the key spelled as a literal.
-fn item_key<'i>(defs: &FxHashMap<VarId, &'i Inst>, kind: &'i InstKind) -> Option<&'i str> {
+/// `obj.pop("k")`, `obj.setdefault("k", d)` with the key spelled as a literal. A `setdefault`
+/// whose default holds an object the function does not make (`fresh`) may return that object,
+/// which another holder keeps as well: no key.
+fn item_key<'i>(
+    defs: &FxHashMap<VarId, &'i Inst>,
+    kind: &'i InstKind,
+    fresh: &dyn Fn(VarId) -> bool,
+) -> Option<&'i str> {
     match kind {
         InstKind::SubscriptLoad { key_const, .. } => key_const.as_deref(),
-        InstKind::MethodCall { args, .. } => match defs.get(args.first()?).map(|i| &i.kind) {
-            Some(InstKind::Const {
-                literal: heki_ir::ConstLiteral::Str(k),
-                ..
-            }) => Some(k.as_str()),
-            _ => None,
-        },
+        InstKind::MethodCall { method, args, .. }
+            if method != "setdefault" || args.get(1).is_none_or(|d| fresh(*d)) =>
+        {
+            match defs.get(args.first()?).map(|i| &i.kind) {
+                Some(InstKind::Const {
+                    literal: heki_ir::ConstLiteral::Str(k),
+                    ..
+                }) => Some(k.as_str()),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

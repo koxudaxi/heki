@@ -40,6 +40,7 @@ use heki_ir::{
     PhiNode, Terminator, UnaryOpKind, VarId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -1257,18 +1258,71 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         self.shape.dominators().dominates(d, b) && self.f.block(d).exc_target.is_none()
     }
 
-    /// Whether the object `v` holds at the instruction at `at` is a project call's result that
-    /// is held by nothing any more where it is borrowed: every callee of the call keeps the state
-    /// it returns in one item of a global of this module ([`ownership::LocalOrigins::held_in`]),
-    /// and the function removes that item (`G.pop("k")`, `del G["k"]`) after the call and before
-    /// `at` on every path. On the other paths the result is a new object.
-    fn released(&self, v: VarId, at: (BlockId, usize)) -> bool {
-        let root = self.shape.copy_root(v);
+    /// The removals of an item of a module global at a constant key in the function, with where
+    /// each runs: `G.pop("k")` whose result nothing reads, or `del G["k"]`, of a global the
+    /// function does not rebind, where no project method makes the removal (a `dict` subclass's
+    /// own `pop`).
+    fn slot_removals(&self) -> Vec<(&'a str, &'a str, (BlockId, usize))> {
+        let rebound: FxHashSet<&str> = (self.live_insts())
+            .filter_map(|i| match &i.kind {
+                InstKind::StoreGlobal { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let global = |obj: VarId| match self.defs.get(&self.shape.copy_root(obj)).map(|i| &i.kind) {
+            Some(InstKind::LoadGlobal { name, .. }) if !rebound.contains(name.as_str()) => {
+                Some(name.as_str())
+            }
+            _ => None,
+        };
+        let mut out = Vec::new();
+        for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
+            for (j, inst) in block.insts.iter().enumerate() {
+                let removed = match &inst.kind {
+                    InstKind::SubscriptDelete {
+                        obj,
+                        key_const: Some(k),
+                        ..
+                    } => Some((*obj, k.as_str())),
+                    InstKind::MethodCall {
+                        dst,
+                        recv,
+                        method,
+                        args,
+                        ..
+                    } if method == "pop" && self.shape.readers(*dst).is_empty() => (args.first())
+                        .and_then(|k| self.shape.str_const(*k))
+                        .map(|k| (*recv, k)),
+                    _ => None,
+                };
+                let project =
+                    || (self.sites_at(inst.span).iter()).any(|s| !s.project_callees().is_empty());
+                if let Some((obj, key)) = removed
+                    && let Some(g) = global(obj)
+                    && !project()
+                {
+                    out.push((g, key, (block.id, j)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Where the function removes, after the project call defining `root` (through copies), the
+    /// item of a global of this module that every callee of the call keeps the state it returns
+    /// in ([`ownership::LocalOrigins::held_in`]), among the `removals` ([`Self::slot_removals`]).
+    /// A change of the result that every path reaches through one of them changes an object
+    /// nothing else holds where it is borrowed; on the other paths the result is a new object.
+    fn releases(
+        &self,
+        root: VarId,
+        removals: &[(&'a str, &'a str, (BlockId, usize))],
+    ) -> Vec<(BlockId, usize)> {
         let (Some(o), Def::Inst(b, i)) = (self.own.get(&root), self.shape.def(root)) else {
-            return false;
+            return Vec::new();
         };
         if !matches!(o.borrowed, Some(Borrow::Returned(_))) || o.defaulted.is_some() || o.several {
-            return false;
+            return Vec::new();
         }
         let call = &self.f.block(b).insts[i as usize];
         let site = (self.getter_call(call).or_else(|| self.call_of(call))).and_then(|c| c.site);
@@ -1279,34 +1333,16 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 .and_then(|s| s.return_origin_facts().returned.held_in.as_ref())
         });
         let Some(Some(slot)) = slots.reduce(|a, b| a.filter(|_| a == b)) else {
-            return false;
-        };
-        let global = |obj: VarId| {
-            matches!(
-                self.defs.get(&self.shape.copy_root(obj)).map(|i| &i.kind),
-                Some(InstKind::LoadGlobal { name, .. }) if *name == slot.global
-            )
-        };
-        let removes = |inst: &Inst| match &inst.kind {
-            InstKind::SubscriptDelete { obj, key_const, .. } => {
-                key_const.as_deref() == Some(slot.key.as_str()) && global(*obj)
-            }
-            InstKind::MethodCall {
-                recv, method, args, ..
-            } if method == "pop" => {
-                (args.first()).and_then(|k| self.shape.str_const(*k)) == Some(slot.key.as_str())
-                    && global(*recv)
-            }
-            _ => false,
+            return Vec::new();
         };
         let call_at = (b, i as usize);
-        (self.f.blocks.iter().filter(|b| self.live.block(b.id))).any(|block| {
-            (block.insts.iter().enumerate()).any(|(j, inst)| {
-                removes(inst)
-                    && self.runs_before(call_at, (block.id, j))
-                    && self.runs_before((block.id, j), at)
+        (removals.iter())
+            .filter(|(g, k, at)| {
+                (*g, *k) == (slot.global.as_str(), slot.key.as_str())
+                    && self.runs_before(call_at, *at)
             })
-        })
+            .map(|(_, _, at)| *at)
+            .collect()
     }
 
     fn report(&self, out: &mut Vec<Diagnostic>) {
@@ -1317,10 +1353,22 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         // Where the function changes a parameter's object itself, which nothing else may be.
         let mut param_changes: Vec<(&Borrow, (BlockId, usize))> = Vec::new();
         let mut at: FxHashMap<Span, (BlockId, usize)> = FxHashMap::default();
+        // Per project call result (by copy root), the removals of the item its callees keep it
+        // in that run after the call: found once.
+        let removals = OnceCell::new();
+        let releases: RefCell<FxHashMap<VarId, Vec<(BlockId, usize)>>> = RefCell::default();
+        let released = |v: VarId, at: (BlockId, usize)| {
+            let root = self.shape.copy_root(v);
+            let mut releases = releases.borrow_mut();
+            let found = releases.entry(root).or_insert_with(|| {
+                self.releases(root, removals.get_or_init(|| self.slot_removals()))
+            });
+            found.iter().any(|r| self.runs_before(*r, at))
+        };
         for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
             for (i, inst) in block.insts.iter().enumerate() {
                 let conditional =
-                    |v: VarId, o: &Own| o.is_conditional() && !self.released(v, (block.id, i));
+                    |v: VarId, o: &Own| o.is_conditional() && !released(v, (block.id, i));
                 if let Some((attr, _, o)) =
                     self.self_store(inst).filter(|(_, v, o)| conditional(*v, o))
                 {
