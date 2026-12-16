@@ -2841,11 +2841,13 @@ fn a_union_parameter_runs_the_method_of_the_class_its_callers_pass() {
 }
 
 /// A method two classes of a union share, one binding the other's function in its body or after
-/// it, runs on an instance of either, so an argument of either class runs it. A method of the
-/// value an attribute holds (`self.cb(1)`, the `__call__` of an implementation of a protocol)
-/// runs on that value, whatever the receiver's class.
+/// it, or a subclass binding the function another class binds, runs on an instance of either, so
+/// an argument of either class runs it, and so does any method where a class of the union holds
+/// a callable in an instance attribute. A method of the value an attribute holds (`self.cb(1)`,
+/// the `__call__` of an implementation of a protocol) runs on that value, whatever the
+/// receiver's class.
 const SHARED_METHODS: &str = r#"import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 
 class Disk:
@@ -2898,6 +2900,49 @@ class Runner:
 
     async def go(self) -> None:
         self.run()  # EFF101 [heuristic]
+
+
+class Memory:
+    def flush(self):
+        pass
+
+
+class Persistent(Memory):
+    def flush(self):
+        time.sleep(1)
+
+
+class Adapter:
+    def __init__(self, flush: Callable[[], None]):
+        self.flush = flush
+
+
+def keep(cache: Memory | Adapter):
+    cache.flush()
+
+
+async def persistent():
+    keep(Persistent())  # EFF101 [heuristic]
+
+
+def sync(self):
+    time.sleep(1)
+
+
+class Synced:
+    flush = sync
+
+
+class SyncedMemory(Memory):
+    flush = sync
+
+
+def store(cache: Memory | Synced):
+    cache.flush()
+
+
+async def synced_memory():
+    store(SyncedMemory())  # EFF101 [heuristic]
 "#;
 
 #[test]

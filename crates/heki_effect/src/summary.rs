@@ -43,7 +43,7 @@ use crate::resolver::{
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::task_scopes;
-use crate::types::{Args, Elem, Getter, Held, HeldKeywords, Ty};
+use crate::types::{Args, Elem, Excluded, Getter, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
@@ -12156,48 +12156,54 @@ impl<'a> Extractor<'a> {
     }
 
     /// What a call of `method` on a receiver holding an instance of one of `members`
-    /// ([`Self::receiver_members`]) runs the function `key` on: an instance of the member whose
-    /// own MRO finds it for the name (also through a class-body assignment, `flush = close`), or
-    /// of the subclass whose override it is. A function several members find, and every target
-    /// of a call naming no method, runs on any of them.
+    /// ([`Self::receiver_members`]) runs the function `key` on: an instance of the one member
+    /// whose own MRO finds it for the name (also through a class-body assignment, `flush =
+    /// close`), or of a subclass of the one member whose subclasses' overrides hold it. A
+    /// function several members may run, every target of a call naming no method, and every
+    /// target of a call on a member whose targets heki does not list (a method bound after the
+    /// body, a callable an instance attribute holds) runs on any of them. A member with no
+    /// attribute of the name runs none.
     fn runs_on<'m>(
         &self,
         members: &'m [UnionMember],
         key: &FuncKey,
         method: Option<&str>,
     ) -> RunsOn<'m> {
+        let Some(name) = method else {
+            return RunsOn::Several;
+        };
         let project = self.cx.project;
-        // A member whose own lookup heki does not resolve (a method bound after the body) may
-        // find it, unless the member has no attribute of the name at all.
-        let lacks = |m: &UnionMember, name: &str| {
+        let lacks = |m: &&UnionMember| {
+            let mro = &project.lineage(&m.class, true).mro;
             project.lacks_member(&m.class, name, self.cx.kb)
-                && !project.lookup_rebound(
-                    &project.lineage(&m.class, true).mro,
-                    name,
-                    self.cx.asker(),
-                )
+                && !project.lookup_rebound(mro, name, self.cx.asker())
         };
-        let finds = |m: &&UnionMember| {
-            let found = method
-                .filter(|name| !lacks(m, name))
-                .map(|name| (self.cx).method_call_targets(Some(Recv::Exact(&m.class)), name));
-            match &found {
-                Some(Callee::Project(keys, _)) => keys.contains(key),
-                Some(Callee::External(_)) => false,
-                _ => method.is_none() || found.is_some(),
+        // Whether the call on `recv` runs `key`: `None` where heki does not list its targets.
+        let runs = |recv: Recv<'_>| match self.cx.method_call_targets(Some(recv), name) {
+            Callee::Project(keys, _) => Some(keys.contains(key)),
+            Callee::External(_) => Some(false),
+            _ => None,
+        };
+        let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
+        for m in members.iter().filter(|m| !lacks(m)) {
+            let (Some(own), Some(any)) = (
+                runs(Recv::Exact(&m.class)),
+                runs(Recv::Inst(&m.class, Excluded::NONE)),
+            ) else {
+                return RunsOn::Several;
+            };
+            holding.extend(any.then_some((m, own)));
+        }
+        match holding[..] {
+            [(member, true)] => RunsOn::Member(member),
+            [(member, false)] => {
+                // An override of a subclass of the member: on an instance of that subclass when
+                // the function is a method of it.
+                let owner = (key.qualname.rsplit_once('.'))
+                    .map(|(owner, _)| format!("{}.{owner}", key.module))
+                    .filter(|o| project.lineage(o, false).mro.contains(&member.class));
+                RunsOn::Override(owner.unwrap_or_else(|| member.class.clone()))
             }
-        };
-        let finding: Vec<&UnionMember> = members.iter().filter(finds).collect();
-        let owner = (key.qualname.rsplit_once('.'))
-            .map(|(owner, _)| format!("{}.{owner}", key.module))
-            .filter(|_| finding.is_empty() && method.is_some());
-        let derives = |owner: &String| {
-            let line = project.lineage(owner, false);
-            members.iter().any(|m| line.mro.contains(&m.class))
-        };
-        match (&finding[..], owner.filter(derives)) {
-            ([one], _) => RunsOn::Member(one),
-            ([], Some(owner)) => RunsOn::Override(owner),
             _ => RunsOn::Several,
         }
     }
