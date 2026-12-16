@@ -6372,7 +6372,8 @@ impl ProjectDecls {
             {
                 return true;
             }
-            found |= decl.members.contains(name);
+            // A `def` some paths through the body pass none of leaves the next class's binding.
+            found |= decl.members.contains(name) && decl.defined_on(name) == DefinedOn::Every;
         }
         false
     }
@@ -10437,8 +10438,21 @@ impl ProjectDecls {
                         false => self.body_binding(c, &attr),
                     }
                 };
-                let found = mro.iter().map(binding).find(|own| *own != Own::Unbound);
-                found.and_then(Own::method).map_or(Own::Other, Own::Method)
+                // A class defining the attribute on some paths leaves the next one on the others.
+                let mut partly = Vec::new();
+                let found = mro.iter().map(binding).find_map(|own| match own {
+                    Own::Unbound | Own::Declared(_) => None,
+                    Own::Partly(k) => {
+                        partly.push(k);
+                        None
+                    }
+                    own => Some(own),
+                });
+                match found.and_then(Own::method) {
+                    Some(k) if partly.is_empty() => Own::Method(k),
+                    Some(k) => Own::Methods(partly.into(), k),
+                    None => Own::Other,
+                }
             }
             own => own,
         }
@@ -10477,7 +10491,8 @@ impl ProjectDecls {
             None if !decl.may_replace_method(name) => match (def, decl.defined_on(name)) {
                 (Some(k), DefinedOn::Every) => Own::Method(k),
                 (Some(k), DefinedOn::SomePaths) => Own::Partly(k),
-                (_, DefinedOn::NoPath) | (None, _) => Own::Unbound,
+                (Some(k), DefinedOn::NoPath) => Own::Declared(k),
+                (None, _) => Own::Unbound,
             },
             None => Own::Other,
         }
@@ -10696,7 +10711,8 @@ impl ProjectDecls {
 
     /// The first project definition of `name` along the MRO of `class` with the bases chased
     /// as `how` says, past `class` itself with `skip_self` ([`Self::first_lookup`]): a candidate
-    /// of the lookup, also past a binding heki does not name.
+    /// of the lookup, also past a binding heki does not name, or before every candidate the
+    /// `def` only type checkers see, whose declaration types the call.
     fn first_definition(
         &self,
         class: &str,
@@ -10704,9 +10720,8 @@ impl ProjectDecls {
         skip_self: bool,
         how: Chase,
     ) -> Option<FuncKey> {
-        (self.first_lookup(class, name, skip_self, how).candidates())
-            .next()
-            .cloned()
+        let lookup = self.first_lookup(class, name, skip_self, how);
+        (lookup.declared.clone()).or_else(|| lookup.candidates().next().cloned())
     }
 
     /// Whether a class along the MRO of `class` (past it with `skip_self`) binding `name` binds
@@ -10753,12 +10768,21 @@ impl ProjectDecls {
         name: &str,
     ) -> Lookup {
         let mut partly = Vec::new();
+        let mut declared = None;
         while let Some(c) = classes.next() {
             let own = match self.own_binding(c, name) {
                 Own::Unbound => continue,
+                Own::Declared(k) => {
+                    declared = declared.or(partly.is_empty().then_some(k));
+                    continue;
+                }
                 Own::Partly(k) => {
                     partly.push(k);
                     continue;
+                }
+                Own::Methods(some, k) => {
+                    partly.extend(some);
+                    Own::Method(k)
                 }
                 own => own,
             };
@@ -10769,12 +10793,14 @@ impl ProjectDecls {
                     .find_map(|c| self.own_method(c, name)),
             };
             return Lookup {
+                declared,
                 partly: partly.into(),
                 own,
                 first,
             };
         }
         Lookup {
+            declared,
             partly: partly.into(),
             own: Own::Unbound,
             first: None,
@@ -11057,7 +11083,7 @@ impl ProjectDecls {
                     // `def` that never runs none.
                     if c != class
                         && let Some(k) = match self.own_binding(c, name) {
-                            Own::Unbound => None,
+                            Own::Unbound | Own::Declared(_) => None,
                             own => own.method().or_else(|| self.own_method(c, name)),
                         }
                     {
@@ -12092,41 +12118,41 @@ impl ProjectDecls {
         };
         let lookup = self.first_lookup(class, method, false, Chase::Reexports);
         // A class binding a `def` on some paths only runs it there.
-        if !lookup.partly.iter().all(|k| keys.contains(k)) {
-            return false;
-        }
-        match lookup.own {
-            Own::Method(found) => keys.contains(&found),
-            // A class binding the name to named objects runs them.
-            Own::Named if let Some(alias) = self.class_aliases(class, method, asker) => {
-                let runs = |fqn: &str| {
-                    let named = self.object_named(fqn, asker);
-                    match self.symbol(&named) {
-                        Symbol::Function(k, _) => keys.contains(&k),
-                        symbol => {
-                            matches!(symbol, Symbol::External)
-                                && matches!(callee, Callee::External(s) if *s == named)
+        let partly_run = lookup.partly.iter().all(|k| keys.contains(k));
+        partly_run
+            && match lookup.own {
+                Own::Method(found) => keys.contains(&found),
+                // A class binding the name to named objects runs them.
+                Own::Named if let Some(alias) = self.class_aliases(class, method, asker) => {
+                    let runs = |fqn: &str| {
+                        let named = self.object_named(fqn, asker);
+                        match self.symbol(&named) {
+                            Symbol::Function(k, _) => keys.contains(&k),
+                            symbol => {
+                                matches!(symbol, Symbol::External)
+                                    && matches!(callee, Callee::External(s) if *s == named)
+                            }
                         }
-                    }
-                };
-                (alias.getter)
-                    .is_none_or(|g| matches!(callee, Callee::External(s) if *s == getter_call(g)))
-                    && alias.names.iter().all(|(name, _)| runs(name))
-                    && alias.partial.is_none_or(|p| runs(&p.callable))
-                    && alias.defined.as_deref().is_none_or(runs)
+                    };
+                    (alias.getter).is_none_or(
+                        |g| matches!(callee, Callee::External(s) if *s == getter_call(g)),
+                    ) && alias.names.iter().all(|(name, _)| runs(name))
+                        && alias.partial.is_none_or(|p| runs(&p.callable))
+                        && alias.defined.as_deref().is_none_or(runs)
+                }
+                Own::Unbound => match self.inherited_external(&mro, method, false, kb) {
+                    // An instance without the method raises at the call: it never returns from it.
+                    // Past a `def` on some paths, `object` or `__getattr__` may give it.
+                    Inherited::Absent => lookup.partly.is_empty(),
+                    other => matches!(
+                        (other, callee),
+                        (Inherited::External(external), Callee::External(s))
+                            if *s == external && !self.replaces_delegate(&mro, &external, kb, asker)
+                    ),
+                },
+                // A binding heki does not name may hold any object.
+                _ => false,
             }
-            // A binding heki does not name may hold any object.
-            Own::Named | Own::Member(..) | Own::Other | Own::Partly(_) => false,
-            Own::Unbound => match self.inherited_external(&mro, method, false, kb) {
-                // An instance without the method raises at the call: it never returns from it.
-                Inherited::Absent => true,
-                other => matches!(
-                    (other, callee),
-                    (Inherited::External(external), Callee::External(s))
-                        if *s == external && !self.replaces_delegate(&mro, &external, kb, asker)
-                ),
-            },
-        }
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
@@ -18084,6 +18110,9 @@ enum Inherited {
 /// The lookup of a name along an MRO ([`ProjectDecls::first_binding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Lookup {
+    /// The `def` only type checkers see (`if TYPE_CHECKING:`) of a class before every candidate:
+    /// the method a type checker takes the call's type from ([`ProjectDecls::first_definition`]).
+    declared: Option<FuncKey>,
     /// The methods of the classes before `own` whose bodies bind the name on some paths only, in
     /// MRO order: the lookup goes on past each on the others.
     partly: Box<[FuncKey]>,
@@ -18101,9 +18130,9 @@ impl Lookup {
         self.partly.iter().chain(&self.first)
     }
 
-    /// Whether no class along the MRO binds the name.
+    /// Whether no class along the MRO binds the name, also for type checkers.
     fn unbound(&self) -> bool {
-        self.partly.is_empty() && self.own == Own::Unbound
+        self.partly.is_empty() && self.own == Own::Unbound && self.declared.is_none()
     }
 }
 
@@ -18116,6 +18145,12 @@ enum Own {
     Method(FuncKey),
     /// A method of the class its body binds on some paths only ([`ClassDecl::defined_on`]).
     Partly(FuncKey),
+    /// A method of the class only type checkers see (`if TYPE_CHECKING:`): the body binds
+    /// nothing at run time.
+    Declared(FuncKey),
+    /// Methods of another class the binding holds (`flush = Platform.flush`, of a class defining
+    /// it on some paths only): the first ones on some paths, the last on the others.
+    Methods(Box<[FuncKey]>, FuncKey),
     /// Named objects the class alias lookup resolves ([`ProjectDecls::class_aliases`]).
     Named,
     /// An attribute of another class, by the class's fqn ([`ProjectDecls::body_binding`]).
@@ -18128,7 +18163,7 @@ impl Own {
     fn method(self) -> Option<FuncKey> {
         match self {
             Self::Method(k) => Some(k),
-            Self::Unbound | Self::Partly(_) | Self::Named | Self::Member(..) | Self::Other => None,
+            _ => None,
         }
     }
 }
@@ -19725,9 +19760,14 @@ impl<'a> TypeCtx<'a> {
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
     /// project does not bind the name to another object ([`ProjectDecls::call_rebound`]), and
     /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
-    /// one name the project does not bind again either.
+    /// one name the project does not bind again either. Constructing a project class runs what
+    /// the lookup of its `__init__` finds, which a binding heki does not name or a `def` on some
+    /// paths leaves open ([`ProjectDecls::binds_unnamed`]).
     fn name_targets_complete(&self, fqn: &str) -> bool {
+        let class = self.project.canonical(fqn);
         !self.project.call_rebound(fqn, self.asker())
+            && !(self.project.is_project_class(&class)
+                && (self.project).binds_unnamed(&class, "__init__", false, true))
             && self.global_partial(fqn).is_none_or(
                 |(callable, ..)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c, self.asker())),
             )

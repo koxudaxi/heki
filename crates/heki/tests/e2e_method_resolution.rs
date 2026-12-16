@@ -425,6 +425,82 @@ class Child(Platform):
         super().flush()
 
 
+class Proxy:
+    def __getattr__(self, name):
+        return getattr(self.target, name)
+
+    if sys.platform == "win32":
+        def flush(self):
+            time.sleep(1)
+
+
+class Opening:
+    if sys.platform == "win32":
+        def __init__(self):
+            time.sleep(1)
+
+
+class TypedOpening(Opening):
+    if TYPE_CHECKING:
+        def __init__(self) -> None: ...
+
+
+def build():
+    return None
+
+
+class Waits:
+    def __init__(self):
+        time.sleep(1)
+
+
+class Rebuilt(Waits):
+    __init__ = build()
+
+
+class Patched:
+    def flush(self):
+        time.sleep(1)
+
+
+class TypedPatched(Patched):
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+
+
+def quiet(self):
+    pass
+
+
+Patched.flush = quiet
+
+
+class Adapter:
+    flush = Waiting.flush
+
+
+class QuietAdapter:
+    flush = Platform.flush
+
+
+class Client:
+    def fetch(self):
+        time.sleep(1)
+
+
+class Pool:
+    def __init__(self, client):
+        self.client = client
+
+    def get(self):
+        return self.client
+
+
+class ClientPool(Pool):
+    if TYPE_CHECKING:
+        def get(self) -> Client: ...
+
+
 async def the_issue():
     Platform().flush()  # EFF101 [heuristic]
 
@@ -447,6 +523,10 @@ async def through_the_class(obj):
 
 async def on_a_parameter(p: Platform):
     p.flush()  # EFF101 [heuristic]
+
+
+async def on_the_base(q: Quiet):
+    q.flush()  # EFF101 [heuristic]
 
 
 async def through_super():
@@ -473,8 +553,40 @@ async def on_every_path():
     Plain().flush()  # EFF101
 
 
-async def raises_on_the_other_paths():
-    Only().flush()  # EFF101
+async def no_other_class_defines_it():
+    Only().flush()  # EFF101 [heuristic]
+
+
+async def a_getattr_on_the_other_paths():
+    Proxy().flush()  # EFF101 [heuristic]
+
+
+async def a_constructor_on_some_paths():
+    TypedOpening()  # EFF101 [heuristic]
+
+
+async def a_constructor_bound_to_a_call():
+    Rebuilt()  # EFF101 [heuristic]
+
+
+async def a_constructor_on_every_path():
+    Waits()  # EFF101
+
+
+async def a_method_the_module_replaces():
+    TypedPatched().flush()  # EFF101 [heuristic]
+
+
+async def a_copy_of_a_method_on_some_paths():
+    Adapter().flush()  # EFF101
+
+
+async def a_copy_of_a_quiet_method_on_other_paths():
+    QuietAdapter().flush()  # EFF101 [heuristic]
+
+
+async def a_return_type_only_type_checkers_see(client: Client):
+    ClientPool(client).get().fetch()  # EFF101
 "#;
 
 /// A `def` the class body runs on some paths only (under `if sys.platform == "win32":`, in a
@@ -482,7 +594,10 @@ async def raises_on_the_other_paths():
 /// both are candidates, and the call is exact only when both wait. Defined on both branches of
 /// an `if`, the name holds one of the class's `def`s, never the base's. A `def` under
 /// `if TYPE_CHECKING:` never runs: the base's method does (one under `if not TYPE_CHECKING:`
-/// runs on every path). A path where no class binds the name raises at the call.
+/// runs on every path), also when the module replaces it, while its declaration still types
+/// the call. Past a `def` on some paths that no later class backs, `object` or `__getattr__`
+/// may give the name. A copy of such a method in another class body holds one of the
+/// candidates.
 #[test]
 fn a_def_on_some_paths_leaves_the_bases_method_on_the_others() {
     check_marks(
