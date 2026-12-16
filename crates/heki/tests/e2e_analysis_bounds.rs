@@ -2930,6 +2930,54 @@ fn a_long_chain_of_copies_into_a_cache_item_is_followed_once() {
     assert_eq!(large, small);
 }
 
+/// A caller removing the cache item a call returns after `n` branches that each bind the result
+/// to a new name on both sides, and changing the result then: the values that may hold the result
+/// (its copies and phis) and the blocks between the call and the removal are each walked once.
+/// A caller changing the result without the removal is reported.
+#[test]
+fn the_values_and_blocks_between_a_cached_call_and_its_removal_are_walked_once() {
+    let found = check_linear(400, |n| {
+        let mut lines = vec![
+            "_cache = {}".to_owned(),
+            String::new(),
+            String::new(),
+            "def build(path):".to_owned(),
+            "    if not path:".to_owned(),
+            "        return []".to_owned(),
+            "    return _cache.get(\"k\", [])".to_owned(),
+            String::new(),
+            String::new(),
+            "def use(path, flags):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    r0 = rows".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                format!("    if flags[{i}]:"),
+                format!("        r{} = r{i}", i + 1),
+                "    else:".to_owned(),
+                format!("        r{} = r{i}", i + 1),
+            ]);
+        }
+        lines.extend([
+            "    _cache.pop(\"k\", None)".to_owned(),
+            "    rows.append(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "def keep(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    rows.append(1)".to_owned(),
+        ]);
+        let name = format!("bounds_cache_removal_{n}");
+        module_project(&name, MUT112_CONFIG, &(lines.join("\n") + "\n"))
+    });
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, vec!["keep"]);
+}
+
 /// A function returning a new list under each of many comparisons of a parameter with literals,
 /// all inside one test of a flag, and a value it keeps otherwise: a return under more than
 /// `heki_effect::MAX_GIVEN_TESTS` tests is grouped by the tests of the outermost branches around
