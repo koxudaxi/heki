@@ -2059,8 +2059,15 @@ impl open_values::Typed for TypedCalls<'_, '_, '_> {
             !t.members().is_empty()
                 && (t.members().iter()).all(|o| invokes::SCALARS.contains(&o.class.as_str()))
         };
+        let of_scalars = |e: &Elem| matches!(e, Elem::Of(t) if scalar(t));
+        // A container whose items, or keys and values, are all of those classes.
+        let holds_scalars = |o: &Obj| match &o.args {
+            Args::Items(item) => of_scalars(item),
+            Args::Map(key, value) => of_scalars(key) && of_scalars(value),
+            _ => false,
+        };
         self.ty(var).is_some_and(|t| {
-            scalar(t) || matches!(self.engine.cx.items(Some(t)), Elem::Of(item) if scalar(&item))
+            scalar(t) || (!t.members().is_empty() && t.members().iter().all(holds_scalars))
         })
     }
 
