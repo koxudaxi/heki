@@ -3308,8 +3308,9 @@ enum DownStep<P> {
 /// the object when a later one through the same parameter does not.
 type ParameterWrite = (usize, u8, NewCond);
 
-/// Without aliases every write to the same parameter shares a route. Otherwise
-/// a relay may pass different earlier stores back to the caller for each write.
+/// Without aliases every write to the same parameter shares a route, unless stores under tests
+/// may have kept the object before the write, which each call decides. Otherwise a relay may
+/// pass different earlier stores back to the caller for each write.
 struct EarlierStores {
     aliases: bool,
     conditions: Vec<NewCond>,
@@ -3326,7 +3327,7 @@ impl EarlierStores {
     }
 
     fn intern(&mut self, cond: &NewCond) -> usize {
-        if !self.aliases || cond.is_empty() {
+        if cond.is_empty() || !self.aliases && !cond.stores_under_tests() {
             return 0;
         }
         *self.ids.entry(cond.clone()).or_insert_with(|| {

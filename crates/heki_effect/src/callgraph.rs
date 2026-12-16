@@ -2692,21 +2692,37 @@ impl Resolver<'_> {
             .then_some(fact)
     }
 
-    /// A local construction with its conditions resolved (`None`: it has none to resolve).
+    /// A local construction with its conditions resolved (`None`: it has none to resolve). The
+    /// stores that may have kept a parameter's object before the write under tests of the
+    /// function's inputs (`if register: KEPT.append(child)`) stay with the write as stores of
+    /// that parameter under those tests, which each call decides
+    /// ([`Self::through_param`]): a call passing `register=False` hands over an object nothing
+    /// kept.
     fn resolved(&self, construction: &Construction) -> Option<Construction> {
         Some(match construction {
             Construction::Pending { cond, own } if self.holds_always(cond, *own) => {
                 Construction::Yes
             }
             Construction::Param { param, own, cond } if !cond.is_empty() => {
-                if self.holds_always(cond, *own) {
-                    Construction::Param {
-                        param: *param,
-                        own: *own,
-                        cond: NewCond::default().with_prior(self.prior(cond, None)),
-                    }
-                } else {
-                    Construction::No
+                let Some((_, kept)) = self.holds(cond, *own) else {
+                    return Some(Construction::No);
+                };
+                let mut prior = self.prior(cond, None);
+                let bit = 1u64.checked_shl(u32::from(*param)).unwrap_or(0);
+                for tests in kept.alternatives() {
+                    let keep = Keep {
+                        by: KeptBy::Store,
+                        at: CallTests {
+                            args: Vec::new(),
+                            known: tests.clone(),
+                        },
+                    };
+                    prior.store(bit, &keep);
+                }
+                Construction::Param {
+                    param: *param,
+                    own: *own,
+                    cond: NewCond::default().with_prior(prior),
                 }
             }
             Construction::Pending { .. } => Construction::No,

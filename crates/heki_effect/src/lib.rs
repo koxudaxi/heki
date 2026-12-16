@@ -1086,6 +1086,12 @@ impl NewCond {
         self.0.as_ref()?.prior.as_deref()
     }
 
+    /// Whether stores under tests of the function's inputs may have kept a parameter's object
+    /// before the write: each call decides them by what it passes.
+    pub fn stores_under_tests(&self) -> bool {
+        self.prior().is_some_and(|p| !p.tested.is_empty())
+    }
+
     pub(crate) fn share_with(&mut self, aliases: u64) {
         if aliases != 0 {
             let parts = self.0.get_or_insert_with(Box::default);
