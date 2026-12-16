@@ -747,3 +747,27 @@ fn an_error_in_an_included_file_names_that_file_and_line() {
         assert!(first.contains(said), "{first}");
     }
 }
+
+/// A boundary report that `per-file-ignores` turns off in its file is no report, and points at
+/// no entry: the `EFF101` report of the same call shows, as where the boundary's rule does not
+/// run.
+#[test]
+fn a_boundary_report_a_file_ignores_leaves_the_blocking_call_report() {
+    let p = project_of(
+        "locations_eff201_file_ignored",
+        "[tool.heki.lint]\nper-file-ignores = { \"pkg/handlers.py\" = [\"EFF201\"] }\n\n[[tool.heki.effect-boundaries]]\nname = \"no-sleep\"\nscopes = [\"pkg.handlers.*\"]\nforbid = [\"blocking\"]\n",
+        &[(
+            "pkg/handlers.py",
+            "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+        )],
+    );
+    let (code, out, err) = p.check(&["--no-cache", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let reports: Vec<&str> = out.lines().filter(|l| l.starts_with("pkg/")).collect();
+    assert_eq!(
+        reports,
+        [
+            "pkg/handlers.py:5:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop"
+        ]
+    );
+}

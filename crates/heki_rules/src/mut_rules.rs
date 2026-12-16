@@ -34,7 +34,8 @@ use heki_ir::walk::{
     self, Answer, Budget, Def, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
 use heki_ir::{
-    BlockId, FnIndex, Inst, InstKind, IrFunction, PhiNode, Terminator, UnaryOpKind, VarId,
+    BlockId, DominatorTree, FnIndex, Inst, InstKind, IrFunction, PhiNode, Terminator, UnaryOpKind,
+    VarId,
 };
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
@@ -5802,7 +5803,7 @@ struct Mut202Fn<'a> {
     shape: std::cell::OnceCell<FnShape<'a>>,
     /// The blocks one outcome of a condition leads to ([`Self::decided`], built on the first
     /// need).
-    decided: std::cell::OnceCell<Vec<Decided>>,
+    decided: std::cell::OnceCell<Outcomes>,
     /// The project functions the function calls, by their dotted names (built on the first
     /// explanation of a `MUT114` report, [`Self::cached_function`]).
     callees_by_fqn: std::cell::OnceCell<FxHashMap<String, &'a FuncKey>>,
@@ -5826,6 +5827,161 @@ struct Decided {
     cond: VarId,
     /// The outcome: the condition is truthy.
     truthy: bool,
+}
+
+/// The outcomes of [`Mut202Fn::decided`] laid on the dominator tree: the outcomes on the way to
+/// a block are read up its dominators, and whether one is on the way is looked up, so a question
+/// reads only the outcomes between the edge and the change instead of comparing every pair.
+struct Outcomes {
+    /// The outcomes, a condition and whether it is truthy, that only enter each block.
+    of: FxHashMap<BlockId, Vec<(VarId, bool)>>,
+    /// Per block, the nearest block dominating it (itself included) that an outcome enters.
+    nearest: Vec<Option<BlockId>>,
+    /// Per block, the outermost block on the way to it that an outcome enters whose other
+    /// outcome is also on the way.
+    contradicted: Vec<Option<BlockId>>,
+    /// The blocks each outcome enters that no other block it enters dominates, by number.
+    outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>>,
+    /// Per edge into a phi's block, from the block before it, [`Self::up_to`] the phi's block:
+    /// each change of the phi's value asks for the same edges (built on the first question).
+    edges: std::cell::RefCell<FxHashMap<(BlockId, BlockId), UpTo>>,
+    steps: Budget,
+}
+
+/// The outcomes on the way to a block that are not on the way to another: each once, with the
+/// innermost block it enters, and the first block above them on the way to both.
+type UpTo = (Vec<((VarId, bool), BlockId)>, Option<BlockId>);
+
+impl Outcomes {
+    fn new(decided: Vec<Decided>, dominators: &DominatorTree, blocks: usize) -> Self {
+        let steps = Budget::unmetered("heki_rules::mut_rules::Mut202Fn::origin_at");
+        let mut of: FxHashMap<BlockId, Vec<(VarId, bool)>> = FxHashMap::default();
+        let mut outermost: FxHashMap<(VarId, bool), Vec<(u32, BlockId)>> = FxHashMap::default();
+        // A block the entry does not reach is on the way to no block.
+        for d in decided {
+            if let Some(number) = dominators.number(d.target) {
+                steps.take(1);
+                of.entry(d.target).or_default().push((d.cond, d.truthy));
+                (outermost.entry((d.cond, d.truthy)).or_default()).push((number, d.target));
+            }
+        }
+        for entered in outermost.values_mut() {
+            entered.sort_unstable();
+            // Two subtrees are disjoint or one holds the other.
+            let mut outer: Vec<(u32, BlockId)> = Vec::with_capacity(entered.len());
+            for &(number, b) in entered.iter() {
+                if outer.last().is_none_or(|o| !dominators.dominates(o.1, b)) {
+                    outer.push((number, b));
+                }
+            }
+            *entered = outer;
+        }
+        let mut order: Vec<(u32, BlockId)> = (0..blocks)
+            .filter_map(|b| {
+                let b = BlockId(u32::try_from(b).ok()?);
+                Some((dominators.number(b)?, b))
+            })
+            .collect();
+        order.sort_unstable();
+        let mut out = Self {
+            of,
+            nearest: vec![None; blocks],
+            contradicted: vec![None; blocks],
+            outermost,
+            edges: std::cell::RefCell::default(),
+            steps,
+        };
+        // In preorder, each block after the block above it.
+        for (_, b) in order {
+            out.steps.take(1);
+            let up = dominators.strict_dominator(b).map(|d| d.0 as usize);
+            let mut contradicted = up.and_then(|d| out.contradicted[d]);
+            let outcomes = out.of.get(&b);
+            for &(cond, truthy) in outcomes.into_iter().flatten() {
+                // The outermost of two blocks on the way to `b` is the one dominating the other.
+                let other = out.entered_on_the_way((cond, !truthy), b, dominators);
+                if let Some(o) =
+                    other.filter(|o| contradicted.is_none_or(|c| dominators.dominates(*o, c)))
+                {
+                    contradicted = Some(o);
+                }
+            }
+            out.nearest[b.0 as usize] =
+                outcomes.map_or_else(|| up.and_then(|d| out.nearest[d]), |_| Some(b));
+            out.contradicted[b.0 as usize] = contradicted;
+        }
+        out
+    }
+
+    /// The outermost block on the way to `b` (`b` included) that `outcome` enters.
+    fn entered_on_the_way(
+        &self,
+        outcome: (VarId, bool),
+        b: BlockId,
+        dominators: &DominatorTree,
+    ) -> Option<BlockId> {
+        let number = dominators.number(b)?;
+        let outer = self.outermost.get(&outcome)?;
+        let i = outer.partition_point(|(n, _)| *n <= number);
+        let (_, o) = *outer.get(i.checked_sub(1)?)?;
+        dominators.dominates(o, b).then_some(o)
+    }
+
+    /// The outcomes from `from` (a block an outcome enters) up to the first such block that
+    /// dominates `stop` ([`UpTo`]).
+    fn up_to(&self, from: Option<BlockId>, stop: BlockId, dominators: &DominatorTree) -> UpTo {
+        let next = |b: &BlockId| {
+            let up = dominators.strict_dominator(*b)?;
+            self.nearest[up.0 as usize]
+        };
+        let mut seen: FxHashSet<(VarId, bool)> = FxHashSet::default();
+        let mut below = Vec::new();
+        let above = std::iter::successors(from, next).find(|b| {
+            self.steps.take(1);
+            let on_the_way = dominators.dominates(*b, stop);
+            if !on_the_way {
+                below.extend(
+                    self.of[b]
+                        .iter()
+                        .filter(|o| seen.insert(**o))
+                        .map(|o| (*o, *b)),
+                );
+            }
+            on_the_way
+        });
+        (below, above)
+    }
+
+    /// Whether an outcome on the way to `pred` and one on the way to `at` are the two outcomes of
+    /// one condition, for the edge from `pred` into `block`, a phi's block. An outcome on the way
+    /// to both has its other outcome on the way to `at` when the outermost block entered by such
+    /// a pair dominates `pred`. The outcomes on the way to `pred` alone are those of the edge up
+    /// to `block` whose innermost block does not dominate `at`, and, where `block` does not
+    /// dominate `at`, those above up to `at`.
+    fn contradict(
+        &self,
+        block: BlockId,
+        pred: BlockId,
+        at: BlockId,
+        dominators: &DominatorTree,
+    ) -> bool {
+        self.steps.take(1);
+        let shared = self.contradicted[at.0 as usize];
+        let other_on_the_way = |&((cond, truthy), b): &((VarId, bool), BlockId)| {
+            self.steps.take(1);
+            !dominators.dominates(b, at)
+                && (self.entered_on_the_way((cond, !truthy), at, dominators)).is_some()
+        };
+        shared.is_some_and(|b| dominators.dominates(b, pred)) || {
+            let mut edges = self.edges.borrow_mut();
+            let (below, above) = &*(edges.entry((pred, block)))
+                .or_insert_with(|| self.up_to(self.nearest[pred.0 as usize], block, dominators));
+            // Where `block` dominates `at`, as it does a use of the phi, so does every block above.
+            let above = above.filter(|b| !dominators.dominates(*b, at));
+            let (rest, _) = self.up_to(above, at, dominators);
+            below.iter().chain(&rest).any(other_on_the_way)
+        }
+    }
 }
 
 /// A tuple a project function returns, as one a value may be: the function's tuple positions, the
@@ -6720,14 +6876,7 @@ impl<'a> Mut202Fn<'a> {
             return Some(Cow::Borrowed(r));
         };
         let decided = self.decided();
-        let dominators = shape.dominators();
-        let outcomes =
-            |b: BlockId| (decided.iter()).filter(move |d| dominators.dominates(d.target, b));
-        let at_site: Vec<&Decided> = outcomes(at).collect();
-        let ruled_out = |pred: BlockId| {
-            outcomes(pred)
-                .any(|d| (at_site.iter()).any(|s| s.cond == d.cond && s.truthy != d.truthy))
-        };
+        let ruled_out = |pred: BlockId| decided.contradict(block, pred, at, shape.dominators());
         let incoming = &self.f.block(block).phis[index as usize].incoming;
         if !incoming.iter().any(|(pred, _)| ruled_out(*pred)) {
             return Some(Cow::Borrowed(r));
@@ -6746,7 +6895,7 @@ impl<'a> Mut202Fn<'a> {
     /// parameter, or a value defined outside every loop) whose truth no change can turn: a
     /// `bool`, a number, a string, or a tuple. A list or a dict can be filled between the tests
     /// (built on the first need).
-    fn decided(&self) -> &[Decided] {
+    fn decided(&self) -> &Outcomes {
         self.decided.get_or_init(|| {
             let shape = &self.ix.shape;
             // The condition a test reads, and whether the test's `then` edge means it is truthy.
@@ -6799,7 +6948,7 @@ impl<'a> Mut202Fn<'a> {
                     .insert(shape.preds(d.target)[0]);
             }
             decided.retain(|d| tests[&d.cond].len() > 1 && fixed(d.cond));
-            decided
+            Outcomes::new(decided, shape.dominators(), self.f.blocks.len())
         })
     }
 

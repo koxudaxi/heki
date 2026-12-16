@@ -479,6 +479,25 @@ def copy_rebound_branches(n: int) -> Body:
     return Body(("p", "xs"), [*lines, "    c['k'].append(x)"])
 
 
+def copies_chosen_under_flags(n: int) -> Body:
+    """Sections each raising unless one of two flags holds, choosing a copy of a read-only value or
+    the value by a third flag, and changing it under tests of the flags, on both sides."""
+    lines = []
+    for i in range(n):
+        chosen, nested = ("c", "d") if i % 4 < 2 else ("d", "c")
+        lines += [
+            f"if not {'ab'[i % 2]}:",
+            f"    raise ValueError({i})",
+            f"v = load().copy() if {chosen} else load()",
+            f"if {chosen}:",
+            f"    if {nested}:",
+            f"        v[1] = {i}",
+            f"if not {chosen}:",
+            f"    v[0] = {i}",
+        ]
+    return Body(("a: bool", "b: bool", "c: bool", "d: bool"), lines)
+
+
 def attribute_chain(n: int) -> Body:
     """Names each bound to an attribute of the one before."""
     lines = ["a0 = p", *(f"a{i} = a{i - 1}.attr" for i in range(1, n + 1))]
@@ -1085,6 +1104,7 @@ FAMILIES = [
     # before any analysis runs.
     Family("copy_chain", copy_chain, placements=("function", "method")),
     Family("copy_rebound_branches", copy_rebound_branches),
+    Family("copies_chosen_under_flags", copies_chosen_under_flags),
     # A module body's names are globals, not closure cells.
     Family("cell_reads", cell_reads, placements=("function", "method"), size=CELL_BINDINGS),
     Family(
