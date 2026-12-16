@@ -3004,7 +3004,8 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 }
 
 /// A cache a module keeps in an item of a global: what the callee returns is that item, or a new
-/// object where it does not fill the cache. A caller that removes the item (`pop`, `del`) after
+/// object where it does not fill the cache (and a callee storing its parameter's item in a dict it
+/// makes stays new, as before). A caller that removes the item (`pop`, `del`) after
 /// the call and before the change, on every path, changes an object nothing else holds. A removal
 /// before the call, of another key, on one branch, after the change, or of another module's
 /// global leaves the report, and so does a callee that may also return state kept elsewhere (an
@@ -3088,6 +3089,20 @@ def add_aliased(path, row):
     rows = _aliased(path)
     del _context["rows"]
     rows.append(row)
+
+
+def _remember(rows):
+    if not rows:
+        return []
+    found = rows.get("x")
+    seen = {}
+    seen["x"] = found
+    return found
+
+
+def use_remember(rows):
+    got = _remember(rows)
+    got.append(1)
 
 
 class Table:
@@ -3268,18 +3283,18 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
         found(&diags),
         vec![
             d(o, 9, "add_host_elsewhere", "hosts"),
-            d(s, 92, "popped_first", "hosts"),
-            d(s, 98, "other_key", "hosts"),
-            d(s, 105, "one_branch", "hosts"),
-            d(s, 110, "popped_after", "hosts"),
-            d(s, 136, "add_mixed", "hosts"),
-            d(s, 146, "add_wrapped", "hosts"),
-            d(s, 158, "rotate", "hosts"),
-            d(s, 165, "archive", "hosts"),
-            d(s, 179, "build", "hosts"),
-            d(s, 191, "render", "hosts"),
-            d(s, 213, "flush", "hosts"),
-            d(s, 231, "flush_bound", "hosts"),
+            d(s, 106, "popped_first", "hosts"),
+            d(s, 112, "other_key", "hosts"),
+            d(s, 119, "one_branch", "hosts"),
+            d(s, 124, "popped_after", "hosts"),
+            d(s, 150, "add_mixed", "hosts"),
+            d(s, 160, "add_wrapped", "hosts"),
+            d(s, 172, "rotate", "hosts"),
+            d(s, 179, "archive", "hosts"),
+            d(s, 193, "build", "hosts"),
+            d(s, 205, "render", "hosts"),
+            d(s, 227, "flush", "hosts"),
+            d(s, 245, "flush_bound", "hosts"),
         ],
         "{diags:#?}"
     );

@@ -680,8 +680,10 @@ pub(crate) fn origins_of<'i>(
     // stepped into its items through one (`G["k"]`): the item of a global it may be.
     let mut seen: FxHashSet<(Root, Option<&str>)> = FxHashSet::default();
     let mut work: Vec<(Root, Option<&str>)> = roots.iter().map(|r| (*r, None)).collect();
-    // Per held object found, the item of a global it is (`None`: one held elsewhere).
+    // Per held object found, the item of a global it is (`None`: one held elsewhere), and
+    // whether an object stored somewhere may have another holder too.
     let mut slots: Vec<Option<(&str, &str)>> = Vec::new();
+    let mut shared = false;
     // Whether `v` holds an object the function makes, through copies of the reference: one it
     // stores in an item is held by that item alone.
     let fresh = |mut v: VarId| loop {
@@ -728,9 +730,7 @@ pub(crate) fn origins_of<'i>(
             }
             if stored {
                 // An object the function did not make has another holder as well.
-                if part == Part::Object && !fresh(var) {
-                    slots.push(None);
-                }
+                shared |= part == Part::Object && !fresh(var);
                 continue;
             }
         }
@@ -781,7 +781,9 @@ pub(crate) fn origins_of<'i>(
     }
     out.known.held |= !slots.is_empty();
     out.held_in = match slots.split_first() {
-        Some((Some((global, key)), rest)) if rest.iter().all(|s| *s == Some((global, key))) => {
+        Some((Some((global, key)), rest))
+            if !shared && rest.iter().all(|s| *s == Some((global, key))) =>
+        {
             Some(HeldSlot {
                 global: (*global).to_owned(),
                 key: (*key).to_owned(),
