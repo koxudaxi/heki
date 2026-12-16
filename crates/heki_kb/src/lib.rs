@@ -625,6 +625,21 @@ pub struct RaisesRow {
     /// does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// The parameters that cause the class, when the call's other values do not (an unknown
+    /// `encoding` raises `LookupError` whatever text is encoded). The row counts where one of
+    /// these is given a value that is no constant; a parameter left out takes its default,
+    /// which is one. Empty: every value the call is given counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<RaisesArgument>,
+}
+
+/// A parameter of a call, as it is passed: by keyword `name`, or by position `index` among the
+/// positional arguments after the receiver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RaisesArgument {
+    pub name: String,
+    pub index: u8,
 }
 
 /// What makes a call raise an exception of a [`RaisesRow`].
@@ -8162,6 +8177,24 @@ mod tests {
     /// The documented exceptions of a catalogued call: `(class, on, before)` of each [`RaisesRow`].
     type RaisesRows = &'static [(&'static str, RaisesOn, Option<&'static str>)];
 
+    /// `(name, index)` of a [`RaisesArgument`].
+    type RaisesParam = (&'static str, u8);
+
+    /// `(call, class, (name, index) of the parameters that cause it)` of the [`RaisesRow`]s with
+    /// `arguments`.
+    const RAISES_ARGUMENTS: &[(&str, &str, &[RaisesParam])] = &[
+        (
+            "builtins.str.encode",
+            "builtins.LookupError",
+            &[("encoding", 0), ("errors", 1)],
+        ),
+        (
+            "builtins.bytes.decode",
+            "builtins.LookupError",
+            &[("encoding", 0), ("errors", 1)],
+        ),
+    ];
+
     /// The calls with a `raises` column, as the documentation of each says.
     const RAISES: &[(&str, RaisesRows)] = &[
         (
@@ -8546,6 +8579,15 @@ mod tests {
                                 class: (*class).to_owned(),
                                 on: *on,
                                 before: before.map(str::to_owned),
+                                arguments: RAISES_ARGUMENTS
+                                    .iter()
+                                    .filter(|(row, c, _)| *row == symbol.as_str() && c == class)
+                                    .flat_map(|(.., args)| args.iter())
+                                    .map(|(name, index)| RaisesArgument {
+                                        name: (*name).to_owned(),
+                                        index: *index,
+                                    })
+                                    .collect(),
                             })
                             .collect()
                     });
@@ -8834,6 +8876,7 @@ mod tests {
                 class: "builtins.RuntimeError".to_owned(),
                 on: RaisesOn::Environment,
                 before: Some("3.13".to_owned()),
+                arguments: Vec::new(),
             }]
         );
         let wrong = "[[entries]]\nsymbol = \"m.f\"\nraises = [{ class = \"builtins.ValueError\", on = \"user\" }]\n";
