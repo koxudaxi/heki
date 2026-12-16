@@ -420,11 +420,12 @@ fn sum(contracts: impl Iterator<Item = Counts>) -> Counts {
     })
 }
 
-/// The entries that name nothing, by kind, key, entry, and contract name. An entry with a
-/// `{...}` group of names of which only some name nothing still names something.
+/// The entries that name nothing, by kind, key, entry, and contract name. An entry of which only
+/// a part names nothing (some names of a `{...}` group, an `exclude` entry of a table) still
+/// names something.
 fn unmatched_names(unmatched: &[UnmatchedEntry]) -> FxHashSet<(&str, &str, &str, &str)> {
     let mut out = FxHashSet::default();
-    for u in unmatched.iter().filter(|u| u.alternatives.is_empty()) {
+    for u in unmatched.iter().filter(|u| !u.names_something) {
         for contract in &u.contracts {
             out.insert((
                 u.kind.as_str(),

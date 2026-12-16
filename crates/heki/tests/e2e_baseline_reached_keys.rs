@@ -375,6 +375,62 @@ fn renaming_or_splitting_an_effect_boundary_keeps_its_entries() {
     assert_eq!(stdout.matches("EFF201").count(), 1, "one report:\n{stdout}");
 }
 
+/// `home` calls `Store.save`, `Store.load` and `os.getenv`.
+const FORBIDDEN_CALLS: &str = "\
+import os
+
+from pkg.store import Store
+
+
+def home(store: Store) -> str:
+    store.save()
+    store.load()
+    return os.getenv(\"HOME\", \"\")
+";
+
+/// A `forbid-calls` report is keyed by the function each of its calls runs, not by the target
+/// that matches it: spelling the targets as globs or by the short name of the class keeps every
+/// entry, and one report of the calls of two methods has an entry for each.
+#[test]
+fn respelling_forbidden_calls_keeps_their_entries() {
+    let p = Project::new("reached_forbidden_calls");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/store.py",
+            "class Store:\n    def save(self) -> None:\n        pass\n\n    def load(self) -> None:\n        pass\n",
+        )
+        .write("pkg/app.py", FORBIDDEN_CALLS);
+    let configs = [
+        (
+            "listed",
+            r#""pkg.store.Store.save", "pkg.store.Store.load", "os.getenv""#,
+        ),
+        ("globbed", r#""pkg.store.Store.*", "os.*""#),
+        ("short", r#""Store.save", "Store.load", "os.getenv""#),
+    ];
+    for (file, targets) in configs {
+        p.write(
+            &format!("cfg/{file}.toml"),
+            &format!(
+                "baseline = \"base.toml\"\n\n[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.app.*\"]\nforbid-calls = [{targets}]\n"
+            ),
+        );
+    }
+    let (code, _, stderr) = check(&p, "listed", &["--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let written = p.read("base.toml");
+    for callee in ["os.getenv", "pkg.store.Store.load", "pkg.store.Store.save"] {
+        let entry = format!(
+            "{{ rule_code = \"EFF201\", path = \"pkg/app.py\", qualname = \"home\", target = \"calls:{callee}\", heuristic = 1, contracts = [\"pure\"] }}"
+        );
+        assert!(written.contains(&entry), "{entry}\n{written}");
+    }
+    for config in ["globbed", "short"] {
+        let (code, stdout, stderr) = check(&p, config, &["--output-format", "concise"]);
+        assert_eq!(code, 0, "{config}:\n{stdout}{stderr}");
+    }
+}
+
 const PARSER: &str = "\
 from functools import cached_property
 from typing import Any

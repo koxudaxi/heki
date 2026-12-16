@@ -617,14 +617,31 @@ fn is_methods_table(table: &toml::Table) -> bool {
 }
 
 /// The attribute table `table`, as an entry of the `call-owners` `targets` takes it: it names
-/// methods, so it has no `key`.
+/// methods, so neither it nor an `exclude` entry of it names a key.
 fn methods_table(table: &toml::Table) -> Result<AttributeTable, String> {
     let attributes = attribute_table(table)?;
-    match attributes.key {
+    if attributes.key.is_some() {
+        return Err(
+            "a call target names a method, not a key: remove `key` from the table".to_owned(),
+        );
+    }
+    match attributes.exclude.iter().find(|e| names_a_key(e)) {
         None => Ok(attributes),
-        Some(_) => {
-            Err("a call target names a method, not a key: remove `key` from the table".to_owned())
+        Some(entry) => Err(format!(
+            "a call target names a method, not a key: remove the key from its `exclude` entry `{}`",
+            entry.text()
+        )),
+    }
+}
+
+/// Whether the `exclude` entry `entry` names entries under a key (a table with `key`, a target
+/// ending in one, `Class.attr["key"]`), or an `exclude` entry of it does.
+fn names_a_key(entry: &AttributeEntry) -> bool {
+    match entry {
+        AttributeEntry::Table(table) => {
+            table.key.is_some() || table.exclude.iter().any(names_a_key)
         }
+        entry => entry.text().ends_with("\"]") || entry.text().ends_with("']"),
     }
 }
 

@@ -25,7 +25,7 @@ use crate::mut_rules::{
     project_classes, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::{FunctionSelector, TableSelector, selected_methods};
+use crate::selector::{FunctionSelector, TableSelector, Unselected, selected_methods};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
@@ -85,6 +85,12 @@ pub struct UnmatchedEntry {
     /// `unmatched-contract-entries = "error"`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named_at_run_time: bool,
+    /// The entry names something all the same: only a part of it names nothing (some names of
+    /// its `{...}` group, an `exclude` entry of its table, an alternative of its `attributes`
+    /// glob). `heki inspect --contracts` reads it from a run of its own.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub names_something: bool,
     /// Where the entry is written when no contract table of the main configuration file holds
     /// it: in a file `include` lists, or in a group (`@name`); each place once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1369,6 +1375,7 @@ fn record(
                 nearest: Vec::new(),
                 alternatives: Vec::new(),
                 named_at_run_time: missing.named_at_run_time,
+                names_something: missing.names_something,
                 written_at: Vec::new(),
                 entry_at: Vec::new(),
                 contracts_at: Vec::new(),
@@ -1410,7 +1417,7 @@ fn unmatched_names<'a>(
     // Text the glob syntax rejects is the configuration error the rule reports.
     let listed =
         heki_env::glob::alternatives(pattern).unwrap_or_else(|| vec![vec![pattern.into()]]);
-    let several = listed.len() > 1;
+    let (count, several) = (listed.len(), listed.len() > 1);
     let mut out = Vec::new();
     'names: for forms in listed {
         let mut missing: Option<Missing> = None;
@@ -1426,7 +1433,17 @@ fn unmatched_names<'a>(
         }
         out.extend(missing.map(|m| (several.then(|| format!("{}{rest}", forms[0])), m)));
     }
-    Ok(out)
+    // The names of a group that name something leave the entry naming them.
+    let names_something = out.len() < count;
+    Ok((out.into_iter())
+        .map(|(name, m)| {
+            let m = Missing {
+                names_something,
+                ..m
+            };
+            (name, m)
+        })
+        .collect())
 }
 
 /// The alternatives of the brace groups of an `attributes` glob that name no member the table
@@ -1465,7 +1482,8 @@ fn unmatched_classes(
     Ok((why.into_iter())
         .map(|why| {
             let missing = Missing {
-                selection: Some(why),
+                selection: Some(why.why),
+                names_something: why.selects,
                 ..Missing::new(Definition::Class.names_no().to_owned(), Vec::new())
             };
             (None, missing)
@@ -1486,10 +1504,11 @@ fn unmatched_attributes<'a>(
     context: &'static str,
     (entry, table): (&AttributeEntry, &AttributeTable),
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
-    let found = |why: String| {
+    let found = |why: Unselected| {
         let names_no = "attribute, method, or `__dict__` key".to_owned();
         let missing = Missing {
-            selection: Some(why),
+            selection: Some(why.why),
+            names_something: why.selects,
             ..Missing::new(names_no, Vec::new())
         };
         vec![(None, missing)]
@@ -1504,10 +1523,11 @@ fn unmatched_attributes<'a>(
     );
     let targets = targets?;
     if let Some(ClassEntry::Table(classes)) = &table.classes
-        && let Some(why) =
+        && let Some(unselected) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
     {
-        return Ok(found(format!("its `classes` table {why}")));
+        let why = format!("its `classes` table {}", unselected.why);
+        return Ok(found(Unselected { why, ..unselected }));
     }
     // The configuration admits an attribute table only with both keys.
     let classes_text = (table.classes.as_ref())
@@ -1521,9 +1541,9 @@ fn unmatched_attributes<'a>(
     let mut named_at_run_time = false;
     for target in &targets {
         if target.classes.is_empty() {
-            return Ok(found(format!(
+            return Ok(found(Unselected::nothing(format!(
                 "selects no class: `classes = {classes_text}` names none"
-            )));
+            ))));
         }
         let mut family: Vec<&String> = target.classes.iter().collect();
         family.sort();
@@ -1545,9 +1565,9 @@ fn unmatched_attributes<'a>(
         if selected.is_empty() {
             let count = target.classes.len();
             let classes = if count == 1 { "class" } else { "classes" };
-            return Ok(found(format!(
+            return Ok(found(Unselected::nothing(format!(
                 "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
-            )));
+            ))));
         }
         let keys = target.keys_told_apart();
         for &(c, n) in &selected {
@@ -1557,6 +1577,8 @@ fn unmatched_attributes<'a>(
     if named_at_run_time {
         return Ok(Vec::new());
     }
+    // What the table selects after all its `exclude` entries.
+    let selects = (writes.iter()).any(|&(t, c, n, k)| t.matches_entry(c, n, k));
     let lacking = lacking_alternatives(table.attributes_glob(), &writes);
     if !lacking.is_empty() {
         let (alternatives, them) = match lacking.len() {
@@ -1564,21 +1586,28 @@ fn unmatched_attributes<'a>(
             _ => ("alternatives", "they name"),
         };
         let quoted = listed(&lacking, |a| format!("`{a}`"));
-        return Ok(found(format!(
-            "names no attribute through the `attributes` {alternatives} {quoted}: no member of the classes it selects is one {them}"
-        )));
+        return Ok(found(Unselected {
+            why: format!(
+                "names no attribute through the `attributes` {alternatives} {quoted}: no member of the classes it selects is one {them}"
+            ),
+            selects,
+        }));
     }
     // Each target holds the table's `exclude` entries, in order.
-    for (j, written) in table.exclude.iter().enumerate() {
-        if !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k)) {
-            return Ok(found(format!(
-                "has an `exclude` entry, `{}`, that excludes nothing of this table's selection",
-                written.text()
-            )));
-        }
+    let removes_nothing =
+        |j: usize| !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
+    if let Some((_, written)) =
+        (table.exclude.iter().enumerate()).find(|(j, _)| removes_nothing(*j))
+    {
+        return Ok(found(Unselected::excluding_nothing(
+            written.text(),
+            selects,
+        )));
     }
-    if (writes.iter()).all(|&(t, c, n, k)| !t.matches_entry(c, n, k)) {
-        return Ok(found("selects nothing after `exclude`".to_owned()));
+    if !selects {
+        return Ok(found(Unselected::nothing(
+            "selects nothing after `exclude`".to_owned(),
+        )));
     }
     Ok(Vec::new())
 }
@@ -1625,9 +1654,10 @@ fn unmatched_functions(
         }
         _ => selector,
     };
-    let found = |why: String| {
+    let found = |why: Unselected| {
         let missing = Missing {
-            selection: Some(why),
+            selection: Some(why.why),
+            names_something: why.selects,
             ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
         };
         Ok(vec![(None, missing)])
@@ -1651,6 +1681,8 @@ struct Missing {
     names_no: String,
     nearest: Vec<String>,
     named_at_run_time: bool,
+    /// [`UnmatchedEntry::names_something`].
+    names_something: bool,
 }
 
 impl Missing {
@@ -1660,6 +1692,7 @@ impl Missing {
             names_no,
             nearest,
             named_at_run_time: false,
+            names_something: false,
         }
     }
 }

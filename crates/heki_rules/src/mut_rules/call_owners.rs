@@ -683,7 +683,7 @@ pub(crate) fn parse_call_targets(
 /// function or class the targets name that it may call ([`CallTargets::called_at`], which the
 /// report's message names too), in name order and joined by `|` (a method of either class of a
 /// union-typed receiver).
-fn called_members(targets: &CallTargets, group: &[usize], site: &CallSite) -> String {
+pub(crate) fn called_members(targets: &CallTargets, group: &[usize], site: &CallSite) -> String {
     let mut names: Vec<String> = (group.iter())
         .flat_map(|&i| targets.called_at(i, site))
         .collect();

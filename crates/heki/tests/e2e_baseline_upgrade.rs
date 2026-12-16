@@ -944,12 +944,18 @@ fn boundary_project(name: &str, boundaries: &str) -> Project {
     p
 }
 
-/// The `EFF201` entry of `page` for the call of `Store.<method>` under the target `target`,
-/// with `rest` before its closing brace.
+/// The `EFF201` entry of `page` for the call of `Store.<method>`, with `rest` before its closing
+/// brace: under the target `target` an older file keys it by (`:calls:Store.save`, as the
+/// configuration spells the method), or with `target` empty, keyed by the method the call runs
+/// as version 8 keys it.
 fn page_entry(target: &str, method: &str, rest: &str) -> String {
+    let called = match target {
+        "" => format!("calls:pkg.store.Store.{method}"),
+        _ => format!("{target}calls:Store.{method}"),
+    };
     format!(
         "  {{ rule_code = \"EFF201\", path = \"pkg/render.py\", qualname = \"page\", \
-         target = \"{target}calls:Store.{method}\", heuristic = 1{rest} }},\n"
+         target = \"{called}\", heuristic = 1{rest} }},\n"
     )
 }
 
@@ -962,7 +968,8 @@ forbid-calls = [\"Store.save\", \"Store.load\"]
 #[test]
 fn the_entries_of_an_effect_boundary_without_a_name_move_to_its_name() {
     // An older heki named the boundary by its position: its targets started with an empty name,
-    // and its entries named it by position 2. Version 8 keys every entry by the call alone.
+    // and its entries named it by position 2. Version 8 keys every entry by the method its call
+    // runs.
     let named = "[[tool.heki.effect-boundaries]]\nname = \"other\"\nscopes = [\"pkg.other\"]\nforbid-calls = [\"Store.save\", \"Store.load\"]\n\n";
     let p = boundary_project("up_unnamed_boundary", &format!("{named}{RENDER_BOUNDARY}"));
     let other = |method: &str| {
@@ -995,8 +1002,8 @@ fn the_entries_of_an_effect_boundary_without_a_name_move_to_its_name() {
     let written = p.read("base.toml");
     let expected = format!(
         "{}{}{}{}]\n",
-        other("load").replace("other:calls", "calls"),
-        other("save").replace("other:calls", "calls"),
+        other("load").replace("other:calls:Store", "calls:pkg.store.Store"),
+        other("save").replace("other:calls:Store", "calls:pkg.store.Store"),
         page_entry(
             "",
             "load",

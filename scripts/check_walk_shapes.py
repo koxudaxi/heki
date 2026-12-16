@@ -645,6 +645,20 @@ def functions_each_calling(n: int) -> str:
     return "\n".join(lines)
 
 
+def sentinel_tests(n: int) -> str:
+    """Values a call hands an `object()` sentinel, each tested against it before its use, one test
+    after another: each block keeps the narrowed values of the block before it."""
+    lines = ["MISSING = object()", "", "", "def shape(d: dict[str, str]):", "    out = {}"]
+    for i in range(n):
+        lines += [
+            f"    v{i} = d.get('f{i}', MISSING)",
+            f"    if v{i} is MISSING:",
+            f"        raise ValueError('f{i}')",
+            f"    out['f{i}'] = v{i}.strip()",
+        ]
+    return "\n".join([*lines, "    return out"]) + "\n"
+
+
 def helper_chain(n: int) -> str:
     """Private helpers each calling the next twice, the last mutating its parameter."""
     lines = []
@@ -1101,6 +1115,7 @@ FAMILIES = [
     Family("blind_calls", blind_calls, facts=True),
     Family("wide_hierarchy", project=wide_hierarchy, placements=("project",), size=4000),
     Family("helper_chain", project=helper_chain, placements=("project",), size=2000),
+    Family("sentinel_tests", project=sentinel_tests, placements=("project",)),
     # Grown like a family in one function: the IR budget of the module body bounds the functions
     # it defines, and those past it are not analyzed.
     # The `--watch` engine took 1.08 s for it on a CI runner, scaled to the machine of the limits.

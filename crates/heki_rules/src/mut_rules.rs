@@ -8253,8 +8253,8 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, call_verb, group_texts, mut204, parse_call_targets,
-    site_callee,
+    CallTargets, FunctionMatchers, Subclasses, call_verb, called_members, group_texts, mut204,
+    parse_call_targets, site_callee,
 };
 
 /// A store binding `__setattr__` or `__delattr__` after a class body, and what it does to the
