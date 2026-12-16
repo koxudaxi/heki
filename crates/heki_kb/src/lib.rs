@@ -3714,6 +3714,69 @@ mod tests {
             ],
         ),
     ];
+    /// What `send` of `httpx.Client` looks up on the client, through the methods it runs to the
+    /// transport of the request's URL (httpx 0.28, `_client.py`): the methods and the transports
+    /// a subclass may bind.
+    const HTTPX_SEND_READS: &[&str] = &[
+        "_build_auth",
+        "_build_redirect_request",
+        "_build_request_auth",
+        "_mounts",
+        "_redirect_headers",
+        "_redirect_method",
+        "_redirect_stream",
+        "_redirect_url",
+        "_send_handling_auth",
+        "_send_handling_redirects",
+        "_send_single_request",
+        "_set_timeout",
+        "_transport",
+        "_transport_for_url",
+    ];
+    /// What `request` and `stream` of `httpx.Client` look up besides `send`'s.
+    const HTTPX_REQUEST_READS: &[&str] = &[
+        "_merge_cookies",
+        "_merge_headers",
+        "_merge_queryparams",
+        "_merge_url",
+        "build_request",
+        "send",
+    ];
+    /// What `send` of `requests.Session` looks up on the session, through the redirects it
+    /// follows, to the adapter of the URL (requests 2.34, `sessions.py`).
+    const REQUESTS_SEND_READS: &[&str] = &[
+        "adapters",
+        "get_adapter",
+        "get_redirect_target",
+        "rebuild_auth",
+        "rebuild_method",
+        "rebuild_proxies",
+        "resolve_redirects",
+        "should_strip_auth",
+    ];
+    /// What `request` of `requests.Session` looks up besides `send`'s.
+    const REQUESTS_REQUEST_READS: &[&str] =
+        &["merge_environment_settings", "prepare_request", "send"];
+    /// The `delegates_to` of the catalog row of a request method of `httpx.Client` or
+    /// `requests.Session`: `send` reads its own names, `request` (and `stream`) those and its
+    /// own, and a verb (`get`) calls `request`.
+    fn client_delegates(symbol: &str) -> Option<Vec<String>> {
+        let (class, method) = symbol.rsplit_once('.')?;
+        let (send, request): (&[&str], &[&str]) = match class {
+            "httpx.Client" => (HTTPX_SEND_READS, HTTPX_REQUEST_READS),
+            "requests.Session" => (REQUESTS_SEND_READS, REQUESTS_REQUEST_READS),
+            _ => return None,
+        };
+        let reads: &[&[&str]] = match method {
+            "send" => &[send],
+            "request" | "stream" => &[send, request],
+            m if VERBS8.contains(&m) => &[send, request, &["request"]],
+            _ => return None,
+        };
+        let mut out: Vec<String> = reads.concat().into_iter().map(str::to_owned).collect();
+        out.sort();
+        Some(out)
+    }
     /// What every Django `QuerySet` method reads of the queryset.
     const QUERYSET_READS: &[&str] = &["_db", "_for_write", "_hints", "model"];
     /// The `delegates_to` of the catalog row of `symbol` ([`QUERYSET_DELEGATES`]).
@@ -6249,6 +6312,20 @@ mod tests {
                 .concat(),
                 entry(&[BlockingNet]),
             ),
+            // Mounting an adapter gives the session's requests of its prefix to it; the library's
+            // own `HTTPAdapter` keeps what they wait on.
+            (
+                s(&["requests.Session.mount"]),
+                EcosystemEntry {
+                    sets_receiver_state: Some(vec![ArgCase {
+                        arg: Some(1),
+                        param: Some("adapter".into()),
+                        instance_of: s(&["requests.adapters.HTTPAdapter"]),
+                        ..ArgCase::default()
+                    }]),
+                    ..entry(&[])
+                },
+            ),
             (
                 // Constructors that do no I/O until the client is used.
                 s(&[
@@ -8634,8 +8711,9 @@ mod tests {
                             }),
                         })
                     });
-                let delegates_to =
-                    queryset_delegates(&symbol).unwrap_or_else(|| expected.delegates_to.clone());
+                let delegates_to = queryset_delegates(&symbol)
+                    .or_else(|| client_delegates(&symbol))
+                    .unwrap_or_else(|| expected.delegates_to.clone());
                 let effect_through = (SAVES_THROUGH_MODEL.contains(&symbol.as_str()))
                     .then(|| "django.db.models.Model".to_owned());
                 let expected = EcosystemEntry {
