@@ -7774,7 +7774,8 @@ impl<'a> Extractor<'a> {
 
     /// Whether a public function can construct what its contracts see: an object that may be
     /// new is written (an attribute, `setattr`, a container one of its attributes holds, also
-    /// one a getter gives back, `o.options().append(x)` with `return self.data["options"]`),
+    /// an entry of one a getter gives back, `o.options().append(x)` with
+    /// `return self.data["options"]`),
     /// handed to a helper whose writes are reported here, or returned (a factory). When a
     /// boundary follows public helpers, even a function with no parameters can hand a new
     /// object to one of them.
@@ -7799,12 +7800,24 @@ impl<'a> Extractor<'a> {
         let returned = self.f.blocks.iter().any(
             |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
         );
-        // A call or property read giving back part of an object that may be new
-        // ([`Self::part_handed_back`]), changed here: an attribute read of it changed, as below.
+        // A call or property read giving back an entry of a container of an object that may be
+        // new ([`Self::part_handed_back`]), changed here as given back or under a name it is
+        // bound to: the change a read of the entry makes, as below.
+        let copied_to = |v: &VarId| {
+            (self.uses.get(v).into_iter().flatten()).find_map(|u| match u {
+                InstKind::Copy { dst, src } if src == v => Some(*dst),
+                _ => None,
+            })
+        };
+        let changed = |dst: VarId| {
+            (std::iter::successors(Some(dst), copied_to).take(16)).any(|v| mutated(&v))
+        };
         let changes_part_handed_back = |kind: &InstKind| {
-            kind.dst().is_some_and(|dst| mutated(&dst))
-                && (self.part_handed_back(kind))
-                    .is_some_and(|(_, holder, _)| self.may_be_new(holder))
+            kind.dst().is_some_and(changed)
+                && matches!(
+                    self.part_handed_back(kind),
+                    Some((_, holder, HandedPart::Entry { .. })) if self.may_be_new(holder)
+                )
         };
         returned
             || self
