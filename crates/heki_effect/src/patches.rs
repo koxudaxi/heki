@@ -77,6 +77,16 @@ fn slots<A: Copy>(patch: &Patch, args: &[A], kwargs: &[(Option<&str>, A)]) -> Ve
     slots
 }
 
+/// The argument of a call of `patch`'s callable at position `at` of its parameters.
+pub(crate) fn argument_at<A: Copy>(
+    patch: &Patch,
+    args: &[A],
+    kwargs: &[(Option<&str>, A)],
+    at: Option<usize>,
+) -> Option<A> {
+    argument(&slots(patch, args, kwargs), at)
+}
+
 /// The container and the key of the item a call of an item row replaces or deletes: an argument
 /// (`monkeypatch.setitem(d, k, v)`), or the library container the row names
 /// (`monkeypatch.setenv(k, v)` changes `os.environ`).
@@ -161,7 +171,7 @@ pub(crate) fn patch_writes<A: Copy>(
                 value: Some(*v),
             })
             .collect(),
-        PatchWrites::Item => Vec::new(),
+        PatchWrites::Item | PatchWrites::State => Vec::new(),
         PatchWrites::Items => vec![PatchWrite::Items {
             holder,
             name,

@@ -286,6 +286,30 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
     if !slots.is_empty() {
         sections.push(Section::new("slots", None, slots));
     }
+    let mut patches = String::new();
+    for p in &r.patches {
+        let name = p.call.rsplit('.').next().unwrap_or(&p.call);
+        let args = [p.target.clone(), p.key.as_ref().map(|k| format!("{k:?}"))];
+        let mut args: Vec<String> = args.into_iter().flatten().collect();
+        if p.raising_false {
+            args.push("raising=False".to_owned());
+        }
+        let undo = match (p.undo, p.raising_false) {
+            ("if-present", true) => "only if present",
+            ("if-present" | "old-value", _) => "old value",
+            ("whole", _) => "the whole container",
+            _ => "every call on its object",
+        };
+        let _ = writeln!(
+            patches,
+            "  {}  {name}({})  undo: {undo}",
+            s.path_line(&p.at.path, p.at.line),
+            args.join(", ")
+        );
+    }
+    if !patches.is_empty() {
+        sections.push(Section::new("patches", None, patches));
+    }
     let ret = &r.returns;
     let origins = match &ret.origins {
         None => "a constant or a value of unknown origin".to_owned(),
