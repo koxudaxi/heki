@@ -1638,6 +1638,18 @@ const REC_STATUS_CODES_TEXT: &str = "FAILED = \"4\"\n";
 const REC_STATUS_CODES_REBOUND: &str = "FAILED = 4\nFAILED = 5\n";
 const REC_STATUS: &str = "import sys\n\nfrom pkg.rec_status_codes import FAILED\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node):\n    try:\n        visit(node)\n        return 0\n    except Exception:\n        print(\"cannot visit the tree\", file=sys.stderr)\n        return FAILED\n";
 const REC_WALK: &str = "def descend(node):\n    return len(node)\n";
+// A handler returning what a helper of another module returns, and the member of an enumeration
+// of another module (`EFF114`): the helper reports the error and returns an exit status or text,
+// and the enumeration's values are integers or text.
+const REC_REPORT: &str =
+    "import traceback\n\n\ndef failed():\n    traceback.print_exc()\n    return 1\n";
+const REC_REPORT_TEXT: &str =
+    "import traceback\n\n\ndef failed():\n    traceback.print_exc()\n    return \"failed\"\n";
+const REC_CLI: &str = "from pkg.rec_report import failed\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node):\n    try:\n        visit(node)\n        return 0\n    except Exception:\n        return failed()\n";
+const REC_EXITS: &str =
+    "from enum import IntEnum\n\n\nclass Exit(IntEnum):\n    OK = 0\n    FAILED = 4\n";
+const REC_EXITS_TEXT: &str = "from enum import StrEnum\n\n\nclass Exit(StrEnum):\n    OK = \"ok\"\n    FAILED = \"failed\"\n";
+const REC_ENUM: &str = "import traceback\n\nfrom pkg.rec_exits import Exit\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node):\n    try:\n        visit(node)\n        return Exit.OK\n    except Exception:\n        traceback.print_exc()\n        return Exit.FAILED\n";
 const REC_WALK_BACK: &str = "from pkg import rec_handler\n\n\ndef descend(node):\n    return sum(rec_handler.visit(child) for child in node)\n";
 // A function of another module handed to a thread and to `filter` (`EFF115`): it changes between
 // `def` and `async def` there.
@@ -1887,6 +1899,10 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/rec_walk.py", REC_WALK),
         ("pkg/rec_status.py", REC_STATUS),
         ("pkg/rec_status_codes.py", REC_STATUS_CODES),
+        ("pkg/rec_report.py", REC_REPORT),
+        ("pkg/rec_cli.py", REC_CLI),
+        ("pkg/rec_exits.py", REC_EXITS),
+        ("pkg/rec_enum.py", REC_ENUM),
         ("pkg/coro_jobs.py", CORO_JOBS),
         ("pkg/coro_use.py", CORO_USE),
         ("pkg/locked_base.py", LOCKED_BASE),
@@ -5015,7 +5031,7 @@ const XN_INSTALL: &str = "from pkg.xn_models import Stream\n\n\ndef install(name
 
 const SO_BASE: &str = "class Base:\n    def run(self, key):\n        return self._load(key)\n\n    def _load(self, key):\n        return key\n";
 const SO_DEEP: &str = "from pkg.so_base import Base\n\n\nclass Deep(Base):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
-const SO_PLAIN: &str = "from pkg.so_base import Base\n\n\nclass Plain(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except RecursionError:\n            return None\n";
+const SO_PLAIN: &str = "from pkg.so_base import Base\n\n\nclass Plain(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except Exception:\n            return None\n";
 const SO_SUB: &str = "from pkg.so_plain import Plain\n\n\nclass Sub(Plain):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
 const SO_LOOP: &str = "from pkg.so_base import Base\n\n\nclass Loop(Base):\n    def _load(self, key):\n        return self.run(key[1:]) if key else key\n";
 const SO_SUB_LOOP: &str = "from pkg.so_plain import Plain\n\n\nclass SubLoop(Plain):\n    def _load(self, key):\n        return self.run(key[1:]) if key else key\n";
@@ -12226,7 +12242,9 @@ fn steps_eff112() -> Vec<Step> {
 
 /// `EFF114`: whether a call in the `try` body runs a call cycle comes from the summaries of the
 /// functions it calls (`EffectSummary::call_cycle`): the module below starts calling back into
-/// the handler's module, closing a cycle, and stops again.
+/// the handler's module, closing a cycle, and stops again. Whether a handler is a CLI boundary
+/// comes from the helper it returns the result of (`EffectSummary::error_report`) and from the
+/// enumeration whose member it returns, both in another module.
 fn steps_eff114() -> Vec<Step> {
     vec![
         Step::new(
@@ -12259,6 +12277,26 @@ fn steps_eff114() -> Vec<Step> {
             vec![save("pkg/rec_status_codes.py", REC_STATUS_CODES)],
         )
         .absent(&[("pkg/rec_status.py", "EFF114")]),
+        Step::new(
+            "the reporting helper of another module returns text",
+            vec![save("pkg/rec_report.py", REC_REPORT_TEXT)],
+        )
+        .present(&[("pkg/rec_cli.py", "EFF114")]),
+        Step::new(
+            "it returns an exit status again",
+            vec![save("pkg/rec_report.py", REC_REPORT)],
+        )
+        .absent(&[("pkg/rec_cli.py", "EFF114")]),
+        Step::new(
+            "the enumeration of another module holds text",
+            vec![save("pkg/rec_exits.py", REC_EXITS_TEXT)],
+        )
+        .present(&[("pkg/rec_enum.py", "EFF114")]),
+        Step::new(
+            "it holds integers again",
+            vec![save("pkg/rec_exits.py", REC_EXITS)],
+        )
+        .absent(&[("pkg/rec_enum.py", "EFF114")]),
     ]
 }
 

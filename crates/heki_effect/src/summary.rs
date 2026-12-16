@@ -7,6 +7,7 @@ use crate::blind_spots::{self, Blind, BlindCall, UnresolvedReason};
 use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
+use crate::cli_boundary;
 use crate::construction::{Escape, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
@@ -996,6 +997,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if into.cached_result != other.cached_result {
         into.cached_result = None;
     }
+    // A call runs either definition: it reports what both report.
+    into.error_report = into.error_report.min(other.error_report);
     // The name is bound to either definition: a scope held across the yields of both only.
     if into.task_scopes != other.task_scopes {
         into.task_scopes = None;
@@ -4516,6 +4519,9 @@ impl<'a> Extractor<'a> {
         }
         if self.opt_in.task_scopes {
             self.task_scope_facts();
+        }
+        if self.opt_in.call_cycles {
+            self.summary.error_report = cli_boundary::of_function(self.shape, self.cx, &self.types);
         }
         if self.opt_in.raises {
             self.raise_facts();

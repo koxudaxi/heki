@@ -7,24 +7,25 @@
 //!   a function on a call cycle (`EffectSummary::call_cycle`). A call heki cannot resolve is not
 //!   followed.
 //! - **Catches RecursionError**: the clause is the first of its `try` whose classes include
-//!   `RecursionError` (`RecursionError`, `RuntimeError`, `Exception`, `BaseException`, a bare
-//!   `except`, or a tuple holding one, as the builtins the module does not rebind); an earlier
-//!   clause of classes heki cannot tell (a name bound to a tuple, a class from outside the
-//!   project and the builtins) may take it first, and stops the report. `except*` clauses are
-//!   left out.
+//!   `RecursionError` (`RuntimeError`, `Exception`, `BaseException`, a bare `except`, or a tuple
+//!   holding one, as the builtins the module does not rebind). An earlier clause of classes heki
+//!   cannot tell (a name bound to a tuple, a class from outside the project and the builtins)
+//!   may take it first, and stops the report. A clause naming `RecursionError` itself handles it
+//!   on purpose and is not reported. `except*` clauses are left out.
 //! - **Completes normally**: every path through the clause's body ends in a fall-through, a
 //!   `return`, a `break`, or a `continue`, none in a `raise` or a call that ends the process.
 //!   Instructions in the body that may raise are not counted (the premise heki leaves open).
 //!
-//! A clause that reports the error (to `stderr`, through `logging` with the exception, or
-//! `traceback`) and returns an exit status (an integer constant on every `return`) is a CLI
-//! boundary: the claim holds there, and the code is deliberate. A clause that hands the exception
-//! it binds on, on every path ([`HandedOn`]), is not reported: the error reaches the caller or a
-//! record of failures, so a recursion too deep shows as a failure.
+//! A clause that reports the error and returns an exit status on every `return`, itself or
+//! through project functions it calls ([`cli_boundary`]), is a CLI boundary: the claim holds
+//! there, and the code is deliberate. A clause that hands the exception it binds on, on every
+//! path ([`HandedOn`]), is not reported: the error reaches the caller or a record of failures, so
+//! a recursion too deep shows as a failure.
 
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
+use heki_effect::cli_boundary::{self, ErrorReport};
 use heki_effect::consumption::resolve_inst;
 use heki_effect::handlers::{
     Clause, Takes, clause_chain, clause_takes, dispatch_blocks, with_exit,
@@ -61,27 +62,13 @@ const EXITS: &[&str] = &[
     "builtins.quit",
 ];
 
-/// The methods of `logging.Logger` that log a message.
-const LOG_LEVELS: &[&str] = &[
-    "debug",
-    "info",
-    "warning",
-    "warn",
-    "error",
-    "exception",
-    "critical",
-    "fatal",
-    "log",
-];
-
-/// Calls that report the exception being handled: its traceback, printed to `stderr`.
-const TRACEBACK_PRINTS: &[&str] = &["traceback.print_exc", "traceback.print_exception"];
-
 /// What a `RecursionError` reaching a `try`'s dispatch block does there.
 #[derive(Debug, Clone, Copy)]
 enum Dispatch {
     /// The clause at this index takes it.
     TakenBy(usize),
+    /// A clause naming `RecursionError` takes it: the program handles it on purpose.
+    Named,
     /// No clause takes it: the block ending the dispatch raises it again.
     PassedOn(BlockId),
     /// A clause may take it or not (unknown classes).
@@ -164,7 +151,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             let Answer::Known(Some(body)) = kept else {
                 continue;
             };
-            if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
+            if is_cli_boundary(cx, &shape, &tcx, &types, &body, clause.caught, own_sites) {
                 continue;
             }
             let chain = match witness.cycle {
@@ -229,7 +216,11 @@ impl<'f> Handlers<'f> {
                 });
                 match takes {
                     Takes::Yes => {
-                        dispatch = Dispatch::TakenBy(k);
+                        dispatch = if clause.names_any(&["RecursionError"]) {
+                            Dispatch::Named
+                        } else {
+                            Dispatch::TakenBy(k)
+                        };
                         break;
                     }
                     Takes::Unknown => {
@@ -283,7 +274,7 @@ impl<'f> Handlers<'f> {
         // Each step goes out to an enclosing statement, so there are fewer than the blocks.
         for _ in 0..f.blocks.len() {
             at = match self.dispatches.get(&at) {
-                Some(Dispatch::TakenBy(_) | Dispatch::Undecided) => break,
+                Some(Dispatch::TakenBy(_) | Dispatch::Named | Dispatch::Undecided) => break,
                 Some(Dispatch::PassedOn(end)) => enter(f.block(*end).exc_target?)?,
                 None => enter(with_exit(shape, at)?.onward?)?,
             };
@@ -690,118 +681,45 @@ fn completes_normally(
 }
 
 /// Whether the clause body (`body`, binding the exception to `caught`) is a CLI boundary: it
-/// reports the error and returns an integer constant, an exit status, on every `return` (at
-/// least one).
+/// reports the error and returns an exit status on every `return`, at least one
+/// ([`cli_boundary::error_report`]).
 fn is_cli_boundary(
-    f: &IrFunction,
+    cx: &CheckContext<'_>,
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
     types: &FxHashMap<VarId, Val>,
     body: &[BlockId],
     caught: Option<VarId>,
+    sites: &FxHashMap<Span, Vec<&CallSite>>,
 ) -> bool {
-    let mut returns = body
-        .iter()
-        .filter_map(|b| match f.block(*b).terminator {
-            Terminator::Return(value) => Some(value),
-            _ => None,
-        })
-        .peekable();
-    let exit_status = |value: Option<VarId>| {
-        value.is_some_and(|v| tcx.int_constant_in(shape, v, types).is_some())
+    let called = |inst: &Inst| {
+        (sites.get(&inst.span).into_iter().flatten())
+            .map(|site| helper_report(cx, site))
+            .max()
+            .unwrap_or_default()
     };
-    if returns.peek().is_none() || !returns.all(exit_status) {
-        return false;
-    }
-    body.iter()
-        .flat_map(|b| &f.block(*b).insts)
-        .any(|inst| reports_error(shape, tcx, types, &inst.kind, caught))
+    cli_boundary::error_report(shape, tcx, types, body, caught, called)
+        == ErrorReport::ReportsWithStatus
 }
 
-/// Whether the call `kind` reports the error being handled: writes to `sys.stderr` (`print` with
-/// `file=sys.stderr`, `sys.stderr.write`), prints the traceback, or logs through `logging` with
-/// the exception (`exception()`, `exc_info=`, or the caught exception, or text formatted from
-/// it, as an argument).
-fn reports_error(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    types: &FxHashMap<VarId, Val>,
-    kind: &InstKind,
-    caught: Option<VarId>,
-) -> bool {
-    let is_stderr = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
-        Some(InstKind::AttrLoad { obj, attr, .. }) => {
-            attr == "stderr" && matches!(types.get(obj), Some(Val::Ref(m)) if m == "sys")
-        }
-        _ => false,
+/// What the call at `site` does with the exception being handled: what each of its project
+/// callees, at least one, does ([`heki_effect::EffectSummary::error_report`]), when the call
+/// runs their bodies here. A body that runs elsewhere or earlier (a coroutine only created, a
+/// function run on a worker, the call whose result the clause iterates) runs without the
+/// exception being handled.
+fn helper_report(cx: &CheckContext<'_>, site: &CallSite) -> ErrorReport {
+    let report = |bc: &BoundCallee| {
+        (cx.index.summary(&bc.callee))
+            .filter(|s| {
+                cx.index
+                    .delivery(site, s)
+                    .is_some_and(|d| d.into == Facts::Body)
+            })
+            .map_or(ErrorReport::Silent, |s| s.error_report)
     };
-    let (args, kwargs) = match kind {
-        InstKind::MethodCall { recv, method, .. }
-            if is_stderr(*recv) && matches!(method.as_str(), "write" | "writelines") =>
-        {
-            return true;
-        }
-        InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
-            (args, kwargs)
-        }
-        _ => return false,
-    };
-    let level = match (resolve_inst(tcx, types, kind), kind) {
-        (Callee::External(symbol), _) if symbol == "builtins.print" => {
-            return kwargs
-                .iter()
-                .any(|(name, v)| name.as_deref() == Some("file") && is_stderr(*v));
-        }
-        (Callee::External(symbol), _) if TRACEBACK_PRINTS.contains(&symbol.as_str()) => {
-            return true;
-        }
-        (Callee::External(symbol), _) => {
-            match symbol
-                .strip_prefix("logging.Logger.")
-                .or_else(|| symbol.strip_prefix("logging."))
-            {
-                Some(level) => level.to_owned(),
-                None => return false,
-            }
-        }
-        // A logger of a class heki does not know (a parameter, an attribute, another library's
-        // logger): a method named as a logging level.
-        (Callee::Unresolved, InstKind::MethodCall { method, .. })
-            if LOG_LEVELS.contains(&method.as_str()) =>
-        {
-            method.clone()
-        }
-        _ => return false,
-    };
-    // The exception, or a replacement field formatting it (`f"{error}"`, `f"{error!r}"`).
-    let field_of_caught = |v: VarId| {
-        let mut v = shape.copy_root(v);
-        // A field is a `Format`, of a `Convert` with a conversion: at most two steps.
-        for _ in 0..2 {
-            match shape.inst(v).map(|i| &i.kind) {
-                Some(InstKind::Format { value, .. } | InstKind::Convert { value, .. }) => {
-                    v = shape.copy_root(*value);
-                }
-                _ => break,
-            }
-        }
-        caught == Some(v)
-    };
-    let from_caught = |v: VarId| {
-        field_of_caught(v)
-            || matches!(
-                shape.inst(shape.copy_root(v)).map(|i| &i.kind),
-                Some(InstKind::BuildString { parts, .. }) if parts.iter().any(|p| field_of_caught(*p))
-            )
-    };
-    level == "exception"
-        || kwargs
-            .iter()
-            .any(|(name, _)| name.as_deref() == Some("exc_info"))
-        || args
-            .iter()
-            .chain(kwargs.iter().map(|(_, v)| v))
-            .any(|v| from_caught(*v))
+    (site.project_callees().iter().map(report).min())
+        .filter(|_| site.role == SiteRole::Call && site.runner != Runner::Worker)
+        .unwrap_or_default()
 }
 
 /// Builtins whose result carries the value they are given (its text, its type, one of its

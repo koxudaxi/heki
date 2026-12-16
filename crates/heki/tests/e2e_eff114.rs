@@ -102,7 +102,7 @@ class RefWalker:
 def nesting(tree: dict[str, object]) -> int | None:
     try:
         return 1 + max((nesting(value) or 0 for value in tree.values() if isinstance(value, dict)), default=0)
-    except RecursionError:
+    except Exception:
         return None
 
 
@@ -373,7 +373,7 @@ def counted(tree: dict) -> int:
     try:
         for _ in walk_gen(tree):
             count += 1
-    except RecursionError:
+    except Exception:
         return -1
     return count
 
@@ -381,14 +381,14 @@ def counted(tree: dict) -> int:
 def handed_back(tree: dict):
     try:
         return walk_gen(tree)
-    except RecursionError:
+    except Exception:
         return None
 
 
 def mapped(tree: dict) -> list[int]:
     try:
         return list(map(depth, tree.values()))
-    except RecursionError:
+    except Exception:
         return []
 
 
@@ -399,7 +399,7 @@ class Node:
     def size(self) -> int:
         try:
             return 1 + sum([child.size() for child in self.children])
-        except RecursionError:
+        except Exception:
             return 0
 
 
@@ -413,7 +413,7 @@ def starred(tree: dict) -> None:
 TREE: dict = {}
 try:
     DEPTH = depth(TREE)
-except RecursionError:
+except Exception:
     DEPTH = -1
 
 
@@ -514,7 +514,7 @@ def walks(tree: dict):
 def iterated_result(tree: dict) -> int:
     try:
         return len([node for node in walks(tree)])
-    except RecursionError:
+    except Exception:
         return -1
 
 
@@ -525,7 +525,7 @@ def walked_length(tree: dict) -> int:
 def measured_walk(tree: dict) -> int:
     try:
         return walked_length(tree)
-    except RecursionError:
+    except Exception:
         return -1
 
 
@@ -553,7 +553,7 @@ def starred_inner_try(tree: dict) -> int:
             depth(tree)
         except* KeyError:
             pass
-    except RecursionError:
+    except Exception:
         return 0
     return 1
 "#;
@@ -788,7 +788,7 @@ fn a_report_names_the_clause_the_recursion_and_the_call_in_the_try_body() {
     // The function's own recursion, through the generator expression it runs.
     let nesting = at(&diags, "pkg/walk.py", 48);
     assert!(nesting["message"].as_str().unwrap().starts_with(
-        "`except RecursionError` takes the `RecursionError` the recursion of `nesting` can raise"
+        "`except Exception` takes the `RecursionError` the recursion of `nesting` can raise"
     ));
     assert_eq!(
         nesting["related"][0]["message"],
@@ -995,6 +995,372 @@ fn a_module_constant_status_is_a_cli_boundary() {
             "instance_status",
             "fallback_value"
         ]
+    );
+}
+
+/// Enumerations that mix `int` in, in the module and imported, and helpers that report the error
+/// and return the status: in the module, imported, a method, or a helper that only reports
+/// before the clause returns its own status. A member of a plain `Enum` bound to an integer or of
+/// a `StrEnum`, a name a parameter shadows, a helper returning text or not reporting, a helper
+/// defined twice with one definition returning text, a helper reporting only under a flag or in
+/// a clause of its own, a coroutine only scheduled, and the result of an earlier reporting call
+/// iterated in the clause are no CLI boundary.
+const STATUS_THROUGH: &str = r#"import asyncio
+import sys
+import traceback
+from enum import Enum, IntEnum, IntFlag, StrEnum
+
+import exits
+from exits import Exit
+from reporting import failed
+
+
+class Status(IntEnum):
+    OK = 0
+    ERROR = 2
+
+
+class Mixed(int, Enum):
+    ERROR = 3
+
+
+class Bits(IntFlag):
+    ERROR = 4
+
+
+class Numbered(Enum):
+    ERROR = 5
+
+
+class Word(StrEnum):
+    ERROR = "error"
+
+
+def visit(children):
+    for group in children:
+        visit(group)
+
+
+def int_enum(children):
+    try:
+        visit(children)
+        return Status.OK
+    except Exception:
+        traceback.print_exc()
+        return Status.ERROR
+
+
+def int_mixin(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return Mixed.ERROR
+
+
+def int_flag(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return Bits.ERROR
+
+
+def int_values(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return Numbered.ERROR
+
+
+def imported_enum(children):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        traceback.print_exc()
+        return Exit.FAILED
+
+
+def module_enum(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return exits.Exit.FAILED
+
+
+def text_enum(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return Word.ERROR
+
+
+def shadowed_enum(children, Status):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return Status.ERROR
+
+
+def _error_with_traceback() -> Status:
+    print(traceback.format_exc(), file=sys.stderr)
+    return Status.ERROR
+
+
+def reported_by_a_helper(children):
+    try:
+        visit(children)
+        return Status.OK
+    except Exception:
+        return _error_with_traceback()
+
+
+def reported_by_an_imported_helper(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return failed()
+
+
+def _print_trace() -> None:
+    traceback.print_exc()
+
+
+def status_after_a_reporting_helper(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        _print_trace()
+        return 2
+
+
+class App:
+    def _fail(self) -> int:
+        traceback.print_exc()
+        return 1
+
+    def run(self, children):
+        try:
+            visit(children)
+            return 0
+        except Exception:
+            return self._fail()
+
+
+def _describe() -> str:
+    traceback.print_exc()
+    return "failed"
+
+
+def text_from_a_reporting_helper(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _describe()
+
+
+def _code() -> int:
+    return 2
+
+
+def status_from_a_silent_helper(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _code()
+
+
+if sys.platform == "win32":
+
+    def _fail_here() -> int:
+        traceback.print_exc()
+        return 1
+
+else:
+
+    def _fail_here() -> str:
+        traceback.print_exc()
+        return "failed"
+
+
+def helper_defined_twice(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _fail_here()
+
+
+def _fallback(debug=False) -> int:
+    if debug:
+        traceback.print_exc()
+    return 0
+
+
+def reported_only_under_a_flag(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _fallback()
+
+
+def _reset(children) -> int:
+    try:
+        children.clear()
+    except AttributeError:
+        traceback.print_exc()
+    return 0
+
+
+def reporting_another_error(children):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        return _reset(children)
+
+
+async def _record_failure() -> None:
+    traceback.print_exc()
+
+
+async def report_scheduled(children, tasks):
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        tasks.append(asyncio.create_task(_record_failure()))
+        return 2
+
+
+def _load_defaults():
+    print("loading the defaults", file=sys.stderr)
+    return ("root",)
+
+
+def defaults_iterated(children, output):
+    defaults = _load_defaults()
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        output.extend(list(defaults))
+        return 2
+"#;
+
+#[test]
+fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
+    let p = Project::new("eff114_status_through");
+    p.write(
+        "exits.py",
+        "from enum import IntEnum\n\n\nclass Exit(IntEnum):\n    OK = 0\n    FAILED = 2\n",
+    )
+    .write(
+        "reporting.py",
+        "import logging\n\nlogger = logging.getLogger(__name__)\n\n\ndef failed() -> int:\n    logger.exception(\"the command failed\")\n    return 1\n",
+    )
+    .write("cli.py", STATUS_THROUGH);
+    let reported: Vec<String> = found(&diagnostics(&p, SELECT))
+        .into_iter()
+        .map(|(_, _, qualname)| qualname)
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "int_values",
+            "text_enum",
+            "shadowed_enum",
+            "text_from_a_reporting_helper",
+            "status_from_a_silent_helper",
+            "helper_defined_twice",
+            "reported_only_under_a_flag",
+            "reporting_another_error",
+            "report_scheduled",
+            "defaults_iterated",
+        ]
+    );
+}
+
+/// A clause naming `RecursionError` handles it on purpose: alone, in a tuple, through
+/// `builtins`, in the module body, and an inner one the error never passes. A broad clause before
+/// one naming it takes it first and is reported.
+const NAMED: &str = r#"import builtins
+
+
+def depth(node: dict) -> int:
+    return 1 + max((depth(c) for c in node.values() if isinstance(c, dict)), default=0)
+
+
+def alone(node: dict) -> int | None:
+    try:
+        return depth(node)
+    except RecursionError:
+        return None
+
+
+def in_a_tuple(node: dict) -> int | None:
+    try:
+        return depth(node)
+    except (ValueError, RecursionError):
+        return None
+
+
+def through_builtins(node: dict) -> int | None:
+    try:
+        return depth(node)
+    except builtins.RecursionError:
+        return None
+
+
+def inner_named(node: dict) -> int:
+    try:
+        try:
+            return depth(node)
+        except RecursionError:
+            return 0
+    except Exception:
+        return -1
+
+
+def broad_first(node: dict) -> int | None:
+    try:
+        return depth(node)
+    except Exception:
+        return None
+    except RecursionError:
+        raise
+
+
+TREE: dict = {}
+try:
+    DEPTH = depth(TREE)
+except RecursionError:
+    DEPTH = -1
+"#;
+
+#[test]
+fn a_clause_naming_recursion_error_is_not_reported() {
+    let p = Project::new("eff114_named");
+    p.write("named.py", NAMED);
+    assert_eq!(
+        found(&diagnostics(&p, SELECT)),
+        vec![d("named.py", 42, "broad_first")]
     );
 }
 
@@ -1263,7 +1629,7 @@ const OVERRIDES: &str = r#"class Base:
     def guarded(self, key):
         try:
             return self._load(key)
-        except RecursionError:
+        except Exception:
             return None
 
 
@@ -1276,13 +1642,13 @@ class Plain(Base):
     def go(self, key):
         try:
             return self.run(key)
-        except RecursionError:
+        except Exception:
             return None
 
     def through_super(self, key):
         try:
             return super().run(key)
-        except RecursionError:
+        except Exception:
             return None
 
     def helper(self, key):
@@ -1291,7 +1657,7 @@ class Plain(Base):
     def through_helper(self, key):
         try:
             return self.helper(key)
-        except RecursionError:
+        except Exception:
             return None
 
 
@@ -1302,13 +1668,13 @@ class Recursing(Base):
     def go(self, key):
         try:
             return self.run(key)
-        except RecursionError:
+        except Exception:
             return None
 
     def through_super(self, key):
         try:
             return super().run(key)
-        except RecursionError:
+        except Exception:
             return None
 
 
@@ -1327,13 +1693,13 @@ class LazyLoader(LazyDict):
     def __getitem__(self, key):
         try:
             return super().__getitem__(key)
-        except RecursionError:
+        except Exception:
             return None
 
     def lookup(self, key):
         try:
             return self[key]
-        except RecursionError:
+        except Exception:
             return None
 
 
@@ -1349,21 +1715,21 @@ class Unrolled(LazyDict):
     def __getitem__(self, key):
         try:
             return super().__getitem__(key)
-        except RecursionError:
+        except Exception:
             return None
 
 
 def plain_caller(loader: Plain, key):
     try:
         return loader.helper(key)
-    except RecursionError:
+    except Exception:
         return None
 
 
 def base_caller(loader: Base, key):
     try:
         return loader.run(key)
-    except RecursionError:
+    except Exception:
         return None
 "#;
 
@@ -1406,7 +1772,7 @@ class Recursive(Base):
     def go(self, key):
         try:
             return self.run(key)
-        except RecursionError:
+        except Exception:
             return None
 
 
@@ -1414,34 +1780,34 @@ class Other(Base):
     def go(self, key):
         try:
             return self.run(key)
-        except RecursionError:
+        except Exception:
             return None
 
     def through_super(self, key):
         try:
             return super().run(key)
-        except RecursionError:
+        except Exception:
             return None
 
 
 def other_caller(o: Other, key):
     try:
         return o.run(key)
-    except RecursionError:
+    except Exception:
         return None
 
 
 def recursive_caller(r: Recursive, key):
     try:
         return r.run(key)
-    except RecursionError:
+    except Exception:
         return None
 
 
 def base_caller(b: Base, key):
     try:
         return b.run(key)
-    except RecursionError:
+    except Exception:
         return None
 
 
@@ -1456,14 +1822,14 @@ def other_helper(o: Other, key):
 def through_recursive_helper(r: Recursive, key):
     try:
         return recursive_helper(r, key)
-    except RecursionError:
+    except Exception:
         return None
 
 
 def through_other_helper(o: Other, key):
     try:
         return other_helper(o, key)
-    except RecursionError:
+    except Exception:
         return None
 "#;
 
@@ -1515,8 +1881,8 @@ fn closed_by_overrides(n: usize) -> String {
             k / 6
         );
     }
-    src += "class Sibling(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except RecursionError:\n            return None\n\n\n";
-    src += "def closed(c: C0, key):\n    try:\n        return c.run(key)\n    except RecursionError:\n        return None\n";
+    src += "class Sibling(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except Exception:\n            return None\n\n\n";
+    src += "def closed(c: C0, key):\n    try:\n        return c.run(key)\n    except Exception:\n        return None\n";
     src
 }
 
@@ -2009,14 +2375,14 @@ class Recursive(Base):
 def redirected(value: Redirect, key):
     try:
         return value.step(key)
-    except RecursionError:
+    except Exception:
         return None
 
 
 def recursive(value: Recursive, key):
     try:
         return value.step(key)
-    except RecursionError:
+    except Exception:
         return None
 "#,
     );
