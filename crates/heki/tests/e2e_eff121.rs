@@ -4,7 +4,8 @@
 //! premise that gives no report: no catalog row, constant arguments, a clause taking the class,
 //! a clause heki cannot decide, a project `raise`, no entry point, a module body outside its
 //! `__main__` block, test code; then the entries the `__main__` block and
-//! `lint.exceptions.entries` add.
+//! `lint.exceptions.entries` add, and the `with` statements between a call and the clauses
+//! around them.
 
 mod common;
 
@@ -301,6 +302,201 @@ fn reexported_scripts_and_main_blocks_after_the_same_call() {
         [
             "pkg/cli.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
             "pkg/cmd.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.cmd` takes it: the program ends in a traceback",
+        ]
+    );
+}
+
+/// A `with` statement lets an exception through to the clauses of the `try` around it, nested
+/// and of any manager, a parameter included. A `contextlib.suppress` manager takes its classes
+/// (imported by name or read off the module), and one whose classes come from a `*` argument
+/// may take any. A `with` with no `try` around it still lets the exception out.
+#[test]
+fn with_statements_between_the_call_and_the_clauses() {
+    let entries = [
+        "run",
+        "run_nested",
+        "run_held",
+        "run_given",
+        "run_suppressed",
+        "run_by_module",
+        "run_starred",
+        "run_bare",
+    ];
+    let pyproject = format!(
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.heki.lint.exceptions]\nentries = [{}]\n",
+        (entries.iter())
+            .map(|e| format!("\"pkg.cli:{e}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let cli = r#"import contextlib
+import sys
+import threading
+from contextlib import nullcontext, suppress
+from pathlib import Path
+
+LOCK = threading.Lock()
+
+
+def load(path: str, encoding: str) -> str:
+    return Path(path).read_bytes().decode(encoding)
+
+
+def read_nested(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_held(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_given(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_suppressed(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_by_module(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_starred(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_bare(path: str) -> str:
+    return Path(path).read_text()
+
+
+def run(argv: list[str]) -> int:
+    try:
+        with open(argv[2], "w") as out:
+            out.write(load(argv[0], argv[1]))
+    except Exception as e:
+        print(e, file=sys.stderr)
+        return 2
+    return 0
+
+
+def run_nested(argv: list[str]) -> str:
+    try:
+        with nullcontext(), open(argv[1]) as log:
+            with LOCK:
+                return read_nested(argv[0]) + log.read()
+    except OSError:
+        return ""
+
+
+def run_held(path: str) -> str:
+    try:
+        with LOCK:
+            return read_held(path)
+    except (OSError, ValueError):
+        return ""
+
+
+def run_given(path: str, scope: contextlib.AbstractContextManager[None]) -> str:
+    try:
+        with scope:
+            return read_given(path)
+    except Exception:
+        return ""
+
+
+def run_suppressed(path: str) -> str:
+    with suppress(OSError):
+        return read_suppressed(path)
+    return ""
+
+
+def run_by_module(path: str) -> str:
+    with contextlib.suppress(ValueError):
+        return read_by_module(path)
+    return ""
+
+
+def run_starred(path: str, errors: tuple[type[Exception], ...]) -> str:
+    with suppress(*errors):
+        return read_starred(path)
+    return ""
+
+
+def run_bare(path: str) -> str:
+    with nullcontext():
+        return read_bare(path)
+"#;
+    let p = project("eff121_with", &pyproject, &[("pkg/cli.py", cli)]);
+    // `run` and `run_held` take every class, `run_given` takes `Exception` around a manager it is
+    // given, and `suppress(*errors)` may take any class. `except OSError` and `suppress(OSError)`
+    // leave the `UnicodeDecodeError`, `suppress(ValueError)` takes only it.
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:15: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_nested` takes it: the program ends in a traceback",
+            "pkg/cli.py:27: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_suppressed` takes it: the program ends in a traceback",
+            "pkg/cli.py:31: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_by_module` takes it: the program ends in a traceback",
+            "pkg/cli.py:39: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_bare` takes it: the program ends in a traceback",
+        ]
+    );
+}
+
+/// A clause that raises its exception again by another name hands it on: stored and raised
+/// after a loop of attempts, or through `with_traceback`. A `contextlib.suppress` given a tuple
+/// of classes takes those classes.
+#[test]
+fn clauses_raising_their_exception_by_another_name() {
+    let cli = r#"import json
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+
+def stored(path: str) -> object:
+    for _ in range(3):
+        try:
+            with Path(path).open() as stream:
+                return json.loads(stream.read())
+        except ValueError as exc:
+            last_error = exc
+    raise last_error
+
+
+def traced(text: str) -> object:
+    try:
+        with suppress(KeyError):
+            return json.loads(text)
+    except ValueError as exc:
+        raise exc.with_traceback(None) from None
+
+
+def grouped(text: str) -> object:
+    with suppress((KeyError, IndexError)):
+        return json.loads(text)["items"][0]
+    return None
+
+
+def fail(error: Exception) -> None:
+    raise error
+
+
+def main() -> int:
+    stored(sys.argv[1])
+    traced(sys.argv[2])
+    grouped(sys.argv[3])
+    return 0
+"#;
+    let p = project("eff121_handed_on", PYPROJECT, &[("pkg/cli.py", cli)]);
+    // `except ValueError` takes the `json.JSONDecodeError` of `stored` and `traced` but hands
+    // it on, and `suppress((KeyError, IndexError))` does not take it.
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:10: `pathlib.Path.open` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cli.py:11: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cli.py:20: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cli.py:27: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
         ]
     );
 }

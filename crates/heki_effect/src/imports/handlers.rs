@@ -3,6 +3,7 @@
 //! of which one whose body may end without raising takes it, and the handlers its exception
 //! reaches when no clause takes it or a clause raises again.
 
+use crate::handlers::with_exit;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, CaughtTypes, InstKind, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -178,11 +179,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// none when `b` may complete without raising, so that the exception stops there.
     fn passed_on(&self, b: BlockId) -> Vec<BlockId> {
         let ends = (self.body_ends).get_or_init(|| BodyEnds::of(self.shape));
-        let exit_of_with = matches!(
-            self.shape.f.block(b).insts.first().map(|i| &i.kind),
-            Some(InstKind::ExitWith { .. })
-        );
-        if exit_of_with || ends.completes[b.0 as usize] {
+        if with_exit(self.shape, b).is_some() || ends.completes[b.0 as usize] {
             return Vec::new();
         }
         (ends.raises[b.0 as usize].iter())
@@ -224,10 +221,10 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
         if let Some(raise) = self.shape.group_rest(b) {
             return Reached::PassedOn(vec![(raise, raised)]);
         }
-        let block = f.block(b);
-        if let Some(InstKind::ExitWith { .. }) = block.insts.first().map(|i| &i.kind) {
+        if with_exit(self.shape, b).is_some() {
             return Reached::Taken;
         }
+        let block = f.block(b);
         let mut to = Vec::new();
         let (body, matched) = if let Terminator::Branch {
             then_bb, else_bb, ..

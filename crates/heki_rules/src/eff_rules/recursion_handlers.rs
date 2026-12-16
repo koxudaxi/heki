@@ -26,7 +26,9 @@ use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
-use heki_effect::handlers::{Clause, Takes, clause_chain, clause_takes, dispatch_blocks};
+use heki_effect::handlers::{
+    Clause, Takes, clause_chain, clause_takes, dispatch_blocks, with_exit,
+};
 use heki_effect::{
     BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
     TypeCtx, Val, call_cycle_parts,
@@ -265,8 +267,9 @@ impl<'f> Handlers<'f> {
     }
 
     /// The dispatch block where a `RecursionError` raised into `landing` (a block's exception
-    /// target) is taken or may be: past the exits of `with` statements (the context managers
-    /// are taken to let it through) and past `try` statements none of whose clauses takes it.
+    /// target) is taken or may be: past the exits of `with` statements ([`with_exit`], the
+    /// context managers are taken to let it through) and past `try` statements none of whose
+    /// clauses takes it.
     /// `None` when it reaches no such block heki follows (a `finally` body, which raises it
     /// again after running).
     fn taking_dispatch(&self, shape: &FnShape<'_>, landing: BlockId) -> Option<BlockId> {
@@ -279,17 +282,10 @@ impl<'f> Handlers<'f> {
         let mut at = enter(landing)?;
         // Each step goes out to an enclosing statement, so there are fewer than the blocks.
         for _ in 0..f.blocks.len() {
-            let exits_with = || {
-                matches!(
-                    f.block(at).insts.first().map(|i| &i.kind),
-                    Some(InstKind::ExitWith { .. })
-                )
-            };
             at = match self.dispatches.get(&at) {
                 Some(Dispatch::TakenBy(_) | Dispatch::Undecided) => break,
                 Some(Dispatch::PassedOn(end)) => enter(f.block(*end).exc_target?)?,
-                None if exits_with() => enter(f.block(at).exc_target?)?,
-                None => return None,
+                None => enter(with_exit(shape, at)?.onward?)?,
             };
         }
         Some(at)

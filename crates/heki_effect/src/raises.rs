@@ -5,11 +5,12 @@
 //!   with a `raises` row ([`heki_kb::RaisesRow`]). A row raised `on = "input"` counts only where
 //!   some value the call is given is no constant.
 //! - **Handlers**: each origin and each call of a project function records the `except` clauses
-//!   around it, innermost first ([`Level`]): a clause taking the class removes it, unless the
-//!   clause raises the exception again; a clause heki cannot decide keeps it with
-//!   [`RaiseWay::maybe_taken`]. Whether a clause takes a class is the class's MRO
-//!   ([`crate::exc_classes::ExcClasses`]), carried with the class so that callers in other
-//!   modules decide their clauses without the declarations.
+//!   around it, innermost first ([`Level`]), past the `with` statements around it to the `try`
+//!   around those (a `contextlib.suppress` manager counts as a clause of its classes). A clause
+//!   taking the class removes it, unless the clause raises the exception again. A clause heki
+//!   cannot decide keeps it with [`RaiseWay::maybe_taken`]. Whether a clause takes a class is
+//!   the class's MRO ([`crate::exc_classes::ExcClasses`]), carried with the class so that
+//!   callers in other modules decide their clauses without the declarations.
 //! - **Propagation**: bottom-up over the SCCs with the other summary facts
 //!   (`callgraph::recompute`): a call adds what its callees may raise, less what its clauses
 //!   take, with the call put before each way's chain. A call heki cannot resolve, a raise of a
@@ -29,12 +30,12 @@
 //! `OptInFacts::raise_effects` for [`Around`]).
 
 use crate::handlers::{
-    Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst,
+    Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst, with_exit,
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join};
-use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Visit, reach};
+use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator, VarId};
 use heki_kb::{ExecEffectKind, RaisesOn, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -867,11 +868,13 @@ pub struct LocalRaises<'a, 'f> {
     steps: Budget,
 }
 
-/// The clauses of `f`, by span, whose body raises their exception again: a `raise` of the value
-/// the clause binds, or a bare `raise` whose innermost clause around it is the clause (a bare
-/// `raise` in a clause nested in it raises that clause's exception). One pass over the blocks,
-/// then one sweep over the clauses and bare raises by start, whatever number of clauses ask.
-fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
+/// The clauses of the function of `shape`, by span, that raise their exception again: a `raise`
+/// of the value the clause binds ([`raised_values`]), or a bare `raise` whose innermost clause
+/// around it is the clause (a bare `raise` in a clause nested in it raises that clause's
+/// exception). One pass over the blocks, then one sweep over the clauses and bare raises by
+/// start, whatever number of clauses ask.
+fn reraising_clauses(shape: &FnShape<'_>, steps: &Budget) -> FxHashSet<(u32, u32)> {
+    let f = shape.f;
     steps.take(f.blocks.len());
     let mut clauses: Vec<(u32, u32)> = Vec::new();
     let mut caught: FxHashMap<heki_ir::VarId, (u32, u32)> = FxHashMap::default();
@@ -893,8 +896,7 @@ fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
             _ => {}
         }
     }
-    let mut out: FxHashSet<(u32, u32)> = values
-        .iter()
+    let mut out: FxHashSet<(u32, u32)> = (raised_values(shape, steps, values).iter())
         .filter_map(|v| caught.get(v))
         .copied()
         .collect();
@@ -914,6 +916,40 @@ fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
         out.extend(stack.last().copied());
     }
     out
+}
+
+/// The values the `raise` statements raising `values` may raise: each of them, and what it is
+/// made from when it is the same exception by another name. A copy, a phi (an exception a clause
+/// stores and the function raises after its loop of attempts), and `e.with_traceback(tb)`,
+/// which returns `e`. One walk over the values for every `raise` of the function. Past the
+/// budget, only the values as the statements name them.
+fn raised_values(shape: &FnShape<'_>, steps: &Budget, values: Vec<VarId>) -> FxHashSet<VarId> {
+    let mut raised = FxHashSet::default();
+    let walked = reach(
+        steps,
+        values.iter().copied(),
+        |v, next| match shape.def(v) {
+            Def::Phi(b, i) => {
+                let phi = &shape.f.block(b).phis[i as usize];
+                next.extend(phi.incoming.iter().map(|&(_, v)| v));
+            }
+            Def::Inst(..) => match shape.inst(v).map(|i| &i.kind) {
+                Some(InstKind::Copy { src, .. }) => next.push(*src),
+                Some(InstKind::MethodCall { recv, method, .. }) if method == "with_traceback" => {
+                    next.push(*recv);
+                }
+                _ => {}
+            },
+            Def::Param | Def::None => {}
+        },
+        |v| {
+            raised.insert(v);
+            Visit::<()>::Expand
+        },
+    );
+    walked
+        .map(|_| raised)
+        .open_means(values.into_iter().collect())
 }
 
 /// The block raising the exception again (`raise` with no value) with the lowest id among
@@ -945,16 +981,17 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             again: Closure::new(),
             budget: Budget::of_function("raises::raised_again", shape.f),
             levels: RefCell::default(),
-            reraising: reraising_clauses(shape.f, &steps),
+            reraising: reraising_clauses(shape, &steps),
             steps,
         }
     }
 
     /// The clauses an exception raised in block `b` meets, innermost first: each `try`'s
-    /// clauses, then past its re-raise (or past a `finally` or `with` cleanup, to the block
-    /// raising the exception again) to the `try` around it. Each step leaves a `try` for one
-    /// around it, so there are fewer steps than blocks. The levels depend on the block's handler
-    /// only: each handler's are built once.
+    /// clauses, then past its re-raise (or past a `finally` body, to the block raising the
+    /// exception again) to the `try` around it, and past the exit of a `with` statement to the
+    /// handler around it ([`with_exit`]), where a `contextlib.suppress` manager is a clause of
+    /// its classes. Each step leaves a statement for one around it, so there are fewer steps than
+    /// blocks. The levels depend on the block's handler only: each handler's are built once.
     pub fn levels_at(&self, b: BlockId) -> Arc<[Level]> {
         let Some(handler) = self.shape.f.block(b).exc_target else {
             return Arc::from(Vec::new());
@@ -971,12 +1008,24 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
     fn levels_of(&self, b: BlockId) -> Vec<Level> {
         let f = self.shape.f;
         let mut levels = Vec::new();
-        let mut at = b;
+        let mut handler = f.block(b).exc_target;
         for _ in 0..f.blocks.len() {
-            let Some(handler) = f.block(at).exc_target else {
+            let Some(at) = handler else {
                 break;
             };
-            let dispatch = self.shape.raised_into(handler);
+            let dispatch = self.shape.raised_into(at);
+            if let Some(exit) = with_exit(self.shape, dispatch) {
+                let suppressed = exit.suppressed(self.shape, self.tcx, self.decls);
+                self.steps.take(1 + suppressed.len());
+                levels.extend(suppressed.into_iter().map(|classes| Level {
+                    clauses: vec![CatchClause {
+                        classes: Some(classes.into_iter().map(|c| self.canonical(c)).collect()),
+                        hands_on: false,
+                    }],
+                }));
+                handler = exit.onward;
+                continue;
+            }
             let (clauses, rest) = clause_chain(self.shape, dispatch);
             let next = if clauses.is_empty() {
                 self.raised_again(dispatch)
@@ -987,10 +1036,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                 });
                 rest
             };
-            match next {
-                Some(next) => at = next,
-                None => break,
-            }
+            handler = next.and_then(|next| f.block(next).exc_target);
         }
         levels
     }
@@ -1175,12 +1221,22 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             values
                 .into_iter()
                 .map(|v| {
-                    class_named(self.shape, self.tcx, self.decls, clause.test, v)
-                        .map(|c| self.tcx.kb.stubs().canonical(&c).to_owned())
+                    self.canonical(class_named(
+                        self.shape,
+                        self.tcx,
+                        self.decls,
+                        clause.test,
+                        v,
+                    ))
                 })
                 .collect()
         });
         let hands_on = (self.reraising).contains(&(clause.span.start, clause.span.end));
         CatchClause { classes, hands_on }
+    }
+
+    /// A class a clause names, by the fqn the stubs give it.
+    fn canonical(&self, class: Option<String>) -> Option<String> {
+        class.map(|c| self.tcx.kb.stubs().canonical(&c).to_owned())
     }
 }
