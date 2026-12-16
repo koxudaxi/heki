@@ -4252,7 +4252,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
             if guarded == Guard::Skipped {
                 out.foreign.untyped_past_guard.insert(attr.to_owned());
             }
-            if value.names_object() && self.of_no_class(obj) {
+            // A special method stored through a parameter binds on the classes handed to it
+            // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
+            if value.names_object() && !is_special_name(attr) && self.of_no_class(obj) {
                 out.foreign.untyped_callables.insert(attr.to_owned());
             }
             if let Some(global) = self.global_receiver(obj) {

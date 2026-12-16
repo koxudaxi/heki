@@ -921,10 +921,10 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
-    /// Those of them it stores a function, a class or another object heki names to through a
-    /// receiver of no class at all (`cls.get = quiet` in a class decorator, `obj.save = lambda:
-    /// None` with `obj` a parameter without an annotation): the lookup of the name on any class
-    /// or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
+    /// Those of them but special methods it stores a function, a class or another object heki
+    /// names to through a receiver of no class at all (`cls.get = quiet` in a class decorator,
+    /// `obj.save = lambda: None` with `obj` a parameter without an annotation): the lookup of the
+    /// name on any class or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_callables: BTreeSet<String>,
     /// Those of them it stores through a global of a project module, by the global's fqn
@@ -6434,6 +6434,8 @@ impl ProjectDecls {
     /// read or a call in the code `asker` names.
     pub(crate) fn lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
         let mut found = false;
+        // Asked once for the whole MRO: a store through a receiver of no class names no class.
+        let untyped = std::cell::OnceCell::new();
         for c in mro.iter() {
             let Some((m, qualname, decl)) = self
                 .split_module(c)
@@ -6447,7 +6449,7 @@ impl ProjectDecls {
             let stored = |attr: &str| self.bound_on_class(c, attr, asker);
             let rebinds_name = || {
                 stored(name)
-                    || self.callable_stored_untyped(name, asker)
+                    || *untyped.get_or_init(|| self.callable_stored_untyped(name, asker))
                     || (!m.rebound_definitions.is_empty()
                         && m.rebound_definitions
                             .contains(format!("{qualname}.{name}").as_str()))

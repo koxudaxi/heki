@@ -6707,7 +6707,8 @@ fn a_class_statement_in_a_function_names_its_bases_there() {
 
 /// Bases heki names no class for are classes of their own: in `Leaf(Left, Right)`, with an
 /// unknown base before `Root` in `Left` and after it in `Right`, the C3 linearization puts
-/// `Right` before `Root`, so `Right.parse` overrides `Root.parse` as in Python.
+/// `Right` before `Root`, so `Right.parse` overrides `Root.parse` as in Python. The unknown base
+/// before them may define the name too, so `Down.parse` is a candidate only.
 const UNKNOWN_BASES_APART: &str = r#"import time
 
 
@@ -6760,7 +6761,7 @@ class Bottom(Up, Down):
 
 
 async def through_bottom(x: Bottom):
-    x.parse()  # EFF101
+    x.parse()  # EFF101 [heuristic]
 "#;
 
 #[test]
