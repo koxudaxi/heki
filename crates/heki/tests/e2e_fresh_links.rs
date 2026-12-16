@@ -1901,7 +1901,6 @@ REG = Registry()
 class Holder:
     def __init__(self):
         self.reg = Registry()
-        self.name = "holder"
 
 
 class SharedHolder:
@@ -1981,12 +1980,6 @@ def rebinding_its_list():
 def through_a_private_helper():
     h = Holder()
     _fill(h.reg)
-
-
-def after_keeping_its_name():
-    h = Holder()
-    KEPT.append(h.name)
-    h.reg.entries.append(1)
 
 
 def handed_kept(h: Holder):
