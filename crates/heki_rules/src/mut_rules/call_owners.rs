@@ -1008,7 +1008,7 @@ pub(crate) fn mut204<'c>(
                         target.clone(),
                         called.clone(),
                     );
-                    let site_id = (caller.clone(), site.span);
+                    let site_id = ((caller.clone(), site.span), reached.as_str());
                     access_groups.report(&mut reports, access, site_id, walk, add);
                 }
             }
@@ -1063,7 +1063,7 @@ pub(crate) fn mut204<'c>(
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     add_call_report(cx, reports, rule, &call, r, sites);
                 };
-                let site_id = (key.fqn(), a.span);
+                let site_id = ((key.fqn(), a.span), a.name.as_str());
                 let group = (owner, c, t, called.clone());
                 access_groups.report(&mut reports, group, site_id, walk, add);
             }
