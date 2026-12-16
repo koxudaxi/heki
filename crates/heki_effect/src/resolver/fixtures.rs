@@ -1210,21 +1210,30 @@ impl TypeCtx<'_> {
     fn fixture_lookup(&self, name: &str, requester: &Requester<'_>) -> Option<Ty> {
         let skip = requester.overriding;
         // An overriding fixture of a class starts past its class's node. A base of the class
-        // defining a fixture of the name registers it on the same node, before or after the
-        // overriding one as pytest lists the class's attributes: which one it is given is open.
-        if skip.is_some()
+        // defining a fixture of the name under another attribute registers it on the same node,
+        // before or after the overriding one as pytest lists the class's attributes, and a base
+        // outside the project may: which one it is given is open. One under the overriding
+        // fixture's own attribute is hidden by it.
+        if let Some(over) = skip
             && let Some(class) = requester.class
             && let Some(own) = enclosing_classes(requester.module, class).next()
         {
+            let method = |f: &str| f.rsplit('.').next().unwrap_or(f).to_owned();
             let defines = |base: &String| {
                 self.project_module_of(base).is_some_and(|(module, decls)| {
                     let owner = base[module.len()..].strip_prefix('.');
-                    (owner.zip(decls.pytest.as_ref()))
-                        .is_some_and(|(owner, d)| d.fixture(Some(owner), name).is_some())
+                    (owner.zip(decls.pytest.as_ref())).is_some_and(|(owner, d)| {
+                        d.fixture(Some(owner), name)
+                            .is_some_and(|f| method(&f.function) != method(&over.function))
+                    })
                 })
             };
+            let plain = |c: &String| matches!(c.as_str(), "object" | "builtins.object");
             let mut bases = self.project.mro_of(&own).into_iter().skip(1);
-            if bases.any(|c| self.project.is_project_class(&c) && defines(&c)) {
+            if bases.any(|c| match self.project.is_project_class(&c) {
+                true => defines(&c),
+                false => !plain(&c),
+            }) {
                 return None;
             }
         }
