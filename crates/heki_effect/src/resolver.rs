@@ -9232,9 +9232,9 @@ impl ProjectDecls {
                 return Constructor::Unknown;
             }
             if let Some(first) = first {
-                let rebinds = |a: &Box<str>| init.stores.binary_search(a).is_ok();
-                all_plain &= !(first.containers.iter().map(|(a, _)| a))
-                    .chain(first.instances.iter().map(|(a, _)| a))
+                let rebinds = |a: &str| init.stores.binary_search_by(|s| (**s).cmp(a)).is_ok();
+                all_plain &= !(first.containers.iter().map(|(a, _)| &**a))
+                    .chain(first.instances.iter().map(|(a, _)| &**a))
                     .any(rebinds);
             }
             first = first.or(Some(init));
