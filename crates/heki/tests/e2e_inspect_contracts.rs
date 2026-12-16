@@ -727,13 +727,19 @@ allowed-writers = [
   "shop.core.store.{bulk_pay,missing}",
   { modules = ["shop.core.store"], exclude = ["shop.core.store.gone"] },
   { modules = ["shop.core.store"], exclude = ["shop.core.store.*"] },
+  { modules = ["shop.core.store"], exclude = ["shop.core.store.gone", "shop.core.store.*"] },
+]
+allowed-protocols = [
+  { modules = ["shop.core.models"], exclude = ["shop.core.models.Gone"] },
+  { modules = ["shop.core.models"], exclude = ["shop.core.models.Gone", "shop.core.models.*"] },
 ]
 "#;
 
 /// An entry names nothing only as a whole: when every name of its `{...}` group names nothing,
-/// or a table selects nothing after its `exclude` entries. An entry of which only a part names
-/// nothing (some names of a group, an `exclude` entry leaving out nothing while the table still
-/// selects) names what the rest names.
+/// or a table selects nothing after all its `exclude` entries, also one of which leaves out
+/// nothing (a table of functions or of classes). An entry of which only a part names nothing
+/// (some names of a group, an `exclude` entry leaving out nothing while the table still selects)
+/// names what the rest names.
 #[test]
 fn an_entry_names_nothing_only_when_no_part_of_it_names_something() {
     let p = shop("inspect_contracts_parts");
@@ -756,10 +762,25 @@ fn an_entry_names_nothing_only_when_no_part_of_it_names_something() {
                 r#"{ modules = ["shop.core.store"], exclude = ["shop.core.store.*"] }"#.to_owned(),
                 json!(false)
             ),
+            (
+                r#"{ modules = ["shop.core.store"], exclude = ["shop.core.store.gone", "shop.core.store.*"] }"#
+                    .to_owned(),
+                json!(false)
+            ),
+            (
+                r#"{ modules = ["shop.core.models"], exclude = ["shop.core.models.Gone"] }"#
+                    .to_owned(),
+                json!(true)
+            ),
+            (
+                r#"{ modules = ["shop.core.models"], exclude = ["shop.core.models.Gone", "shop.core.models.*"] }"#
+                    .to_owned(),
+                json!(false)
+            ),
         ]
     );
     let parts = (report["contracts"].as_array().unwrap().iter())
         .find(|c| c["name"] == json!("parts"))
         .unwrap();
-    assert_eq!(parts["name_nothing"], json!(2), "{parts:#}");
+    assert_eq!(parts["name_nothing"], json!(4), "{parts:#}");
 }
