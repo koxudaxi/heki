@@ -2325,6 +2325,9 @@ struct Step {
     /// `(function, slots)`: the slots `heki inspect` lists on the method after the step, each as
     /// `attr part: class, class` (classes sorted).
     slots: Option<(&'static str, &'static [&'static str])>,
+    /// `(function, modules)`: the modules `heki inspect` says the function may import after the
+    /// step, each by name, or as `<param>` for one a parameter names.
+    imports: Option<(&'static str, &'static [&'static str])>,
 }
 
 type Registered = &'static [(&'static str, &'static [&'static str])];
@@ -2352,6 +2355,7 @@ impl Step {
             raises: None,
             around: None,
             slots: None,
+            imports: None,
         }
     }
     fn raises(mut self, function: &'static str, classes: &'static [&'static str]) -> Self {
@@ -2366,6 +2370,11 @@ impl Step {
 
     fn slots(mut self, function: &'static str, slots: &'static [&'static str]) -> Self {
         self.slots = Some((function, slots));
+        self
+    }
+
+    fn imports(mut self, function: &'static str, modules: &'static [&'static str]) -> Self {
+        self.imports = Some((function, modules));
         self
     }
 
@@ -14748,6 +14757,54 @@ fn steps_raises() -> Vec<Step> {
     ]
 }
 
+const IMPORTS_LOW: &str =
+    "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n";
+const IMPORTS_TOP: &str =
+    "from pkg.importing.low import load\n\n\ndef start():\n    return load(\"toy_pets\")\n";
+
+/// The modules a function may import (`EffectSummary::imported`), which no diagnostic shows: a
+/// loader in another file stops importing the module its caller names and imports one of its
+/// own, and the caller's fact follows after the save, in the server's index (it re-analyzes the
+/// caller's file) and in `heki inspect` alike; an edit that only moves the import stops at the
+/// file.
+fn steps_imported_modules() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a caller names the module a loader in another file imports",
+            vec![
+                Action::Create("pkg/importing/__init__.py", String::new()),
+                Action::Create("pkg/importing/low.py", IMPORTS_LOW.to_owned()),
+                Action::Create("pkg/importing/top.py", IMPORTS_TOP.to_owned()),
+            ],
+        )
+        .imports("pkg.importing.top.start", &["toy_pets"]),
+        Step::new(
+            "the loader imports a module of its own",
+            vec![save(
+                "pkg/importing/low.py",
+                &IMPORTS_LOW.replace("import_module(name)", "import_module(\"toy_cats\")"),
+            )],
+        )
+        .propagates()
+        .imports("pkg.importing.top.start", &["toy_cats"]),
+        Step::new(
+            "the loader imports the module its caller names again",
+            vec![save("pkg/importing/low.py", IMPORTS_LOW)],
+        )
+        .propagates()
+        .imports("pkg.importing.top.start", &["toy_pets"]),
+        Step::new(
+            "a comment moves the import down a line",
+            vec![save(
+                "pkg/importing/low.py",
+                &IMPORTS_LOW.replace("def load(name):\n", "def load(name):\n    # by name\n"),
+            )],
+        )
+        .cutoff()
+        .imports("pkg.importing.low.load", &["<name>"]),
+    ]
+}
+
 const RAISE_EFFECTS_LOW: &str =
     "def check(x, out):\n    if x:\n        raise ValueError(x)\n    out.append(x)\n";
 
@@ -17547,6 +17604,25 @@ impl Session {
                 ));
             }
         }
+        if let Some((function, expected)) = step.imports {
+            let (code, json, err) = self
+                .p
+                .heki(&["inspect", function, "--output-format", "json"]);
+            assert_eq!(code, 0, "step `{}`: {err}", step.name);
+            let report: Value = serde_json::from_str(&json).unwrap();
+            let modules: Vec<String> = (report["imports"]["modules"].as_array().unwrap().iter())
+                .map(|m| match (m["module"].as_str(), m["param"].as_str()) {
+                    (Some(module), _) => module.to_owned(),
+                    (None, param) => format!("<{}>", param.unwrap()),
+                })
+                .collect();
+            if modules != expected {
+                out.push(format!(
+                    "step `{}`: `heki inspect {function}` imports {modules:?}, not {expected:?}",
+                    step.name
+                ));
+            }
+        }
         if let Some((function, expected)) = step.around {
             let (code, json, err) = self
                 .p
@@ -17782,6 +17858,7 @@ sessions!(editing, Session::start, {
     only_read: steps_only_read,
     raises: steps_raises,
     raise_effects: steps_raise_effects,
+    imported_modules: steps_imported_modules,
     registrations: steps_registrations,
     slot_classes: steps_slot_classes,
     mut120: steps_mut120,

@@ -46,24 +46,28 @@ impl ImportedName {
 
     /// The names of the module and of each package above it, the top-level one first: every
     /// key of `sys.modules` the import sets (`a`, `a.b`, `a.b.c` of `a.b.c`), and below the
-    /// first, each module bound as an attribute of the one before it. The last of a module
-    /// known by how its name starts is that start and `*` (`pkg.plugins.*`).
+    /// first, each module bound as an attribute of the one before it. A module known by how its
+    /// name starts ends in that start and `*` (`pkg.plugins.*` of `pkg.plugins.`, `pkg.p*` of
+    /// `pkg.p`), below the packages the start names whole.
     pub fn keys(&self) -> Option<Vec<String>> {
-        let (name, under) = match self {
-            Self::Module(name) => (name.as_str(), false),
-            Self::Under(head) => (head.trim_end_matches('.'), true),
+        let (packages, start) = match self {
+            Self::Module(name) => (name.as_str(), None),
+            Self::Under(head) => match head.rsplit_once('.') {
+                Some((packages, start)) => (packages, Some(start)),
+                None => ("", Some(head.as_str())),
+            },
             Self::Param(_) | Self::Unknown => return None,
         };
         let mut keys: Vec<String> = Vec::new();
-        for part in name.split('.').filter(|p| !p.is_empty()) {
+        for part in packages.split('.').filter(|p| !p.is_empty()) {
             keys.push(match keys.last() {
                 Some(parent) => format!("{parent}.{part}"),
                 None => part.to_owned(),
             });
         }
-        if under {
-            let head = keys.last().map_or_else(String::new, |parent| format!("{parent}."));
-            keys.push(format!("{head}*"));
+        if let Some(start) = start {
+            let parent = keys.last().map_or_else(String::new, |p| format!("{p}."));
+            keys.push(format!("{parent}{start}*"));
         }
         Some(keys)
     }

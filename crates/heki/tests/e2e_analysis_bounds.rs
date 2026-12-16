@@ -36,8 +36,9 @@
 //! attributes bound on both sides of hundreds of branches in a class body, the receivers
 //! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
-//! of a Python environment library types read, and the files a run restoring a kept analysis
-//! analyzes again.
+//! of a Python environment library types read, the modules a function imports through many
+//! calls or down a long chain of helpers, and the files a run restoring a kept analysis analyzes
+//! again.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -19116,4 +19117,61 @@ fn repeated_getter_calls_share_the_work_of_reading_names() {
     };
     check_past_budgets(400, &["summary::getter_reads"], |n| shape(n, 160));
     check_linear(512, |n| shape(n, n));
+}
+
+/// A function calling `n` functions that each import a module of their own, and one handing a
+/// module name down a chain of `n` helpers to an import by name: a function's imported modules
+/// stop at 16 (`heki_effect::imports::MAX_IMPORTED`) and say there may be more, and the one
+/// at the end of the chain keeps one way to its import, in time linear in the shape.
+#[test]
+fn imported_modules_stop_at_sixteen_and_keep_one_way_down_a_long_chain() {
+    let source = |n: usize| {
+        let mut lines = vec![
+            "import importlib".to_owned(),
+            String::new(),
+            String::new(),
+            "def hand0(name):".to_owned(),
+            "    return importlib.import_module(name)".to_owned(),
+        ];
+        for i in 1..n {
+            lines.push(format!("def hand{i}(name):"));
+            lines.push(format!("    return hand{}(name)", i - 1));
+        }
+        for i in 0..n {
+            lines.push(format!("def importer{i}():"));
+            lines.push(format!("    import toy_mod{i:05}"));
+        }
+        lines.push("def fan():".to_owned());
+        lines.extend((0..n).map(|i| format!("    importer{i}()")));
+        lines.push("def deep():".to_owned());
+        lines.push(format!("    return hand{}(\"toy_deep\")", n - 1));
+        lines.join("\n") + "\n"
+    };
+    let (small, large) = timed_linear(250, 2_000, |n| {
+        let p = Project::new(&format!("bounds_imported_modules_{n}"));
+        p.write("m.py", &source(n));
+        let ((fan, deep), took) = common::timed(|| {
+            let (fan, _) = inspect_counted(&p, "m.fan");
+            let (deep, _) = inspect_counted(&p, "m.deep");
+            (fan, deep)
+        });
+        let names: Vec<String> = (fan["imports"]["modules"].as_array().unwrap().iter())
+            .map(|m| m["module"].as_str().unwrap().to_owned())
+            .collect();
+        let deep_modules = deep["imports"]["modules"].as_array().unwrap();
+        let chain = deep_modules[0]["chain"].as_array().unwrap().len();
+        let found = (
+            names.len(),
+            names[0].clone(),
+            fan["imports"]["more"].clone(),
+            deep_modules[0]["module"].clone(),
+            chain == n,
+        );
+        (found, took)
+    });
+    assert_eq!(
+        small,
+        (16, "toy_mod00000".to_owned(), json!(true), json!("toy_deep"), true)
+    );
+    assert_eq!(large, small);
 }
