@@ -844,7 +844,7 @@ def quick(self):
 
 
 class Remote:
-    def get(self):
+    def get(self, key=None):
         time.sleep(1)
 
     @property
@@ -924,10 +924,19 @@ class LoggedStore(Logged, Logging):
 
 class Keyed(Remote):
     async def load(self):
-        return super().get()  # EFF101 [heuristic]
+        return super().get("key")  # EFF101 [heuristic]
 
 
 class KeyedDict(Keyed, dict, Remote):
+    pass
+
+
+class DictMixin:
+    async def load(self):
+        return super().get("key")
+
+
+class DictBacked(DictMixin, dict, Remote):
     pass
 
 
@@ -988,7 +997,8 @@ class LateStore(Later, Offline):
 /// library base after the class (`TracedClient` reaches `requests.Session.get` too). A library
 /// base before the definition (`KeyedDict` runs `dict.get`), a definition the module stores
 /// again (`Fast.get = quick`), and a mixin whose own MRO finds none (`Mixin` alone raises)
-/// leave no exact claim.
+/// leave no exact claim. A definition past such a library base is no candidate: `DictBacked`
+/// runs `dict.get` from `DictMixin.load`.
 #[test]
 fn super_finds_what_the_mro_of_each_subclass_puts_after_the_class() {
     check_marks(

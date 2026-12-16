@@ -11110,9 +11110,10 @@ impl ProjectDecls {
     /// `class`: the definitions the lookup along the MRO may find (past `class` itself with
     /// `skip_self`, for `super()`, [`Self::first_lookup`]) and, with `subclasses`, those of the
     /// project subclasses whose instances the code it names may hold: past `class`, the
-    /// definitions their MROs find after it ([`Self::super_lookups`]), else the definitions of
-    /// every overriding one (Priority 4 CHA, [`Self::overriding_definitions`]), each one kept
-    /// when `keep` accepts it (sorted, deduplicated).
+    /// definitions their MROs find after it before any base outside the project
+    /// ([`Self::super_lookups`]), else the definitions of every overriding one (Priority 4 CHA,
+    /// [`Self::overriding_definitions`]), each one kept when `keep` accepts it (sorted,
+    /// deduplicated).
     fn definitions(
         &self,
         class: &str,
@@ -11138,8 +11139,10 @@ impl ProjectDecls {
         let lookup = self.first_lookup(class, name, skip_self, how);
         let mut found: Vec<FuncKey> = lookup.candidates().filter(|k| keep(k)).cloned().collect();
         if let Some((asker, _)) = subclasses.filter(|_| skip_self) {
+            // A base outside the project the lookup passes may define the name first.
             let past = self.super_lookups(class, name, how, asker);
-            let lookups = past.iter().filter_map(|s| s.lookup.as_ref());
+            let plain = past.iter().filter(|s| s.passed.is_empty());
+            let lookups = plain.filter_map(|s| s.lookup.as_ref());
             let candidates = lookups.flat_map(Lookup::candidates).filter(|k| keep(k));
             found.extend(candidates.cloned());
         } else if let Some((asker, excluded)) = subclasses {
