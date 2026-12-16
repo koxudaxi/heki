@@ -1451,19 +1451,6 @@ struct SelfReadPoints<'a> {
 }
 
 /// A typed write site waiting for the answer of its construction query.
-/// The container `kind` changes in place (`x.append(v)`, `x[k] = v`, `del x[k]`) or reads an
-/// item of to change it (`x[k].append(v)`), as [`Extractor::constructs_something`] counts a
-/// change of an object that may be new.
-fn changed_container(kind: &InstKind) -> Option<VarId> {
-    match kind {
-        InstKind::MethodCall { recv, method, .. } if container_mutator(method) => Some(*recv),
-        InstKind::SubscriptStore { obj, .. }
-        | InstKind::SubscriptDelete { obj, .. }
-        | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
-        _ => None,
-    }
-}
-
 struct PendingSite {
     site: TypedFieldWriteSite,
     query: usize,
@@ -7800,24 +7787,41 @@ impl<'a> Extractor<'a> {
                 .any(|a| self.may_be_new(*a))
         };
         let mutated = |var: &VarId| {
-            (self.uses.get(var).into_iter().flatten()).any(|u| changed_container(u) == Some(*var))
+            (self.uses.get(var).into_iter().flatten())
+                .any(|u| self.changed_container(u) == Some(*var))
         };
         let returned = self.f.blocks.iter().any(
             |b| matches!(b.terminator, heki_ir::Terminator::Return(Some(v)) if self.may_be_new(v)),
         );
         // A call or property read giving back an entry of a container of an object that may be
         // new ([`Self::part_handed_back`]), changed here under any name it is bound to: the
-        // change a read of the entry makes, as below. The changed values are found by their
-        // copy roots, in one pass.
-        let changed_roots: LazyCell<FxHashSet<VarId>, _> = LazyCell::new(|| {
-            (self.f.blocks.iter().flat_map(|b| &b.insts))
-                .filter_map(|i| changed_container(&i.kind))
-                .map(|v| self.shape.copy_root(v))
-                .collect()
+        // change a read of the entry makes, as below. The values a change may reach back to,
+        // through copies and the joins of branches (`a if c else b`), are found in one walk;
+        // past the budget every value may be one, and the construction query decides.
+        let changed: LazyCell<Option<FxHashSet<VarId>>, _> = LazyCell::new(|| {
+            let starts = (self.f.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| self.changed_container(&i.kind));
+            let mut reached = FxHashSet::default();
+            let inputs = |v: VarId, next: &mut Vec<VarId>| match self.shape.def(v) {
+                Def::Phi(b, i) => {
+                    let phi = &self.f.block(b).phis[i as usize];
+                    next.extend(phi.incoming.iter().map(|&(_, x)| x));
+                }
+                Def::Inst(..) => next.extend(match self.shape.inst(v).map(|i| &i.kind) {
+                    Some(InstKind::Copy { src, .. }) => Some(*src),
+                    _ => None,
+                }),
+                Def::Param | Def::None => {}
+            };
+            let walked = reach(&self.walk_budget, starts, inputs, |v| {
+                reached.insert(v);
+                Visit::<()>::Expand
+            });
+            walked.map(|_| Some(reached)).open_means(None)
         });
         let changes_part_handed_back = |kind: &InstKind| {
             kind.dst()
-                .is_some_and(|dst| changed_roots.contains(&self.shape.copy_root(dst)))
+                .is_some_and(|dst| changed.as_ref().is_none_or(|set| set.contains(&dst)))
                 && matches!(
                     self.part_handed_back(kind),
                     Some((_, holder, HandedPart::Entry { .. })) if self.may_be_new(holder)
@@ -7853,6 +7857,26 @@ impl<'a> Extractor<'a> {
                     }
                     _ => false,
                 })
+    }
+
+    /// The container `kind` changes in place (`x.append(v)`, `x[k] = v`, `del x[k]`, `x += y` of
+    /// a container whose operator changes it) or reads an item of to change it
+    /// (`x[k].append(v)`), as [`Self::constructs_something`] counts a change of an object that
+    /// may be new.
+    fn changed_container(&self, kind: &InstKind) -> Option<VarId> {
+        match kind {
+            InstKind::MethodCall { recv, method, .. } if container_mutator(method) => Some(*recv),
+            InstKind::BinOp {
+                op,
+                lhs,
+                in_place: true,
+                ..
+            } if self.has_in_place_operator(*lhs, *op) => Some(*lhs),
+            InstKind::SubscriptStore { obj, .. }
+            | InstKind::SubscriptDelete { obj, .. }
+            | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
+            _ => None,
+        }
     }
 
     /// Whether `var` may hold what a call in [`Self::maybe_new`] returned: through copies; a
