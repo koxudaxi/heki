@@ -1260,8 +1260,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
 
     /// The removals of an item of a module global at a constant key in the function, with where
     /// each runs: `G.pop("k")` whose result nothing reads, or `del G["k"]`, of a global the
-    /// function does not rebind, where no project method makes the removal (a `dict` subclass's
-    /// own `pop`).
+    /// function does not rebind, that is no instance of a project class and whose removal no
+    /// project method makes (a `dict` subclass's own `pop`).
     fn slot_removals(&self) -> Vec<(&'a str, &'a str, (BlockId, usize))> {
         let rebound: FxHashSet<&str> = (self.live_insts())
             .filter_map(|i| match &i.kind {
@@ -1295,11 +1295,16 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                         .map(|k| (*recv, k)),
                     _ => None,
                 };
-                let project =
-                    || (self.sites_at(inst.span).iter()).any(|s| !s.project_callees().is_empty());
+                // An instance of a project class may remove otherwise, by a method of its own or
+                // one bound on the class after its body.
+                let project = |obj: VarId| {
+                    matches!(self.types.get(&obj), Some(Val::Inst(c, _)) if self.u.cx.decls.is_project_class(c))
+                        || (self.sites_at(inst.span).iter())
+                            .any(|s| !s.project_callees().is_empty())
+                };
                 if let Some((obj, key)) = removed
                     && let Some(g) = global(obj)
-                    && !project()
+                    && !project(obj)
                 {
                     out.push((g, key, (block.id, j)));
                 }

@@ -3011,7 +3011,7 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 /// item of its `*args`, an attribute, a global it rebinds, an object another global holds that
 /// it stores in the item or hands `setdefault`) or what another call returns. So does a removal
 /// from a global the function rebinds first, one whose result the function keeps, and a `pop`
-/// a `dict` subclass replaces.
+/// a `dict` subclass replaces, in its body or after it.
 const REMOVED_FROM_THE_CACHE: &str = r#"_context = {}
 
 
@@ -3204,6 +3204,24 @@ def flush(ip):
     hosts = _pending_hosts()
     _pending.pop("hosts", None)
     hosts.setdefault(ip, [])
+
+
+class Bound(dict):
+    pass
+
+
+Bound.pop = Guarded.pop
+_bound = Bound(hosts={})
+
+
+def _bound_hosts():
+    return _bound.get("hosts", {})
+
+
+def flush_bound(ip):
+    hosts = _bound_hosts()
+    _bound.pop("hosts", None)
+    hosts.setdefault(ip, [])
 "#;
 
 const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
@@ -3240,6 +3258,7 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
             d(s, 158, "build", "hosts"),
             d(s, 170, "render", "hosts"),
             d(s, 192, "flush", "hosts"),
+            d(s, 210, "flush_bound", "hosts"),
         ],
         "{diags:#?}"
     );
