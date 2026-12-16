@@ -2400,6 +2400,11 @@ class Simple(Plain):
         time.sleep(1)
 
 
+class Failure(Exception):
+    def __init__(self):
+        time.sleep(1)
+
+
 async def other_statement():
     Client()  # EFF101 [heuristic]
 
@@ -2422,6 +2427,10 @@ async def bound_in_the_body():
 
 async def statements_without_a_metaclass():
     Simple()  # EFF101
+
+
+async def library_base():
+    Failure()  # EFF101
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
@@ -2525,6 +2534,9 @@ if sys.platform != "win32":
 
         async def own(self):
             return self.value  # EFF101 [heuristic]
+
+        async def call_own(self):
+            return self.fetch()  # EFF101 [heuristic]
 
 else:
 
