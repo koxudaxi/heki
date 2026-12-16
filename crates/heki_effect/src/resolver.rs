@@ -12169,8 +12169,8 @@ impl ProjectDecls {
 
     /// The lookups of `name` that `super()` in the project class `owner` makes on the instances of
     /// its project subclasses whose MROs put other classes after the owner than its own MRO does
-    /// ([`Self::super_tails`]), one per part of an MRO past the owner. The answer is kept for the
-    /// life of the indexes, as [`Self::class_str_constant`]'s.
+    /// ([`Self::super_tails`]), along each part of an MRO past the owner, each answer once. The
+    /// answer is kept for the life of the indexes, as [`Self::class_str_constant`]'s.
     fn super_lookups(
         &self,
         owner: &str,
@@ -12198,7 +12198,11 @@ impl ProjectDecls {
                     rebound: (past.as_ref()).is_some_and(|p| self.lookup_rebound(p, name, asker)),
                 }
             };
-            tails.iter().map(lookup).collect()
+            // Many tails find the same: each answer is kept once.
+            let mut seen = FxHashSet::default();
+            (tails.iter().map(lookup))
+                .filter(|found| seen.insert(found.clone()))
+                .collect()
         })
     }
 
@@ -18379,7 +18383,7 @@ enum Inherited {
 }
 
 /// The lookup of a name along an MRO ([`ProjectDecls::first_binding`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Lookup {
     /// The `def` only type checkers see (`if TYPE_CHECKING:`) of a class before every candidate:
     /// the method a type checker takes the call's type from ([`ProjectDecls::first_definition`]).
@@ -18412,7 +18416,7 @@ impl Lookup {
 
 /// What `super()` in a project class finds along the MRO of a class an instance may be
 /// ([`ProjectDecls::super_lookups`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SuperLookup {
     /// The lookup past the class ([`ProjectDecls::first_binding`]); `None` where the MRO does
     /// not have the class ([`after_owner`]).
@@ -18426,7 +18430,7 @@ struct SuperLookup {
 }
 
 /// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Own {
     /// Nothing: a lookup along an MRO goes on to the next class.
     Unbound,
