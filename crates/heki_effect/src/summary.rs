@@ -7378,14 +7378,20 @@ impl<'a> Extractor<'a> {
         // an element of it is (`return x.data`): an object the caller made has it. A method's
         // receiver keeps its attributes held, as callers also pass it as `super()`, whose origins
         // no walk knows; so does a parameter whose default is an object, which every call leaving
-        // it out shares, and one the function stores somewhere, which holds it too.
+        // it out shares, and one the function stores in an object it did not make
+        // (`SAVED.append(x)`), which holds it too.
         let receiver = usize::from(
             f.owner_class_qualname.is_some()
                 && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any),
         );
         let handed: FxHashSet<VarId> = (f.params.iter().skip(receiver))
             .filter(|p| !p.is_vararg && !p.is_kwarg && (!p.has_default || p.default.is_some()))
-            .filter(|p| !kept.contains_key(&p.var))
+            .filter(|p| {
+                let into = kept.get(&p.var).into_iter().flatten();
+                into.map(|(place, ..)| place).all(|place| {
+                    matches!(place, ownership::Place::Object(c) if self.made_here(*c, &callees))
+                })
+            })
             .map(|p| p.var)
             .collect();
         let parts =

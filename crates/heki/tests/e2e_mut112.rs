@@ -3595,7 +3595,7 @@ fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_remov
 /// own object on both paths. A parameter, an attribute, a global, or the caller's `self` or `cls`
 /// passed in still borrows, and an attribute of a method's own receiver, of a parameter whose
 /// default is an object (shared by every call leaving it out), or of a parameter the callee also
-/// stores elsewhere stays held.
+/// stores in an object it did not make stays held.
 const PARAMETER_ATTRIBUTES: &str = r#"class Array:
     def __init__(self, data):
         self.data = data
@@ -3729,6 +3729,19 @@ def unwrap_kept(x, raw):
 
 def fresh_kept(raw: bool):
     array = unwrap_kept(Wrapper([1, 2, 3]), raw)
+    array[0] = 5
+    return array
+
+
+def unwrap_graph(x, raw):
+    graph = {"source": x}
+    if raw:
+        return x.data
+    return Array(graph)
+
+
+def fresh_graph(raw: bool):
+    array = unwrap_graph(Wrapper([1, 2, 3]), raw)
     array[0] = 5
     return array
 "#;
