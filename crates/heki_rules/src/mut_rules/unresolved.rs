@@ -217,11 +217,11 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
 }
 
 /// The targets of a rule an access of an attribute name on an object of unknown class may be
-/// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether an object
-/// of unknown class may be one of them: one has the name ([`Membership::Has`]) rather than only
-/// an instance of its classes holding it, and under `"unique"` no project class outside them has
-/// it too ([`unique_to`]).
-type MatchedTargets<'r> = (Vec<&'r ContractTarget>, FxHashSet<&'r str>, bool);
+/// one of ([`ContractTarget::matches_on_unknown`]), and whether an object of unknown class may be
+/// one of them: one has the name ([`Membership::Has`]) rather than only an instance of its
+/// classes holding it, and under `"unique"` no project class outside them has it too
+/// ([`unique_to`]).
+type MatchedTargets<'r> = (Vec<&'r ContractTarget>, bool);
 
 /// The places of the targets of a `call-owners` rule a call of a method name on an object of
 /// unknown class may be one of, and the places of those of them having the name
@@ -260,35 +260,31 @@ pub(super) fn mut206(
                 continue;
             };
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let (hits, family, named) =
-                    matched.entry((r, a.name.as_str())).or_insert_with(|| {
-                        let mut named = false;
-                        let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
-                            .filter(|(k, t)| {
-                                let membership = t.matches_on_unknown(&a.name, || {
-                                    let at = (r, *k);
-                                    let family =
-                                        globs.of(cx, at, |m| t.family_members(m, cx.decls));
-                                    family.membership(&a.name)
-                                });
-                                named |= membership == Membership::Has;
-                                membership != Membership::Lacks
-                            })
-                            .map(|(_, t)| t)
-                            .collect();
-                        let family: FxHashSet<&str> = (hits.iter())
-                            .flat_map(|t| {
-                                let kept = t.classes.iter().filter(|c| t.keeps(c, &a.name));
-                                kept.map(String::as_str)
-                            })
-                            .collect();
-                        let named = named
-                            && unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), |c| {
-                                family.contains(c)
+                // The classes of the targets an access of the name is one of through
+                // ([`ContractTarget::keeps`]).
+                let kept_by =
+                    |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| t.keeps(c, &a.name));
+                let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
+                    let mut named = false;
+                    let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
+                        .filter(|(k, t)| {
+                            let membership = t.matches_on_unknown(&a.name, || {
+                                let at = (r, *k);
+                                let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
+                                family.membership(&a.name)
                             });
-                        (hits, family, named)
-                    });
-                let reads_target = |class: &str| family.contains(class);
+                            named |= membership == Membership::Has;
+                            membership != Membership::Lacks
+                        })
+                        .map(|(_, t)| t)
+                        .collect();
+                    let named = named
+                        && unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), |c| {
+                            kept_by(&hits, c)
+                        });
+                    (hits, named)
+                });
+                let reads_target = |class: &str| kept_by(hits, class);
                 let owner = cx.index.owner_at(key, a.span);
                 let access = Unseen {
                     func: owner,
