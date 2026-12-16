@@ -360,8 +360,11 @@ pub(crate) struct Inferred {
     /// The values an open one flows into, open wherever they are read
     /// ([`open_values::open_values`]).
     open_values: FxHashSet<VarId>,
+    /// The closure cells of `cells` the function binds to one of `open_values`: a scope nested
+    /// in it reads an open value from them ([`Seed::open_cells`]).
+    open_cells: FxHashSet<String>,
     /// By block, the values whose class a true test decides ([`Certainty`]), also where the
-    /// value already has the class. Empty when the checks narrow no value.
+    /// value already has the class.
     decided: Vec<VarMap<()>>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
@@ -579,8 +582,10 @@ impl NarrowedVals {
     /// is of its class for certain: none where a true `isinstance` test, or a class pattern, of
     /// a class another class may pass narrows the value on a path reaching block `bb`
     /// ([`Narrowed`]), or where the value is one such a value flows into
-    /// ([`Inferred::open_values`]) and no true test decides its class there ([`Certainty`]). The
-    /// value left is one candidate only, as it is before the test.
+    /// ([`Inferred::open_values`]) and no true test decides its class there ([`Certainty`]), or
+    /// the tests decide only classes wider than the one it holds before them (`case A() | B()`):
+    /// that one rests on the open value. The value left is one candidate only, as it is before
+    /// the test.
     pub fn certain_val_at<'v>(
         &'v self,
         bb: BlockId,
@@ -594,6 +599,13 @@ impl NarrowedVals {
             }
             _ if self.open_values.contains(&var)
                 && !(self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some()) =>
+            {
+                None
+            }
+            // What the value holds before the tests rests on the open value it was read from.
+            Some(Some(narrowed))
+                if self.open_values.contains(&var)
+                    && own.is_some_and(|own| own != narrowed && own.within(narrowed)) =>
             {
                 None
             }
@@ -1478,6 +1490,9 @@ struct Seed {
     /// The facts of the closure cells its inference reads, by the name it reads each with: every
     /// value the function binding a cell binds to it, a cell read being a phi of them all.
     cells: FxHashMap<String, Fact>,
+    /// The names of those cells the function binding one binds to an open value
+    /// ([`Inferred::open_cells`]): a read of one is open ([`open_values::open_values`]).
+    open_cells: FxHashSet<String>,
     /// The types the context of a lambda gives its parameters, by position; `None` for no value
     /// ([`TypeCtx::infer_with_params`]).
     params: Vec<(usize, Option<Ty>)>,
@@ -1605,14 +1620,18 @@ impl<'a> TypeCtx<'a> {
                 .cloned()
         });
         let nesting = self.nesting();
+        let mut open_cells = FxHashSet::default();
         let cells = nesting
             .read_by(f.id)
             .map(|(name, captured)| {
                 let fact = nesting.bound_besides(captured, f.id).map_or(
                     Fact::Unknown,
                     |(owner, bound)| {
-                        self.infer_types(self.ir().function(*owner))
-                            .cell_fact(bound)
+                        let owner = self.infer_types(self.ir().function(*owner));
+                        if owner.open_cells.contains(bound) {
+                            open_cells.insert(name.clone());
+                        }
+                        owner.cell_fact(bound)
                     },
                 );
                 (name.clone(), fact)
@@ -1636,6 +1655,7 @@ impl<'a> TypeCtx<'a> {
         Seed {
             iterated,
             cells,
+            open_cells,
             params,
         }
     }
@@ -1764,6 +1784,7 @@ impl<'a> TypeCtx<'a> {
         let seed = Seed {
             iterated: child.passed_from.map(|_| key.1.clone()),
             cells: key.2.iter().cloned().collect(),
+            open_cells: FxHashSet::default(),
             params: Vec::new(),
         };
         let shape = FnShape::new(child);
@@ -2125,6 +2146,8 @@ struct Engine<'e, 'a> {
     added: FxHashMap<VarId, (Elem, Elem)>,
     /// The facts of the closure cells of enclosing functions the function can read, by name.
     cells: FxHashMap<String, Fact>,
+    /// [`Seed::open_cells`].
+    open_cells: FxHashSet<String>,
     /// The closure cells the function binds, by name.
     own_cells: FxHashMap<String, OwnCell>,
     /// The position of each variable binding one of those cells (the cell it is named after)
@@ -2358,6 +2381,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             kept_displays: FxHashMap::default(),
             added: FxHashMap::default(),
             cells: seed.cells,
+            open_cells: seed.open_cells,
             own_cells: FxHashMap::default(),
             bound_at: FxHashMap::default(),
             nested_read: false,
@@ -2820,11 +2844,12 @@ impl<'e, 'a> Engine<'e, 'a> {
                     .is_some_and(|t| matches!(&facts[v.0 as usize], Fact::Known(f) if f == t));
                 (!own).then(|| (t.clone(), *certainty))
             });
+            // Every decided entry, also one whose type the fact already is: a value read from an
+            // open closure cell is open where no narrowed entry is left.
+            decided = VarMap::filter_map_each(&entries, |_, (_, certainty)| {
+                (*certainty == Certainty::Decided).then_some(())
+            });
             if narrowed.iter().any(|m| !m.is_empty()) {
-                // Every decided entry, also one whose type the fact already is.
-                decided = VarMap::filter_map_each(&entries, |_, (_, certainty)| {
-                    (*certainty == Certainty::Decided).then_some(())
-                });
                 value_of = n.value_of;
                 tested = n.tested.into_inner();
             } else {
@@ -2834,17 +2859,27 @@ impl<'e, 'a> Engine<'e, 'a> {
         let opened = VarMap::filter_map_each(&narrowed, |_, (_, certainty)| {
             (*certainty == Certainty::Open).then_some(())
         });
-        let open_values = if opened.iter().all(VarMap::is_empty) {
+        let open_values = if opened.iter().all(VarMap::is_empty) && self.open_cells.is_empty() {
             FxHashSet::default()
         } else {
             let value = |v| value_of.get(&v).copied().unwrap_or(v);
+            let ty = |v: VarId| match &facts[v.0 as usize] {
+                Fact::Known(t) => Some(t),
+                Fact::Unset | Fact::Unknown => None,
+            };
             open_values::open_values(
                 shape,
                 |bb, v| (opened.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |bb, v| (decided.get(bb.0 as usize)).is_some_and(|m| m.get(value(v)).is_some()),
                 |phi, p| decided_inputs.contains(&(phi, p)),
+                |kind| self.runs_outside(kind, ty),
+                |kind| matches!(kind, InstKind::LoadDeref { dst, name } if self.open_cells.contains(name) && !self.store_read.contains_key(dst)),
             )
         };
+        let open_cells = (self.own_cells.iter())
+            .filter(|(_, cell)| cell.vars.iter().any(|v| open_values.contains(v)))
+            .map(|(name, _)| name.clone())
+            .collect();
         let exact = exact_instances(self.f, shape, &facts, self.cx);
         let guessed = (0u32..)
             .zip(&facts)
@@ -2865,9 +2900,32 @@ impl<'e, 'a> Engine<'e, 'a> {
             value_of,
             tested,
             open_values,
+            open_cells,
             decided,
             exact,
             guessed,
+        }
+    }
+
+    /// Whether the call `kind` runs no code of the project, `ty` giving the types of its operands:
+    /// a call of a named object outside the project's modules, or a method call on such a module
+    /// or on an instance of classes outside them ([`open_values::open_values`]).
+    fn runs_outside<'t>(&self, kind: &InstKind, ty: impl Fn(VarId) -> Option<&'t Ty>) -> bool {
+        let project = &self.cx.project;
+        match kind {
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => matches!(ty(*callee), Some(Ty::Ref(fqn)) if !project.in_project_module(fqn)),
+            InstKind::MethodCall { recv, method, .. } => match ty(*recv) {
+                recv @ Some(Ty::Ref(_)) => (self.module_member(recv, method))
+                    .is_some_and(|fqn| !project.in_project_module(&fqn)),
+                recv => recv.map(Ty::members).is_some_and(|members| {
+                    !members.is_empty()
+                        && (members.iter()).all(|o| !project.in_project_module(&o.class))
+                }),
+            },
+            _ => false,
         }
     }
 

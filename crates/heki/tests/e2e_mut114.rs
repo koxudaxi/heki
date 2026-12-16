@@ -3863,6 +3863,176 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
     );
 }
 
+const OPEN_VALUE_DERIVED: &str = r#"import abc
+import itertools
+from functools import cache
+
+
+class Cached:
+    @cache
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Live:
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Fast(Cached):
+    pass
+
+
+class Catalog(abc.ABC):
+    stores: list[Fast]
+
+    def provider(self) -> Fast | None:
+        return Fast()
+
+
+class Plain:
+    stores: list[Fast]
+
+
+def pattern_union(source):
+    if isinstance(source, Catalog):
+        p = source.provider()
+        match p:
+            case Fast() | Live():
+                p.items("k").append("v")
+
+
+def either_test(source):
+    if isinstance(source, Catalog):
+        p = source.provider()
+        if isinstance(p, Fast) or isinstance(p, Live):
+            p.items("k").append("v")
+
+
+def unpacked(source, key):
+    if isinstance(source, Catalog):
+        p, k = source.provider(), key.lower()
+        p.items(k).append("v")
+
+
+def first(source):
+    if isinstance(source, Catalog):
+        next(iter(source.stores)).items("k").append("v")
+
+
+def numbered(source):
+    if isinstance(source, Catalog):
+        for i, store in enumerate(source.stores):
+            store.items(str(i)).append("v")
+
+
+def grouped(source):
+    if isinstance(source, Catalog):
+        groups = {"main": source.stores}
+        for store in groups["main"]:
+            store.items("k").append("v")
+
+
+def dynamic(source):
+    if isinstance(source, Catalog):
+        for store in getattr(source, "stores", []):
+            store.items("k").append("v")
+
+
+def deferred(source):
+    if isinstance(source, Catalog):
+        store = source.stores[0]
+        return lambda: store.items("k").append("v")
+
+
+def chained(source):
+    if isinstance(source, Catalog):
+        for store in itertools.chain(source.stores, []):
+            store.items("k").append("v")
+
+
+def filtered(source):
+    if isinstance(source, Catalog):
+        [store for store in source.stores if store][0].items("k").append("v")
+
+
+def pattern_one(source):
+    if isinstance(source, Catalog):
+        p = source.provider()
+        match p:
+            case Fast():
+                p.items("k").append("v")
+
+
+def pattern_union_plain(p: Fast | None):
+    match p:
+        case Fast() | Live():
+            p.items("k").append("v")
+
+
+def unpacked_beside(source, fast: Fast):
+    if isinstance(source, Catalog):
+        p, q = source.provider(), fast
+        q.items("k").append("v")
+
+
+def first_plain(source):
+    if isinstance(source, Plain):
+        next(iter(source.stores)).items("k").append("v")
+
+
+def deferred_plain(source):
+    if isinstance(source, Catalog):
+        store = Fast()
+        return lambda: store.items("k").append("v")
+"#;
+
+/// A value read from one a true `isinstance` test of an ABC let through stays open where it is
+/// unpacked from a tuple display, read back from a dict display, handed to a builtin or a library
+/// call (`next(iter(...))`, `enumerate`, `getattr`, `itertools.chain`), collected by a
+/// comprehension, or captured by a lambda. Class patterns of several classes (`case Fast() |
+/// Live():`, also two tests joined by `or`) decide only that the value is one of them, so the
+/// class it held before them stays open. One class pattern decides the class, and a value of an
+/// ordinary class keeps the claim exact through the same flows: the patterns, the item beside an
+/// open one in an unpacking, a builtin call, and a lambda capturing a new instance.
+#[test]
+fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
+    let p = Project::new("mut114_open_value_derived");
+    p.write("derived.py", OPEN_VALUE_DERIVED);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let reports: Vec<(&str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("pattern_union", 37, "heuristic"),
+            ("either_test", 44, "heuristic"),
+            ("unpacked", 50, "heuristic"),
+            ("first", 55, "heuristic"),
+            ("numbered", 61, "heuristic"),
+            ("grouped", 68, "heuristic"),
+            ("dynamic", 74, "heuristic"),
+            ("deferred.<locals>.<lambda>", 80, "heuristic"),
+            ("chained", 86, "heuristic"),
+            ("filtered", 91, "heuristic"),
+            ("pattern_one", 99, "exact"),
+            ("pattern_union_plain", 105, "exact"),
+            ("unpacked_beside", 111, "exact"),
+            ("first_plain", 116, "exact"),
+            ("deferred_plain.<locals>.<lambda>", 122, "exact"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 const STANDARD_LIBRARY_ABC_BASES: &str = r#"import io
 from contextlib import ExitStack
 from enum import Enum
