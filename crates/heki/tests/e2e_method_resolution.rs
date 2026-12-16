@@ -1314,10 +1314,10 @@ async def connect(client: Client):
 /// What heki reads of the last `class` statement only (its body, an instance store, a store after
 /// a base's body) gives no exact claim on a class defined in both branches of an `if`: an
 /// instance store, a rebinding after a base's body reached through `super()` and the class
-/// object, and an alias in the other statement's body leave heuristic reports. A value of a class
-/// defined once keeps its claim where the other branch's class derives from another class
-/// (`client: Remote`). A class defined twice reaching a blocking alias or an annotated name on
-/// one branch is heuristic.
+/// object, an alias in the other statement's body, and constructing the class leave heuristic
+/// reports. A value of a class defined once keeps its claim where the other branch's class
+/// derives from another class (`client: Remote`). A class defined twice reaching a blocking
+/// alias or an annotated name on one branch is heuristic.
 const BRANCH_FACTS: &[(&str, &str)] = &[
     (
         "pkg/stored.py",
@@ -1457,6 +1457,33 @@ else:
 
 async def run(client: Remote):
     client.get()  # EFF101
+"#,
+    ),
+    (
+        "pkg/built.py",
+        r#"import sys
+import time
+
+
+class Light:
+    def __init__(self):
+        pass
+
+
+if sys.platform == "win32":
+
+    class Client(Light):
+        pass
+
+else:
+
+    class Client:
+        def __init__(self):
+            time.sleep(1)
+
+
+async def connect():
+    Client()  # EFF101 [heuristic]
 "#,
     ),
     (
