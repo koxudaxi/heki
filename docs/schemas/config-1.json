@@ -1532,7 +1532,7 @@
           },
           "allow-reads": {
             "default": [],
-            "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names, and names of modules\nas `forbid-reads` writes them.",
+            "description": "`Class.attr` reads and attribute tables the boundary allows of those `forbid-reads`\nnames, and names of modules as `forbid-reads` writes them.",
             "items": {
               "anyOf": [
                 {
@@ -1540,7 +1540,131 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                  "properties": {
+                    "attributes": {
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                    },
+                    "classes": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "anyOf": [
+                            {
+                              "required": [
+                                "modules"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "names"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "subclasses-of"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "decorated-with"
+                              ]
+                            }
+                          ],
+                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                          "properties": {
+                            "decorated-with": {
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "exclude": {
+                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                              "items": {
+                                "$ref": "#/$defs/ClassEntry"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "modules": {
+                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "names": {
+                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "subclasses-of": {
+                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                    },
+                    "exclude": {
+                      "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/AttributeTable"
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "key": {
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "classes",
+                    "attributes"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                   "properties": {
                     "modules": {
                       "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -1568,13 +1692,13 @@
                   "type": "object"
                 }
               ],
-              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+              "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
           },
           "allow-writes": {
             "default": [],
-            "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names, and names of\nmodules as `forbid-writes` writes them.",
+            "description": "`Class.attr` writes and attribute tables the boundary allows of those `forbid-writes`\nnames, and names of modules as `forbid-writes` writes them.",
             "items": {
               "anyOf": [
                 {
@@ -1582,7 +1706,131 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                  "properties": {
+                    "attributes": {
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                    },
+                    "classes": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "anyOf": [
+                            {
+                              "required": [
+                                "modules"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "names"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "subclasses-of"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "decorated-with"
+                              ]
+                            }
+                          ],
+                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                          "properties": {
+                            "decorated-with": {
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "exclude": {
+                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                              "items": {
+                                "$ref": "#/$defs/ClassEntry"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "modules": {
+                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "names": {
+                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "subclasses-of": {
+                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                    },
+                    "exclude": {
+                      "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/AttributeTable"
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "key": {
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "classes",
+                    "attributes"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                   "properties": {
                     "modules": {
                       "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -1610,7 +1858,7 @@
                   "type": "object"
                 }
               ],
-              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+              "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
           },
@@ -1745,7 +1993,7 @@
           },
           "forbid-reads": {
             "default": [],
-            "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them,\nnames of modules as for `forbid-writes`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
+            "description": "`Class.attr` entries and attribute tables whose reads the boundary forbids, unless\n`allow-reads` names them, names of modules as for `forbid-writes`, or attributes of\nmodules outside the project by their full name (`sys.platform`).",
             "items": {
               "anyOf": [
                 {
@@ -1753,7 +2001,131 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                  "properties": {
+                    "attributes": {
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                    },
+                    "classes": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "anyOf": [
+                            {
+                              "required": [
+                                "modules"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "names"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "subclasses-of"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "decorated-with"
+                              ]
+                            }
+                          ],
+                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                          "properties": {
+                            "decorated-with": {
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "exclude": {
+                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                              "items": {
+                                "$ref": "#/$defs/ClassEntry"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "modules": {
+                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "names": {
+                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "subclasses-of": {
+                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                    },
+                    "exclude": {
+                      "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/AttributeTable"
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "key": {
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "classes",
+                    "attributes"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                   "properties": {
                     "modules": {
                       "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -1781,13 +2153,13 @@
                   "type": "object"
                 }
               ],
-              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+              "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
           },
           "forbid-writes": {
             "default": [],
-            "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,\nand names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names\n(`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`).",
+            "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,\nattribute tables naming members as a `write-owners` target does, and names of modules,\ndotted (`pkg.state.REGISTRY`) or in a table of module names\n(`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`).",
             "items": {
               "anyOf": [
                 {
@@ -1795,7 +2167,131 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                  "properties": {
+                    "attributes": {
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                    },
+                    "classes": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "anyOf": [
+                            {
+                              "required": [
+                                "modules"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "names"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "subclasses-of"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "decorated-with"
+                              ]
+                            }
+                          ],
+                          "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                          "properties": {
+                            "decorated-with": {
+                              "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "exclude": {
+                              "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                              "items": {
+                                "$ref": "#/$defs/ClassEntry"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "modules": {
+                              "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "names": {
+                              "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "subclasses-of": {
+                              "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                    },
+                    "exclude": {
+                      "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "$ref": "#/$defs/AttributeTable"
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "key": {
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "classes",
+                    "attributes"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                   "properties": {
                     "modules": {
                       "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -1823,7 +2319,7 @@
                   "type": "object"
                 }
               ],
-              "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+              "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
           },
@@ -2104,7 +2600,7 @@
         },
         "allow-reads": {
           "default": [],
-          "description": "`Class.attr` reads the boundary allows of those `forbid-reads` names, and names of modules\nas `forbid-reads` writes them.",
+          "description": "`Class.attr` reads and attribute tables the boundary allows of those `forbid-reads`\nnames, and names of modules as `forbid-reads` writes them.",
           "items": {
             "anyOf": [
               {
@@ -2112,7 +2608,131 @@
               },
               {
                 "additionalProperties": false,
-                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                "properties": {
+                  "attributes": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ],
+                    "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                  },
+                  "classes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "anyOf": [
+                          {
+                            "required": [
+                              "modules"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "names"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subclasses-of"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "decorated-with"
+                            ]
+                          }
+                        ],
+                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                        "properties": {
+                          "decorated-with": {
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "exclude": {
+                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                            "items": {
+                              "$ref": "#/$defs/ClassEntry"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "modules": {
+                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "names": {
+                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "subclasses-of": {
+                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                  },
+                  "exclude": {
+                    "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "$ref": "#/$defs/AttributeTable"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "key": {
+                    "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "classes",
+                  "attributes"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                 "properties": {
                   "modules": {
                     "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -2140,13 +2760,13 @@
                 "type": "object"
               }
             ],
-            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+            "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
           },
           "type": "array"
         },
         "allow-writes": {
           "default": [],
-          "description": "`Class.attr` writes the boundary allows of those `forbid-writes` names, and names of\nmodules as `forbid-writes` writes them.",
+          "description": "`Class.attr` writes and attribute tables the boundary allows of those `forbid-writes`\nnames, and names of modules as `forbid-writes` writes them.",
           "items": {
             "anyOf": [
               {
@@ -2154,7 +2774,131 @@
               },
               {
                 "additionalProperties": false,
-                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                "properties": {
+                  "attributes": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ],
+                    "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                  },
+                  "classes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "anyOf": [
+                          {
+                            "required": [
+                              "modules"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "names"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subclasses-of"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "decorated-with"
+                            ]
+                          }
+                        ],
+                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                        "properties": {
+                          "decorated-with": {
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "exclude": {
+                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                            "items": {
+                              "$ref": "#/$defs/ClassEntry"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "modules": {
+                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "names": {
+                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "subclasses-of": {
+                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                  },
+                  "exclude": {
+                    "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "$ref": "#/$defs/AttributeTable"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "key": {
+                    "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "classes",
+                  "attributes"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                 "properties": {
                   "modules": {
                     "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -2182,7 +2926,7 @@
                 "type": "object"
               }
             ],
-            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+            "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
           },
           "type": "array"
         },
@@ -2317,7 +3061,7 @@
         },
         "forbid-reads": {
           "default": [],
-          "description": "`Class.attr` entries whose reads the boundary forbids, unless `allow-reads` names them,\nnames of modules as for `forbid-writes`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
+          "description": "`Class.attr` entries and attribute tables whose reads the boundary forbids, unless\n`allow-reads` names them, names of modules as for `forbid-writes`, or attributes of\nmodules outside the project by their full name (`sys.platform`).",
           "items": {
             "anyOf": [
               {
@@ -2325,7 +3069,131 @@
               },
               {
                 "additionalProperties": false,
-                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                "properties": {
+                  "attributes": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ],
+                    "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                  },
+                  "classes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "anyOf": [
+                          {
+                            "required": [
+                              "modules"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "names"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subclasses-of"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "decorated-with"
+                            ]
+                          }
+                        ],
+                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                        "properties": {
+                          "decorated-with": {
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "exclude": {
+                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                            "items": {
+                              "$ref": "#/$defs/ClassEntry"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "modules": {
+                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "names": {
+                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "subclasses-of": {
+                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                  },
+                  "exclude": {
+                    "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "$ref": "#/$defs/AttributeTable"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "key": {
+                    "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "classes",
+                  "attributes"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                 "properties": {
                   "modules": {
                     "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -2353,13 +3221,13 @@
                 "type": "object"
               }
             ],
-            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+            "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
           },
           "type": "array"
         },
         "forbid-writes": {
           "default": [],
-          "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,\nand names of modules, dotted (`pkg.state.REGISTRY`) or in a table of module names\n(`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`).",
+          "description": "`Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,\nattribute tables naming members as a `write-owners` target does, and names of modules,\ndotted (`pkg.state.REGISTRY`) or in a table of module names\n(`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`).",
           "items": {
             "anyOf": [
               {
@@ -2367,7 +3235,131 @@
               },
               {
                 "additionalProperties": false,
-                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
+                "properties": {
+                  "attributes": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      }
+                    ],
+                    "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or a list of\nglobs: each names members as the same table naming it alone would, and is judged by\nitself."
+                  },
+                  "classes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "anyOf": [
+                          {
+                            "required": [
+                              "modules"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "names"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "subclasses-of"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "decorated-with"
+                            ]
+                          }
+                        ],
+                        "description": "A selector table of a list of classes: the project classes every key of it selects, apart\nfrom those its `exclude` entries select. In a key whose patterns take in subclasses, so do\nthe classes a table selects, before `exclude` applies.",
+                        "properties": {
+                          "decorated-with": {
+                            "description": "Decorators by the object they are bound to (`pkg.store.register`): the classes carrying\none.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "exclude": {
+                            "description": "Entries of the list (patterns or tables) whose classes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                            "items": {
+                              "$ref": "#/$defs/ClassEntry"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "modules": {
+                            "description": "Module globs (`*` spans dots): the classes defined in one of these modules. An `@name`\nentry stands for the entries of a group.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "names": {
+                            "description": "Qualname globs (`Outer.Inner`, `*Host`, `*.<locals>.*`): the classes whose qualname\ninside their module matches one.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "subclasses-of": {
+                            "description": "Classes by their full dotted name (`typing.Protocol`, `pkg.model.Base`): the project\nclasses with one of them in their MRO, directly or not, as `issubclass` tells.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1,
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ],
+                    "description": "An entry of a list of classes: a class pattern, as the list takes it, or a selector table."
+                  },
+                  "exclude": {
+                    "description": "Entries of the list (targets or tables) whose attributes the table leaves out. An\n`@name` entry stands for the entries of a group.",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "$ref": "#/$defs/AttributeTable"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "key": {
+                    "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "classes",
+                  "attributes"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                 "properties": {
                   "modules": {
                     "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -2395,7 +3387,7 @@
                 "type": "object"
               }
             ],
-            "description": "An entry of a read or write list of an effect boundary (`forbid-writes`, `forbid-reads`,\n`allow-writes`, `allow-reads`): a target pattern (`Class.attr`, `pkg.mod.NAME`), or a table of\nmodule names."
+            "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
           },
           "type": "array"
         },
@@ -4984,7 +5976,7 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                   "properties": {
                     "modules": {
                       "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -5012,7 +6004,7 @@
                   "type": "object"
                 }
               ],
-              "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), a selector table naming members of classes, or a table\nof module names."
+              "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
           },
@@ -5977,7 +6969,7 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes and of the read and write lists of an effect boundary:\n`{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
+                  "description": "A table naming one name in the namespace of each module a glob names, an entry of the lists\nof attributes: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`.",
                   "properties": {
                     "modules": {
                       "description": "One module glob, read as the `modules` of a function table (`*` spans dots, and `pkg.*`\nnames `pkg` too): the modules whose namespace holds the name.",
@@ -6005,7 +6997,7 @@
                   "type": "object"
                 }
               ],
-              "description": "An entry of a list of attributes (`targets`): a target pattern, as the list takes it\n(`Class.attr`, `Class.attr[\"key\"]`), a selector table naming members of classes, or a table\nof module names."
+              "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
           },
