@@ -5150,8 +5150,8 @@ const CB_USE: &str =
 /// A name the body of a subclass in another module binds hides the base's method of the name
 /// (`ProjectDecls::own_binding`): an alias of a method of the body runs that method, another
 /// binding holds an object heki does not name (the base's method stays one candidate), and
-/// without the binding the base's method runs again. A `def` on some paths leaves the base's
-/// method a candidate, and one only for type checkers leaves it the method the call runs.
+/// without the binding the base's method runs again. A `def` on some paths or only for type
+/// checkers leaves the base's method a candidate without an exact claim.
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5191,6 +5191,12 @@ fn steps_class_body_bindings() -> Vec<Step> {
         Step::new(
             "the subclass defines the method only for type checkers",
             vec![save("pkg/cb_store.py", CB_STORE_TYPE_CHECKING)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the subclass defines the method no more",
+            vec![save("pkg/cb_store.py", CB_STORE)],
         )
         .present(&[("pkg/cb_use.py", "EFF101")])
         .absent(&[("pkg/cb_use.py", "EFF101 [heuristic]")]),

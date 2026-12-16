@@ -10448,7 +10448,13 @@ impl ProjectDecls {
                     }
                     own => Some(own),
                 });
-                match found.and_then(Own::method) {
+                // Reading the attribute where no class binds it raises: the class body never
+                // finishes on those paths.
+                let last = match found {
+                    Some(own) => own.method(),
+                    None => partly.pop(),
+                };
+                match last {
                     Some(k) if partly.is_empty() => Own::Method(k),
                     Some(k) => Own::Methods(partly.into(), k),
                     None => Own::Other,
@@ -11081,13 +11087,18 @@ impl ProjectDecls {
                 |c| {
                     // A binding heki does not name leaves the class's own `def` a candidate, a
                     // `def` that never runs none.
-                    if c != class
-                        && let Some(k) = match self.own_binding(c, name) {
-                            Own::Unbound | Own::Declared(_) => None,
-                            own => own.method().or_else(|| self.own_method(c, name)),
+                    let own = if c == class {
+                        Own::Unbound
+                    } else {
+                        self.own_binding(c, name)
+                    };
+                    let at = |k| (c.to_owned(), k);
+                    match own {
+                        Own::Unbound | Own::Declared(_) => {}
+                        Own::Methods(some, k) => found.extend(some.into_iter().chain([k]).map(at)),
+                        own => {
+                            found.extend(own.method().or_else(|| self.own_method(c, name)).map(at))
                         }
-                    {
-                        found.push((c.to_owned(), k));
                     }
                     Visit::<()>::Expand
                 },
@@ -12117,9 +12128,11 @@ impl ProjectDecls {
             _ => &[],
         };
         let lookup = self.first_lookup(class, method, false, Chase::Reexports);
-        // A class binding a `def` on some paths only runs it there.
+        // A class binding a `def` on some paths only runs it there. A `def` only type checkers
+        // see tells of an object heki does not see (`__getattr__`, a metaclass) giving the name.
         let partly_run = lookup.partly.iter().all(|k| keys.contains(k));
         partly_run
+            && lookup.declared.is_none()
             && match lookup.own {
                 Own::Method(found) => keys.contains(&found),
                 // A class binding the name to named objects runs them.
@@ -12250,6 +12263,27 @@ impl ProjectDecls {
         }
         found.sort();
         Callee::Project(found, true)
+    }
+
+    /// Whether calling `class` runs one of the `__init__`s `callee` holds when it constructs a
+    /// class ([`Self::class_targets`]): no project class, or one whose lookup of
+    /// `__init__` meets no binding heki does not name and no `def` only type checkers see (a
+    /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
+    /// `def` on some paths a `def` of a later class.
+    pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee) -> bool {
+        let keys = match callee {
+            Callee::Project(keys, _) => &keys[..],
+            _ => &[],
+        };
+        !self.is_project_class(class) || {
+            let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
+            lookup.declared.is_none()
+                && lookup.candidates().all(|k| keys.contains(k))
+                && match lookup.own {
+                    Own::Unbound => lookup.partly.is_empty(),
+                    own => matches!(own, Own::Method(_)),
+                }
+        }
     }
 
     /// The parameter of the project callable `callee` that a call binds its argument at `slot`
@@ -18125,9 +18159,12 @@ struct Lookup {
 }
 
 impl Lookup {
-    /// The methods the lookup may find, in MRO order.
+    /// The methods the lookup may find, in MRO order: where it finds none, the `def` only type
+    /// checkers see stands for what something heki does not see gives at run time.
     fn candidates(&self) -> impl Iterator<Item = &FuncKey> {
-        self.partly.iter().chain(&self.first)
+        let found = self.partly.iter().chain(&self.first);
+        let stand_in = (self.partly.is_empty() && self.first.is_none()).then_some(&self.declared);
+        found.chain(stand_in.into_iter().flatten())
     }
 
     /// Whether no class along the MRO binds the name, also for type checkers.
@@ -19760,14 +19797,9 @@ impl<'a> TypeCtx<'a> {
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the
     /// project does not bind the name to another object ([`ProjectDecls::call_rebound`]), and
     /// when it holds a `functools.partial` object ([`Self::global_partial`]), its callable is
-    /// one name the project does not bind again either. Constructing a project class runs what
-    /// the lookup of its `__init__` finds, which a binding heki does not name or a `def` on some
-    /// paths leaves open ([`ProjectDecls::binds_unnamed`]).
+    /// one name the project does not bind again either.
     fn name_targets_complete(&self, fqn: &str) -> bool {
-        let class = self.project.canonical(fqn);
         !self.project.call_rebound(fqn, self.asker())
-            && !(self.project.is_project_class(&class)
-                && (self.project).binds_unnamed(&class, "__init__", false, true))
             && self.global_partial(fqn).is_none_or(
                 |(callable, ..)| matches!(callable, Ty::Ref(c) if !self.project.call_rebound(&c, self.asker())),
             )
@@ -19779,7 +19811,9 @@ impl<'a> TypeCtx<'a> {
     /// `__call__` as for a method.
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
-            Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
+            Some(Val::Ref(fqn)) => {
+                self.name_targets_complete(fqn) && self.project.init_targets_complete(fqn, callee)
+            }
             Some(Val::Inst(class, InstReach::Subclasses(excluded))) => {
                 self.project.instance_targets_complete(
                     (class, LookupOn::Instance),

@@ -346,6 +346,7 @@ const QUIET: &str = r#"class Quiet:
 /// (whose `flush` waits), defining `flush` on some paths through their bodies.
 const DEFINED_ON_SOME_PATHS: &str = r#"import sys
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pkg.backend import Backend
@@ -458,6 +459,57 @@ class Rebuilt(Waits):
     __init__ = build()
 
 
+class Timed(Waits):
+    if sys.platform == "win32":
+        def __init__(self):
+            time.sleep(2)
+
+
+@dataclass
+class Config(Waits):
+    host: str = "localhost"
+
+    if TYPE_CHECKING:
+        def __init__(self, host: str = "localhost") -> None: ...
+
+
+class Forwarding:
+    if TYPE_CHECKING:
+        def flush(self) -> None: ...
+
+    def __getattr__(self, name):
+        return getattr(self.target, name)
+
+
+class SlowForwarding(Forwarding):
+    def flush(self):
+        time.sleep(1)
+
+
+class Slow:
+    def flush(self):
+        time.sleep(1)
+
+
+class Hollow:
+    def flush(self):
+        pass
+
+
+class HollowCopy(Hollow):
+    flush = Platform.flush
+
+
+class Native:
+    if sys.platform == "win32":
+        def sync(self):
+            time.sleep(1)
+
+
+class NativeCopy:
+    sync = Native.sync
+
+
 class Patched:
     def flush(self):
         time.sleep(1)
@@ -542,7 +594,7 @@ async def both_branches_quiet():
 
 
 async def only_for_type_checkers():
-    Typed().flush()  # EFF101
+    Typed().flush()  # EFF101 [heuristic]
 
 
 async def only_at_run_time():
@@ -573,6 +625,30 @@ async def a_constructor_on_every_path():
     Waits()  # EFF101
 
 
+async def every_constructor_waits():
+    Timed()  # EFF101
+
+
+async def a_constructor_only_type_checkers_see():
+    Config()  # EFF101 [heuristic]
+
+
+async def a_getattr_behind_a_def_for_type_checkers(f: Forwarding):
+    f.flush()  # EFF101 [heuristic]
+
+
+async def a_union_with_a_def_for_type_checkers(obj: Forwarding | Slow):
+    obj.flush()  # EFF101 [heuristic]
+
+
+async def a_copy_in_a_subclass(h: Hollow):
+    h.flush()  # EFF101 [heuristic]
+
+
+async def a_copy_of_a_method_defined_on_some_paths_only():
+    NativeCopy().sync()  # EFF101
+
+
 async def a_method_the_module_replaces():
     TypedPatched().flush()  # EFF101 [heuristic]
 
@@ -593,11 +669,11 @@ async def a_return_type_only_type_checkers_see(client: Client):
 /// `try` whose handler finishes the body) leaves the bases' method of the name on the others:
 /// both are candidates, and the call is exact only when both wait. Defined on both branches of
 /// an `if`, the name holds one of the class's `def`s, never the base's. A `def` under
-/// `if TYPE_CHECKING:` never runs: the base's method does (one under `if not TYPE_CHECKING:`
-/// runs on every path), also when the module replaces it, while its declaration still types
-/// the call. Past a `def` on some paths that no later class backs, `object` or `__getattr__`
-/// may give the name. A copy of such a method in another class body holds one of the
-/// candidates.
+/// `if TYPE_CHECKING:` never runs: the base's method is the candidate (one under
+/// `if not TYPE_CHECKING:` runs on every path), with no exact claim, as something heki does not
+/// see (`__getattr__`, a dataclass) may give the name, while its declaration still types the
+/// call. Past a `def` on some paths that no later class backs, `object` or `__getattr__` may
+/// give the name. A copy of such a method in another class body holds one of the candidates.
 #[test]
 fn a_def_on_some_paths_leaves_the_bases_method_on_the_others() {
     check_marks(
