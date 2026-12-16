@@ -331,7 +331,7 @@ fn made_container(
 /// What a store of the instance's `__init__` binds an attribute to ([`plain_init`]).
 enum Made {
     Container(Box<str>, ContainerKind),
-    Instance(Box<str>, String),
+    Instance(Box<str>, Box<str>),
 }
 
 /// The object a global name is bound to (`global`) that the stored `value` is a call of without

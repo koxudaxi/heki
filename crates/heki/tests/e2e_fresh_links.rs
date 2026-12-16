@@ -1884,9 +1884,9 @@ class Registry:
         self.entries = []
 
 
-class Listed:
+class Listed(Registry):
     def __init__(self):
-        self.entries = []
+        super().__init__()
         KEPT.append(self)
 
 

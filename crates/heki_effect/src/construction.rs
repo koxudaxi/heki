@@ -879,8 +879,8 @@ impl Recorder {
     /// The links between the allocation roots ([`Links`]): each escape `linking` says is a
     /// link ([`Escape::Into`], [`Escape::Added`]) links into the holder's roots the roots its
     /// value may hold or have been read out of (a value read out of an object may be one it
-    /// holds), and an object holds the containers its constructor made, closed under links.
-    /// Without a link or a root from a project call, nothing is read out of a root that the
+    /// holds), and an object holds the parts its constructor made, closed under links. Without
+    /// a link, a root from a project call, or a part, nothing is read out of a root that the
     /// escapes do not keep already. Open past the budget.
     fn links(
         &self,
@@ -901,7 +901,7 @@ impl Recorder {
             }
         }
         let any_link = (self.escapes.iter()).any(|(_, var, how, _)| linking(*var, how));
-        if !any_link && self.allocs.iter().all(|a| a.returns.is_empty()) {
+        if !any_link && (self.allocs.iter()).all(|a| a.returns.is_empty() && a.of.is_none()) {
             return Answer::Known(links);
         }
         let own = self.own_roots();
