@@ -685,12 +685,26 @@ pub(crate) fn origins_of<'i>(
     let mut slots: Vec<Option<(&str, &str)>> = Vec::new();
     let mut shared = false;
     // Whether `v` holds an object the function makes, through copies of the reference: one it
-    // stores in an item is held by that item alone.
-    let source = |mut v: VarId| loop {
-        match defs.get(&v).map(|i| source_of(i)) {
-            Some(Source::Same(w)) => v = w,
-            found => return found,
-        }
+    // stores in an item is held by that item alone. Each value's answer is kept, so a chain of
+    // copies is walked once, however many of its values are asked.
+    let sources: std::cell::RefCell<FxHashMap<VarId, Option<Source<'i>>>> = Default::default();
+    let source = |v: VarId| {
+        let mut chain = Vec::new();
+        let mut at = v;
+        let found = loop {
+            if let Some(&known) = sources.borrow().get(&at) {
+                break known;
+            }
+            chain.push(at);
+            match defs.get(&at).map(|i| source_of(i)) {
+                Some(Source::Same(w)) => at = w,
+                found => break found,
+            }
+        };
+        sources
+            .borrow_mut()
+            .extend(chain.into_iter().map(|c| (c, found)));
+        found
     };
     let fresh = |v: VarId| matches!(source(v), Some(Source::New | Source::Copy(_)));
     while let Some(((var, part, at), key)) = work.pop() {
