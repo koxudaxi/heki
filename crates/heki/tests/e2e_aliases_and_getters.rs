@@ -658,9 +658,13 @@ class Order(BaseOrder):
 
 def same(order: Order) -> Order:
     return order
+
+
+def options_of(order: Order) -> list[int]:
+    return order.data["options"]
 "#;
 
-const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order, same
+const ENTRY_GETTER_USES: &str = r#"from pkg.model import Order, options_of, same
 
 
 def via_property(o: Order) -> None:
@@ -710,12 +714,17 @@ def via_same(o: Order) -> None:
 
 def via_default(o: Order) -> None:
     o.default_options().append(1)
+
+
+def via_function(o: Order) -> None:
+    options_of(o).append(1)
 "#;
 
 /// A getter returning the entry under a constant key of the container an attribute holds
 /// (`return self.data["options"]`) hands out that entry: a change of what it returns is a write
 /// inside an item of the attribute, as the direct change is, with its certainty and under the
-/// entry's target, also on an object a function hands back (`same(o).opts`). Not a getter
+/// entry's target, also on an object a function hands back (`same(o).opts`) and through a
+/// function returning the entry of its parameter (`options_of(o)`). Not a getter
 /// returning a copy, a `cached_property` (its value can be replaced on the instance), one
 /// storing an entry before it returns what it read, nor one returning an entry of a dictionary
 /// it builds.
@@ -744,7 +753,8 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
             item(22),
             item(26),
             item(30),
-            item(46)
+            item(46),
+            item(54)
         ]
     );
     for d in &diags {
@@ -760,7 +770,7 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
     let lines: Vec<u64> = (diagnostics(&p, &[]).iter())
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
-    assert_eq!(lines, vec![5, 9, 13, 17, 22, 26, 30, 46]);
+    assert_eq!(lines, vec![5, 9, 13, 17, 22, 26, 30, 46, 54]);
     p.write(
         "pyproject.toml",
         &config(r#"'pkg.model.Order.data["other"]'"#),
@@ -768,7 +778,7 @@ fn a_getter_hands_out_an_entry_of_its_attribute() {
     assert_eq!(found(&diagnostics(&p, &[])), vec![]);
 }
 
-const NEW_ORDER_USES: &str = r#"from pkg.model import Order
+const NEW_ORDER_USES: &str = r#"from pkg.model import Order, options_of
 
 QUEUE: list[Order] = []
 
@@ -795,11 +805,24 @@ def kept_first() -> None:
     o = Order()
     QUEUE.append(o)
     o.options().append(1)
+
+
+def by_function() -> None:
+    o = Order()
+    options_of(o).append(1)
+    QUEUE.append(o)
+
+
+def kept_first_by_function() -> None:
+    o = Order()
+    QUEUE.append(o)
+    options_of(o).append(1)
 "#;
 
-/// A change through a getter of an entry of an object the function makes, while nothing else
-/// holds the object yet, constructs it (`fresh-objects = "allow"`), as the direct change and the
-/// property read do; once the object is kept, the change through the getter is reported.
+/// A change through a getter of an entry of an object the function makes (a method or a function
+/// returning the entry), while nothing else holds the object yet, constructs it
+/// (`fresh-objects = "allow"`), as the direct change and the property read do. Once the object
+/// is kept, the change through the getter is reported.
 #[test]
 fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     let p = Project::new("getters_entry_new_object");
@@ -812,12 +835,20 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     .write("pkg/views.py", NEW_ORDER_USES);
     assert_eq!(
         found(&diagnostics(&p, &[])),
-        vec![d(
-            "pkg/views.py",
-            27,
-            "MUT201",
-            r#"pkg.model.Order.data["options"]"#
-        )]
+        vec![
+            d(
+                "pkg/views.py",
+                27,
+                "MUT201",
+                r#"pkg.model.Order.data["options"]"#
+            ),
+            d(
+                "pkg/views.py",
+                39,
+                "MUT201",
+                r#"pkg.model.Order.data["options"]"#
+            ),
+        ]
     );
 }
 
