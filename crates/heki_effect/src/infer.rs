@@ -4952,8 +4952,28 @@ impl TypeCtx<'_> {
         self.member_on_one(recv, attr)
     }
 
-    /// A union holds only instances, so each lookup has a single receiver.
+    /// A union holds only instances, so each lookup has a single receiver. What it gives is open
+    /// where the classes of another `class` statement may give another member
+    /// ([`Self::alike_on_paths`]).
     fn member_on_one(&self, recv: &Ty, attr: &str) -> Step {
+        let step = self.member_read(recv, attr);
+        match self.alike_on_paths(recv, attr) {
+            true => step,
+            false => step.map(|t| t.map(|t| t.opened())),
+        }
+    }
+
+    /// Whether reading or calling `name` on `recv` finds the member on every MRO its class may
+    /// have through another `class` statement ([`ProjectDecls::found_alike_on_paths`]): the
+    /// facts heki keeps of a class defined in more than one statement are its last one's.
+    fn alike_on_paths(&self, recv: &Ty, name: &str) -> bool {
+        self.static_receiver(recv).is_none_or(|(class, skip_self, _)| {
+            (self.project).found_alike_on_paths(class, name, skip_self.then_some(class))
+        })
+    }
+
+    /// [`Self::member_on_one`] as the last `class` statements' classes give it.
+    fn member_read(&self, recv: &Ty, attr: &str) -> Step {
         let cx = self;
         match self.field_held(recv, attr) {
             Some(FieldHeld::Built(held)) => return item_ty(held.clone()),
@@ -5105,6 +5125,18 @@ impl<'e, 'a> Engine<'e, 'a> {
                     .map(|o| self.member_call(&Ty::Inst(o.clone()), method, call)),
             );
         }
+        // A class of another `class` statement may run another method: what the definition
+        // the last statements' classes find returns is one candidate, the result open.
+        let result = self.member_call_on_one(recv, method, call);
+        match self.cx.alike_on_paths(recv, method) {
+            true => result,
+            false => result.map(|t| t.opened()),
+        }
+    }
+
+    /// [`Self::member_call`] on a value of one class, as the last `class` statements' classes
+    /// give it.
+    fn member_call_on_one(&self, recv: &Ty, method: &str, call: Passed<'_>) -> Option<Ty> {
         let cx = self.cx;
         // A field holding a named object: the call calls it, binding no receiver.
         match self.cx.field_held(recv, method) {

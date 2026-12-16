@@ -1198,11 +1198,12 @@ pub struct ClassDecl {
     /// ([`is_unknown_base`]); a name the module does not bind (a builtin heki does not list) is
     /// left out.
     pub bases: Vec<String>,
-    /// The bases of the module's other `class` statements of the qualname that name other bases
-    /// than the last one (`if sys.platform == "linux": class Busy(Retry)`, else `class
-    /// Busy(Exception)`), each statement's as [`Self::bases`] holds them: the class is the one
-    /// the statement the module ran made ([`ProjectDecls::other_bases`]). A statement before one
-    /// the module body runs on every path is none of them.
+    /// The bases of the module's other `class` statements of the qualname that run, before the
+    /// last one (`if sys.platform == "linux": class Busy(Retry)`, else `class Busy(Exception)`),
+    /// each statement's as [`Self::bases`] holds them, also where they are the last one's: the
+    /// class is the one the statement the module ran made, with that statement's body
+    /// ([`ProjectDecls::other_bases`]). A statement under `if TYPE_CHECKING:` is none, nor is a
+    /// statement before one the module body runs on every path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_bases: Vec<Vec<String>>,
     /// The declared instance attribute types, `attr -> type`: annotations in the class body or
@@ -6041,8 +6042,10 @@ impl ProjectDecls {
                     }
                 }
                 // A class a type checker reads as a subclass may be one at run time: an
-                // instance of the base may be one of it.
-                for base in class.bases.iter().filter(|b| !is_unknown_base(b)) {
+                // instance of the base may be one of it. So may a class another of its `class`
+                // statements derives from the base.
+                let bases = class.bases.iter().chain(class.other_bases.iter().flatten());
+                for base in bases.filter(|b| !is_unknown_base(b)) {
                     subclasses
                         .entry(out.chase(base, Chase::Bases))
                         .or_default()
@@ -11917,10 +11920,13 @@ impl ProjectDecls {
     /// the first class whose body or methods bind `name` (`ClassDecl::members`) defines it.
     /// `None` when a plain class or instance attribute comes first (reading it runs nothing), a
     /// class on the way stores the name outside its body, a base outside the project comes
-    /// first (heki does not know what it binds), or none binds it. For a read or a call in the
-    /// code `asker` names.
+    /// first (heki does not know what it binds), none binds it, or a class along an MRO the
+    /// class may have through another `class` statement may bind it otherwise
+    /// ([`Self::found_alike_on_paths`]). For a read or a call in the code `asker` names.
     pub fn function_taken(&self, class: &str, name: &str, asker: Asker) -> Option<FuncKey> {
-        self.function_taken_along(&self.mro(class), name, asker)
+        (self.found_alike_on_paths(class, name, None))
+            .then(|| self.function_taken_along(&self.mro(class), name, asker))
+            .flatten()
     }
 
     /// Whether a test binds the member `name` again along the MRO of `class` past its body
@@ -12421,8 +12427,9 @@ impl ProjectDecls {
     /// Whether reading `attr` through `super()` in the project class `owner` runs one of the
     /// getters `keys` on every instance (R2): for the owner and each project subclass, what its
     /// MRO takes the name from after the owner ([`Self::function_taken`] from there) is one of
-    /// them, also when a subclass's MRO puts another class there; for a read in the code `asker`
-    /// names.
+    /// them, also when a subclass's MRO puts another class there, and every MRO the class may
+    /// have through another `class` statement finds it alike ([`Self::found_alike_on_paths`]);
+    /// for a read in the code `asker` names.
     pub(crate) fn super_getters_complete(
         &self,
         owner: &str,
@@ -12433,7 +12440,8 @@ impl ProjectDecls {
         let owner = self.canonical(owner);
         self.every_class_finds(&owner, keys, asker, |c| {
             let mro = self.mro(c);
-            after_owner(&mro, &owner)
+            (after_owner(&mro, &owner))
+                .filter(|_| self.found_alike_on_paths(c, attr, Some(&owner)))
                 .and_then(|at| self.function_taken_along(&mro[at..], attr, asker))
         })
     }
@@ -12708,6 +12716,43 @@ impl ProjectDecls {
                 !(orders[1..].iter()).any(|o| o.iter().any(|c| *c == through || is_unknown_base(c)))
             }
         }
+    }
+
+    /// Whether every MRO an instance of `class` may have at run time ([`Self::mros_on_paths`])
+    /// finds the member `name` in the class the last `class` statements' MRO finds it in, past
+    /// the class `past` where it holds it (`super()` in `past`; an MRO without it never runs
+    /// that code): along each, the first class whose body or methods bind the name, or that
+    /// has other `class` statements, is the same class, one with a single statement or outside
+    /// the project. Of a class defined in more than one statement heki keeps the body of the
+    /// last statement only (and finds a method by its name in any of them), so what reading or
+    /// calling the name runs and gives through such a class is no fact of every statement.
+    pub(crate) fn found_alike_on_paths(&self, class: &str, name: &str, past: Option<&str>) -> bool {
+        let OnPaths::Many(orders) = self.mros_on_paths(class, Chase::Reexports) else {
+            return true;
+        };
+        let decides = |c: &&String| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            self.own_method(c, name).is_some()
+                || self.class(c).is_none_or(|d| {
+                    !d.other_bases.is_empty()
+                        || d.members.contains(name)
+                        || d.attr_types.contains_key(name)
+                        || (d.attr_stores.binary_search_by(|(a, _)| (**a).cmp(name))).is_ok()
+                })
+        };
+        let past = past.map(|p| self.canonical(p));
+        let mut deciders = orders.iter().filter_map(|order| {
+            let from = match &past {
+                Some(p) => order.iter().position(|c| c == p)? + 1,
+                None => 0,
+            };
+            Some(order[from..].iter().find(decides))
+        });
+        let Some(first) = deciders.next() else {
+            return true;
+        };
+        first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
+            && deciders.all(|found| found == first)
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
@@ -13733,6 +13778,12 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let mut stated: FxHashSet<&str> = FxHashSet::default();
     // Resolve bases, class keywords, and annotations now that local names are known.
     for class in &semantic.classes {
+        // A class statement under `if TYPE_CHECKING:` never runs: a type checker may read it,
+        // but the class is the one a statement the module runs made.
+        let runs = !semantic.in_type_checking(class.span.start);
+        if !runs && stated.contains(class.qualname.as_str()) {
+            continue;
+        }
         // A module-level class statement evaluates its bases before it binds its own name: a
         // base named by an import that a later statement (this one, or one after it) rebinds
         // is the imported class (`from pkg.base import Parser`, then `class Parser(Parser)`).
@@ -13845,16 +13896,15 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }));
         // The entry the first pass made for every class statement.
         let c = decls.classes.entry(class.qualname.clone()).or_default();
-        // A class statement under `if TYPE_CHECKING:` never runs. One the module body runs on
-        // every path replaces the classes the statements before it made.
-        let runs = !semantic.in_type_checking(class.span.start);
+        // One the module body runs on every path replaces the classes the statements before it
+        // made. Another statement naming the same bases makes a class with another body.
         let again = runs && !stated.insert(class.qualname.as_str());
         let replaces =
             again && in_module_body && bindings.always_binds_at(&class.name, class.span.start);
         if replaces {
             c.other_bases.clear();
         }
-        if again && !replaces && c.bases != bases {
+        if again && !replaces {
             c.other_bases.push(std::mem::replace(&mut c.bases, bases));
         } else {
             c.bases = bases;
@@ -20890,7 +20940,9 @@ impl<'a> TypeCtx<'a> {
 
     /// The value reading `attr` on the instance `recv` (or on `super()`) gives when it reads a
     /// property ([`ProjectDecls::declared_property`]): its declared type, `typing.Self` bound to the
-    /// instance; `Some(None)` when it is not declared.
+    /// instance; `Some(None)` when it is not declared. Open where an MRO the class may have
+    /// through another `class` statement may find another member ([`Ty::opened`],
+    /// [`ProjectDecls::found_alike_on_paths`]).
     pub(crate) fn property_value(&self, recv: Recv<'_>, attr: &str) -> Option<Option<Val>> {
         let (class, skip_self) = match recv {
             Recv::Inst(class, _) | Recv::Exact(class) => (class, false),
@@ -20898,10 +20950,12 @@ impl<'a> TypeCtx<'a> {
             Recv::Ref(_) | Recv::Class(_) => return None,
         };
         let declared = self.project.declared_property(class, attr, skip_self)?;
+        let alike = (self.project).found_alike_on_paths(class, attr, skip_self.then_some(class));
         Some(
             declared
                 .and_then(|t| self.project.declared_ty(t))
                 .and_then(|t| t.bind_self(Some(&Ty::inst(class))))
+                .map(|t| if alike { t } else { t.opened() })
                 .and_then(|t| t.val()),
         )
     }
