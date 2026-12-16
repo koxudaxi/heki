@@ -1481,7 +1481,9 @@ impl ContractTarget {
     /// or from a base ([`Self::leaves`]): which class such an object is of is unknown, but which
     /// members the target names is not. A written-out name counts unless the exclusions take it
     /// from every class having it, so one no class has from project code (given by a base
-    /// outside the project, or by data) is matched by name, as without exclusions.
+    /// outside the project, or by data) is matched by name, as without exclusions. An `exclude`
+    /// entry names members of its own classes only, so the other classes of the family keep
+    /// every name, and only the classes of the entries are judged name by name.
     pub(crate) fn family_members<'a, 'd>(
         &self,
         members: &ClassMembers<'a>,
@@ -1494,13 +1496,19 @@ impl ContractTarget {
         if self.exclude.is_empty() {
             return members.of_family(decls, family);
         }
+        let (judged, whole): (Vec<&str>, Vec<&str>) =
+            family.partition(|c| self.exclude.iter().any(|e| e.classes.contains(*c)));
+        let mut out = members.of_family(decls, whole.into_iter());
         let keys = self.keys_told_apart();
-        let mut out = FamilyMembers::default();
         let mut taken: FxHashSet<&str> = FxHashSet::default();
-        for class in family {
+        let mut own: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+        for class in judged {
             for c in std::iter::once(class.to_owned()).chain(decls.ancestors_of(class)) {
                 out.any |= members.may_have_any(decls, &c);
-                for name in members.own_names(decls, &c) {
+                let names = own
+                    .entry(c)
+                    .or_insert_with_key(|c| members.own_names(decls, c));
+                for &name in &*names {
                     match self.leaves(&keys, class, name) {
                         true => out.names.insert(name),
                         false => taken.insert(name),
