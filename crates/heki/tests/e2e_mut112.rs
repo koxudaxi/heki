@@ -3011,8 +3011,10 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 /// global leaves the report, and so does a callee that may also return state kept elsewhere (an
 /// item of its `*args`, an attribute, a global it rebinds, an object another global holds that
 /// it stores in the item or hands `setdefault`) or what another call returns. So does a removal
-/// from a global the function rebinds first, one whose result the function keeps, and a `pop`
-/// a `dict` subclass replaces, in its body or after it.
+/// from a global the function rebinds first, one whose result the function keeps, a `pop` a
+/// `dict` subclass replaces, in its body or after it, a cache the callee fills with an object
+/// another global holds before reading it back, and a result the caller stores elsewhere before
+/// the removal.
 const REMOVED_FROM_THE_CACHE: &str = r#"from typing import cast
 
 _context = {}
@@ -3258,6 +3260,27 @@ def flush_bound(ip):
     hosts = _bound_hosts()
     _bound.pop("hosts", None)
     hosts.setdefault(ip, [])
+
+
+def _filled(fresh):
+    if fresh:
+        return {}
+    if "hosts" not in _context:
+        _context["hosts"] = _defaults["hosts"]
+    return _context["hosts"]
+
+
+def refill(fresh, ip):
+    hosts = _filled(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def rollover(path, ip):
+    hosts = _list_hosts(path)
+    _context["previous"] = hosts
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
 "#;
 
 const REMOVED_ELSEWHERE: &str = r#"from pkg.hosts import _list_hosts
@@ -3295,6 +3318,8 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
             d(s, 205, "render", "hosts"),
             d(s, 227, "flush", "hosts"),
             d(s, 245, "flush_bound", "hosts"),
+            d(s, 259, "refill", "hosts"),
+            d(s, 266, "rollover", "hosts"),
         ],
         "{diags:#?}"
     );

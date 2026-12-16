@@ -686,12 +686,13 @@ pub(crate) fn origins_of<'i>(
     let mut shared = false;
     // Whether `v` holds an object the function makes, through copies of the reference: one it
     // stores in an item is held by that item alone.
-    let fresh = |mut v: VarId| loop {
+    let source = |mut v: VarId| loop {
         match defs.get(&v).map(|i| source_of(i)) {
             Some(Source::Same(w)) => v = w,
-            found => return matches!(found, Some(Source::New | Source::Copy(_))),
+            found => return found,
         }
     };
+    let fresh = |v: VarId| matches!(source(v), Some(Source::New | Source::Copy(_)));
     while let Some(((var, part, at), key)) = work.pop() {
         if !seen.insert(((var, part, at), key)) {
             continue;
@@ -778,6 +779,21 @@ pub(crate) fn origins_of<'i>(
             }),
             Source::Unknown => {}
         }
+    }
+    // An object the function did not make, stored in the item, may be what a read of the item
+    // returns (`G["k"] = shared`, then `return G["k"]`): asked once, by the walk from the
+    // returns (only theirs is read).
+    let item_of = |c: VarId, key: Option<&str>, g: &str, k: &str| {
+        key == Some(k) && matches!(source(c), Some(Source::Held(Holder::Global(n))) if n == g)
+    };
+    if roots.iter().any(|r| r.2.is_some())
+        && let Some(Some((g, k))) = slots.first()
+    {
+        shared |= kept.iter().any(|(v, into)| {
+            (into.iter()).any(|(place, _, key)| {
+                matches!(place, Place::Object(c) if item_of(*c, *key, g, k)) && !fresh(*v)
+            })
+        });
     }
     out.known.held |= !slots.is_empty();
     out.held_in = match slots.split_first() {

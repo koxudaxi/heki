@@ -390,6 +390,14 @@ const REMOVING_METHODS: &[&str] = &[
     "__delitem__",
 ];
 
+/// Per item of a global (the global and the key), where a function removes it, and per copy
+/// root, where it stores the value somewhere ([`FnCheck::slot_removals`]).
+#[derive(Default)]
+struct Removals<'a> {
+    removals: FxHashMap<(&'a str, &'a str), Vec<(BlockId, usize)>>,
+    stores: FxHashMap<VarId, Vec<(BlockId, usize)>>,
+}
+
 /// One function: the values of its variables, to a fixpoint.
 struct FnCheck<'a, 'u> {
     u: &'u UnitCheck<'a>,
@@ -1258,11 +1266,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         self.shape.dominators().dominates(d, b) && self.f.block(d).exc_target.is_none()
     }
 
-    /// The removals of an item of a module global at a constant key in the function, with where
-    /// each runs: `G.pop("k")` whose result nothing reads, or `del G["k"]`, of a global the
-    /// function does not rebind, that is no instance of a project class and whose removal no
-    /// project method makes (a `dict` subclass's own `pop`).
-    fn slot_removals(&self) -> Vec<(&'a str, &'a str, (BlockId, usize))> {
+    /// The removals of an item of a module global at a constant key in the function, by the
+    /// global and the key, with where each runs: `G.pop("k")` whose result nothing reads, or
+    /// `del G["k"]`, of a global the function does not rebind, that is no instance of a project
+    /// class and whose removal no project method makes (a `dict` subclass's own `pop`). And where
+    /// the function stores each value somewhere, by its copy root.
+    fn slot_removals(&self) -> Removals<'a> {
         let rebound: FxHashSet<&str> = (self.live_insts())
             .filter_map(|i| match &i.kind {
                 InstKind::StoreGlobal { name, .. } => Some(name.as_str()),
@@ -1275,9 +1284,13 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             }
             _ => None,
         };
-        let mut out = Vec::new();
+        let mut out = Removals::default();
         for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
             for (j, inst) in block.insts.iter().enumerate() {
+                for (v, _) in ownership::stores(&inst.kind) {
+                    let at = out.stores.entry(self.shape.copy_root(v)).or_default();
+                    at.push((block.id, j));
+                }
                 let removed = match &inst.kind {
                     InstKind::SubscriptDelete {
                         obj,
@@ -1306,23 +1319,23 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                     && let Some(g) = global(obj)
                     && !project(obj)
                 {
-                    out.push((g, key, (block.id, j)));
+                    out.removals
+                        .entry((g, key))
+                        .or_default()
+                        .push((block.id, j));
                 }
             }
         }
         out
     }
 
-    /// Where the function removes, after the project call defining `root` (through copies), the
-    /// item of a global of this module that every callee of the call keeps the state it returns
-    /// in ([`ownership::LocalOrigins::held_in`]), among the `removals` ([`Self::slot_removals`]).
-    /// A change of the result that every path reaches through one of them changes an object
-    /// nothing else holds where it is borrowed; on the other paths the result is a new object.
-    fn releases(
-        &self,
-        root: VarId,
-        removals: &[(&'a str, &'a str, (BlockId, usize))],
-    ) -> Vec<(BlockId, usize)> {
+    /// Where the function removes, after the project call defining `root` (through copies) and
+    /// before every store of the result, the item of a global of this module that every callee of
+    /// the call keeps the state it returns in ([`ownership::LocalOrigins::held_in`]), among the
+    /// `removals` ([`Self::slot_removals`]). A change of the result that every path reaches
+    /// through one of them changes an object nothing else holds where it is borrowed; on the
+    /// other paths the result is a new object.
+    fn releases(&self, root: VarId, removals: &Removals<'a>) -> Vec<(BlockId, usize)> {
         let (Some(o), Def::Inst(b, i)) = (self.own.get(&root), self.shape.def(root)) else {
             return Vec::new();
         };
@@ -1341,13 +1354,17 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             return Vec::new();
         };
         let call_at = (b, i as usize);
-        (removals.iter())
-            .filter(|(g, k, at)| {
-                (*g, *k) == (slot.global.as_str(), slot.key.as_str())
-                    && self.runs_before(call_at, *at)
-            })
-            .map(|(_, _, at)| *at)
-            .collect()
+        let stores = removals.stores.get(&root).map_or(&[][..], Vec::as_slice);
+        (removals
+            .removals
+            .get(&(slot.global.as_str(), slot.key.as_str()))
+            .into_iter())
+        .flatten()
+        .filter(|at| {
+            self.runs_before(call_at, **at) && stores.iter().all(|s| self.runs_before(**at, *s))
+        })
+        .copied()
+        .collect()
     }
 
     fn report(&self, out: &mut Vec<Diagnostic>) {
