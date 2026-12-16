@@ -7802,16 +7802,14 @@ impl<'a> Extractor<'a> {
             let starts = (self.f.blocks.iter().flat_map(|b| &b.insts))
                 .filter_map(|i| self.changed_container(&i.kind));
             let mut reached = FxHashSet::default();
-            let inputs = |v: VarId, next: &mut Vec<VarId>| match self.shape.def(v) {
-                Def::Phi(b, i) => {
+            let inputs = |v: VarId, next: &mut Vec<VarId>| {
+                if let Def::Phi(b, i) = self.shape.def(v) {
                     let phi = &self.f.block(b).phis[i as usize];
                     next.extend(phi.incoming.iter().map(|&(_, x)| x));
                 }
-                Def::Inst(..) => next.extend(match self.shape.inst(v).map(|i| &i.kind) {
-                    Some(InstKind::Copy { src, .. }) => Some(*src),
-                    _ => None,
-                }),
-                Def::Param | Def::None => {}
+                if let Some(InstKind::Copy { src, .. }) = self.shape.inst(v).map(|i| &i.kind) {
+                    next.push(*src);
+                }
             };
             let walked = reach(&self.walk_budget, starts, inputs, |v| {
                 reached.insert(v);
