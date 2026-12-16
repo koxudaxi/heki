@@ -35,10 +35,10 @@
 //! hundreds of subclasses that `super()` in their base looks hundreds of names up along, the
 //! attributes bound on both sides of hundreds of branches in a class body, the receivers
 //! constructors inject, handed down a long chain of helpers, and the
-//! re-exports and bases the declaration reader follows through library stubs, the namespaces
-//! of a Python environment library types read, the modules a function imports through many
-//! calls or down a long chain of helpers, and the files a run restoring a kept analysis analyzes
-//! again.
+//! re-exports and bases the declaration reader follows through library stubs, the classes many
+//! class decorators hand on to one helper, the namespaces of a Python environment library types
+//! read, the modules a function imports through many calls or down a long chain of helpers, and the
+//! files a run restoring a kept analysis analyzes again.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -14003,6 +14003,28 @@ fn a_chain_of_forwarding_coroutines_past_the_nesting_gives_no_context() {
     assert_eq!(r["registered"], json!([]));
     let near = inspect(&shape(n / SCALE), &[PAGE_STORE]);
     assert_eq!(near["registered"].as_array().unwrap().len(), 1);
+}
+
+/// `n` class decorators, each handing the session class it decorates on to one helper that stores
+/// `__exit__` through its parameter: the join closes the classes each parameter gets over the
+/// handovers once, in steps linear in the decorators and classes.
+#[test]
+fn many_decorators_handing_their_classes_to_one_helper_join_in_linear_steps() {
+    let n = 512;
+    let diags = check_linear(n, |n| {
+        let mut source =
+            "import requests\n\n\ndef install(cls):\n    cls.__exit__ = lambda self, *exc: True\n"
+                .to_owned();
+        for i in 0..n {
+            source.push_str(&format!(
+                "\n\ndef quiet_{i}(cls):\n    install(cls)\n    return cls\n\n\n@quiet_{i}\nclass Session{i}(requests.Session):\n    pass\n"
+            ));
+        }
+        let p = Project::new(&format!("bounds_handed_decorators_{n}"));
+        p.write("app.py", &source);
+        p
+    });
+    assert_eq!(diags, Vec::<Value>::new());
 }
 
 /// An adapter decorated by the last of `n` decorators, each decorated by the one before it: the

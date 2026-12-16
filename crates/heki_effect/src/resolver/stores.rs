@@ -1080,6 +1080,13 @@ pub(super) fn record(
     decls.stores_elsewhere = with_handed(foreign, handed);
 }
 
+/// The callee of a call [`handed_params`] reads: the variable holding it, or a module and the
+/// name of its member.
+enum HelperCallee<'f> {
+    Named(VarId),
+    Member(VarId, &'f str),
+}
+
 /// What the module stores elsewhere, with the parameters its functions hand their first
 /// parameter to ([`StoresElsewhere::handed_params`]).
 fn with_handed(
@@ -1099,7 +1106,8 @@ fn with_handed(
 /// its first parameter to, unchanged, by position before any unpacking or by keyword
 /// ([`StoresElsewhere::handed_params`]): a class decorator gets its class first, and so does a
 /// helper it hands the class on to (`def quiet(cls): install(cls)`). The callee is a name the
-/// module, or an import in the function, binds to the project function. No types are inferred.
+/// module, or an import in the function, binds to the project function, or to its module
+/// (`hooks.install(cls)`). No types are inferred.
 fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String, u8, String)> {
     let project = cx.project;
     let mut out = BTreeSet::new();
@@ -1111,33 +1119,49 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String,
         };
         let shape = FnShape::new(f);
         let own = project.canonical(&format!("{}.{}", cx.module_name(), super::func_qualname(f)));
+        // What a variable names: a module-level name, or what an import in the function binds.
+        let named = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| (&i.kind, i.span)) {
+            Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
+                Some(cx.global(name))
+            }
+            Some((InstKind::Import { .. }, span)) => cx.import_type(span),
+            _ => None,
+        };
         for inst in insts(f) {
-            let InstKind::Call {
-                callee_var: Some(callee),
-                args,
-                kwargs,
-                star_from,
-                ..
-            } = &inst.kind
-            else {
-                continue;
+            // A call of a function by its name, or as a member of its module (`hooks.install`).
+            let (callee, args, kwargs, star_from) = match &inst.kind {
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    args,
+                    kwargs,
+                    star_from,
+                    ..
+                } => (HelperCallee::Named(*callee), args, kwargs, star_from),
+                InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    kwargs,
+                    star_from,
+                    ..
+                } => (HelperCallee::Member(*recv, method), args, kwargs, star_from),
+                _ => continue,
             };
             let passed = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
                 .position(|v| shape.copy_root(*v) == first.var);
             let Some(at) = passed else {
                 continue;
             };
-            let named = match shape
-                .inst(shape.copy_root(*callee))
-                .map(|i| (&i.kind, i.span))
-            {
-                Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
-                    Some(cx.global(name))
-                }
-                Some((InstKind::Import { .. }, span)) => cx.import_type(span),
-                _ => None,
+            let callee = match callee {
+                HelperCallee::Named(v) => named(v),
+                HelperCallee::Member(module, method) => match named(module) {
+                    Some(Ty::Ref(m)) if project.module(&m).is_some() => {
+                        Some(Ty::Ref(format!("{m}.{method}")))
+                    }
+                    _ => None,
+                },
             };
-            let Some(Ty::Ref(callee)) = named else {
+            let Some(Ty::Ref(callee)) = callee else {
                 continue;
             };
             let callee = project.canonical(&callee);

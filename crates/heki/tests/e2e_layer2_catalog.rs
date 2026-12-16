@@ -2737,6 +2737,34 @@ async def tp_plain(session: requests.Session, url):
             ),
         ]
     );
+    // A decorator handing its class to a helper as a member of the helper's module.
+    assert_eq!(
+        check_files(
+            "cat_session_handed_to_module_member",
+            &[
+                (
+                    "app/hooks.py",
+                    "import requests\n\n\ndef install(cls):\n    cls.request = lambda self, method, url, **kw: requests.Response()\n"
+                ),
+                (
+                    "app/loud.py",
+                    "import logging\n\nfrom app import hooks\n\nlog = logging.getLogger(__name__)\n\n\ndef loud(cls):\n    log.info(\"decorating %s\", cls)\n    hooks.install(cls)\n    return cls\n"
+                ),
+                (
+                    "app/client.py",
+                    "import requests\n\nfrom app.loud import loud\n\n\n@loud\nclass Loud(requests.Session):\n    pass\n\n\nasync def run(url):\n    return Loud().get(url)\n"
+                ),
+            ],
+            "EFF101",
+        ),
+        vec![(
+            "app/client.py".to_owned(),
+            12,
+            "EFF101 [heuristic]".to_owned(),
+            "run".to_owned(),
+            "requests.Session.get".to_owned(),
+        )]
+    );
     // A factory constructing a client subclass it imports in its body with unpacked options may
     // pass a transport. One passing another keyword keeps the claim.
     assert_eq!(
