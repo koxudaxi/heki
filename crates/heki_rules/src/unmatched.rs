@@ -1577,6 +1577,8 @@ fn unmatched_attributes<'a>(
     if named_at_run_time {
         return Ok(Vec::new());
     }
+    // What the table selects after all its `exclude` entries.
+    let selects = (writes.iter()).any(|&(t, c, n, k)| t.matches_entry(c, n, k));
     let lacking = lacking_alternatives(table.attributes_glob(), &writes);
     if !lacking.is_empty() {
         let (alternatives, them) = match lacking.len() {
@@ -1584,21 +1586,25 @@ fn unmatched_attributes<'a>(
             _ => ("alternatives", "they name"),
         };
         let quoted = listed(&lacking, |a| format!("`{a}`"));
-        // The other alternatives name members: the table selects them.
         return Ok(found(Unselected {
             why: format!(
                 "names no attribute through the `attributes` {alternatives} {quoted}: no member of the classes it selects is one {them}"
             ),
-            selects: true,
+            selects,
         }));
     }
     // Each target holds the table's `exclude` entries, in order.
-    for (j, written) in table.exclude.iter().enumerate() {
-        if !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k)) {
-            return Ok(found(Unselected::excluding_nothing(written.text())));
-        }
+    let removes_nothing =
+        |j: usize| !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
+    if let Some((_, written)) =
+        (table.exclude.iter().enumerate()).find(|(j, _)| removes_nothing(*j))
+    {
+        return Ok(found(Unselected::excluding_nothing(
+            written.text(),
+            selects,
+        )));
     }
-    if (writes.iter()).all(|&(t, c, n, k)| !t.matches_entry(c, n, k)) {
+    if !selects {
         return Ok(found(Unselected::nothing(
             "selects nothing after `exclude`".to_owned(),
         )));
