@@ -98,10 +98,12 @@ It does not report:
   raise ...`) leaves the parameter borrowed.
 - a project call's result that the function takes out of the cache it came from before the
   change: every way the callee returns held state is the item of a module global at one constant
-  key, read there (`_cache["hosts"]`, `_cache.get("hosts")`) or stored there before the return,
-  and the function, in the same module, removes that item (`_cache.pop("hosts", None)`,
-  `del _cache["hosts"]`) after the call and before the change on every path. Nothing else holds
-  the object then.
+  key, read there (`_cache["hosts"]`, `_cache.get("hosts")`) or an object the callee makes and
+  stores there before the return, and the function, in the same module, removes that item
+  (`_cache.pop("hosts", None)` keeping nothing of what it removes, `del _cache["hosts"]`) after
+  the call and before the change on every path. Nothing else holds the object then. A global the
+  function rebinds, or one holding an instance of a project class (whose `pop` may keep the
+  item), removes nothing here.
 - a new object the function stores in other state before the paths meet
   (`rows = table[key] = []`, `table.setdefault(key, rows)`, `if "s" not in opts: opts["s"] = {}`
   before `opts["s"]["x"] = 1`): it is that state's on every path.
