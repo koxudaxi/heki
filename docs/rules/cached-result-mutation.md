@@ -91,7 +91,7 @@ set that a cached function returned:
   of it with another value, what a method call, an attribute or item read, iteration, an
   operator, `await`, or `with` gives from it, a display holding it (an unpacking takes the item
   at its position), a list it is appended to (as a comprehension's elements are), what a call of
-  a builtin or library function or method gives when handed it (`next(iter(...))`,
+  a builtin or library function or class gives when handed it (`next(iter(...))`,
   `enumerate`, `getattr`), and a closure cell a lambda or nested function reads, until a true
   test of an ordinary class that leaves only its instances decides its class
   (`if not isinstance(p, Provider): p = Provider()` too). Class patterns of several classes
