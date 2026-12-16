@@ -17645,6 +17645,50 @@ fn cm_chain_takes_linear_steps() {
     assert_eq!(reports[0]["related"].as_array().unwrap().len(), 8);
 }
 
+/// A coroutine entering a manager `n` times, through a copy of a name it rebinds on some paths
+/// to the result of a `contextmanager` generator before each `with` (`if flags[i]: cm =
+/// opened(i)`): the results it enters are found in one walk over the merges, not one per `with`.
+fn entered_managers(n: usize) -> Project {
+    let mut lines = [
+        "import time",
+        "from contextlib import contextmanager",
+        "",
+        "",
+        "@contextmanager",
+        "def opened(i):",
+        "    time.sleep(i)",
+        "    yield i",
+        "",
+        "",
+        "async def run(flags):",
+        "    cm = opened(0)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 1..n {
+        lines.extend([
+            format!("    if flags[{i}]:"),
+            format!("        cm = opened({i})"),
+            format!("    alias{i} = cm"),
+            format!("    with alias{i}:"),
+            "        pass".to_owned(),
+        ]);
+    }
+    let p = Project::new(&format!("bounds_entered_managers_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn managers_a_coroutine_enters_through_merges_are_found_in_one_walk() {
+    let found = check_linear(400, entered_managers);
+    let reports: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    assert_eq!(reports.len(), 1, "{found:#?}");
+}
+
 /// `n` project context managers entering each other in a ring with no task scope, and a
 /// generator yielding inside one: the least fixpoint holds none, so no report.
 fn cm_cycle(n: usize) -> Project {
