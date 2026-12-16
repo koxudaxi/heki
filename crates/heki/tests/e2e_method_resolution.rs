@@ -2958,6 +2958,7 @@ fn a_method_two_classes_of_a_union_share_runs_on_either() {
 /// that class, also as a member of a union: a method it runs calls no subclass's override of
 /// another method. A binding of a value that may be a subclass's instance keeps them.
 const BOUND_ON_PATHS: &str = r#"import io
+from io import StringIO
 
 
 class TruncatingStringIO(io.StringIO):
@@ -2991,6 +2992,12 @@ def render(text: str, limit: int | None) -> str:
     return stream.getvalue()
 
 
+def render_imported(text: str, limit: int | None) -> str:
+    stream = StringIO() if limit is None else TruncatingStringIO()
+    stream.write(text)
+    return stream.getvalue()
+
+
 def render_same(text: str, initial: str | None) -> str:
     if initial is None:
         stream = TruncatingStringIO()
@@ -3020,6 +3027,10 @@ def render_backed(text: str, file: io.BufferedWriter | None) -> str:
 
 async def handle(text: str) -> str:
     return render(text, 100)
+
+
+async def handle_imported(text: str) -> str:
+    return render_imported(text, 100)
 
 
 async def handle_same(text: str) -> str:

@@ -11594,8 +11594,8 @@ impl<'a> Extractor<'a> {
                             // that class, exactly it when the receiver holds one so. The
                             // caller's own parameter keeps no class: its callers decide.
                             if !members.is_empty()
-                                && let RunsOn::Member(member) =
-                                    self.runs_on(&members, key, call.method)
+                                && let Some(name) = call.method
+                                && let RunsOn::Member(member) = self.runs_on(&members, key, name)
                                 && !matches!(recv.param, Some((_, None)))
                             {
                                 recv.class = Some(self.cx.project.lineage(&member.class, false));
@@ -12079,11 +12079,7 @@ impl<'a> Extractor<'a> {
                 // binds from another class) runs on another object, or on any receiver, unless
                 // the receiver's class is a protocol, whose implementations derive from nothing.
                 let provider = match (class_of(bc), &members[..]) {
-                    (_, [_, ..]) => match self.runs_on(&members, &bc.callee, call.method) {
-                        RunsOn::Member(member) => Some(project.lineage(&member.class, true)),
-                        RunsOn::Override(class) => Some(project.lineage(&class, false)),
-                        RunsOn::Several => None,
-                    },
+                    (_, [_, ..]) => self.member_provider(&members, bc, call),
                     (Some(c), []) if !in_line(c) => {
                         let provider = project.lineage(&format!("{}.{}", c.0, c.1), false);
                         (provider.derives_from(&line) || project.is_protocol(class))
@@ -12155,23 +12151,14 @@ impl<'a> Extractor<'a> {
             .collect()
     }
 
-    /// What a call of `method` on a receiver holding an instance of one of `members`
+    /// What a call of `name` on a receiver holding an instance of one of `members`
     /// ([`Self::receiver_members`]) runs the function `key` on: an instance of the one member
     /// whose own MRO finds it for the name (also through a class-body assignment, `flush =
     /// close`), or of a subclass of the one member whose subclasses' overrides hold it. A
-    /// function several members may run, every target of a call naming no method, and every
-    /// target of a call on a member whose targets heki does not list (a method bound after the
-    /// body, a callable an instance attribute holds) runs on any of them. A member with no
-    /// attribute of the name runs none.
-    fn runs_on<'m>(
-        &self,
-        members: &'m [UnionMember],
-        key: &FuncKey,
-        method: Option<&str>,
-    ) -> RunsOn<'m> {
-        let Some(name) = method else {
-            return RunsOn::Several;
-        };
+    /// function several members may run, and every target of a call on a member whose targets
+    /// heki does not list (a method bound after the body, a callable an instance attribute
+    /// holds), runs on any of them. A member with no attribute of the name runs none.
+    fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
         let project = self.cx.project;
         let lacks = |m: &&UnionMember| {
             let mro = &project.lineage(&m.class, true).mro;
@@ -12208,6 +12195,22 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The provider of `bc` on a receiver holding an instance of one of `members`: the class it
+    /// runs on ([`Self::runs_on`]), none for a call naming no method.
+    fn member_provider(
+        &self,
+        members: &[UnionMember],
+        bc: &BoundCallee,
+        call: &Call<'_>,
+    ) -> Option<SharedLine> {
+        let project = self.cx.project;
+        match self.runs_on(members, &bc.callee, call.method?) {
+            RunsOn::Member(member) => Some(project.lineage(&member.class, true)),
+            RunsOn::Override(class) => Some(project.lineage(&class, false)),
+            RunsOn::Several => None,
+        }
+    }
+
     /// [`Self::dispatch`] of a call on a receiver holding an instance of one of several classes
     /// `members` no single class covers: on a parameter of the caller as itself, each callee
     /// runs only on an instance of the class it runs on ([`Self::runs_on`]).
@@ -12217,17 +12220,12 @@ impl<'a> Extractor<'a> {
         callees: &[BoundCallee],
         members: &[UnionMember],
     ) -> Option<Box<Dispatch>> {
-        let project = self.cx.project;
         let (param, field) = call.recv.as_ref()?.param.as_ref()?;
-        let provider = |bc: &BoundCallee| match self.runs_on(members, &bc.callee, call.method) {
-            RunsOn::Member(member) => Some(project.lineage(&member.class, true)),
-            RunsOn::Override(class) => Some(project.lineage(&class, false)),
-            RunsOn::Several => None,
-        };
         let providers: Vec<(u16, SharedLine)> = (0u16..)
             .zip(callees)
-            .filter_map(|(i, bc)| Some((i, provider(bc)?)))
+            .filter_map(|(i, bc)| Some((i, self.member_provider(members, bc, call)?)))
             .collect();
+
         (!providers.is_empty()).then(|| {
             Box::new(Dispatch {
                 providers,

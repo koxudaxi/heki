@@ -403,8 +403,7 @@ fn joined_exact_classes<'f>(
         match &facts[v.0 as usize] {
             Fact::Known(Ty::Inst(o)) => Some(std::slice::from_ref(o)),
             Fact::Known(Ty::Union(os)) => Some(os),
-            Fact::Unknown => None,
-            Fact::Unset | Fact::Known(_) => Some(&[]),
+            other => (!matches!(other, Fact::Unknown)).then_some(&[][..]),
         }
     };
     let mut joined: FxHashMap<VarId, Vec<&'f str>> = FxHashMap::default();
