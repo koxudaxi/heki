@@ -5159,7 +5159,7 @@ pub struct ProjectDecls {
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
-    first_definitions: KeptAnswers<(Chase, String, String, bool), Option<FuncKey>>,
+    first_definitions: KeptAnswers<(Chase, String, String, bool), (Own, Option<FuncKey>)>,
     /// The answers of [`Self::family_private`] so far, by class; cleared with the indexes.
     private_families: KeptAnswers<String, bool>,
     /// The answers of [`Self::super_definitions`] so far, by owner, name, and asker; cleared with
@@ -10653,9 +10653,8 @@ impl ProjectDecls {
     }
 
     /// The first project definition of `name` along the MRO of `class` with the bases chased
-    /// as `how` says, past `class` itself with `skip_self`. The answer is kept as the MRO is
-    /// ([`Self::forget_class_reads`]): the call sites of a method a class takes from far up a
-    /// long chain of bases walk the chain once.
+    /// as `how` says, past `class` itself with `skip_self` ([`Self::first_lookup`]): a candidate
+    /// of the lookup, also past a binding heki does not name.
     fn first_definition(
         &self,
         class: &str,
@@ -10663,31 +10662,53 @@ impl ProjectDecls {
         skip_self: bool,
         how: Chase,
     ) -> Option<FuncKey> {
+        self.first_lookup(class, name, skip_self, how).1
+    }
+
+    /// Whether the first class along the MRO of `class` (past it with `skip_self`) binding `name`
+    /// binds it to an object the lookup of a `def` does not name ([`Self::first_lookup`]): a call
+    /// may then run another object than the definition found.
+    pub(crate) fn binds_unnamed(&self, class: &str, name: &str, skip_self: bool) -> bool {
+        let (own, _) = self.first_lookup(class, name, skip_self, Chase::Reexports);
+        matches!(own, Own::Named | Own::Member(..) | Own::Other)
+    }
+
+    /// The first binding of `name` along the MRO of `class` with the bases chased as `how` says,
+    /// past `class` itself with `skip_self` ([`Self::first_binding`]), and the first project
+    /// definition along it: the method that binding holds, or where the binding names no method
+    /// the first `def` of the name, a candidate an object heki does not name may come from (a
+    /// `def` the body wraps again, one a binding on some paths leaves bound). The answer is kept as the MRO is
+    /// ([`Self::forget_class_reads`]): the call sites of a method a class takes from far up a
+    /// long chain of bases walk the chain once.
+    fn first_lookup(
+        &self,
+        class: &str,
+        name: &str,
+        skip_self: bool,
+        how: Chase,
+    ) -> (Own, Option<FuncKey>) {
         let key = (how, self.canonical(class), name.to_owned(), skip_self);
         self.kept(&self.first_definitions, key, || {
             let budget = Budget::unmetered(FIRST_DEFINITION_OWNER);
             // Unmetered: one step per class of the MRO, once per class and name.
             let mro = self.mro_with(class, how);
-            let classes = (mro.iter().skip(usize::from(skip_self))).inspect(|_| {
-                budget.take(1);
-            });
-            self.first_binding(classes, name).method()
+            let classes = || mro.iter().skip(usize::from(skip_self));
+            let own = self.first_binding(classes().inspect(|_| _ = budget.take(1)), name);
+            let found = match &own {
+                Own::Method(k) => Some(k.clone()),
+                _ => classes().find_map(|c| self.own_method(c, name)),
+            };
+            (own, found)
         })
     }
 
     /// The binding of `name` the first class along `classes` (an MRO, or the part of one after
     /// a class) that binds it has ([`Self::own_binding`]): [`Own::Unbound`] when none does.
-    fn first_binding<'c>(&self, mut classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
-        let own = (classes.by_ref())
+    fn first_binding<'c>(&self, classes: impl Iterator<Item = &'c String>, name: &str) -> Own {
+        classes
             .map(|c| self.own_binding(c, name))
             .find(|own| *own != Own::Unbound)
-            .unwrap_or(Own::Unbound);
-        // A binding that names no method may leave a later definition to a reader taking every
-        // candidate (`MUT111`): what the lookup read depends on the classes up to that one.
-        if !matches!(own, Own::Method(_)) {
-            let _ = classes.find_map(|c| self.own_method(c, name));
-        }
-        own
+            .unwrap_or(Own::Unbound)
     }
 
     /// The type a declaration names (an annotation, or a type stored in the declarations), with
@@ -12005,10 +12026,10 @@ impl ProjectDecls {
             Callee::Project(keys, _) => &keys[..],
             _ => &[],
         };
-        match self.first_definition(class, method, false, Chase::Reexports) {
-            Some(found) => keys.contains(&found),
+        match self.first_lookup(class, method, false, Chase::Reexports) {
+            (Own::Method(found), _) => keys.contains(&found),
             // A class binding the name to named objects runs them.
-            None if let Some(alias) = self.class_aliases(class, method, asker) => {
+            (Own::Named, _) if let Some(alias) = self.class_aliases(class, method, asker) => {
                 let runs = |fqn: &str| {
                     let named = self.object_named(fqn, asker);
                     match self.symbol(&named) {
@@ -12025,7 +12046,9 @@ impl ProjectDecls {
                     && alias.partial.is_none_or(|p| runs(&p.callable))
                     && alias.defined.as_deref().is_none_or(runs)
             }
-            None => match self.inherited_external(&mro, method, false, kb) {
+            // A binding heki does not name may hold any object.
+            (Own::Named | Own::Member(..) | Own::Other, _) => false,
+            (Own::Unbound, _) => match self.inherited_external(&mro, method, false, kb) {
                 // An instance without the method raises at the call: it never returns from it.
                 Inherited::Absent => true,
                 other => matches!(
@@ -19012,10 +19035,13 @@ impl<'a> TypeCtx<'a> {
                         self.asker(),
                     )
             }
-            Recv::Ref(owner) if self.project.is_project_class(owner) => !self.project.call_rebound(
-                &format!("{}.{method}", self.project.canonical(owner)),
-                self.asker(),
-            ),
+            Recv::Ref(owner) if self.project.is_project_class(owner) => {
+                !self.project.binds_unnamed(owner, method, false)
+                    && !self.project.call_rebound(
+                        &format!("{}.{method}", self.project.canonical(owner)),
+                        self.asker(),
+                    )
+            }
             Recv::Ref(owner) => match self.followed_class(owner, method) {
                 Some(declared) => (self.project).instance_targets_complete(
                     (&declared, LookupOn::Instance),
@@ -19041,6 +19067,7 @@ impl<'a> TypeCtx<'a> {
                 !self
                     .project
                     .lookup_rebound(&mro[after..], method, self.asker())
+                    && !self.project.binds_unnamed(&owner, method, true)
                     && !matches!(callee, Callee::External(symbol) if self.runs_replaced(&owner, symbol))
             }
         }

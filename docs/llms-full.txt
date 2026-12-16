@@ -12184,16 +12184,17 @@ resolve is not followed:
 - a value of type `Any`, or an unannotated parameter;
 - a method name computed at run time;
 - a call with more than eight possible overrides;
-- a method name a class along the MRO binds in its body, before any class defining it, to an
-  object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths
-  only). A name bound to a method of a class of the module (`flush = close`,
-  `fetch = Client.fetch`) runs that method, and a binding under `if TYPE_CHECKING:` binds
-  nothing;
 - a method no project class along a class's MRO defines, when a base of the class is a value
   heki cannot name where its class statement runs (`class Derived(base)` with `base` a
   parameter, a local, or a call's result), which may define it; such a class is no subclass of
   any project class either;
 - a function outside the checked files that the catalog does not list.
+
+A method name a class along the MRO binds in its body, before any class defining it, to an
+object heki does not name (`flush = build()`, a lambda, an import, a binding on some paths only)
+leaves the definition after it one candidate of the call, with no exact claim. A name bound to a
+method of a class of the module (`flush = close`, `fetch = Client.fetch`) runs that method, and a
+binding under `if TYPE_CHECKING:` binds nothing.
 
 Two more cases stay quiet by design:
 
