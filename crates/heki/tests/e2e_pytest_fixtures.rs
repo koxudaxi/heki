@@ -1272,7 +1272,10 @@ class TestStored:
 
 #[test]
 fn a_class_fixture_overriding_a_module_one_gets_the_module_one() {
-    let p = project("pytest_fixtures_class_override", "[project]\nname = \"t\"\n");
+    let p = project(
+        "pytest_fixtures_class_override",
+        "[project]\nname = \"t\"\n",
+    );
     p.write("tests/test_local.py", CLASS_OVERRIDES);
     assert_eq!(reports(&p), []);
 }
