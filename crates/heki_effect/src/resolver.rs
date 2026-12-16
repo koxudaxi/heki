@@ -11920,12 +11920,23 @@ impl ProjectDecls {
     /// the first class whose body or methods bind `name` (`ClassDecl::members`) defines it.
     /// `None` when a plain class or instance attribute comes first (reading it runs nothing), a
     /// class on the way stores the name outside its body, a base outside the project comes
-    /// first (heki does not know what it binds), none binds it, or a class along an MRO the
-    /// class may have through another `class` statement may bind it otherwise
-    /// ([`Self::found_alike_on_paths`]). For a read or a call in the code `asker` names.
+    /// first (heki does not know what it binds), or none binds it. For a read or a call in the
+    /// code `asker` names.
     pub fn function_taken(&self, class: &str, name: &str, asker: Asker) -> Option<FuncKey> {
+        self.function_taken_along(&self.mro(class), name, asker)
+    }
+
+    /// [`Self::function_taken`] where every MRO the class may have through another `class`
+    /// statement takes the name alike ([`Self::found_alike_on_paths`]): the function every
+    /// instance of the class runs.
+    pub(crate) fn function_taken_on_every_path(
+        &self,
+        class: &str,
+        name: &str,
+        asker: Asker,
+    ) -> Option<FuncKey> {
         (self.found_alike_on_paths(class, name, None))
-            .then(|| self.function_taken_along(&self.mro(class), name, asker))
+            .then(|| self.function_taken(class, name, asker))
             .flatten()
     }
 
@@ -12395,8 +12406,9 @@ impl ProjectDecls {
     /// Whether reading `attr` on every instance of the project class `class` or of a project
     /// subclass (R2; only of `class` itself when the instance is `exact`) runs one of the getters
     /// `keys`: what each such class takes the name from is one of them
-    /// ([`Self::function_taken`]: not a plain attribute, a method, or a value stored on the class
-    /// outside its body, and no base outside the project before it), and no class is a protocol,
+    /// ([`Self::function_taken_on_every_path`]: not a plain attribute, a method, or a value
+    /// stored on the class outside its body, no base outside the project before it, and alike
+    /// on every MRO another `class` statement may give the class), and no class is a protocol,
     /// defines `__getattribute__`, or has a metaclass heki does not know; for a read in the code
     /// `asker` names.
     pub(crate) fn getters_complete(
@@ -12415,7 +12427,7 @@ impl ProjectDecls {
         let taken = |c: &str| {
             self.protocol(c)
                 .is_none()
-                .then(|| self.function_taken(c, attr, asker))
+                .then(|| self.function_taken_on_every_path(c, attr, asker))
                 .flatten()
         };
         if exact {
@@ -12748,11 +12760,10 @@ impl ProjectDecls {
             };
             Some(order[from..].iter().find(decides))
         });
-        let Some(first) = deciders.next() else {
-            return true;
-        };
-        first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
-            && deciders.all(|found| found == first)
+        deciders.next().is_none_or(|first| {
+            first.is_some_and(|c| self.class(c).is_none_or(|d| d.other_bases.is_empty()))
+                && deciders.all(|found| found == first)
+        })
     }
 
     /// Whether project code replaces what the library method `symbol` runs, on an instance
@@ -21136,7 +21147,7 @@ impl<'a> TypeCtx<'a> {
     /// resolves it to whatever class `recv` is: every class a call on it dispatches on
     /// ([`Self::dispatch_classes`]: a member of a union, an implementation of a protocol the
     /// value does not rule out), else its own class, takes `name` from one of them
-    /// ([`ProjectDecls::function_taken`]). A named object (a function called by name, which
+    /// ([`ProjectDecls::function_taken_on_every_path`]). A named object (a function called by name, which
     /// dispatches on `__call__`, or one read on a module or a class object) runs what it names
     /// unless the project may bind it again ([`Self::call_targets_complete`],
     /// [`Self::method_targets_complete`]). `cls` and `super()` dispatch on no instance: they run
@@ -21161,7 +21172,7 @@ impl<'a> TypeCtx<'a> {
             let key = (class.clone(), name.to_owned());
             let known = self.taken.borrow().get(&key).cloned();
             let taken = known.unwrap_or_else(|| {
-                let taken = self.project.function_taken(class, name, self.asker());
+                let taken = (self.project).function_taken_on_every_path(class, name, self.asker());
                 self.taken.borrow_mut().insert(key, taken.clone());
                 taken
             });
