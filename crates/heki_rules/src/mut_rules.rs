@@ -2644,7 +2644,7 @@ fn external_name(target: &AttributeEntry) -> &str {
     target.pattern().map_or(TABLE_TEXT, named_part)
 }
 
-/// The name outside the project a read target or read entry of a boundary names, as written; a
+/// The name outside the project a read target or read entry of a boundary names, as written. A
 /// selector table names members of project classes only ([`TABLE_TEXT`]).
 pub(crate) fn read_name(target: &AttributeEntry) -> &str {
     target.pattern().unwrap_or(TABLE_TEXT)
