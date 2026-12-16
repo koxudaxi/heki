@@ -14565,8 +14565,8 @@ impl<'a> Extractor<'a> {
                     None => matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str")
                         .then_some(None),
                 };
-                let site = self.patch_undo_site(&symbol, patch, (args, &kwargs), &string, span);
-                let writes = patches::patch_writes(patch, args, &kwargs, &string);
+                let site = self.patch_undo_site(&symbol, patch, (args, &kwargs), string, span);
+                let writes = patches::patch_writes(patch, args, &kwargs, string);
                 if let Some(site) = site {
                     (self.summary.patch_undos.get_or_insert_with(Box::default)).insert(site);
                 }
