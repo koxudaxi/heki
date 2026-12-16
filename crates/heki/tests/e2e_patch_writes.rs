@@ -335,7 +335,9 @@ def test_calls(target, options, module):
 /// instance, a module or an instance with keywords `**options` spells, are unresolved. A
 /// `patch.dict` of a container variable changes it in place as its `update` does (line 20 and
 /// 21 report alike), while the item store reports. A target passed by keyword is read as one by
-/// position (line 14).
+/// position (line 14). Patching an attribute of an instance the function has just made and
+/// nothing holds yet (line 18, `client = Client()`) writes into a new object, which
+/// `fresh-objects` allows, as it allows `client.send = f`.
 #[test]
 fn patch_calls_name_what_they_hold_in_every_spelling() {
     let api = format!("{API}\n\nclient = Client()\nREGISTRY = {{}}\n");
@@ -346,7 +348,6 @@ fn patch_calls_name_what_they_hold_in_every_spelling() {
         found(&p),
         vec![
             at(14, "MUT201", "test_calls"),
-            at(18, "MUT201", "test_calls"),
             at(22, "MUT201", "test_calls")
         ]
     );
@@ -363,7 +364,6 @@ fn patch_calls_name_what_they_hold_in_every_spelling() {
             at(14, "MUT201", "test_calls"),
             at(15, "MUT205", "test_calls"),
             at(16, "MUT205", "test_calls"),
-            at(18, "MUT201", "test_calls"),
             at(19, "MUT205", "test_calls"),
             at(22, "MUT201", "test_calls"),
         ]
