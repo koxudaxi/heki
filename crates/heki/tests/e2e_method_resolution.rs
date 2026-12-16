@@ -922,6 +922,10 @@ class LoggedStore(Logged, Logging):
     pass
 
 
+class LoggedAgain(Logged, Remote):
+    pass
+
+
 class Keyed(Remote):
     async def load(self):
         return super().get("key")  # EFF101 [heuristic]
@@ -993,8 +997,9 @@ class LateStore(Later, Offline):
 /// `Offline.get` from `Wrapper.load` and `Offline.value` from `Wrapper.read`, and `LateStore`, in
 /// another module, `Offline.get` from `Later.load`, so the call names each candidate and no
 /// exact claim. Every candidate waiting (`Both`) keeps it, and so do a subclass with one base
-/// (`SingleStore`), no subclass (`Alone`), a second base binding nothing (`LoggedStore`), and a
-/// library base after the class (`TracedClient` reaches `requests.Session.get` too). A library
+/// (`SingleStore`), no subclass (`Alone`), a second base binding nothing (`LoggedStore`) or
+/// already along the MRO (`LoggedAgain`), and a library base after the class (`TracedClient`
+/// reaches `requests.Session.get` too). A library
 /// base before the definition (`KeyedDict` runs `dict.get`), a definition the module stores
 /// again (`Fast.get = quick`), and a mixin whose own MRO finds none (`Mixin` alone raises)
 /// leave no exact claim. A definition past such a library base is no candidate: `DictBacked`
