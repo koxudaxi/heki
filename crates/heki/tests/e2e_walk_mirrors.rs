@@ -11,12 +11,16 @@
 //!   `arguments` value are not reported.
 //! - Without `ends-at`, every place the home reads is compared.
 //! - A call handed a `$ref` value is not followed.
-//! - Configuration errors: no home, no mirrors, a parameter the function does not have, a home
-//!   that is neither a name nor a table.
+//! - Configuration errors, for `heki check` and `heki inspect --walk`: no home, no mirrors, a
+//!   parameter the function does not have, a function without a parameter to hand the document
+//!   to, a home that is neither a name nor a table.
 //! - Constants of each kind (a boolean, an integer, a list) decide the branches they test.
 //! - An open walk (a variable holding more places than heki follows) compares nothing, and
 //!   `heki inspect --walk` says so, as it does for a home naming no function.
 //! - A mirror reading a container but not its items, or nothing at all.
+//! - A helper two calls reach, the awaited result of a coroutine, a recursive call that hands
+//!   nothing to `ends-at` (not compared), and `per-file-ignores` turning the rule off in a
+//!   mirror's file.
 //! - Every way of reading a place heki follows, listed by `heki inspect --walk`.
 
 mod common;
@@ -396,6 +400,14 @@ fn configuration_errors_name_the_contract() {
             "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = 3\nmirrors = [\"pkg.m.f\"]\n",
             "expected a function's dotted name, or a walk table",
         ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = \"pkg.m.f\"\nmirrors = [{ function = \"pkg.m.f\", document = \"raw\" }]\n",
+            "walk-mirrors `w`: `pkg.m.f` has no parameter `raw`",
+        ),
+        (
+            "[[tool.heki.walk-mirrors]]\nname = \"w\"\nhome = \"pkg.m.f\"\nmirrors = [\"pkg.m.g\"]\n",
+            "walk-mirrors `w`: `pkg.m.g` takes no parameter to hand the document to",
+        ),
     ];
     for (i, (config, error)) in cases.iter().enumerate() {
         let p = Project::new(&format!("walk_config_{i}"));
@@ -406,11 +418,13 @@ fn configuration_errors_name_the_contract() {
         p.write("pkg/__init__.py", "");
         p.write(
             "pkg/m.py",
-            "def f(doc: dict) -> int:\n    return doc[\"a\"]\n",
+            "def f(doc: dict) -> int:\n    return doc[\"a\"]\n\n\ndef g() -> int:\n    return 1\n",
         );
         let (code, stdout, stderr) = p.check(&[]);
         assert_eq!(code, 2, "{config}: {stdout}{stderr}");
         assert!(stderr.contains(error), "{config}: {stderr}");
+        let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "w"]);
+        assert_eq!(code, 2, "{config}: {stdout}{stderr}");
     }
 }
 
@@ -660,6 +674,94 @@ def blind(doc: dict) -> int:
             ),
         ]
     );
+}
+
+#[test]
+fn shared_helpers_awaited_results_and_recursion_without_an_end() {
+    let p = Project::new("walk_shared");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+per-file-ignores = { "pkg/other.py" = ["MUT209"] }
+
+[[tool.heki.walk-mirrors]]
+name = "shared"
+home = "pkg.m.home"
+mirrors = ["pkg.m.mirror", "pkg.other.partial"]
+ends-at = ["pkg.m.emit"]
+"#,
+    );
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/m.py",
+        r##"def emit(node: object) -> None:
+    print(node)
+
+
+def reset() -> None:
+    print("reset")
+
+
+def count(node: dict) -> int:
+    return 1 + sum(count(child) for child in node["children"])
+
+
+def shared(doc: dict) -> None:
+    emit(doc["components"]["schemas"])
+
+
+def via_a(doc: dict) -> None:
+    shared(doc)
+
+
+def via_b(doc: dict) -> None:
+    shared(doc)
+
+
+async def section(doc: dict) -> dict:
+    return doc["paths"]
+
+
+async def home(doc: dict) -> None:
+    via_a(doc)
+    via_b(doc)
+    count(doc["tree"])
+    paths = await section(doc)
+    emit(paths["items"])
+    emit({"info": doc["info"]})
+    if "#/definitions" in doc["refs"]:
+        reset()
+
+
+def mirror(doc: dict) -> int:
+    return len(doc["components"]["schemas"]) + len(doc["paths"]["items"])
+"##,
+    );
+    p.write(
+        "pkg/other.py",
+        "def partial(doc: dict) -> int:\n    return len(doc[\"components\"][\"schemas\"])\n",
+    );
+    // `count` never hands a place to `emit`: `tree` is not compared. The dict `emit` is handed
+    // holds no place heki follows.
+    let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "shared"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+walk-mirrors `shared`: home `pkg.m.home`
+2 place(s) compared:
+  components/schemas  pkg/m.py:14
+  paths/items         pkg/m.py:34
+mirror `pkg.m.mirror`: 0 place(s) not read
+mirror `pkg.other.partial`: 1 place(s) not read
+  paths  pkg/m.py:26
+"
+    );
+    // `per-file-ignores` turns the rule off in `pkg/other.py`.
+    assert_eq!(targets(&p), Vec::<String>::new());
 }
 
 /// Each way a walk reads a place, from a function heki follows: subscripts with constant,

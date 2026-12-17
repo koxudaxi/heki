@@ -1483,6 +1483,10 @@ pub enum RuleConfigError {
         function: String,
         parameter: String,
     },
+    /// A home or a mirror of a `walk-mirrors` contract taking no parameter (after `self`) and
+    /// naming none in `document`: nothing hands it the document.
+    #[error("walk-mirrors `{contract}`: `{function}` takes no parameter to hand the document to")]
+    WalkDocument { contract: String, function: String },
     /// A `walk-mirrors` contract without a home or without mirrors: it compares nothing.
     #[error("walk-mirrors `{contract}` sets no `{key}`")]
     WalkKey { contract: String, key: &'static str },
@@ -1609,6 +1613,10 @@ impl Explain for RuleConfigError {
             } => (
                 problem.help("name a parameter of the function in `document` and `arguments`"),
                 in_table("walk-mirrors", contract, None, Some(parameter)),
+            ),
+            Self::WalkDocument { contract, .. } => (
+                problem.help("a home or a mirror takes the document as a parameter: its first after `self`, or the one `document` names"),
+                in_table("walk-mirrors", contract, None, None),
             ),
             Self::WalkKey { contract, key } => (
                 problem.help(format!(

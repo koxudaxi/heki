@@ -97,14 +97,18 @@ fn start_in(
     let table = entry.table();
     let document = match table.document.as_deref() {
         Some(name) => param(name)?,
-        None => first,
+        None if usize::from(first) < decl.param_names.len() => first,
+        None => {
+            return Err(RuleConfigError::WalkDocument {
+                contract: rule.to_owned(),
+                function: func.fqn(),
+            });
+        }
     };
     let at = table.at.iter().map(|k| step_of(k)).collect();
     let mut arguments = Vec::new();
     for (name, value) in &table.arguments {
-        if let Some(fact) = argument_fact(value) {
-            arguments.push((param(name)?, fact));
-        }
+        arguments.push((param(name)?, argument_fact(value)));
     }
     Ok(WalkStart {
         func: func.clone(),
@@ -139,10 +143,66 @@ fn step_of(key: &str) -> Step {
     }
 }
 
-/// Whether the mirror's place `m` stands for the place `h`: as many steps, each the same key or
-/// any key.
-fn covers(m: &[Step], h: &[Step]) -> bool {
-    m.len() == h.len() && m.iter().zip(h).all(|(a, b)| a == b || *a == Step::Any)
+/// The places a mirror reaches, as a tree of their keys: a place of the home is looked up along
+/// its own keys, so the comparison costs the home's places times their keys, not times the
+/// mirror's places too. A mirror's `*` stands for any key, a home's `*` only for a mirror's `*`.
+struct Reached<'w> {
+    nodes: Vec<ReachedNode<'w>>,
+}
+
+#[derive(Default)]
+struct ReachedNode<'w> {
+    next: BTreeMap<&'w Step, usize>,
+    /// The mirror reads the place ending here, or is handed it.
+    read: bool,
+    /// The first read of the place ending here.
+    site: Option<&'w WalkSite>,
+    /// A recursive call of the mirror goes on at the place ending here.
+    deep: bool,
+}
+
+impl<'w> Reached<'w> {
+    fn new(mirror: &'w Walked, handed: &'w [Vec<Step>]) -> Self {
+        let mut tree = Reached {
+            nodes: vec![ReachedNode::default()],
+        };
+        for (place, site) in &mirror.reads {
+            let n = tree.insert(place);
+            tree.nodes[n].read = true;
+            tree.nodes[n].site = Some(site);
+        }
+        for place in handed {
+            let n = tree.insert(place);
+            tree.nodes[n].read = true;
+        }
+        for place in mirror.recursive.keys() {
+            let n = tree.insert(place);
+            tree.nodes[n].deep = true;
+        }
+        tree
+    }
+
+    fn insert(&mut self, place: &'w [Step]) -> usize {
+        let mut n = 0;
+        for step in place {
+            let fresh = self.nodes.len();
+            n = *self.nodes[n].next.entry(step).or_insert(fresh);
+            if n == fresh {
+                self.nodes.push(ReachedNode::default());
+            }
+        }
+        n
+    }
+
+    /// The nodes one `step` below the nodes `from`.
+    fn below(&self, from: &[usize], step: &Step) -> Vec<usize> {
+        let keys: &[&Step] = match step {
+            Step::Key(_) => &[step, &Step::Any],
+            Step::Any => &[&Step::Any],
+        };
+        let next = move |n: usize| keys.iter().filter_map(move |k| self.nodes[n].next.get(*k));
+        from.iter().flat_map(|&n| next(n)).copied().collect()
+    }
 }
 
 /// Whether an `ignore` entry covers `place` or a place above it.
@@ -198,8 +258,9 @@ pub fn compare(
         home_walked.reads.clone()
     } else {
         let mut places = home_walked.ends.clone();
+        let mut to_an_end: BTreeMap<&FuncKey, bool> = BTreeMap::new();
         for (place, (site, func)) in &home_walked.recursive {
-            if home_walks.walks_to_an_end(func) {
+            if *(to_an_end.entry(func)).or_insert_with(|| home_walks.walks_to_an_end(func)) {
                 places.entry(place.clone()).or_insert_with(|| site.clone());
             }
         }
@@ -267,28 +328,35 @@ fn missing_places(
     home: &Walked,
     (mirror, handed): (&Walked, &[Vec<Step>]),
 ) -> Vec<MissingPlace> {
-    let reads = |place: &[Step]| (mirror.reads.keys().chain(handed)).any(|m| covers(m, place));
-    let deep = |place: &[Step]| {
-        (mirror.recursive.keys()).any(|d| d.len() <= place.len() && covers(d, &place[..d.len()]))
-    };
+    let tree = Reached::new(mirror, handed);
     let mut ordered: Vec<(&Vec<Step>, &WalkSite)> = places.iter().collect();
     ordered.sort_by(|a, b| (a.0.len(), a.0).cmp(&(b.0.len(), b.0)));
     let mut out: Vec<MissingPlace> = Vec::new();
+    let mut missed: BTreeSet<&[Step]> = BTreeSet::new();
     for (place, site) in ordered {
-        if reads(place) || deep(place) {
-            continue;
+        // The mirror's nodes standing for the place's first keys, key by key: the first key no
+        // read stands for is missing, unless a recursive call goes on above it.
+        let mut nodes = vec![0];
+        let mut deep = tree.nodes[0].deep;
+        let mut first = None;
+        for (i, step) in place.iter().enumerate() {
+            let below = tree.below(&nodes, step);
+            deep |= below.iter().any(|&n| tree.nodes[n].deep);
+            if first.is_none() && !below.iter().any(|&n| tree.nodes[n].read) {
+                first = Some((i + 1, nodes));
+            }
+            nodes = below;
         }
-        let first = (1..=place.len())
-            .find(|&i| !reads(&place[..i]))
-            .unwrap_or(place.len());
+        let Some((first, above)) = first.filter(|_| !deep) else {
+            continue;
+        };
         let missing = &place[..first];
-        if out.iter().any(|m| missing.starts_with(&m.place)) {
+        if (1..=first).any(|i| missed.contains(&place[..i])) {
             continue;
         }
-        let parent = &missing[..missing.len() - 1];
-        let mirror_at = (mirror.reads.iter())
-            .filter(|(m, _)| covers(m, parent))
-            .map(|(_, s)| s)
+        missed.insert(missing);
+        let mirror_at = (above.iter())
+            .filter_map(|&n| tree.nodes[n].site)
             .min()
             .cloned();
         let home_at = (home.reads.get(missing))

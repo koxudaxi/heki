@@ -31,7 +31,7 @@ use crate::guards::{fact_outcome, literal_fact};
 use crate::{EffectSummary, FuncKey, GuardTest, InputGuard};
 use heki_ast::Span;
 use heki_env::WalkArgument;
-use heki_ir::walk::{Budget, Closure, FnShape, Join, KeySet};
+use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join, KeySet};
 use heki_ir::{BinOpKind, FunctionId, Terminator, VarId};
 use heki_ir::{BlockId, BuiltinKind, CompareOpKind, ConstLiteral, InstKind, IrFunction};
 use heki_kb::{ArgFact, LiteralValue};
@@ -232,6 +232,19 @@ pub struct WalkFacts {
     /// The function's name in its `def`, where a report on the function as a whole goes.
     pub name: Span,
 }
+
+/// The facts of a function without any: it reads and calls nothing.
+static NO_WALK_FACTS: WalkFacts = WalkFacts {
+    reads: Vec::new(),
+    calls: Vec::new(),
+    returns: Vec::new(),
+    returned: Vec::new(),
+    generator: false,
+    guards: Vec::new(),
+    defaults: Vec::new(),
+    open: false,
+    name: Span { start: 0, end: 0 },
+};
 
 impl WalkFacts {
     pub(crate) fn without_locations(mut self) -> Self {
@@ -797,13 +810,11 @@ struct Bound<'b> {
 impl Bound<'_> {
     /// The values `base` holds.
     fn base_values(&self, base: Base) -> Vec<Sym> {
-        match base {
-            Base::Root => vec![Sym::Place(Base::Root, Vec::new())],
-            Base::Param(p) => match self.params {
-                Some(params) => params.get(&p).cloned().unwrap_or_default(),
-                None => vec![Sym::Place(Base::Param(p), Vec::new())],
-            },
-            Base::Call(c) => (self.results.get(c as usize)).cloned().unwrap_or_default(),
+        match (base, self.params) {
+            (Base::Call(c), _) => (self.results.get(c as usize)).cloned().unwrap_or_default(),
+            (Base::Param(p), Some(params)) => params.get(&p).cloned().unwrap_or_default(),
+            // A parameter standing for itself, and the document's root.
+            (base, _) => vec![Sym::Place(base, Vec::new())],
         }
     }
 
@@ -887,11 +898,8 @@ fn call_result(callee: &WalkFacts, args: &[(u8, Vec<Sym>)]) -> Vec<Sym> {
 pub(crate) fn propagate<'i>(
     summary_of: &'i dyn Fn(&FuncKey) -> Option<&'i EffectSummary>,
     in_scc: &dyn Fn(&FuncKey) -> bool,
-    s: &mut EffectSummary,
+    facts: &mut WalkFacts,
 ) {
-    let Some(facts) = s.walks.as_deref() else {
-        return;
-    };
     let mut results: Vec<Vec<Sym>> = Vec::with_capacity(facts.calls.len());
     for call in &facts.calls {
         let bound = Bound {
@@ -915,10 +923,7 @@ pub(crate) fn propagate<'i>(
         params: None,
         results: &results,
     };
-    let returned = keep_params(bound.bound_values(&facts.returns));
-    if let Some(facts) = s.walks.as_deref_mut() {
-        facts.returned = returned;
-    }
+    facts.returned = keep_params(bound.bound_values(&facts.returns));
 }
 
 /// `values` without the places of [`Base::Call`] bases that resolution left (a call of a
@@ -1035,9 +1040,14 @@ impl<'i> Walks<'i> {
         }
     }
 
-    fn walk_facts(&self, func: u32) -> Option<&'i WalkFacts> {
+    /// The walk facts of the function `key`, none for a function without them.
+    fn facts_of(&self, key: &FuncKey) -> &'i WalkFacts {
+        ((self.summary_of)(key).and_then(|s| s.walks.as_deref())).unwrap_or(&NO_WALK_FACTS)
+    }
+
+    fn walk_facts(&self, func: u32) -> &'i WalkFacts {
         let key = self.funcs.borrow()[func as usize].clone();
-        (self.summary_of)(&key).and_then(|s| s.walks.as_deref())
+        self.facts_of(&key)
     }
 
     fn func_number(&self, key: &FuncKey) -> u32 {
@@ -1067,8 +1077,7 @@ impl<'i> Walks<'i> {
         if let Some(c) = self.callees_of.borrow().get(&func) {
             return c.clone();
         }
-        let mut callees: Vec<u32> = (self.walk_facts(func).into_iter())
-            .flat_map(|f| &f.calls)
+        let mut callees: Vec<u32> = (self.walk_facts(func).calls.iter())
             .map(|c| self.func_number(&c.callee))
             .collect();
         callees.sort_unstable();
@@ -1110,12 +1119,7 @@ impl<'i> Walks<'i> {
             args,
             entered,
         });
-        let answer = self.walked.ask(
-            &self.budget,
-            root,
-            |n| self.node_reads(n),
-            |n, out| out.extend(self.next_of.borrow_mut().remove(&n).into_iter().flatten()),
-        );
+        let answer = self.walk_node(root);
         let open = Walked {
             open: true,
             ..Walked::default()
@@ -1132,23 +1136,26 @@ impl<'i> Walks<'i> {
             .filter_map(|(i, _)| u32::try_from(i).ok())
             .collect();
         nodes.into_iter().any(|n| {
-            let answer = self.walked.ask(
-                &self.budget,
-                n,
-                |n| self.node_reads(n),
-                |n, out| out.extend(self.next_of.borrow_mut().remove(&n).into_iter().flatten()),
-            );
+            let answer = self.walk_node(n);
             !answer.open_means(std::rc::Rc::default()).ends.is_empty()
         })
+    }
+
+    /// What the walk from the node `n` reaches.
+    fn walk_node(&self, n: u32) -> Answer<std::rc::Rc<Walked>> {
+        self.walked.ask(
+            &self.budget,
+            n,
+            |n| self.node_reads(n),
+            |n, out| out.extend(self.next_of.borrow_mut().remove(&n).into_iter().flatten()),
+        )
     }
 
     /// What the node `n` reads itself, its calls to follow kept for the closure.
     fn node_reads(&self, n: u32) -> Walked {
         let node = self.nodes.borrow()[n as usize].clone();
         let mut out = Walked::default();
-        let Some(facts) = self.walk_facts(node.func) else {
-            return out;
-        };
+        let facts = self.walk_facts(node.func);
         let key = self.funcs.borrow()[node.func as usize].clone();
         out.open = facts.open;
         let mut params: FxHashMap<u8, Vec<Sym>> = node.args.iter().cloned().collect();
@@ -1186,13 +1193,7 @@ impl<'i> Walks<'i> {
                 results.push(Vec::new());
                 continue;
             }
-            let Some(callee_facts) =
-                (self.summary_of)(&call.callee).and_then(|s| s.walks.as_deref())
-            else {
-                results.push(Vec::new());
-                continue;
-            };
-            results.push(call_result(callee_facts, &args));
+            results.push(call_result(self.facts_of(&call.callee), &args));
             if !args.iter().flat_map(|(_, v)| v).any(Sym::carries_place) {
                 continue;
             }
@@ -1258,25 +1259,28 @@ fn holds(guards: &[InputGuard], params: &FxHashMap<u8, Vec<Sym>>) -> bool {
         let Some(values) = params.get(&g.subject.param).filter(|v| !v.is_empty()) else {
             return true;
         };
-        !values.iter().all(|v| match v {
-            Sym::Const(fact) => fact_outcome(fact, &g.test, false) == Some(!g.holds),
-            _ => false,
+        !values.iter().all(|v| {
+            matches!(v, Sym::Const(fact) if fact_outcome(fact, &g.test, false) == Some(!g.holds))
         })
     })
 }
 
 /// The [`ArgFact`] of a constant of configuration: a string, an integer, a boolean, or a set
 /// of them (a list), whose truth only is known.
-pub fn argument_fact(value: &WalkArgument) -> Option<ArgFact> {
-    match value {
-        WalkArgument::Bool(b) => literal_fact(&ConstLiteral::Bool(*b)),
-        WalkArgument::Int(n) => literal_fact(&ConstLiteral::Int(*n)),
-        WalkArgument::Str(s) => literal_fact(&ConstLiteral::Str(s.clone())),
-        WalkArgument::Set(items) => Some(ArgFact {
-            class: Some("builtins.set".to_owned()),
-            exact: true,
-            truthy: Some(!items.is_empty()),
-            ..ArgFact::default()
-        }),
-    }
+pub fn argument_fact(value: &WalkArgument) -> ArgFact {
+    let literal = match value {
+        WalkArgument::Bool(b) => ConstLiteral::Bool(*b),
+        WalkArgument::Int(n) => ConstLiteral::Int(*n),
+        WalkArgument::Str(s) => ConstLiteral::Str(s.clone()),
+        WalkArgument::Set(items) => {
+            return ArgFact {
+                class: Some("builtins.set".to_owned()),
+                exact: true,
+                truthy: Some(!items.is_empty()),
+                ..ArgFact::default()
+            };
+        }
+    };
+    // A boolean, an integer, and a string always have one.
+    literal_fact(&literal).unwrap_or_default()
 }

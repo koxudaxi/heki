@@ -120,7 +120,7 @@ below the reference: heki does not follow a call that is handed the value of a `
 ### Walk tables
 
 A string names a function whose first parameter (after `self`) holds the root of the document. A
-walk table says more:
+function without one is a configuration error. A walk table says more:
 
 ```toml
 home = { function = "pkg.parser.Parser.walk_paths", document = "items", at = ["paths"], arguments = { scope = "paths" } }
