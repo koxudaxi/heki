@@ -490,7 +490,7 @@ impl ProjectIndex {
                         next.push(caller);
                     }
                 }
-                let requests = (fixtures.map_or(&[][..], |f| f.of(callee)).iter())
+                let requests = (fixtures.map_or(&[][..], |f| f.requesters_of(callee)).iter())
                     .filter_map(|r| Some((r, self.func_files.get_key_value(&r.requester)?)));
                 for (request, (caller, path)) in requests {
                     if out.sites.len() == limit {

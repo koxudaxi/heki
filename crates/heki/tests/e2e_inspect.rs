@@ -2188,22 +2188,31 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
             "tests.test_param.test_uses"
         ]
     );
-    let (code, out, err) = p.heki(&["inspect", "tests.conftest.marked"]);
-    assert_eq!(code, 0, "{err}");
-    let lines: Vec<&str> = out
-        .lines()
-        .skip_while(|l| !l.starts_with("callers"))
-        .take(4)
-        .collect();
+    let callers_text = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol]);
+        assert_eq!(code, 0, "{err}");
+        let lines = out.lines().skip_while(|l| !l.starts_with("callers"));
+        lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        lines,
+        callers_text("tests.conftest.marked"),
         [
-            "callers    3",
+            "callers  3",
             "  test_near.test_deep  tests/sub/test_near.py:5  (fixture marked)",
             "  TestMarked.test_in_class  tests/test_mark.py:11  (usefixtures marked)",
             "  test_mark.test_marked  tests/test_mark.py:5  (usefixtures marked)",
-        ],
-        "{out}"
+        ]
+    );
+    assert_eq!(
+        callers_text("tests.sub.conftest.reset"),
+        [
+            "callers  2",
+            "  test_near.test_deep  tests/sub/test_near.py:5  (autouse fixture reset)",
+            "  test_near.test_near  tests/sub/test_near.py:1  (autouse fixture reset)",
+        ]
     );
     // Settings that change which functions pytest collects leave the tests unknown.
     let settings =

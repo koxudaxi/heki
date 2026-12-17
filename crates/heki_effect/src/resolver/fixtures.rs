@@ -263,7 +263,7 @@ impl PytestDecls {
     }
 
     /// Whether the function `qualname` defines a fixture, at module level or in a class body.
-    pub fn defines(&self, qualname: &str) -> bool {
+    pub fn defines_fixture(&self, qualname: &str) -> bool {
         (self.fixtures.values().flat_map(BTreeMap::values)).any(|f| f.function == qualname)
     }
 
@@ -884,16 +884,16 @@ impl<'p> FixtureCallers<'p> {
     }
 
     /// The tests and fixtures for which pytest calls `fixture`, by requester.
-    pub fn of(&self, fixture: &FuncKey) -> &[FixtureCaller] {
+    pub fn requesters_of(&self, fixture: &FuncKey) -> &[FixtureCaller] {
         let pytest = (self.decls.module(&fixture.module)).and_then(|m| m.pytest.as_deref());
-        if !pytest.is_some_and(|p| p.defines(&fixture.qualname)) {
+        if !pytest.is_some_and(|p| p.defines_fixture(&fixture.qualname)) {
             return &[];
         }
-        let by_fixture = self.by_fixture.get_or_init(|| self.find());
+        let by_fixture = self.by_fixture.get_or_init(|| self.requesters_by_fixture());
         by_fixture.get(fixture).map_or(&[], Vec::as_slice)
     }
 
-    fn find(&self) -> FxHashMap<FuncKey, Vec<FixtureCaller>> {
+    fn requesters_by_fixture(&self) -> FxHashMap<FuncKey, Vec<FixtureCaller>> {
         let mut out: FxHashMap<FuncKey, Vec<FixtureCaller>> = FxHashMap::default();
         for input in &self.inputs {
             let requests = TypeCtx::new(input, self.decls, self.kb).fixture_requests();
@@ -1101,12 +1101,12 @@ impl TypeCtx<'_> {
             return None;
         }
         let (own, requester) = self.fixture_request(f, i)?;
-        self.bound(&f.params[i].name, own, requester)
+        self.name_binding(&f.params[i].name, own, requester)
     }
 
     /// What the fixtures pytest may bind to `name` give `requester`, the fixture `own` (`None`
     /// for a test).
-    fn bound<'f, A: Binding>(
+    fn name_binding<'f, A: Binding>(
         &'f self,
         name: &str,
         own: Option<&'f Fixture>,
@@ -1198,7 +1198,7 @@ impl TypeCtx<'_> {
         for f in functions {
             let mut requested: FxHashSet<String> = FxHashSet::default();
             let mut request = |name: &str, by, own, requester| {
-                let found = self.bound::<FixtureFunctions>(name, own, requester);
+                let found = self.name_binding::<FixtureFunctions>(name, own, requester);
                 if let Some(found) = found {
                     out.push(FixtureRequest {
                         requester: f.qualname.clone(),
