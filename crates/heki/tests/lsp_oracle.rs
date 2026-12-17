@@ -5758,9 +5758,10 @@ fn steps_library_state_handed() -> Vec<Step> {
 /// What other modules do to library clients heki does not follow (`ClassDecorator::called`,
 /// `StoresElsewhere::state_set_on` of a receiver heki cannot type): a class a factory's call
 /// decorates keeps the claim while no module stores `request` through a parameter and loses it
-/// once the factory's decorator does, and a helper mounting an adapter heki does not read on a
-/// parameter it cannot type leaves every session's request open until it mounts the library's
-/// own.
+/// once the factory's decorator does (as does any session, which may be an instance of the
+/// class), and a helper mounting an adapter heki does not read on a parameter it cannot type
+/// leaves every session's request open until it mounts the library's own, also by an unsaved
+/// edit.
 fn steps_library_state_unfollowed() -> Vec<Step> {
     const DECO: &str = "def tagged(name):\n    def decorate(cls):\n        cls.label = name\n        return cls\n\n    return decorate\n";
     const STORES: &str = "import requests\n\n\ndef tagged(name):\n    def decorate(cls):\n        cls.request = lambda self, method, url, **kw: requests.Response()\n        return cls\n\n    return decorate\n";
@@ -5784,7 +5785,7 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
         )
         .reported(
             "pkg/unfol_use.py",
-            &[(7, "EFF101"), (11, "EFF101 [heuristic]")],
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
         ),
         Step::new(
             "a helper mounts an adapter heki does not read on a parameter it cannot type",
