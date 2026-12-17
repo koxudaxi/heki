@@ -5935,9 +5935,10 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
 
 /// What other modules do to replace what a library client runs (`FunctionDecl::returns_param`
 /// of a class decorator, `StoresElsewhere::state_set_on` of a store into a library instance): a
-/// decorator that returns a subclass overriding `request` leaves the decorated class's claim
-/// open, a helper storing `send` on a session it is handed leaves every session's open, and
-/// both claims hold again once the decorator returns its class and the helper stores data.
+/// decorator that returns a subclass overriding `request` leaves every session's claim open (any
+/// session may be an instance of the subclass, as for a subclass binding `request` itself), so
+/// does a helper storing `send` on a session it is handed once the decorator returns its class
+/// again, and both claims hold once the helper stores data.
 fn steps_library_state_replaced() -> Vec<Step> {
     const KEEPS: &str = "def offline(cls):\n    return cls\n";
     const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
@@ -5962,22 +5963,22 @@ fn steps_library_state_replaced() -> Vec<Step> {
         )
         .reported(
             "pkg/replst_use.py",
-            &[(7, "EFF101"), (11, "EFF101 [heuristic]")],
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
         ),
         Step::new(
-            "the helper stores `send` on the session",
-            vec![save("pkg/replst_configure.py", &sends)],
+            "the decorator returns its class and the helper stores `send` on the session",
+            vec![
+                save("pkg/replst_deco.py", KEEPS),
+                save("pkg/replst_configure.py", &sends),
+            ],
         )
         .reported(
             "pkg/replst_use.py",
             &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
         ),
         Step::new(
-            "the decorator returns its class and the helper stores data again",
-            vec![
-                save("pkg/replst_deco.py", KEEPS),
-                save("pkg/replst_configure.py", DATA),
-            ],
+            "the helper stores data again",
+            vec![save("pkg/replst_configure.py", DATA)],
         )
         .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]
