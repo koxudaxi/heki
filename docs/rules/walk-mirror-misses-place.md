@@ -123,6 +123,9 @@ def schemas(doc):
 - Conditions on anything but the constants of `arguments` are taken both ways.
 - A test of membership in a set handed in (`key in kinds`) is no filter, and a constant of the
   module that is not a display of literals matches any other test of membership.
+- A condition that tests a value's type is no filter as a whole, also where another test in it
+  would be one (`if key.startswith("x-") or not isinstance(item, dict): continue`). Tests are
+  compared one by one: `key != "get" and key != "post"` is not the set of both.
 - A mirror that reaches more places than the home is not reported: write that table the other way
   round, the over-reaching walk as the home.
 
