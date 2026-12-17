@@ -20246,7 +20246,7 @@ impl<'a> TypeCtx<'a> {
     /// method of the name. A class or `super()` read by name runs what its last `class`
     /// statement's class does only where every statement it may come from finds the method
     /// alike ([`ProjectDecls::finds_on_every_path`]).
-    fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
+    pub(crate) fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
         if let Some(value) = self.property_value(recv, method) {
             return self.getter_alike_on_paths(recv, method)
                 && self.call_targets_complete(value.as_ref(), callee);

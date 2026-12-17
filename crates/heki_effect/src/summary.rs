@@ -8728,10 +8728,10 @@ impl<'a> Extractor<'a> {
 
     /// The call at `(bb, index)` of a value that is one of several named objects, or of a method
     /// of an instance of one of several classes, no one callee covers, by the targets of each
-    /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
-    /// sites are the call's, none complete, each marked with the target it is of
-    /// ([`CallSite::one_of`]). A method one class of a union runs is called on an instance of
-    /// that class (`Call::member`).
+    /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`) the call can take
+    /// ([`Self::callable_alternatives`]): each target's sites are the call's, none complete, each
+    /// marked with the target it is of ([`CallSite::one_of`]). A method one class of a union
+    /// runs is called on an instance of that class (`Call::member`).
     fn one_of_calls(
         &mut self,
         (bb, index): Position,
@@ -8740,6 +8740,7 @@ impl<'a> Extractor<'a> {
         call: &Call<'_>,
     ) {
         self.alternative_calls.insert((bb, index));
+        let alternatives = self.callable_alternatives(alternatives, call);
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
         for (at, Alternative { callee, member }) in (0..=u16::MAX).zip(alternatives) {
             let on_member = member.as_ref().map(|member| Call {
@@ -12190,29 +12191,28 @@ impl<'a> Extractor<'a> {
     /// What a call of `name` on a receiver holding an instance of one of `members`
     /// ([`Self::receiver_members`]) runs the function `key` on: an instance of the one member
     /// whose own MRO finds it for the name (also through a class-body assignment, `flush =
-    /// close`), or of a subclass of the one member whose subclasses' overrides hold it. A
-    /// function several members may run, and every target of a call on a member whose targets
-    /// heki does not list (a method bound after the body, a callable an instance attribute
-    /// holds), runs on any of them. A member with no attribute of the name runs none.
+    /// close`), or of a subclass of the one member whose subclasses hold it: of the class
+    /// defining it when no other subclass binds it too (`flush = Local.flush`). A function several
+    /// members may run runs on any of them, as does every target of a call on a member an
+    /// instance of which may run a target heki does not list: a subclass taking the method from
+    /// another base, a method bound after the body or on the instance. A member no instance of
+    /// which has an attribute of the name runs none.
     fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
         let project = self.cx.project;
-        let lacks = |m: &&UnionMember| {
-            let mro = &project.lineage(&m.class, true).mro;
-            project.lacks_member(&m.class, name, self.cx.kb)
-                && !project.lookup_rebound(mro, name, self.cx.asker())
-        };
-        // Whether the call on `recv` runs `key`: `None` where heki does not list its targets.
-        let runs = |recv: Recv<'_>| match self.cx.method_call_targets(Some(recv), name) {
-            Callee::Project(keys, _) => Some(keys.contains(key)),
-            Callee::External(_) => Some(false),
-            _ => None,
+        // Whether the call on `recv` runs `key`: `None` where an instance it may be runs a
+        // target heki does not list.
+        let runs = |recv: Recv<'_>| {
+            let callee = self.cx.method_call_targets(Some(recv), name);
+            let holds = matches!(&callee, Callee::Project(keys, _) if keys.contains(key));
+            (holds || self.cx.targets_complete_on(recv, name, &callee)).then_some(holds)
         };
         let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
-        for m in members.iter().filter(|m| !lacks(m)) {
-            let (Some(own), Some(any)) = (
-                runs(Recv::Exact(&m.class)),
-                runs(Recv::Inst(&m.class, Excluded::NONE)),
-            ) else {
+        for m in members {
+            let any = match m.exact {
+                true => Recv::Exact(&m.class),
+                false => Recv::Inst(&m.class, Excluded::NONE),
+            };
+            let (Some(own), Some(any)) = (runs(Recv::Exact(&m.class)), runs(any)) else {
                 return RunsOn::Several;
             };
             holding.extend(any.then_some((m, own)));
@@ -12221,10 +12221,14 @@ impl<'a> Extractor<'a> {
             [(member, true)] => RunsOn::Member(member),
             [(member, false)] => {
                 // An override of a subclass of the member: on an instance of that subclass when
-                // the function is a method of it.
+                // the function is a method of it no instance of the member outside it runs.
                 let owner = (key.qualname.rsplit_once('.'))
                     .map(|(owner, _)| format!("{}.{owner}", key.module))
-                    .filter(|o| project.lineage(o, false).mro.contains(&member.class));
+                    .filter(|o| project.lineage(o, false).mro.contains(&member.class))
+                    .filter(|o| {
+                        let outside = Excluded::NONE.adding([o.clone()]);
+                        runs(Recv::Inst(&member.class, &outside)) == Some(false)
+                    });
                 RunsOn::Override(owner.unwrap_or_else(|| member.class.clone()))
             }
             _ => RunsOn::Several,
