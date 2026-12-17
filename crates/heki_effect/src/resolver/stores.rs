@@ -1177,20 +1177,34 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             };
             defined(name).then(|| cx.global(name))
         };
+        // Each attribute load is named once: a chain of loads (`a2 = a1.attr`) is walked down to
+        // the first load named before.
+        let paths = RefCell::new(FxHashMap::<VarId, Option<Ty>>::default());
         let named = |v: VarId| {
             let mut root = shape.copy_root(v);
             let mut path = Vec::new();
-            while let Some(InstKind::AttrLoad { obj, attr, .. }) = shape.inst(root).map(|i| &i.kind)
-            {
-                path.push(attr);
-                root = shape.copy_root(*obj);
-            }
-            (path.iter().rev()).fold(by_name(root), |ty, attr| match ty {
-                Some(Ty::Ref(m)) if project.module(&m).is_some() => {
-                    Some(Ty::Ref(format!("{m}.{attr}")))
+            let mut ty = loop {
+                if let Some(ty) = paths.borrow().get(&root) {
+                    break ty.clone();
                 }
-                _ => None,
-            })
+                match shape.inst(root).map(|i| &i.kind) {
+                    Some(InstKind::AttrLoad { obj, attr, .. }) => {
+                        path.push((root, attr));
+                        root = shape.copy_root(*obj);
+                    }
+                    _ => break by_name(root),
+                }
+            };
+            for (load, attr) in path.into_iter().rev() {
+                ty = match ty {
+                    Some(Ty::Ref(m)) if project.module(&m).is_some() => {
+                        Some(Ty::Ref(format!("{m}.{attr}")))
+                    }
+                    _ => None,
+                };
+                paths.borrow_mut().insert(load, ty.clone());
+            }
+            ty
         };
         // A function storing through its parameters read otherwise than as the callee of a call
         // (handed to `map` or `partial`, aliased into a class body, returned by a factory) may be
