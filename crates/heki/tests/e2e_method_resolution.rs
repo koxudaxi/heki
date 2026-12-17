@@ -2681,6 +2681,413 @@ fn a_call_of_a_name_bound_on_several_paths_calls_one_of_its_objects() {
     );
 }
 
+/// The sync and the async API of a library over shared code: unions of a class of each, generic
+/// (`AnyCollection[T]`, whose call runs one class's method or the other's) and plain.
+const UNION_TYPINGS: &str = r#"from typing import TYPE_CHECKING, Any, TypeVar, Union
+
+if TYPE_CHECKING:
+    from pkg.aio import AsyncClient, AsyncCollection
+    from pkg.sync import Client, Collection
+
+T = TypeVar("T")
+AnyClient = Union["AsyncClient[Any]", "Client[Any]"]
+AnyCollection = Union["AsyncCollection[T]", "Collection[T]"]
+PlainCollection = Union["AsyncCollection[Any]", "Collection[Any]"]
+"#;
+
+const UNION_SYNC: &str = r#"import time
+from typing import Generic
+
+from pkg.typings import T
+
+
+class Base(Generic[T]):
+    def close(self) -> None:
+        time.sleep(1)
+
+
+class Client(Generic[T]):
+    pass
+
+
+class Collection(Base[T]):
+    def with_options(self) -> "Collection[T]":
+        time.sleep(1)
+        return self
+
+
+class Slow(Collection[T]):
+    pass
+
+
+class Logged(Collection[T]):
+    def with_options(self) -> "Logged[T]":
+        return self
+"#;
+
+const UNION_SHARED: &str = r#"from __future__ import annotations
+
+from typing import TYPE_CHECKING, Generic
+
+from pkg.typings import T
+
+if TYPE_CHECKING:
+    from pkg.typings import AnyClient, AnyCollection, PlainCollection
+
+
+class _Stream(Generic[T]):
+    def __init__(self, target: AnyClient | AnyCollection[T]) -> None:
+        self._target = target.with_options()
+
+
+def _prepare(target: PlainCollection) -> None:
+    target.with_options()
+
+
+def _prepare_any(target: AnyClient | PlainCollection) -> None:
+    target.with_options()
+
+
+def _close(target: PlainCollection) -> None:
+    target.close()
+"#;
+
+/// A call on a parameter typed with a union runs the method of one class of it only when the
+/// argument is an instance of that class: the async API passing its own `self`, or an argument it
+/// annotates or constructs, runs no method of the sync class. An argument of the sync class or a
+/// subclass, of the union, or of a class heki does not know runs it, and so does a call whose
+/// callers heki does not see. A method both classes inherit runs on either.
+const UNION_AIO: &str = r#"from typing import Any, Generic
+
+from pkg.shared import _close, _prepare, _prepare_any, _Stream
+from pkg.sync import Base, Collection, Slow
+from pkg.typings import T, PlainCollection
+
+
+class AsyncClient(Generic[T]):
+    pass
+
+
+class AsyncCollection(Base[T]):
+    def with_options(self) -> "AsyncCollection[T]":
+        return self
+
+    async def watch(self) -> _Stream[T]:
+        return _Stream(self)
+
+    async def prepare(self) -> None:
+        _prepare(self)
+
+    async def close_all(self) -> None:
+        _close(self)  # EFF101
+
+    async def prepare_any(self) -> None:
+        _prepare_any(self)
+
+
+class Fast(AsyncCollection[T]):
+    async def prepare_fast(self) -> None:
+        _prepare(self)
+
+
+async def constructed() -> _Stream[Any]:
+    return _Stream(AsyncCollection())
+
+
+async def annotated(c: AsyncCollection[Any]) -> None:
+    _prepare(c)
+
+
+async def sync_annotated(c: Collection[Any]) -> None:
+    _prepare(c)  # EFF101 [heuristic]
+
+
+async def sync_watch(c: Collection[Any]) -> _Stream[Any]:
+    return _Stream(c)  # EFF101 [heuristic]
+
+
+async def sync_subclass(c: Slow[Any]) -> None:
+    _prepare(c)  # EFF101 [heuristic]
+
+
+async def sync_constructed() -> None:
+    _prepare(Collection())  # EFF101 [heuristic]
+
+
+async def either(c: PlainCollection) -> None:
+    _prepare(c)  # EFF101 [heuristic]
+
+
+async def unknown(c) -> None:
+    _prepare(c)  # EFF101 [heuristic]
+
+
+async def direct(c: PlainCollection) -> None:
+    c.with_options()  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn a_union_parameter_runs_the_method_of_the_class_its_callers_pass() {
+    check_marks(
+        "union_parameter_callers",
+        &[
+            ("pkg/typings.py", UNION_TYPINGS),
+            ("pkg/sync.py", UNION_SYNC),
+            ("pkg/shared.py", UNION_SHARED),
+            ("pkg/aio.py", UNION_AIO),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// A method two classes of a union share, one binding the other's function in its body or after
+/// it, or a subclass binding the function another class binds, runs on an instance of either, so
+/// an argument of either class runs it, and so does any method where a class of the union holds
+/// a callable in an instance attribute. A method of the value an attribute holds (`self.cb(1)`,
+/// the `__call__` of an implementation of a protocol) runs on that value, whatever the
+/// receiver's class. A class taking the method from a builtin base (`dict.clear`) runs no
+/// project method itself: another class's method runs only on an instance of that class, and
+/// an override in a subclass of it only on an instance of the subclass.
+const SHARED_METHODS: &str = r#"import time
+from typing import Callable, Protocol
+
+
+class Disk:
+    def flush(self):
+        time.sleep(1)
+
+
+class Cached:
+    flush = Disk.flush
+
+
+class Later:
+    pass
+
+
+Later.flush = Disk.flush
+
+
+def save(dest: Disk | Cached):
+    dest.flush()
+
+
+def save_later(dest: Disk | Later):
+    dest.flush()
+
+
+async def cached():
+    save(Cached())  # EFF101
+
+
+async def later():
+    save_later(Later())  # EFF101 [heuristic]
+
+
+class Handler(Protocol):
+    def __call__(self, x: int) -> None: ...
+
+
+class Blocking:
+    def __call__(self, x: int) -> None:
+        time.sleep(1)
+
+
+class Runner:
+    def __init__(self, cb: Handler) -> None:
+        self.cb = cb
+
+    def run(self) -> None:
+        self.cb(1)
+
+    async def go(self) -> None:
+        self.run()  # EFF101 [heuristic]
+
+
+class Memory:
+    def flush(self):
+        pass
+
+
+class Persistent(Memory):
+    def flush(self):
+        time.sleep(1)
+
+
+class Adapter:
+    def __init__(self, flush: Callable[[], None]):
+        self.flush = flush
+
+
+def keep(cache: Memory | Adapter):
+    cache.flush()
+
+
+async def persistent():
+    keep(Persistent())  # EFF101 [heuristic]
+
+
+def sync(self):
+    time.sleep(1)
+
+
+class Synced:
+    flush = sync
+
+
+class SyncedMemory(Memory):
+    flush = sync
+
+
+def store(cache: Memory | Synced):
+    cache.flush()
+
+
+async def synced_memory():
+    store(SyncedMemory())  # EFF101 [heuristic]
+
+
+class DiskCache:
+    def clear(self):
+        time.sleep(1)
+
+
+class LocalCache(dict):
+    pass
+
+
+class SyncedCache(LocalCache):
+    def clear(self):
+        time.sleep(1)
+        super().clear()
+
+
+def reset(cache: DiskCache | LocalCache):
+    cache.clear()
+
+
+async def reset_disk():
+    reset(DiskCache())  # EFF101 [heuristic]
+
+
+async def reset_local():
+    reset(LocalCache())
+
+
+async def reset_synced():
+    reset(SyncedCache())  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn a_method_two_classes_of_a_union_share_runs_on_either() {
+    check_marks(
+        "union_shared_methods",
+        &[("pkg/shared.py", SHARED_METHODS)],
+        &["EFF101"],
+    );
+}
+
+/// A value bound on several paths to constructions of a class by name is an instance of exactly
+/// that class, also as a member of a union: a method it runs calls no subclass's override of
+/// another method. A binding of a value that may be a subclass's instance keeps them.
+const BOUND_ON_PATHS: &str = r#"import io
+from io import StringIO
+
+
+class TruncatingStringIO(io.StringIO):
+    def getvalue(self) -> str:
+        return super().getvalue() + self._notice()
+
+    def _notice(self) -> str:
+        return ""
+
+
+class FileBackedStringIO(TruncatingStringIO):
+    def __init__(self, file: io.BufferedWriter) -> None:
+        super().__init__()
+        self._file = file
+
+    def _notice(self) -> str:
+        self._file.flush()
+        return " (full output in a file)"
+
+
+def make_buffer() -> TruncatingStringIO:
+    return TruncatingStringIO()
+
+
+def render(text: str, limit: int | None) -> str:
+    if limit is None:
+        stream = io.StringIO()
+    else:
+        stream = TruncatingStringIO()
+    stream.write(text)
+    return stream.getvalue()
+
+
+def render_imported(text: str, limit: int | None) -> str:
+    stream = StringIO() if limit is None else TruncatingStringIO()
+    stream.write(text)
+    return stream.getvalue()
+
+
+def render_same(text: str, initial: str | None) -> str:
+    if initial is None:
+        stream = TruncatingStringIO()
+    else:
+        stream = TruncatingStringIO(initial)
+    stream.write(text)
+    return stream.getvalue()
+
+
+def render_made(text: str, limit: int | None) -> str:
+    if limit is None:
+        stream = io.StringIO()
+    else:
+        stream = make_buffer()
+    stream.write(text)
+    return stream.getvalue()
+
+
+def render_backed(text: str, file: io.BufferedWriter | None) -> str:
+    if file is None:
+        stream = io.StringIO()
+    else:
+        stream = FileBackedStringIO(file)
+    stream.write(text)
+    return stream.getvalue()
+
+
+async def handle(text: str) -> str:
+    return render(text, 100)
+
+
+async def handle_imported(text: str) -> str:
+    return render_imported(text, 100)
+
+
+async def handle_same(text: str) -> str:
+    return render_same(text, "> ")
+
+
+async def handle_made(text: str) -> str:
+    return render_made(text, 100)  # EFF105
+
+
+async def handle_backed(text: str, file: io.BufferedWriter) -> str:
+    return render_backed(text, file)  # EFF105
+"#;
+
+#[test]
+fn a_value_bound_on_several_paths_keeps_the_exact_class_of_each_construction() {
+    check_marks_in(
+        "bound_on_paths",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n",
+        &[("pkg/render.py", BOUND_ON_PATHS)],
+        &["EFF105"],
+    );
+}
+
 /// A module `parse.py` in every package below, with a function of its own name.
 const PARSE_MODULE: &str = r#"import time
 

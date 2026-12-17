@@ -37,12 +37,13 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, AttrStore, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, ModuleDecls, Recv,
-    SubscriptRead, TypeCtx, Val, func_qualname, is_generator_function, is_overload, self_aliases,
+    self, Alternative, AttrStore, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart,
+    ModuleDecls, Recv, SubscriptRead, TypeCtx, UnionMember, Val, func_qualname,
+    is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::task_scopes;
-use crate::types::{Args, Elem, Getter, Held, HeldKeywords, Ty};
+use crate::types::{Args, Elem, Excluded, Getter, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
@@ -5676,6 +5677,8 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span: r.span,
+                member: None,
+                method: None,
             };
             let callee = self.callable_targets(self.cx.resolve_call(self.val(r.class)), &call);
             self.call(r.at.0, &callee, &call);
@@ -8640,6 +8643,8 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: &held,
                     span,
+                    member: None,
+                    method: Some(method),
                 };
                 self.deep_copy(&callee, call.passed(), span);
                 // A member of one of several objects (`_http.get(url)`), or a method of an
@@ -8731,6 +8736,8 @@ impl<'a> Extractor<'a> {
                     per_item: None,
                     held: HeldKeywords::NONE,
                     span,
+                    member: None,
+                    method: None,
                 };
                 self.call(bb, &target, &call);
             }
@@ -8820,6 +8827,8 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
+                method: None,
             };
             // A callable of one of several named objects (`partial(get, timeout=30)`, `get`
             // imported with a fallback) is each of them, as when the call names it.
@@ -8864,6 +8873,8 @@ impl<'a> Extractor<'a> {
                 per_item: None,
                 held: &held,
                 span,
+                member: None,
+                method: None,
             };
             self.call_inst((bb, index), &method, target, &call);
             return;
@@ -8917,6 +8928,8 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: &held,
             span,
+            member: None,
+            method: None,
         };
         self.deep_copy(&target, call.passed(), span);
         match alternatives {
@@ -8932,21 +8945,32 @@ impl<'a> Extractor<'a> {
     /// of an instance of one of several classes, no one callee covers, by the targets of each
     /// (`TypeCtx::alternative_callees`, `TypeCtx::alternative_method_callees`): each target's
     /// sites are the call's, none complete, each marked with the target it is of
-    /// ([`CallSite::one_of`]).
+    /// ([`CallSite::one_of`]). A method one class of a union runs is called on an instance of
+    /// that class (`Call::member`).
     fn one_of_calls(
         &mut self,
         (bb, index): Position,
         name: &str,
-        alternatives: Vec<(Callee, bool)>,
+        alternatives: Vec<(Alternative, bool)>,
         call: &Call<'_>,
     ) {
         self.alternative_calls.insert((bb, index));
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
         for (at, (alternative, left_out)) in (0..=u16::MAX).zip(alternatives) {
+            let Alternative { callee, member, .. } = alternative;
+            let on_member = member.as_ref().map(|member| Call {
+                member: Some(member),
+                ..call.clone()
+            });
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
             self.left_out = left_out;
-            self.call_inst((bb, index), name, alternative, call);
+            self.call_inst(
+                (bb, index),
+                name,
+                callee,
+                on_member.as_ref().unwrap_or(call),
+            );
             self.one_of = None;
             self.left_out = false;
             // The call's own sites, not those of a callable it hands on.
@@ -8970,10 +8994,10 @@ impl<'a> Extractor<'a> {
     /// is left out while another target runs. Tests that would rule out every target decide none.
     fn held_alternatives(
         &self,
-        alternatives: Vec<(Callee, Vec<String>)>,
+        alternatives: Vec<Alternative>,
         recv: VarId,
         facts: &[InputGuard],
-    ) -> Vec<(Callee, bool)> {
+    ) -> Vec<(Alternative, bool)> {
         let fails = |t: &InputGuard| {
             (facts.iter()).any(|g| g.subject == t.subject && g.test == t.test && g.holds != t.holds)
         };
@@ -8989,13 +9013,13 @@ impl<'a> Extractor<'a> {
                 TargetHeld::LeftOut
             }
         };
-        let decided: Vec<(Callee, TargetHeld)> = (alternatives.into_iter())
-            .map(|(c, classes)| {
-                let h = held(&c, &classes);
-                (c, h)
+        let decided: Vec<(Alternative, TargetHeld)> = (alternatives.into_iter())
+            .map(|a| {
+                let h = held(&a.callee, &a.classes);
+                (a, h)
             })
             .collect();
-        let resolved = |(c, _): &&(Callee, TargetHeld)| *c != Callee::Unresolved;
+        let resolved = |(a, _): &&(Alternative, TargetHeld)| a.callee != Callee::Unresolved;
         let every_out = decided
             .iter()
             .filter(resolved)
@@ -9524,6 +9548,8 @@ impl<'a> Extractor<'a> {
                 per_item: key.as_ref(),
                 held: HeldKeywords::NONE,
                 span: c.span,
+                member: None,
+                method: None,
             };
             let made = self.call(c.at.0, &c.callee, &call);
             // No site when every callee runs on a worker (an offloading decorator on the
@@ -9668,6 +9694,8 @@ impl<'a> Extractor<'a> {
             per_item: None,
             held: HeldKeywords::NONE,
             span,
+            member: None,
+            method: None,
         };
         match dst {
             Some(_) => self.call_inst((bb, index), attr, callee, &call),
@@ -11965,6 +11993,7 @@ impl<'a> Extractor<'a> {
                     .constructs
                     .as_ref()
                     .map(|c| !self.cx.project.may_reuse_instances(c, self.cx.asker()));
+                let members = self.receiver_members(call);
                 for key in keys {
                     let cx = self.cx;
                     let decl = cx.project.function_decl(key).unwrap_or(&unknown);
@@ -12020,10 +12049,21 @@ impl<'a> Extractor<'a> {
                             }
                         } else {
                             handed_recv = call.recv_var.or(call.value);
-                            call.recv
-                                .clone()
+                            let mut recv = (call.recv.clone())
                                 .or_else(|| call.value.map(|v| self.origin(v)))
-                                .unwrap_or_default()
+                                .unwrap_or_default();
+                            // The method one class of a union runs is handed an instance of
+                            // that class, exactly it when the receiver holds one so. The
+                            // caller's own parameter keeps no class: its callers decide.
+                            if !members.is_empty()
+                                && let Some(name) = call.method
+                                && let RunsOn::Member(member) = self.runs_on(&members, key, name)
+                                && !matches!(recv.param, Some((_, None)))
+                            {
+                                recv.class = Some(self.cx.project.lineage(&member.class, false));
+                                recv.exact = member.exact;
+                            }
+                            recv
                         };
                         if receiver_binds {
                             params.push(receiver);
@@ -12435,15 +12475,19 @@ impl<'a> Extractor<'a> {
         let protocol = through.as_ref().map(|(p, _)| p.clone());
         // A receiver of no project class (`class` unknown, or the `self` of a method of a class
         // heki keeps no line of) is typed with no project protocol either.
+        let members = self.receiver_members(call);
         let own;
         let class: &str = if call.recv_is_self {
             own = self.cx.owner_fqn(self.f)?;
             &own
+        } else if let [member] = &members[..] {
+            &member.class
+        } else if !members.is_empty() {
+            return self.union_dispatch(call, callees, &members);
         } else {
             // A class object typed `type[P]` is of no one class: the call is judged by `P`, as
             // one through an instance of it is.
-            call.constructs
-                .as_deref()
+            (call.constructs.as_deref())
                 .or_else(|| call.recv.as_ref()?.typed_instance.as_deref())
                 .or(protocol.as_deref())?
         };
@@ -12461,7 +12505,7 @@ impl<'a> Extractor<'a> {
                 .and_then(|r| r.strip_prefix('.'))
                 .is_some_and(|r| r == owner)
         };
-        if callees.iter().filter_map(class_of).all(|c| is(c, class)) {
+        if members.is_empty() && callees.iter().filter_map(class_of).all(|c| is(c, class)) {
             // The protocol's own methods: no definition other than them to judge the call by.
             return protocol.map(|protocol| {
                 Box::new(Dispatch {
@@ -12490,10 +12534,25 @@ impl<'a> Extractor<'a> {
             };
         if receiver_param.is_some() {
             for (i, bc) in callees.iter().enumerate() {
-                if let Some(c) = class_of(bc).filter(|c| !in_line(*c))
+                // A subclass's override runs only on an instance of the subclass, and the method
+                // one class of a union runs only on an instance of that class. A method of a
+                // class neither on the receiver's MRO nor deriving from its class (the
+                // `__call__` of what an attribute of the receiver holds, a function a class body
+                // binds from another class) runs on another object, or on any receiver, unless
+                // the receiver's class is a protocol, whose implementations derive from nothing.
+                let provider = match (class_of(bc), &members[..]) {
+                    (_, [_, ..]) => self.member_provider(&members, bc, call),
+                    (Some(c), []) if !in_line(c) => {
+                        let provider = project.lineage(&format!("{}.{}", c.0, c.1), false);
+                        (provider.derives_from(&line) || project.is_protocol(class))
+                            .then_some(provider)
+                    }
+                    _ => None,
+                };
+                if let Some(provider) = provider
                     && let Ok(i) = u16::try_from(i)
                 {
-                    providers.push((i, project.lineage(&format!("{}.{}", c.0, c.1), false)));
+                    providers.push((i, provider));
                 }
             }
         }
@@ -12516,6 +12575,7 @@ impl<'a> Extractor<'a> {
                         .filter(|_| !providers.is_empty())
                         .unwrap_or(0),
                     receiver_field: receiver_field.filter(|_| !providers.is_empty()),
+                    of_union: !members.is_empty(),
                     providers,
                     item_loops,
                     item_overrides,
@@ -12525,6 +12585,118 @@ impl<'a> Extractor<'a> {
                 })
             },
         )
+    }
+
+    /// The classes `call`'s receiver holds an instance of one of: the class of a union the call
+    /// one of them runs is made on (`Call::member`), or each class of a union the receiver holds
+    /// besides `None`, with whether it holds an instance of exactly that class. Empty for a
+    /// receiver of one class, or of a union with a protocol, which [`Self::dispatch`] reads by
+    /// its implementations.
+    fn receiver_members(&self, call: &Call<'_>) -> Vec<UnionMember> {
+        if let Some(member) = call.member {
+            return vec![member.clone()];
+        }
+        let Some(Val::Union(members)) = call.recv_var.and_then(|v| self.val(v)) else {
+            return Vec::new();
+        };
+        let classes: Vec<&String> = (members.iter())
+            .filter(|c| *c != "builtins.NoneType")
+            .collect();
+        if classes.len() < 2 || classes.iter().any(|c| self.cx.project.is_protocol(c)) {
+            return Vec::new();
+        }
+        (classes.into_iter())
+            .map(|c| UnionMember {
+                class: c.clone(),
+                exact: members.is_exact(c),
+            })
+            .collect()
+    }
+
+    /// What a call of `name` on a receiver holding an instance of one of `members`
+    /// ([`Self::receiver_members`]) runs the function `key` on: an instance of the one member
+    /// whose own MRO finds it for the name (also through a class-body assignment, `flush =
+    /// close`), or of a subclass of the one member whose subclasses' overrides hold it. A
+    /// function several members may run, and every target of a call on a member whose targets
+    /// heki does not list (a method bound after the body, a callable an instance attribute
+    /// holds), runs on any of them. A member with no attribute of the name runs none.
+    fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
+        let project = self.cx.project;
+        let lacks = |m: &&UnionMember| {
+            let mro = &project.lineage(&m.class, true).mro;
+            project.lacks_member(&m.class, name, self.cx.kb)
+                && !project.lookup_rebound(mro, name, self.cx.asker())
+        };
+        // Whether the call on `recv` runs `key`: `None` where heki does not list its targets.
+        let runs = |recv: Recv<'_>| match self.cx.method_call_targets(Some(recv), name) {
+            Callee::Project(keys, _) => Some(keys.contains(key)),
+            Callee::External(_) => Some(false),
+            _ => None,
+        };
+        let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
+        for m in members.iter().filter(|m| !lacks(m)) {
+            let (Some(own), Some(any)) = (
+                runs(Recv::Exact(&m.class)),
+                runs(Recv::Inst(&m.class, Excluded::NONE)),
+            ) else {
+                return RunsOn::Several;
+            };
+            holding.extend(any.then_some((m, own)));
+        }
+        match holding[..] {
+            [(member, true)] => RunsOn::Member(member),
+            [(member, false)] => {
+                // An override of a subclass of the member: on an instance of that subclass when
+                // the function is a method of it.
+                let owner = (key.qualname.rsplit_once('.'))
+                    .map(|(owner, _)| format!("{}.{owner}", key.module))
+                    .filter(|o| project.lineage(o, false).mro.contains(&member.class));
+                RunsOn::Override(owner.unwrap_or_else(|| member.class.clone()))
+            }
+            _ => RunsOn::Several,
+        }
+    }
+
+    /// The provider of `bc` on a receiver holding an instance of one of `members`: the class it
+    /// runs on ([`Self::runs_on`]), none for a call naming no method.
+    fn member_provider(
+        &self,
+        members: &[UnionMember],
+        bc: &BoundCallee,
+        call: &Call<'_>,
+    ) -> Option<SharedLine> {
+        let project = self.cx.project;
+        match self.runs_on(members, &bc.callee, call.method?) {
+            RunsOn::Member(member) => Some(project.lineage(&member.class, true)),
+            RunsOn::Override(class) => Some(project.lineage(&class, false)),
+            RunsOn::Several => None,
+        }
+    }
+
+    /// [`Self::dispatch`] of a call on a receiver holding an instance of one of several classes
+    /// `members` no single class covers: on a parameter of the caller as itself, each callee
+    /// runs only on an instance of the class it runs on ([`Self::runs_on`]).
+    fn union_dispatch(
+        &self,
+        call: &Call<'_>,
+        callees: &[BoundCallee],
+        members: &[UnionMember],
+    ) -> Option<Box<Dispatch>> {
+        let (param, field) = call.recv.as_ref()?.param.as_ref()?;
+        let providers: Vec<(u16, SharedLine)> = (0u16..)
+            .zip(callees)
+            .filter_map(|(i, bc)| Some((i, self.member_provider(members, bc, call)?)))
+            .collect();
+
+        (!providers.is_empty()).then(|| {
+            Box::new(Dispatch {
+                providers,
+                receiver_param: *param,
+                receiver_field: field.as_deref().map(Box::from),
+                of_union: true,
+                ..Dispatch::default()
+            })
+        })
     }
 
     /// [`Dispatch::item_loops`] of a call on `recv` at the current instruction: the loop around
@@ -12873,6 +13045,8 @@ impl<'a> Extractor<'a> {
             per_item: items.as_ref(),
             held: &held,
             span: call.span,
+            member: None,
+            method: None,
         };
         let per_item = per_item.map(|p| {
             Box::new(PerItem {
@@ -15715,7 +15889,19 @@ struct CallParts<'a> {
     span: Span,
 }
 
+/// What a call on a receiver holding an instance of one of several classes runs a method on
+/// ([`Extractor::runs_on`]).
+enum RunsOn<'m> {
+    /// An instance of this class, the one whose MRO alone holds the method's class.
+    Member(&'m UnionMember),
+    /// An instance of the method's own class: a subclass's override no member's MRO holds.
+    Override(String),
+    /// An instance of any of several of the classes, which inherit the method.
+    Several,
+}
+
 /// One call instruction as [`Extractor::call`] sees it.
+#[derive(Clone)]
 struct Call<'c> {
     /// The variable the call defines: none for the getter a call of a property runs
     /// (`obj.prop(...)`), whose value only that call uses.
@@ -15746,6 +15932,11 @@ struct Call<'c> {
     /// [`TypeCtx::called_keywords`]); one the call writes replaces it.
     held: &'c HeldKeywords,
     span: Span,
+    /// For the call on a receiver of one of several classes that one of them runs
+    /// ([`Extractor::one_of_calls`]): that class, whose instance the receiver then is.
+    member: Option<&'c UnionMember>,
+    /// The member a method call names (`obj.<method>(...)`), which the receiver's class looks up.
+    method: Option<&'c str>,
 }
 
 impl<'c> Call<'c> {

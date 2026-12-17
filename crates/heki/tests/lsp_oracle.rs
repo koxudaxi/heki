@@ -227,6 +227,11 @@ const UNION_PROTOCOL_BASE: &str = "from typing import Protocol\n\n\nclass StatsP
 const UNION_PROTOCOL_USE: &str = "from pkg.union_protocol_base import Other, StatsProvider\n\n\nasync def handle(v: StatsProvider | Other) -> None:\n    v.get_union_stats()\n";
 // A class in another file implements the protocol with a waiting call.
 const UNION_PROTOCOL_TIMED: &str = "import time\n\n\nclass Timed:\n    def get_union_stats(self) -> dict:\n        time.sleep(1)\n        return {}\n";
+// The async class of a library passes its own `self` to a shared helper whose parameter is typed
+// with a union of it and the sync class, which waits.
+const MEMBER_SYNC: &str = "import time\n\n\nclass Collection:\n    def with_options(self):\n        time.sleep(1)\n        return self\n";
+const MEMBER_SHARED: &str = "from __future__ import annotations\n\nfrom typing import TYPE_CHECKING, Union\n\nif TYPE_CHECKING:\n    from pkg.member_aio import AsyncCollection\n    from pkg.member_sync import Collection\n\n\ndef _prepare(target: Union[AsyncCollection, Collection]) -> None:\n    target.with_options()\n";
+const MEMBER_AIO: &str = "from pkg.member_shared import _prepare\n\n\nclass AsyncCollection:\n    def with_options(self):\n        return self\n\n    async def prepare(self) -> None:\n        _prepare(self)\n";
 const TESTED_LAZY: &str = "from pkg.tested_holder import Holder\nfrom pkg.tested_svc import Svc\n\n\nclass Lazy(Holder):\n    @property\n    def svc(self) -> Svc:\n        return Svc()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
@@ -3582,6 +3587,11 @@ fn steps_declared_types() -> Vec<Step> {
     const EXCLUDING: &[(&str, &str)] = &[("pkg/excluding_use.py", "EFF101 [heuristic]")];
     const MEETING: &[(&str, &str)] = &[("pkg/meeting_use.py", "EFF101 [heuristic]")];
     const UNION_PROTOCOL: &[(&str, &str)] = &[("pkg/union_protocol_use.py", "EFF101 [heuristic]")];
+    const MEMBER: &[(&str, &str)] = &[("pkg/member_aio.py", "EFF101")];
+    const MEMBER_ANY: &[(&str, &str)] = &[
+        ("pkg/member_aio.py", "EFF101"),
+        ("pkg/member_aio.py", "EFF101 [heuristic]"),
+    ];
     const PREDICATE: &[(&str, &str)] = &[("pkg/predicate_use.py", "EFF101")];
     vec![
         Step::new(
@@ -3698,6 +3708,30 @@ fn steps_declared_types() -> Vec<Step> {
             vec![Action::Delete("pkg/union_protocol_timed.py")],
         )
         .absent(UNION_PROTOCOL),
+        // The call on the union runs the sync class's method only on an instance of it
+        // (`Dispatch::providers`): the async class's `self` is none.
+        Step::new(
+            "a coroutine passes its own self to a helper typed with a union of it and a waiting class",
+            vec![
+                Action::Create("pkg/member_sync.py", MEMBER_SYNC.to_owned()),
+                Action::Create("pkg/member_shared.py", MEMBER_SHARED.to_owned()),
+                Action::Create("pkg/member_aio.py", MEMBER_AIO.to_owned()),
+            ],
+        )
+        .absent(MEMBER_ANY),
+        Step::new(
+            "the helper's parameter is typed with the waiting class alone",
+            vec![save(
+                "pkg/member_shared.py",
+                &MEMBER_SHARED.replace("Union[AsyncCollection, Collection]", "Collection"),
+            )],
+        )
+        .present(MEMBER),
+        Step::new(
+            "the helper's parameter is typed with the union again",
+            vec![save("pkg/member_shared.py", MEMBER_SHARED)],
+        )
+        .absent(MEMBER_ANY),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![

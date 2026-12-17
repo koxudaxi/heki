@@ -3853,7 +3853,12 @@ pub(crate) fn arrival_of<'w, T: Copy>(
 /// without `P` on its MRO (a subclass inheriting `P`'s implementation has `P` on its MRO), nor,
 /// for the receiver of a call binding it to `self` (of class `receiver`), when the receiver's
 /// class and `P` derive not one from the other; when it is a parameter of the caller as itself,
-/// the caller's callers decide.
+/// the caller's callers decide. For a parameter typed with a union ([`Need::of_union`]), an
+/// argument the caller types with a class unrelated to `P`, neither deriving from the other (a
+/// method's `self`, an annotated parameter: [`crate::ArgBinding::param_class`], another value:
+/// [`crate::ArgOrigin::class`]), is an instance of another class of the union, as a receiver of
+/// such a class is. A protocol types it with no such class: a class implementing the protocol
+/// need not derive from it.
 pub(crate) fn needs_at_call(
     needs: &[Need],
     receiver: Option<&ClassLine>,
@@ -3876,6 +3881,7 @@ pub(crate) fn needs_at_call(
                     param,
                     field: Some(field.into()),
                     provider: Arc::clone(&need.provider),
+                    of_union: need.of_union,
                 });
             }
             continue;
@@ -3884,13 +3890,22 @@ pub(crate) fn needs_at_call(
             if !exact.derives_from(&need.provider) {
                 return None;
             }
-        } else if need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)) {
+        } else if (need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)))
+            || (arg.filter(|_| need.of_union))
+                .and_then(|a| {
+                    a.class
+                        .as_deref()
+                        .or(a.binding.as_ref()?.param_class.as_deref())
+                })
+                .is_some_and(|typed| !need.provider.related(typed) && !typed.has_protocol_base())
+        {
             return None;
         } else if let Some((param, field)) = arg.and_then(|a| a.param.as_ref()) {
             out.push(Need {
                 param: *param,
                 field: field.as_deref().map(Box::from),
                 provider: Arc::clone(&need.provider),
+                of_union: need.of_union,
             });
         }
     }
