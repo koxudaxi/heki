@@ -120,9 +120,11 @@ It does not report:
   before a loop that stores it on each turn, reading the item and storing what it read, copying
   the global's items (`dict(_cache)`, `other.update(_cache)`), adding to it what it does not
   store item by item (`_cache.update(m)`, `_cache |= m`), calling another method of it that hands
-  out its items (`_cache.values()`), handing it to a project function, or binding the global to a
-  dict whose items another holds (`_cache = dict(DEFAULTS)`). The global's dict stored elsewhere
-  itself keeps no item: the removal takes it out there too.
+  out its items (`_cache.values()`), handing it to a project function, returning it to its callers
+  (`def cache(): return _cache`, which may fill it), or binding the global to a dict whose items
+  another holds (`_cache = dict(DEFAULTS)`), and every removal from a global another module may
+  add items to or bind again (`from pkg.hosts import _cache`, then `_cache["hosts"] = hosts`). The
+  global's dict stored elsewhere itself keeps no item: the removal takes it out there too.
 - a new object the function stores in other state before the paths meet
   (`rows = table[key] = []`, `table.setdefault(key, rows)`, `if "s" not in opts: opts["s"] = {}`
   before `opts["s"]["x"] = 1`): it is that state's on every path.
