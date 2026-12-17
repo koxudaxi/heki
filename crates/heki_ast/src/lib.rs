@@ -755,10 +755,7 @@ pub fn call_arguments(
     }
     let mut open = starred < args.len();
     for mapping in keywords.iter().filter(|k| k.arg.is_none()) {
-        let keys = match &mapping.value {
-            Expr::Name(name) => mapping_keys(name.id.as_str()),
-            _ => None,
-        };
+        let keys = (mapping.value.as_name_expr()).and_then(|name| mapping_keys(name.id.as_str()));
         let Some(keys) = keys else {
             open = true;
             continue;
