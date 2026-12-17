@@ -261,15 +261,35 @@ class Source:
     def make(cls) -> Self:
         return cls()
 
+    @classmethod
+    def same(cls):
+        return cls
+
     def run(self):
         pass
 
 
 class Destination:
     make = Source.make
+    same = Source.same
 
     def run(self):
         time.sleep(1)
+
+
+class Waits:
+    @classmethod
+    def drain(cls):
+        time.sleep(1)
+
+    @staticmethod
+    def sync():
+        time.sleep(1)
+
+
+class Reader:
+    drain = Waits.drain
+    sync = Waits.sync
 
 
 async def alias():
@@ -334,15 +354,27 @@ async def a_member_a_library_base_defines_first():
 
 async def a_class_method_another_class_binds():
     Destination().make().run()
+
+
+async def the_class_a_class_method_another_class_binds_is_bound_to():
+    Destination.same()().run()
+
+
+async def a_class_method_read_from_another_class():
+    Reader().drain()  # EFF101
+
+
+async def a_static_method_read_from_another_class():
+    Reader.sync()  # EFF101
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)
 /// hides the bases' methods of the name: an alias of a method of the body runs that method, an
 /// attribute of a class of the module (`flush = Slow.flush`, `flush = Disk.flush`) what that
-/// class's lookup finds (unless the module stores it on that class again, a library base such
-/// as `dict` may define it first, or it is a `classmethod`, bound to the class it is read
-/// from), and a function of the module (`flush = close`, read before
-/// the body's `def close`) that function. Any other
+/// class's lookup finds (unless the module stores it on that class again or a library base such
+/// as `dict` may define it first; a `classmethod` or a `staticmethod` is the object the read
+/// gives, bound to the class it is read from or to none), and a function of the module
+/// (`flush = close`, read before the body's `def close`) that function. Any other
 /// binding holds an object heki does not name, also for a subclass of a class binding it and
 /// for `super()` past a class binding a function: the base's method is one candidate, no exact
 /// claim. A class binding nothing, or only under `if TYPE_CHECKING:`, runs the base's method.
