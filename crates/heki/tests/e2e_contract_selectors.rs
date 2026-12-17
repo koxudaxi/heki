@@ -1102,6 +1102,70 @@ fn allow_calls_naming_a_port_method_allows_the_calls_through_the_port() {
     }
 }
 
+const ALIASED: &str = r#"import time
+from typing import Protocol
+
+
+class Store(Protocol):
+    def read(self) -> bytes: ...
+
+    def refresh(self) -> bytes: ...
+
+
+class LiveStore:
+    def read(self) -> bytes:
+        return b"live"
+
+    refresh = read
+
+
+class RemoteStore:
+    def read(self) -> bytes:
+        return b"cached"
+
+    def refresh(self) -> bytes:
+        time.sleep(1)
+        return b"live"
+
+
+def work(store: Store) -> bytes:
+    return store.refresh()
+"#;
+
+/// The call through the protocol is of the member it names, `refresh`, even where an
+/// implementation holds another method under that name (`refresh = read`): an entry naming
+/// `Store.read` allows nothing there, and one naming `Store.refresh` allows the call.
+#[test]
+fn allow_calls_through_a_protocol_names_the_called_member() {
+    for (i, (callees, expected, unused)) in [
+        ("pkg.mod.Store.read", vec![28], true),
+        ("pkg.mod.Store.refresh", vec![], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = Project::new(&format!("selectors_allow_calls_aliased_{i}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"pkg.mod.work\"]\nforbid = [\"sleep\"]\nunused-allowances = \"warning\"\nallow-calls = [\"{callees}\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/mod.py", ALIASED);
+        let lines: Vec<u64> = (reports(&p, "EFF201").into_iter())
+            .map(|(_, line, _)| line)
+            .collect();
+        assert_eq!(lines, expected, "{callees}");
+        let (_, _, stderr) = p.check(&["--select", "EFF201"]);
+        assert_eq!(
+            stderr.contains("allowed no access"),
+            unused,
+            "{callees}: {stderr}"
+        );
+    }
+}
+
 const ITEMS: &str = r#"import time
 
 

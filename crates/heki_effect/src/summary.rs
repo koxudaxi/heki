@@ -6085,6 +6085,10 @@ impl<'a> Extractor<'a> {
         if constructs.is_none() && callees.is_empty() {
             return None;
         }
+        let attr = match self.defs.get(&var).map(|d| &d.kind) {
+            Some(InstKind::AttrLoad { attr, .. }) => Some(attr.as_str()),
+            _ => None,
+        };
         let member = match self.defs.get(&var).map(|d| &d.kind) {
             Some(InstKind::AttrLoad { obj, attr, .. }) => {
                 let target = constructs
@@ -6096,7 +6100,7 @@ impl<'a> Extractor<'a> {
         };
         // `allowed-protocols` allows a reference by the protocol the receiver is typed with; a
         // reference keeps no declaration of it ([`Dispatch::declared`]).
-        let protocol = self.receiver_protocol(recv, &callees);
+        let protocol = self.receiver_protocol(recv, attr, &callees);
         let dispatch = protocol.map(|(protocol, _)| {
             Box::new(Dispatch {
                 protocol: Some(protocol),
@@ -12020,15 +12024,21 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`Dispatch::protocol`]: the project protocol the receiver `recv` is typed with, with the
-    /// name of the member the first of `callees` is, when the protocol declares it. The receiver
-    /// tells it whatever the callees bind: a static method binds no receiver, and a class method
-    /// binds the class.
+    /// name of the member the site names (`attr` of `recv.attr`), when the protocol declares
+    /// it. A callee's own name may differ (`refresh = read` in one implementation), so it is
+    /// read only where the site names none. The receiver tells it whatever the callees bind: a
+    /// static method binds no receiver, and a class method binds the class.
     fn receiver_protocol<'b>(
         &self,
         recv: Option<VarId>,
+        attr: Option<&'b str>,
         callees: &'b [BoundCallee],
     ) -> Option<(String, Cow<'b, str>)> {
-        let name = heki_semantic::mangling::member_name(&callees.first()?.callee.qualname);
+        let first = &callees.first()?.callee;
+        let name = attr.map_or_else(
+            || heki_semantic::mangling::member_name(&first.qualname),
+            Cow::Borrowed,
+        );
         let protocol = self.typed_protocol(recv?)?;
         self.cx
             .project
@@ -12045,7 +12055,7 @@ impl<'a> Extractor<'a> {
     /// definition in it.
     fn dispatch(&self, call: &Call<'_>, callees: &[BoundCallee]) -> Option<Box<Dispatch>> {
         let project = self.cx.project;
-        let through = self.receiver_protocol(call.recv_var, callees);
+        let through = self.receiver_protocol(call.recv_var, call.method, callees);
         let protocol = through.as_ref().map(|(p, _)| p.clone());
         // A receiver of no project class (`class` unknown, or the `self` of a method of a class
         // heki keeps no line of) is typed with no project protocol either.
