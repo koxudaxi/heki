@@ -12289,8 +12289,10 @@ heki does not follow. A base outside the project before the class defining the m
 it first: `dict.get` runs on a `class Store(dict, Base)`, while a name the standard library's stubs
 do not declare on a builtin base (`Store().load()`), or a public one on another standard-library
 base, finds `Base.load`. A function or a class stored
-under the name through a receiver of no class (`cls.get = quiet` in a class decorator,
-`obj.save = fake` in a helper) may be bound on any class or instance. A name a module binds past a
+under the name through a receiver of no class (`obj.save = fake` in a helper) may be bound on any
+class or instance. Through a function's parameter (`cls.get = quiet` in a class decorator) it is
+bound on the classes the project's calls and decorator uses hand that parameter, unless a call hands
+it a value of no project class or none hands it a class. A name a module binds past a
 class body (`Local.value = 1`) holds that object on every MRO through the class, also one another
 `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
 names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
