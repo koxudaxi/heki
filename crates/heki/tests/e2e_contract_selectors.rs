@@ -1185,6 +1185,66 @@ fn allow_calls_through_a_protocol_names_the_called_member() {
     }
 }
 
+const CALLABLE_PROPERTY: &str = r#"import time
+from typing import Protocol
+
+
+class Reader:
+    def __call__(self) -> bytes:
+        time.sleep(1)
+        return b"data"
+
+
+class Store(Protocol):
+    @property
+    def read(self) -> Reader: ...
+
+
+class Live:
+    def __init__(self) -> None:
+        self.read = Reader()
+
+
+def work(store: Store) -> bytes:
+    return store.read()
+"#;
+
+/// Calling what a protocol's property gives calls the value's `__call__`, not a method of the
+/// protocol: an entry naming the property allows nothing there, `forbid-calls` naming it is no
+/// violation, and `allowed-protocols` does not allow the call of `Reader.__call__`.
+#[test]
+fn a_call_of_a_protocol_property_value_is_not_through_the_protocol() {
+    let p = Project::new("selectors_allow_calls_property");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.effect-boundaries]]
+name = "core"
+scopes = ["pkg.mod.work"]
+forbid = ["sleep"]
+allow-calls = ["pkg.mod.Store.read"]
+
+[[tool.heki.effect-boundaries]]
+name = "access"
+scopes = ["pkg.mod.work"]
+forbid-calls = ["pkg.mod.Store.read"]
+
+[[tool.heki.call-owners]]
+targets = ["pkg.mod.Reader.__call__"]
+allowed-protocols = ["pkg.mod.Store"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/mod.py", CALLABLE_PROPERTY);
+    let line = |(_, line, named): (String, u64, String)| (line, named);
+    let effects: Vec<_> = reports(&p, "EFF201").into_iter().map(line).collect();
+    assert_eq!(effects, [(22, "time.sleep".to_owned())]);
+    let calls: Vec<_> = reports(&p, "MUT204").into_iter().map(line).collect();
+    assert_eq!(calls, [(22, "pkg.mod.Reader.__call__".to_owned())]);
+}
+
 const ITEMS: &str = r#"import time
 
 

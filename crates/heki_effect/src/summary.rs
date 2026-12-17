@@ -12024,24 +12024,29 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`Dispatch::protocol`]: the project protocol the receiver `recv` is typed with, with the
-    /// name of the member the site names (`attr` of `recv.attr`), when the protocol declares
-    /// it. A callee's own name may differ (`refresh = read` in one implementation), so it is
-    /// read only where the site names none. The receiver tells it whatever the callees bind: a
-    /// static method binds no receiver, and a class method binds the class.
+    /// name of the member the call runs, when the protocol declares it: the method the site
+    /// names (`attr` of `recv.attr`), which an implementation may hold under another name
+    /// (`refresh = read`), else the member the first of `callees` is (a property's or an
+    /// attribute's value is called by its `__call__`). The receiver tells it whatever the
+    /// callees bind: a static method binds no receiver, and a class method binds the class.
     fn receiver_protocol<'b>(
         &self,
         recv: Option<VarId>,
         attr: Option<&'b str>,
         callees: &'b [BoundCallee],
     ) -> Option<(String, Cow<'b, str>)> {
+        let project = self.cx.project;
         let first = &callees.first()?.callee;
-        let name = attr.map_or_else(
+        let protocol = self.typed_protocol(recv?)?;
+        let method = attr.filter(|&a| {
+            let key = project.mro_method(&protocol, a);
+            (key.and_then(|k| project.function_decl(&k))).is_some_and(|d| !d.reads_as_property())
+        });
+        let name = method.map_or_else(
             || heki_semantic::mangling::member_name(&first.qualname),
             Cow::Borrowed,
         );
-        let protocol = self.typed_protocol(recv?)?;
-        self.cx
-            .project
+        project
             .protocol_declares(&protocol, &name)
             .then_some((protocol, name))
     }
