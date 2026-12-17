@@ -1114,7 +1114,15 @@ FAMILIES = [
         size=CELL_BINDINGS,
     ),
     Family("read_only_value_handed_to_calls", read_only_value_handed_to_calls),
-    Family("calls_between_invalidators", calls_between_invalidators, placements=("method",)),
+    # At the default limit this family failed the gate by timing noise alone on the Ryzen: its heap
+    # grows linearly (1.99x), and its cached run took up to 1.10 times the scaled limit. The limit is
+    # that peak plus a quarter.
+    Family(
+        "calls_between_invalidators",
+        calls_between_invalidators,
+        placements=("method",),
+        limit_seconds=2.8,
+    ),
     Family("calls_under_branches", calls_under_branches),
     # Every call site is reported, standing for every access: the cost of the reports shows at a
     # size where the walks the family does not gate stay cheap.
