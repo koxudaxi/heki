@@ -33,6 +33,7 @@ use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
+use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
     AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry,
     FunctionTable, HekiConfig, ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
@@ -2993,7 +2994,9 @@ fn render_block(out: &mut String, c: &ContractAdvice) {
         if unresolved > 0 {
             // The sites are listed once, after the blocks.
             trial.push_str(" (sites below), so unresolved = \"ignore\"");
-        } else if let Some(mode) = mode.filter(|_| reports_unresolved) {
+        } else if reports_unresolved {
+            // A left-out key is the default.
+            let mode = modes::value(mode, UNRESOLVED_OWNERS);
             let _ = write!(trial, " (unresolved = \"{mode}\")");
         } else if c.confidence == Confidence::Medium {
             let _ = write!(

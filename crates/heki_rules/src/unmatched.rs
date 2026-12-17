@@ -856,7 +856,15 @@ impl WrittenForms {
 
 impl<'a> ProjectNames<'a> {
     fn new(cx: &CheckContext<'a>) -> Self {
-        let defined = cx.defined_functions();
+        let empty_packages: FxHashSet<&'a str> = (cx.index.files.values())
+            .filter(|f| f.decls.is_package && holds_no_code(f))
+            .map(|f| f.module_name.as_str())
+            .collect();
+        // The body of such a package is no code an entry may name.
+        let mut defined = cx.defined_functions();
+        defined.retain(|(key, _)| {
+            key.qualname != "<module>" || !empty_packages.contains(key.module.as_str())
+        });
         let mut functions_by_last: FxHashMap<Cow<'a, str>, Vec<&FuncKey>> = FxHashMap::default();
         let mut functions_within: FxHashMap<Cow<'a, str>, Vec<usize>> = FxHashMap::default();
         let mut accessed: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
@@ -948,10 +956,6 @@ impl<'a> ProjectNames<'a> {
             .flat_map(|f| f.decls.imports.values())
             .map(|fqn| top_level(fqn))
             .filter(|m| !project_modules.contains(m))
-            .collect();
-        let empty_packages = (cx.index.files.values())
-            .filter(|f| f.decls.is_package && holds_no_code(f))
-            .map(|f| f.module_name.as_str())
             .collect();
         let definitions = defined.len() + classes.len();
         Self {
@@ -1111,19 +1115,11 @@ impl<'a> ProjectNames<'a> {
         .any(|&at| pattern.name().is_match(&self.functions[at].module))
     }
 
-    /// What an entry naming the module's own code names none of when it names only a package
-    /// whose `__init__.py` holds no code ([`Self::empty_packages`]), written out without a glob
-    /// and naming no function or class of that name: it leaves out the modules below the
-    /// package, so it guards or allows nothing.
+    /// What an entry naming nothing names none of when it names a package whose `__init__.py`
+    /// holds no code ([`Self::empty_packages`]): only that package, which leaves out the modules
+    /// below it, so it guards or allows nothing.
     fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
-        if has_glob_syntax(entry) || entry.contains(':') || !self.empty_packages.contains(entry) {
-            return None;
-        }
-        let last = last_name(entry);
-        let defines = (self.functions_by_last.get(last).into_iter().flatten())
-            .any(|k| k.fqn() == entry)
-            || self.classes.ending_in(last).any(|c| c.fqn == entry);
-        if defines {
+        if !self.empty_packages.contains(entry) {
             return None;
         }
         let below = format!("{entry}.");
@@ -1770,13 +1766,10 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
-        Shape::Module | Shape::Definition(Definition::Scope)
-            if let Some(missing) = names.names_only_empty_package(entry) =>
-        {
-            return Ok(Some(missing));
-        }
-        Shape::Definition(Definition::Function)
-            if lists_code(context)
+        // An importer whose module imports nothing: a module of `relative-imports` is imported,
+        // which an empty package is too.
+        Shape::Module
+            if context == "import-boundaries.importers"
                 && let Some(missing) = names.names_only_empty_package(entry) =>
         {
             return Ok(Some(missing));
@@ -1806,6 +1799,11 @@ fn judge<'a>(
     };
     if matched {
         return Ok(None);
+    }
+    if let Definition::Scope | Definition::Function = definition
+        && let Some(missing) = names.names_only_empty_package(name)
+    {
+        return Ok(Some(missing));
     }
     let nearest = match definition {
         Definition::Class => (names.nearest_classes(name).into_iter())
@@ -1928,10 +1926,6 @@ fn judge_producer<'a>(
     }))
 }
 
-/// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed
-/// files or a package holding one, as `import` finds a namespace package too, or, where the list
-/// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
-/// the import of it reads it, or a glob of the names of one.
 /// Whether the module of `file` holds no code: it binds no name and imports none (under
 /// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
 /// one holding a docstring or comments, does. A module heki could not read may hold any.
@@ -1949,6 +1943,10 @@ fn holds_no_code(file: &FileSummary) -> bool {
         && (file.functions.values()).all(|s| s.direct_exec_effects.is_empty())
 }
 
+/// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed
+/// files or a package holding one, as `import` finds a namespace package too, or, where the list
+/// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
+/// the import of it reads it, or a glob of the names of one.
 fn judge_module(
     cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,

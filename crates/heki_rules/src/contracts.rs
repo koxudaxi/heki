@@ -471,8 +471,6 @@ impl ConfigContracts {
         let strict = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
-        // A bad pattern is the boundary's configuration error (`EFF201` parses its entries),
-        // left out here.
         // A read on an object of unknown class is judged through the classes the calls pass to a
         // helper's parameter under every `unresolved` setting. A name computed at run time is
         // only reported as one the boundary cannot judge.
@@ -480,10 +478,7 @@ impl ConfigContracts {
             (config.effect_boundaries.iter())
                 .filter(|b| !reporting || b.unresolved.as_deref() == Some("report"))
                 .flat_map(|b| b.forbid_reads.iter().map(AttributeEntry::member_text))
-                .filter_map(|t| {
-                    last_names(std::iter::once(t), "effect-boundaries.forbid-reads").ok()
-                })
-                .flatten()
+                .flat_map(|t| last_names(std::iter::once(t), "effect-boundaries.forbid-reads"))
                 .collect()
         };
         let read_names = last_names(
@@ -491,16 +486,14 @@ impl ConfigContracts {
             "read-owners.targets",
         );
         let producers = ReadOnlyProducers::new(config)?;
-        // The read names' error comes before the call names' (the order of the keys).
-        let read_names = read_names?;
         let guarded = config.read_owners.iter().filter(|r| r.guarded_by.is_some());
         // A target outside the project (`<external>._*`) is read by name, its reads judged too.
         let guarded_reads = distinct_last_names(
             guarded.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
             "read-owners.targets",
-        )?;
+        );
         let call_targets = calls.flat_map(|r| r.targets.iter().map(summary_call_target));
-        let unresolved_calls = last_names(call_targets, "call-owners.targets")?;
+        let unresolved_calls = last_names(call_targets, "call-owners.targets");
         let owners = namespace_patterns(
             (config.read_owners.iter().flat_map(|r| &r.targets))
                 .chain(config.write_owners.iter().flat_map(|r| &r.targets))
@@ -586,7 +579,7 @@ fn call_target_texts(config: &HekiConfig) -> impl Iterator<Item = &str> {
 fn last_names(
     targets: impl Iterator<Item = impl AsRef<str>>,
     context: &'static str,
-) -> Result<Vec<MemberPattern>, RuleConfigError> {
+) -> Vec<MemberPattern> {
     distinct_last_names(
         targets.filter(|t| !t.as_ref().starts_with(EXTERNAL)),
         context,
@@ -594,28 +587,22 @@ fn last_names(
 }
 
 /// The patterns of the last dotted names of `targets`, each once, those outside the project
-/// (`<external>._*`) included.
+/// (`<external>._*`) included. A bad glob is the configuration error of the contract's rules,
+/// which parse its entries, and is left out here: a contract whose rules do not run is not
+/// validated.
 fn distinct_last_names(
     targets: impl Iterator<Item = impl AsRef<str>>,
     context: &'static str,
-) -> Result<Vec<MemberPattern>, RuleConfigError> {
+) -> Vec<MemberPattern> {
     // Every access of an unknown class is tried against each pattern, and many targets share a
     // last name (`_[!_]*` of each class whose private members a contract owns): each name is
     // kept once.
-    // A bad glob is named by its whole entry, as the contract's rule names it.
     let mut seen = FxHashSet::default();
     targets
-        .map(|t| (last_name(t.as_ref()).to_owned(), t))
-        .filter(|(name, _)| seen.insert(name.clone()))
-        .map(|(name, entry)| {
-            match MemberPattern::new(&name, None, &ContractClasses::default(), context) {
-                Err(RuleConfigError::Glob { context, cause, .. }) => Err(RuleConfigError::Glob {
-                    pattern: entry.as_ref().to_owned(),
-                    context,
-                    cause,
-                }),
-                pattern => pattern,
-            }
+        .map(|t| last_name(t.as_ref()).to_owned())
+        .filter(|name| seen.insert(name.clone()))
+        .filter_map(|name| {
+            MemberPattern::new(&name, None, &ContractClasses::default(), context).ok()
         })
         .collect()
 }

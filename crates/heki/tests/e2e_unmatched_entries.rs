@@ -842,9 +842,8 @@ fn an_entry_naming_only_an_empty_package_names_nothing() {
             )],
             "{stderr}"
         );
-        let (code, _, stderr) = p.heki(&["check", "plug/plugins"]);
-        assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
-        assert!(code == 0 || code == 1, "{stderr}");
+        let (_, _, stderr) = p.heki(&["check", "plug/plugins"]);
+        assert!(reported(&stderr).is_empty(), "{stderr}");
     }
     let p = plugins("unmatched_package_star", "", "plug.plugins.*");
     let (_, _, stderr) = p.heki(&["check"]);
@@ -858,6 +857,35 @@ fn an_entry_naming_only_an_empty_package_names_nothing() {
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
     assert!(lines(&stderr, "warning: ").is_empty(), "{stderr}");
+}
+
+/// An entry naming an empty package names something still when it names other code too: a
+/// function of that name, which a short entry names in any module. A module of
+/// `relative-imports` is one the code imports, which an empty package is as much as any.
+#[test]
+fn an_empty_package_entry_naming_a_function_too_names_it() {
+    let p = Project::new("unmatched_empty_package_function");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"app\"]\n\
+         forbid = [\"reads-environment\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"debug\"\ntargets = [\"main.Settings.debug\"]\n\
+         allowed-writers = [\"app\"]\n\n\
+         [[tool.heki.import-boundaries]]\nname = \"local\"\nimporters = [\"main\"]\n\
+         allowed-imports = [\"os\"]\nrelative-imports = [\"app\"]\n",
+    )
+    .write("app/__init__.py", "")
+    .write(
+        "main.py",
+        "import os\n\n\nclass Settings:\n    debug = False\n\n\n\
+         def app(settings: Settings) -> None:\n    settings.debug = bool(os.environ.get(\"DEBUG\"))\n",
+    );
+    let (_, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);
+    assert!(reported(&stderr).is_empty(), "{stderr}");
+    // The scope holds `app`, which reads the environment.
+    assert!(stdout.contains("main.py:9:27: EFF201"), "{stdout}");
+    assert!(!stdout.contains("MUT201"), "{stdout}");
 }
 
 const SHAPES_MODEL: &str = "\
@@ -1654,9 +1682,9 @@ forbid-writes = ["pkg.base.Parser.items"]
 /// The held spelling of a member or attribute that does not exist, or with another class's
 /// prefix, names nothing, and a `methods` table names a method by the name its class holds it
 /// under (`_Parser__postprocess`).
-/// A scope names what holds a function in every form: a module or package, a suffix, a module
-/// part (literal or a glob), a glob before a literal last part, a nested class, and a
-/// character class.
+/// A scope names what holds a function in every form: a module, a suffix, a module part
+/// (literal or a glob), a glob before a literal last part, a nested class, and a character
+/// class. A package whose `__init__.py` holds no code holds no function: its name names nothing.
 #[test]
 fn a_private_member_is_named_in_either_spelling() {
     let p = Project::new("unmatched_private_members");
@@ -1679,6 +1707,7 @@ fn a_private_member_is_named_in_either_spelling() {
     assert_eq!(
         reported(&stderr),
         [
+            "`scopes` entry `pkg` of effect-boundaries `forms` names only the package `pkg`, whose `__init__.py` holds no code: `pkg.*` names the package and the modules below it",
             "`scopes` entry `pkg.base.Parser.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*.Outer.__Inner.gone` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
             "`scopes` entry `pkg.*.Parser._Other__run` of effect-boundaries `forms` names no module, class, or function in the analyzed files",
