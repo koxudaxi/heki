@@ -1659,9 +1659,10 @@ fn lsp_caller_saved_while_its_callee_edit_waits() {
         "initialize",
         json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
     );
-    lsp.ready();
     lsp.open(&mid, blocking);
     lsp.open(&top, before);
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
     lsp.change(&top, 2, after);
     std::fs::write(p.dir.join("pkg/top.py"), after).unwrap();
     lsp.notify(
