@@ -12247,13 +12247,21 @@ const TABLE_BASE: &str = "class Base:\n    pass\n";
 const TABLE_BASE_UNKNOWN: &str = "from unknown_lib import Base\n";
 const TABLES: &str = "import functools\n\nfrom pkg.table_base import Base\n\n\nclass Listed(Base):\n    pass\n\n\nclass CachedListed(Listed):\n    @functools.lru_cache(maxsize=None)\n    def rows(self, k: str) -> list[str]:\n        return [k, \"id\"]\n";
 const TABLE_USER: &str = "from pkg.tables import Listed\n\n\ndef add(table: Listed, k):\n    xs = table.rows(k)\n    xs.append(\"x\")\n    return xs\n";
+// A class a module defines in both branches of an `if`, taking a cached method from one
+// branch's base only, and a function of another module changing what the method returned.
+const BRANCH_PARSER: &str = "import sys\nfrom functools import cache\n\n\nclass Cached:\n    @cache\n    def parts(self, s: str) -> list[str]:\n        return s.split()\n\n\nclass Fresh:\n    def parts(self, s: str) -> list[str]:\n        return s.split()\n\n\nif sys.platform == \"linux\":\n\n    class Parser(Fresh):\n        pass\n\nelse:\n\n    class Parser(Cached):\n        pass\n";
+const BRANCH_USER: &str = "from pkg.branch_parser import Parser\n\n\ndef update(p: Parser):\n    p.parts(\"a\").append(\"b\")\n";
 
 /// `MUT114`: the targets of a call decided by a module the caller does not import: the
 /// receiver's class defines no such method and its base is a project class, so the call runs
 /// the cached method of the one subclass with it; once that module imports the base from a
 /// module heki knows nothing of, the base may define the method, and the server changes the
-/// report's certainty with the CLI.
+/// report's certainty with the CLI. A class another module defines in both branches of an `if`
+/// runs the method of each branch's base: the cached method is one of two targets, and the
+/// report stays heuristic once both branches derive from the cached class (heki reads the body
+/// of the last statement only).
 fn steps_mut114_targets() -> Vec<Step> {
+    let cached_branches = BRANCH_PARSER.replace("class Parser(Fresh)", "class Parser(Cached)");
     vec![
         Step::new(
             "a change of what a cached method of a subclass returns",
@@ -12274,6 +12282,24 @@ fn steps_mut114_targets() -> Vec<Step> {
             vec![save("pkg/table_base.py", TABLE_BASE)],
         )
         .present(&[("pkg/table_user.py", "MUT114")]),
+        Step::new(
+            "a class of another module takes the cached method on one branch of an `if` only",
+            vec![
+                Action::Create("pkg/branch_parser.py", BRANCH_PARSER.to_owned()),
+                Action::Create("pkg/branch_user.py", BRANCH_USER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/branch_user.py", "MUT114")]),
+        Step::new(
+            "both branches derive the class from the cached one",
+            vec![save("pkg/branch_parser.py", &cached_branches)],
+        )
+        .present(&[("pkg/branch_user.py", "MUT114")]),
+        Step::new(
+            "one branch derives it from the other base again",
+            vec![save("pkg/branch_parser.py", BRANCH_PARSER)],
+        )
+        .present(&[("pkg/branch_user.py", "MUT114")]),
     ]
 }
 
