@@ -5389,10 +5389,47 @@ def _settle(proc: subprocess.Popen, timeout: float = 2.5) -> int:
 
 def settle(proc: subprocess.Popen) -> int:
     return _settle(proc)
+
+
+if sys.platform == "win32":
+
+    def stop(cmd: list[str]) -> None:
+        subprocess.run(cmd, timeout=5, check=False)
+
+else:
+
+    def stop(cmd: list[str]) -> None:
+        subprocess.run(cmd, check=False)
+
+
+def build_info() -> type:
+    class Info:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], timeout=10)
+
+    return Info
+
+
+def _wait_or_five(event: threading.Event, timeout: float | None = None) -> bool:
+    if timeout is None:
+        timeout = 5
+    return event.wait(timeout)
+
+
+def wait_or_five(event: threading.Event) -> bool:
+    return _wait_or_five(event)
+
+
+def _at_least_one(event: threading.Event, timeout: float) -> bool:
+    bounded = max(1, timeout)
+    return event.wait(bounded)
+
+
+def at_least_one(event: threading.Event) -> bool:
+    return _at_least_one(event, 0)
 "#;
 
 /// The waits of `symbol`'s report, each as the compact JSON of `[call, source, params,
-/// deadline, text, line]` of its timeout.
+/// deadline, text, line, default]` of its timeout.
 fn waits_of(r: &Value) -> Vec<String> {
     (r["waits"].as_array().unwrap().iter())
         .map(|w| {
@@ -5420,7 +5457,7 @@ fn waits_of(r: &Value) -> Vec<String> {
 fn a_wait_says_where_its_timeout_comes_from() {
     let p = Project::new("inspect_waits");
     p.write("w.py", WAITS);
-    let expected: [(&str, &[&str]); 14] = [
+    let expected: [(&str, &[&str]); 19] = [
         (
             "w.signature",
             &[
@@ -5478,6 +5515,32 @@ fn a_wait_says_where_its_timeout_comes_from() {
         (
             "w.settle",
             &[r#"["subprocess.Popen.wait","constant",[],null,"2.5",108,true]"#],
+        ),
+        // Either definition of a name defined twice, and a class body the function runs.
+        (
+            "w.stop",
+            &[
+                r#"["subprocess.run","constant",[],null,"5",114,false]"#,
+                r#"["subprocess.run","absent",[],null,null,119,false]"#,
+            ],
+        ),
+        (
+            "w.build_info",
+            &[r#"["subprocess.check_output","constant",[],null,"10",124,false]"#],
+        ),
+        // A parameter replaced on some path is a value computed from it; computed from a
+        // default or a constant, it is not followed further.
+        (
+            "w._wait_or_five",
+            &[r#"["threading.Event.wait","derived",["timeout"],null,"timeout",132,false]"#],
+        ),
+        (
+            "w.wait_or_five",
+            &[r#"["threading.Event.wait","other",[],null,"timeout",132,false]"#],
+        ),
+        (
+            "w.at_least_one",
+            &[r#"["threading.Event.wait","other",[],null,"bounded",141,false]"#],
         ),
         // `blocking=False` returns at once: no wait.
         ("w.try_take", &[]),

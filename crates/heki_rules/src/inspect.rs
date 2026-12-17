@@ -2003,9 +2003,7 @@ fn waits(
     let mut listed: FxHashSet<(FuncKey, Span)> = FxHashSet::default();
     let own = s.waits.as_deref().map_or(&[][..], |w| w.calls.as_slice());
     // The waits of its own body that still block where the catalog's cases are read.
-    let blocking: FxHashSet<Span> = (index.files.get(path).into_iter())
-        .flat_map(|f| &f.call_sites)
-        .filter(|c| c.caller == *key)
+    let blocking: FxHashSet<Span> = (b.calls.borrow_mut().of(key).iter())
         .filter_map(|c| match &c.target {
             heki_effect::CallTarget::Layer2 { effects, .. } => {
                 effects.iter().any(|e| e.blocks()).then_some(c.span)
@@ -2069,7 +2067,8 @@ fn timeout_info(
     use heki_effect::waits::TimeoutFrom;
     let mut value = bottom;
     let mut at = chain.len() - 1;
-    let mut derived = false;
+    // The first value on the way up computed from a parameter, with the hop passing it.
+    let mut derived: Option<(&heki_effect::waits::Timeout, usize)> = None;
     // The value the call `chain[at - 1]` binds to the one parameter `value` is of the function
     // `chain[at]` is made in.
     while let (TimeoutFrom::Param(bits) | TimeoutFrom::Derived(bits), Some(above)) =
@@ -2095,15 +2094,34 @@ fn timeout_info(
                 line: b.inputs.texts.line_col(&hop.path, hop.span.start).0,
             };
         };
-        derived |= matches!(value.from, TimeoutFrom::Derived(_));
+        if let TimeoutFrom::Derived(_) = value.from {
+            derived = derived.or(Some((value, at)));
+        }
         value = &handed.value;
         at = above;
+    }
+    // A value computed from a constant or from none: the computation is not followed.
+    if let (Some((computed, k)), TimeoutFrom::Absent | TimeoutFrom::Constant) =
+        (derived, &value.from)
+    {
+        let hop = chain[k];
+        return TimeoutInfo {
+            source: "other",
+            params: Vec::new(),
+            deadline: None,
+            text: b.value_text(&hop.path, computed.text.as_deref(), computed.span),
+            default: false,
+            path: b.rel(&hop.path),
+            line: b.inputs.texts.line_col(&hop.path, hop.span.start).0,
+        };
     }
     let hop = chain[at];
     let (source, params, deadline) = match &value.from {
         TimeoutFrom::Absent => ("absent", Vec::new(), None),
         TimeoutFrom::Constant => ("constant", Vec::new(), None),
-        TimeoutFrom::Param(bits) if !derived => ("parameter", param_names(*bits, params), None),
+        TimeoutFrom::Param(bits) if derived.is_none() => {
+            ("parameter", param_names(*bits, params), None)
+        }
         TimeoutFrom::Param(bits) | TimeoutFrom::Derived(bits) => {
             ("derived", param_names(*bits, params), None)
         }

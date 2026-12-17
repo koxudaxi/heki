@@ -14892,8 +14892,8 @@ impl<'a> Extractor<'a> {
     }
 
     /// Where the value `v` given as a timeout comes from ([`waits::TimeoutFrom`]), in this
-    /// order: a deadline it is computed from, the parameters it is, the constant it is (`None`
-    /// for none), the parameters it is computed from. The values it is computed from are
+    /// order: a deadline it is computed from, the parameter it is on every path, the constant
+    /// it is (`None` for none), the parameters it is computed from or may be. The values it is computed from are
     /// followed through copies, phis, operators, and the arguments and receivers of calls, at
     /// most [`MAX_TIMEOUT_VALUES`] of them; an attribute's object is not followed.
     fn timeout_value(&self, v: VarId) -> waits::Timeout {
@@ -14935,7 +14935,12 @@ impl<'a> Extractor<'a> {
             let named = |x: VarId| (x, self.f.source_var_name(x).or(name));
             values.extend(inputs.into_iter().filter(|x| seen.insert(*x)).map(named));
         }
-        let whole = self.may_params.get(&v).copied().unwrap_or(0);
+        // The parameter itself on every path; one replaced on some path (`if timeout is None:
+        // timeout = 5`) is a value computed from it.
+        let whole = match self.param_alias.get(&v) {
+            Some((i, None)) if *i < 64 => 1u64 << i,
+            _ => 0,
+        };
         let from = match deadline {
             Some(name) => waits::TimeoutFrom::Deadline(name.map(str::to_owned)),
             None if whole != 0 => waits::TimeoutFrom::Param(whole),
