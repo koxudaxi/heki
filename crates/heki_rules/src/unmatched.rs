@@ -1182,7 +1182,7 @@ pub(crate) struct Ambiguity(OnceLock<Result<(), RuleConfigError>>);
 
 impl Ambiguity {
     /// The answer of this state, judged the first time it is asked.
-    pub(crate) fn of(&self, cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
+    pub(crate) fn answer(&self, cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
         self.0.get_or_init(|| ambiguous_entry(cx)).clone()
     }
 

@@ -2045,7 +2045,7 @@ impl ProjectShared {
             // Whether the contracts name an entry the project reads two ways is judged with the
             // state, apart from the checks: they take the answer without recording what judging
             // it read, and an error fails each of them.
-            let _ = self.ambiguity.of(cx);
+            let _ = self.ambiguity.answer(cx);
             // What the judgments mark of the allowances is theirs, on every thread they run on
             // ([`par`]). A state judged again marks anew: the marks of the judgment it replaces
             // are forgotten. Given reports are those of a judgment, whose marks stand.
@@ -2246,7 +2246,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
-    shared.ambiguity.of(&cx)?;
+    shared.ambiguity.answer(&cx)?;
     eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
