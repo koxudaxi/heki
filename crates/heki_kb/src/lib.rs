@@ -2638,9 +2638,7 @@ impl EffectiveEcosystemKb {
             .collect();
         let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for e in entries.values() {
-            let Some((class, _)) = e.symbol.rsplit_once('.') else {
-                continue;
-            };
+            let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
             let cases = e.sets_receiver_state.iter().flatten();
             let tested = cases.flat_map(|c| {
                 c.instance_of
