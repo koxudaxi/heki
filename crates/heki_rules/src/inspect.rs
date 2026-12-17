@@ -14,9 +14,10 @@ use crate::{ContractRoles, DottedPattern, ModuleUnit, RunTexts, has_glob_syntax}
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallsByCaller, CellChange, EffectSummary,
-    EntryKey, FuncKey, GuardTest, Need, ParamChange, ProjectDecls, ProjectIndex, SharedState,
-    SiteRole, Slot, TypedFieldWriteSite, func_qualname, is_stub,
+    AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallerSite, CallsByCaller, CellChange,
+    EffectSummary, EntryKey, FixtureCaller, FixtureCallers, FuncKey, GuardTest, Need, ParamChange,
+    ProjectDecls, ProjectIndex, RequestedBy, SharedState, SiteRole, Slot, TypedFieldWriteSite,
+    func_qualname, is_stub,
 };
 use heki_ir::IrFunction;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
@@ -1070,6 +1071,22 @@ pub struct CallerEntry {
     pub in_loop: bool,
     /// How many functions the call may run.
     pub candidates: usize,
+    /// For a test or a fixture that requests the function as a pytest fixture, which pytest
+    /// calls for it: the name it requests and how.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<FixtureUse>,
+}
+
+/// The request of a test or a fixture for which pytest calls a fixture function.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixtureUse {
+    /// The fixture name requested.
+    pub name: String,
+    /// `parameter` (a parameter of that name), `usefixtures` (a mark of the test, its class, or
+    /// its module), or `autouse` (an autouse fixture of that name in the test's scope).
+    #[schemars(extend("enum" = ["parameter", "usefixtures", "autouse"]))]
+    pub by: &'static str,
 }
 
 /// A diagnostic of `heki check` with what the baseline makes of it and where it is.
@@ -1125,6 +1142,8 @@ pub struct InspectInputs<'a> {
     pub contracts: &'a ContractRoles<'a>,
     /// Files that could not be read or parsed.
     pub errors: Vec<String>,
+    /// The tests and fixtures pytest calls the fixture functions of the project for: callers.
+    pub fixtures: Option<&'a FixtureCallers<'a>>,
 }
 
 /// What was asked: the text, and how far up to list callers.
@@ -1626,6 +1645,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             reports: Vec::new(),
             contracts: inputs.contracts,
             errors: Vec::new(),
+            fixtures: None,
         };
         let under = Inspector::new(&scratch_inputs);
         let summary = scratch.summary(key).expect("a summarized function");
@@ -2312,12 +2332,16 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
     } else {
         (1, MAX_DIRECT_CALLERS)
     };
-    let found = index.callers_within(&mut b.calls.borrow_mut(), key, depth, limit);
+    let fixtures = b.inputs.fixtures;
+    let found = index.callers_within(&mut b.calls.borrow_mut(), key, depth, limit, fixtures);
     // Each row with whether its first site is a use of a result (not the call itself).
     let mut rows: Vec<(CallerEntry, bool)> = found
         .sites
         .iter()
         .map(|c| {
+            if let Some(request) = &c.request {
+                return (requested(b, c, request, key), false);
+            }
             let call = c.sites[0];
             // A property read, else what the caller does with the result when it uses it.
             let used = c
@@ -2344,6 +2368,7 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
                 awaited: call.is_awaited,
                 in_loop: call.loop_depth > 0,
                 candidates: call.project_callees().len(),
+                fixture: None,
             };
             (entry, call.role != SiteRole::Call)
         })
@@ -2392,6 +2417,38 @@ fn callers(b: &Builder<'_, '_>, key: &FuncKey, query: &InspectQuery<'_>) -> Foun
             truncated: found.truncated,
             entries,
         },
+    }
+}
+
+/// The row of a test or a fixture whose `request` makes pytest call the fixture function
+/// `c.callee`, at the requester's `def`.
+fn requested(
+    b: &Builder<'_, '_>,
+    c: &CallerSite<'_>,
+    request: &FixtureCaller,
+    key: &FuncKey,
+) -> CallerEntry {
+    let (line, _) = b.inputs.texts.line_col(c.path, request.span.start);
+    let by = match request.by {
+        RequestedBy::Parameter => "parameter",
+        RequestedBy::Usefixtures => "usefixtures",
+        RequestedBy::Autouse => "autouse",
+    };
+    CallerEntry {
+        fqn: c.caller.fqn(),
+        depth: c.depth,
+        via: (c.callee != key).then(|| c.callee.fqn()),
+        path: b.rel(c.path),
+        line,
+        role: "call",
+        roles: vec!["call"],
+        awaited: false,
+        in_loop: false,
+        candidates: request.candidates,
+        fixture: Some(FixtureUse {
+            name: request.name.clone(),
+            by,
+        }),
     }
 }
 
