@@ -3750,7 +3750,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             InstKind::EnterWith { mgr, is_async, .. } => {
                 let manager = self.need(*mgr)?;
                 let enter = if *is_async { "__aenter__" } else { "__enter__" };
-                match manager.and_then(|m| self.member_call(m, enter, Passed::default())) {
+                match manager.and_then(|m| self.member_result(m, enter, Passed::default())) {
                     Some(entered) if *is_async => return awaited(&entered),
                     Some(entered) => Some(entered),
                     None => manager.cloned(),
@@ -3999,7 +3999,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 PatternGet::Stored(view) => self.instance_item(span, obj, index, &view, false),
                 PatternGet::Method => {
                     let subject = Ty::Inst(o.clone());
-                    let value = self.member_call(
+                    let value = self.member_result(
                         &subject,
                         "get",
                         Passed::new(std::slice::from_ref(&index), &[], None),
@@ -4816,7 +4816,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         {
             return item_ty(item);
         }
-        Ok(r.and_then(|recv| self.member_call(recv, method, call)))
+        Ok(r.and_then(|recv| self.member_result(recv, method, call)))
     }
 
     /// What calling the method `method` of the library class `library` through the class gives
@@ -4939,17 +4939,48 @@ impl TypeCtx<'_> {
     /// an instance whose MRO declares none, the class the catalog gives the attribute of a
     /// library class. The members of a union no store has bound a value of yet
     /// (`resolver::stores`) add nothing.
+    /// What it gives is open where the classes of another `class` statement may give another
+    /// member ([`Self::alike_on_paths`]).
     fn attribute_step(&self, recv: &Ty, attr: &str) -> Step {
         // What is read from an open value is open ([`Engine::unlocked_from`]).
         let recv = recv.through_open();
-        if let Ty::Union(os) = recv {
-            let bound: Vec<Option<Ty>> = os
-                .iter()
-                .filter_map(|o| self.member_on_one(&Ty::Inst(o.clone()), attr).ok())
-                .collect();
-            return (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending);
+        let step = match recv {
+            Ty::Union(os) => {
+                let bound: Vec<Option<Ty>> = os
+                    .iter()
+                    .filter_map(|o| self.member_on_one(&Ty::Inst(o.clone()), attr).ok())
+                    .collect();
+                (!bound.is_empty()).then(|| join_all(bound)).ok_or(Pending)
+            }
+            _ => self.member_on_one(recv, attr),
+        };
+        match self.alike_on_paths(recv, attr, false) {
+            true => step,
+            false => step.map(|t| t.map(|t| t.opened())),
         }
-        self.member_on_one(recv, attr)
+    }
+
+    /// Whether reading `name` on `recv` (on each member of a union), or calling the method of
+    /// the name with `call`, finds the member on every MRO its class may have through another
+    /// `class` statement ([`ProjectDecls::found_alike_on_paths`],
+    /// [`ProjectDecls::method_alike_on_paths`]): the facts heki keeps of a class defined in more
+    /// than one statement are its last one's.
+    fn alike_on_paths(&self, recv: &Ty, name: &str, call: bool) -> bool {
+        let project = self.project;
+        // An instance's own attributes come first only where the lookup is on the instance.
+        let on = match recv {
+            Ty::Inst(_) | Ty::Union(_) => LookupOn::Instance,
+            _ => LookupOn::Class,
+        };
+        let alike = |class: &str, past| match call {
+            true => project.method_alike_on_paths(class, (name, on), past, self.asker()),
+            false => project.found_alike_on_paths(class, name, past),
+        };
+        match recv {
+            Ty::Union(os) => os.iter().all(|o| alike(&o.class, None)),
+            _ => (self.static_receiver(recv))
+                .is_none_or(|(class, skip_self, _)| alike(class, skip_self.then_some(class))),
+        }
     }
 
     /// A union holds only instances, so each lookup has a single receiver.
@@ -5068,7 +5099,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         });
         let left_result = || {
             let call = Passed::positional(std::slice::from_ref(&rhs));
-            self.member_call(&Ty::Inst(left.clone()), op.method(), call)
+            self.member_result(&Ty::Inst(left.clone()), op.method(), call)
         };
         if catalogued(left, op.method()) {
             let handled = right_class
@@ -5080,13 +5111,24 @@ impl<'e, 'a> Engine<'e, 'a> {
             && catalogued(o, op.reflected_method())
         {
             let call = Passed::positional(std::slice::from_ref(&lhs_var));
-            return Ok(self.member_call(&Ty::Inst(o.clone()), op.reflected_method(), call));
+            return Ok(self.member_result(&Ty::Inst(o.clone()), op.reflected_method(), call));
         }
         let declared =
             library(left, op.method()).is_some_and(|s| stub_types::types_call(&cx.library, &s));
         let handled =
             right_class.is_some_and(|o| o.class == "builtins.str" || o.class == left.class);
         Ok((declared && handled).then(left_result).flatten())
+    }
+
+    /// [`Self::member_call`], open where a class of another `class` statement may run another
+    /// method: what the definition the last statements' classes find returns is then one
+    /// candidate ([`TypeCtx::alike_on_paths`]).
+    fn member_result(&self, recv: &Ty, method: &str, call: Passed<'_>) -> Option<Ty> {
+        let result = self.member_call(recv, method, call);
+        match self.cx.alike_on_paths(recv.through_open(), method, true) {
+            true => result,
+            false => result.map(|t| t.opened()),
+        }
     }
 
     /// What calling method `method` on a value of type `recv` returns: on an instance, what the
@@ -5305,7 +5347,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     return None;
                 }
                 self.call_depth.set(depth + 1);
-                let result = self.member_call(other, "__call__", call);
+                let result = self.member_result(other, "__call__", call);
                 self.call_depth.set(depth);
                 result
             }

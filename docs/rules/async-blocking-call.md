@@ -173,7 +173,16 @@ Each step of the chain is established, not assumed:
   along its MRO binds `__new__`, in its body or after it, no metaclass is custom, and no module
   on the way binds the name again: `global Base; Base = Sub`, another store, or a star import
   that may bind it), every class that inherits a mixin method calling `self`, every member of a
-  union. A receiver typed by a protocol has implementations heki cannot list, and is not
+  union. A class the module defines in more than one `class` statement it runs (both
+  branches of an `if`, an `ImportError` fallback, also with the same bases) is the class the
+  statement that ran made, and heki reads the body of the last statement only: a method call,
+  a property read, a property's value, a call of the class, and what a method returns on an
+  instance of it, or of a class deriving from it, are followed only where every MRO the class
+  may have finds the name in the same class defined once (a subclass defining the method
+  itself). An instance of a base may be the class another statement
+  derives from it. A statement under `if TYPE_CHECKING:` never runs, but heki reads its body as
+  well: after a statement that runs, the class counts as defined twice. A receiver typed by a
+  protocol has implementations heki cannot list, and is not
   followed. A call of a property's value
   (`self.handler()`) runs what calling a value of the type the getter declares runs (a protocol
   is not followed), and a read of the property runs the getter, followed when every class the
