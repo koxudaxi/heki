@@ -735,8 +735,8 @@ pub struct EcosystemEntry {
     /// describe (`requests.Session.mount` mounts an adapter that sends the requests of its
     /// prefix): `Some` with the cases of the arguments that keep the state (an adapter heki
     /// establishes as the one the class mounts itself), empty when none does. A row of the
-    /// class describes a call on an instance of a project subclass only while no code heki
-    /// reads calls the method on one.
+    /// class describes a call on an instance of the class, or of a project subclass, only while
+    /// no code heki reads calls the method on one.
     pub sets_receiver_state: Option<Vec<ArgCase>>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
@@ -2932,6 +2932,17 @@ impl EffectiveEcosystemKb {
     /// the state of a catalog class's instance ([`Self::state_names`]).
     pub fn may_set_state(&self, name: &str) -> bool {
         self.state_names.contains(name)
+    }
+
+    /// The cases keeping the state of each method named `name` that sets its receiver's state
+    /// ([`EcosystemEntry::sets_receiver_state`]), whatever its class.
+    pub fn receiver_state_cases<'k>(
+        &'k self,
+        name: &'k str,
+    ) -> impl Iterator<Item = &'k [ArgCase]> {
+        (self.entries.values())
+            .filter(move |e| e.symbol.rsplit('.').next() == Some(name))
+            .filter_map(|e| e.sets_receiver_state.as_deref())
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a

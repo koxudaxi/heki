@@ -991,7 +991,8 @@ pub struct StoresElsewhere {
     pub handed_on: BTreeSet<String>,
     /// Where it binds a special method under a constant name, or an attribute hook
     /// ([`ATTR_HOOKS`]) under a name built at run time, through a receiver that may be a class
-    /// object, here or in its own module: the hook stores are the places
+    /// object, here or in its own module, and any constant name through its own parameter
+    /// ([`HookSite::through_param`]): the attribute hook stores are the places
     /// `heki_rules::attr_hook_notes` lists. The decisions read [`Self::on_classes`] and the
     /// stores filed under the classes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1001,8 +1002,16 @@ pub struct StoresElsewhere {
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_classes: BTreeSet<(String, u8, String)>,
-    /// The project classes, by fqn, whose instances its code may give a state the catalog rows
-    /// of their library base do not describe, which heki does not read: it constructs one
+    /// The parameters of project functions its functions that are no methods hand their first
+    /// parameter to, as `(callee, position, function)`: the classes a class decorator or a call
+    /// hands the function as its first argument go on to that parameter
+    /// (`def quiet(cls): install(cls)`), whose stores bind on them ([`HookSite::through_param`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_params: BTreeSet<(String, u8, String)>,
+    /// The classes, by fqn, whose instances its code may give a state the catalog rows of their
+    /// library base do not describe, which heki does not read: project classes, and the library
+    /// class whose row sets the state for a value of the library class itself, which may be any
+    /// instance of it or of a subclass. It constructs one
     /// passing an argument a case of the library constructor's row tests to pick the state
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
     /// may, or calls a catalog method setting the state on one
@@ -1015,10 +1024,11 @@ pub struct StoresElsewhere {
 /// ([`ProjectDecls::attr_write_hook`]).
 pub const ATTR_HOOKS: [&str; 2] = ["__setattr__", "__delattr__"];
 
-/// A store binding a special method after a class body ([`StoresElsewhere::hook_sites`]).
+/// A store binding a special method, or any name through a parameter, after a class body
+/// ([`StoresElsewhere::hook_sites`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookSite {
-    /// The special method's name (`__setattr__`, `__exit__`).
+    /// The name (`__setattr__`, `__exit__`, `request`).
     pub name: String,
     /// The byte offset of the store in its module.
     pub start: u32,
@@ -12870,9 +12880,9 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, code may give an instance of such a class a state the library's rows do not
-    /// describe ([`Self::state_set_on`]: a transport passed to the inherited constructor, an
-    /// adapter mounted on it), or a project
+    /// elsewhere, code may give an instance of such a class, or of the library class, a state
+    /// the library's rows do not describe ([`Self::state_set_on`]: a transport passed to the
+    /// inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -12907,6 +12917,7 @@ impl ProjectDecls {
         own.clone().any(binds)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.into_iter().any(state_set)
+            || self.state_set_on(library, asker)
     }
 
     /// Whether a project class deriving from the library class `base` may run code of its own,
