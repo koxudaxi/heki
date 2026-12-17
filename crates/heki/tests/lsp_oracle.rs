@@ -5477,7 +5477,9 @@ fn steps_override_cycles() -> Vec<Step> {
 /// to a base in a third module, in its body or by a store on the class object, makes the
 /// construction no exact instance, and so does a module the class is read through binding the
 /// name again; a test module's store of `__new__` does so for test modules alone. A store under a
-/// name heki cannot read on a model's class object makes its manager's queries unknown.
+/// name heki cannot read on a model's class object makes its manager's queries unknown. A
+/// method called on what a class gives is the class's own while its `__new__` in another module
+/// makes an instance of it, and may be another class's once the `__new__` returns one.
 fn steps_exact_instances() -> Vec<Step> {
     vec![
         Step::new(
@@ -5592,8 +5594,33 @@ fn steps_exact_instances() -> Vec<Step> {
             ("pkg/xn_open.py", "EFF101 [heuristic]"),
             ("pkg/xn_via.py", "EFF101 [heuristic]"),
         ]),
+        Step::new(
+            "a method is called on what a class whose `__new__` makes its own instance gives",
+            vec![
+                Action::Create("pkg/xn_writer.py", XN_WRITER.to_owned()),
+                Action::Create("pkg/xn_write.py", XN_WRITE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xn_write.py", "EFF101")])
+        .absent(&[("pkg/xn_write.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the `__new__` returns an instance of another class on one path",
+            vec![save("pkg/xn_writer.py", XN_WRITER_OTHER)],
+        )
+        .present(&[("pkg/xn_write.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/xn_write.py", "EFF101")]),
+        Step::new(
+            "the `__new__` makes its own instance again",
+            vec![save("pkg/xn_writer.py", XN_WRITER)],
+        )
+        .present(&[("pkg/xn_write.py", "EFF101")])
+        .absent(&[("pkg/xn_write.py", "EFF101 [heuristic]")]),
     ]
 }
+
+const XN_WRITER: &str = "import time\n\n\nclass Local:\n    def save(self):\n        pass\n\n\nclass Writer:\n    def __new__(cls, offline=False):\n        return super().__new__(cls)\n\n    def save(self):\n        time.sleep(1)\n";
+const XN_WRITER_OTHER: &str = "import time\n\n\nclass Local:\n    def save(self):\n        pass\n\n\nclass Writer:\n    def __new__(cls, offline=False):\n        if offline:\n            return Local()\n        return super().__new__(cls)\n\n    def save(self):\n        time.sleep(1)\n";
+const XN_WRITE: &str = "from pkg.xn_writer import Writer\n\n\nasync def write() -> None:\n    Writer(offline=True).save()\n";
 
 const IJ_CLIENTS: &str = "import time\n\n\nclass Client:\n    def send(self):\n        return 1\n\n\nclass Blocking(Client):\n    def send(self):\n        time.sleep(1)\n\n\nclass Quiet(Client):\n    def send(self):\n        return 2\n";
 const IJ_HOLDER: &str = "from pkg.ij_clients import Client\n\n\nclass Holder:\n    def __init__(self, client: Client):\n        self.client = client\n\n    def send(self):\n        return self.client.send()\n";
