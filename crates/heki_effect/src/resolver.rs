@@ -8862,18 +8862,9 @@ impl ProjectDecls {
         let stubs = kb.stubs();
         let ordinary =
             |b: &str| b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
-        let abc_meta = |m: &str| {
-            m == "abc.ABCMeta"
-                || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
-        };
-        let abc_made = |b: &str| {
-            let module = b.rsplit_once('.').map_or("", |(m, _)| m);
-            (!ordinary(b) && ABC_MODULES.contains(&module))
-                || stubs.metaclass(b).is_some_and(abc_meta)
-        };
+        let abc_made = |b: &str| abc_made(stubs, b);
         // The stubs list a class's bases up to `object`, with no protocol base, and a builtin's
-        // bases as the classes it is registered with. A class's metaclass row names the metaclass
-        // its definition names, or the one of a protocol.
+        // bases as the classes it is registered with.
         let outside = |c: &str| {
             let along = stubs.class_mro(c).unwrap_or_default();
             let along = along
@@ -10358,6 +10349,31 @@ impl ProjectDecls {
         (self.subclasses.keys())
             .filter(|class| !self.in_project_module(class))
             .map(String::as_str)
+    }
+
+    /// The project classes an object of `class`, a class outside the project, may be an
+    /// instance of in any code (R2), as far as the stubs `kb` bundles tell the classes outside
+    /// the project: those deriving from it, also through a base outside the project whose stubs
+    /// list it along their MRO (`class Tx(OrderedDict)` for `dict`), sorted. `None` where an
+    /// object of a class that does not derive from it may be one: `Any`, `object`, and a class
+    /// `abc.ABCMeta` makes ([`abc_made`]: a protocol such as `SupportsInt` or `Iterable`, an
+    /// ABC).
+    pub fn outside_instances(&self, class: &str, kb: &EffectiveEcosystemKb) -> Option<Vec<String>> {
+        let stubs = kb.stubs();
+        if of_any_class(class) || abc_made(stubs, class) {
+            return None;
+        }
+        let names = [class, stubs.canonical(class)];
+        let along = |b: &&str| {
+            names.contains(b)
+                || (stubs.class_mro(b)).is_some_and(|mro| names.iter().any(|n| mro.contains(n)))
+        };
+        let mut out: Vec<String> = (self.outside_bases().filter(along))
+            .flat_map(|b| self.subclasses_of(b, Asker::Tests))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
     }
 
     /// Every project class that (transitively) inherits from `class` whose instances the code
@@ -15947,6 +15963,21 @@ fn literal_constants(
         .collect()
 }
 
+/// Whether `abc.ABCMeta` makes `b`, a class outside the project: a protocol or an ABC, which a
+/// class may pass the `isinstance` test of, or be taken for, without deriving from it (through a
+/// registration, a `__subclasshook__`, the members a protocol lists). It is of a module
+/// [`ABC_MODULES`] names (no builtin or plain base but `abc.ABC`), or the stubs name
+/// `abc.ABCMeta` or a metaclass deriving from it as its metaclass: the metaclass its definition
+/// names, or the one of a protocol.
+fn abc_made(stubs: &heki_kb::StubTable, b: &str) -> bool {
+    let ordinary = b.starts_with("builtins.") || (b != "abc.ABC" && PLAIN_BASES.contains(&b));
+    let abc_meta = |m: &str| {
+        m == "abc.ABCMeta" || (stubs.class_mro(m)).is_some_and(|mro| mro.contains(&"abc.ABCMeta"))
+    };
+    let module = b.rsplit_once('.').map_or("", |(m, _)| m);
+    (!ordinary && ABC_MODULES.contains(&module)) || stubs.metaclass(b).is_some_and(abc_meta)
+}
+
 /// Whether `base`, a class outside the project, declares the member `name` for its instances:
 /// its stubs (the environment's rows, a bundled library's, or the standard library's) declare
 /// it on the class or along its MRO, as a method, a property, or an annotated attribute
@@ -16358,11 +16389,12 @@ fn keeps_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
     })
 }
 
-/// Reading `f` on an instance gives what its body returns: a property's getter
-/// (`decorators::Decorator::getter`, a `cached_property` the first value) that is no coroutine
+/// Reading `f` on an instance gives what its body returns: a getter that runs on every read
+/// (`decorators::Decorator::getter` with `keeps_return`: `property`, a data descriptor, not a
+/// `cached_property`, whose value an assignment to the instance replaces) and is no coroutine
 /// function, whose other decorators keep the body's result ([`keeps_body_result`]).
 fn reads_body_result(f: &IrFunction, decls: &ModuleDecls) -> bool {
-    let getter = |d: &String| decorators::is(d, decls, |k| k.getter);
+    let getter = |d: &String| decorators::is(d, decls, |k| k.getter && k.keeps_return);
     matches!(f.kind, FunctionKind::Sync)
         && f.decorators.iter().any(getter)
         && f.decorators.iter().all(|d| {

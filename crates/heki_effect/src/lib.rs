@@ -282,12 +282,6 @@ impl ClassLine {
     pub fn has_protocol_base(&self) -> bool {
         (self.mro.iter()).any(|c| crate::resolver::PROTOCOL_BASES.contains(&c.as_str()))
     }
-
-    /// Whether an instance of the class may be an object of any class: `Any` and `object`
-    /// say nothing of its methods, and a protocol's implementations need not derive from it.
-    pub fn of_any_class(&self) -> bool {
-        crate::resolver::of_any_class(self.class()) || self.has_protocol_base()
-    }
 }
 
 pub type SharedLine = Arc<ClassLine>;

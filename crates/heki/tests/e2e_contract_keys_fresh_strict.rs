@@ -3171,6 +3171,93 @@ allowed-callers = ["pkg.model.*"]
     );
 }
 
+const MAY_BE_TARGET_MODEL: &str = r#"from collections import OrderedDict
+from functools import cached_property
+
+
+class Transaction(OrderedDict):
+    def __int__(self) -> int:
+        return 1
+
+    def commit(self) -> None:
+        pass
+
+
+class Draft:
+    pass
+
+
+class Session:
+    @cached_property
+    def tx(self):
+        return Draft()
+"#;
+
+const MAY_BE_TARGET_USE: &str = r#"from typing import SupportsInt
+
+from pkg.model import Session, Transaction
+
+
+def through_dicts(records: list[dict]) -> None:
+    def finish(tx):
+        tx.commit()
+
+    finish(records[0])
+
+
+def through_protocol(batches: list[SupportsInt]) -> None:
+    def finish(obj):
+        obj.commit()
+
+    finish(batches[0])
+
+
+def overwritten(s: Session) -> None:
+    s.tx = Transaction()
+    s.tx.commit()
+"#;
+
+/// Kept under `"unique"`: an object a caller types with a class outside the project that a
+/// target's class may be an instance of, deriving from it through another class outside the
+/// project (`dict` for `Transaction(OrderedDict)`) or implementing a protocol (`SupportsInt`),
+/// and the value of a `cached_property`, which an assignment to the instance replaces.
+#[test]
+fn unique_keeps_an_object_a_targets_class_may_be() {
+    let p = Project::new("unique_may_be_target");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT204", "MUT207"]
+
+[[tool.heki.call-owners]]
+name = "transactions"
+targets = ["pkg.model.Transaction.commit"]
+allowed-callers = ["pkg.model.*"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", MAY_BE_TARGET_MODEL)
+    .write("pkg/use.py", MAY_BE_TARGET_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 8, "MUT207", "through_dicts.<locals>.finish", "commit"),
+            d(
+                u,
+                15,
+                "MUT207",
+                "through_protocol.<locals>.finish",
+                "commit"
+            ),
+            d(u, 22, "MUT207", "overwritten", "commit"),
+        ]
+    );
+}
+
 #[test]
 fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
     let p = strict_access_project("strict_access_scopes", "unresolved = \"report\"\n");

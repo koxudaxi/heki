@@ -731,13 +731,15 @@ struct Ends<'f> {
 
 /// Whether the object of `func`'s parameters `obj` comes, on some path of project callers
 /// (outside the contract's allowed functions, unless it judges lexically), from an object heki
-/// cannot rule out (`ends`): one of
-/// unknown class (a caller passes one that is not its own parameter, typed with a protocol
-/// whose implementations heki cannot list, or the path ends in a function without project
-/// callers), or an instance of a class `ends.leave` accepts. Arguments of other classes end a
-/// path: of other project classes, and of a class outside the project the caller types them with
-/// (`sqlite3.connect(...)`) unless `ends.leave` accepts it or a project class deriving from it,
-/// which without `ends.leave` leaves the object of unknown class ([`outside_instance`]).
+/// cannot rule out (`ends`): one of unknown class (a caller passes one that is not its own
+/// parameter, typed with a protocol whose implementations heki cannot list, or with a class
+/// outside the project an object of any class may be an instance of, `Any` or a protocol; or the
+/// path ends in a function without project callers), or an instance of a class `ends.leave`
+/// accepts. Arguments of other classes end a path: of other project classes, and of a class
+/// outside the project the caller types them with (`sqlite3.connect(...)`, [`outside_class`])
+/// unless `ends.leave` accepts it or a project class an instance of it may be
+/// ([`heki_effect::ProjectDecls::outside_instances`]), which without `ends.leave` leaves the
+/// object of unknown class.
 fn unknown_above(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
@@ -751,6 +753,10 @@ fn unknown_above(
     visited.insert((func.clone(), obj));
     // The allowed callers paths end in, marked once no path ends in a finding.
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
+    // The project classes an argument of each class outside the project may be an instance of
+    // ([`heki_effect::ProjectDecls::outside_instances`]), once per class however many callers
+    // pass one.
+    let mut outside: FxHashMap<&str, Option<Vec<String>>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
         let Some(callers) = cx
             .index
@@ -795,12 +801,15 @@ fn unknown_above(
                             }
                             continue;
                         }
-                        if let Some((class, derived)) = origin.and_then(|o| outside_instance(cx, o))
+                        if let Some((class, exact)) = origin.and_then(|o| outside_class(cx, o))
+                            && let Some(derived) = (outside.entry(class))
+                                .or_insert_with(|| cx.decls.outside_instances(class, cx.kb))
                         {
-                            // A project class deriving from it may be a target's: `leave` judges
-                            // it, and without one (a write, which `MUT201` ties at the caller to
-                            // the class heki knows) the object stays of unknown class.
-                            let may = |c: &String| ends.leave.is_none_or(|l| l(c));
+                            // A project class an instance of it may be may be a target's:
+                            // `leave` judges it, and without one (a write, which `MUT201` ties
+                            // at the caller to the class heki knows) the object stays of unknown
+                            // class.
+                            let may = |c: &String| !exact && ends.leave.is_none_or(|l| l(c));
                             if ends.leave.is_some_and(|l| l(class)) || derived.iter().any(may) {
                                 return true;
                             }
@@ -827,19 +836,13 @@ fn unknown_above(
 }
 
 /// The class outside the project the caller types an argument `o` with
-/// ([`heki_effect::ArgOrigin::class`]: `sqlite3.connect(...)`, `parser.parse_args()`), with the
-/// project classes deriving from it that the argument may be an instance of too: none when the
-/// caller constructs it by naming the class ([`heki_effect::ArgOrigin::exact`]). `None` for an
-/// argument of no such class, and for one of a class any object may be an instance of
-/// ([`heki_effect::ClassLine::of_any_class`]: `Any`, `object`, a protocol).
-fn outside_instance<'o>(
+/// ([`heki_effect::ArgOrigin::class`]: `sqlite3.connect(...)`, `parser.parse_args()`), with
+/// whether the argument is an instance of exactly that class, which the caller constructs by
+/// naming it ([`heki_effect::ArgOrigin::exact`]). `None` for an argument of no such class.
+fn outside_class<'o>(
     cx: &CheckContext<'_>,
     o: &'o heki_effect::ArgOrigin,
-) -> Option<(&'o str, Vec<String>)> {
-    let outside = |l: &&heki_effect::ClassLine| !cx.decls.is_project_class(l.class());
-    let class = (o.class.as_deref())
-        .filter(|l| !l.of_any_class() && outside(l))?
-        .class();
-    let derived = (!o.exact).then(|| cx.decls.subclasses_of(class, heki_effect::Asker::Tests));
-    Some((class, derived.unwrap_or_default()))
+) -> Option<(&'o str, bool)> {
+    let class = o.class.as_deref()?.class();
+    (!cx.decls.is_project_class(class)).then_some((class, o.exact))
 }
