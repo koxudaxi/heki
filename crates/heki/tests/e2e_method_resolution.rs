@@ -3771,6 +3771,10 @@ async def routed(cache: Store):
     route(cache)  # EFF101 [heuristic]
 
 
+async def routed_disk():
+    route(Disk())  # EFF101 [heuristic]
+
+
 async def routed_memory():
     route(Memory())
 
