@@ -5274,6 +5274,9 @@ const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@ins
 const CB_DECORATED_NAMED: &str = "from pkg.cb_install import install\nfrom pkg.cb_named import Named\n\n\n@install\nclass Other:\n    pass\n\n\ninstall(Named)\n";
 const CB_NAMED: &str = "class Named:\n    pass\n\n\nclass Spare:\n    pass\n";
 const CB_NAMED_SWITCHED: &str = "class Named:\n    pass\n\n\nclass Spare:\n    pass\n\n\ndef switch():\n    global Named\n    Named = Spare\n";
+const CB_PATCH: &str =
+    "import pkg.cb_named\n\n\ndef patch():\n    pkg.cb_named.Named = pkg.cb_named.Spare\n";
+const CB_DECORATED_STARRED: &str = "from pkg.cb_install import install\nfrom pkg.cb_named import Named\nfrom pkg.cb_settings import *\n\n\n@install\nclass Other:\n    pass\n\n\ninstall(Named)\n";
 
 /// A name the body of a subclass in another module binds hides the base's method of the name
 /// (`ProjectDecls::own_binding`): an alias of a method of the body runs that method, another
@@ -5287,7 +5290,8 @@ const CB_NAMED_SWITCHED: &str = "class Named:\n    pass\n\n\nclass Spare:\n    p
 /// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
 /// unless the only project uses of the function are a class decorator of another class (not one
 /// handing it to `map` too) and calls handing it a class by a name nothing binds again (not after
-/// `global` in a function of the class's module).
+/// `global` in a function of the class's module, a store from another module, or a star import
+/// after the name's binding whose module binds the name).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5401,10 +5405,44 @@ fn steps_class_body_bindings() -> Vec<Step> {
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
         Step::new(
+            "another module stores another class into the name",
+            vec![Action::Create("pkg/cb_patch.py", CB_PATCH.to_owned())],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the module storing into the name is deleted",
+            vec![Action::Delete("pkg/cb_patch.py")],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "a star import after the name's import binds no such name",
+            vec![
+                Action::Create("pkg/cb_settings.py", "VERBOSE = True\n".to_owned()),
+                save("pkg/cb_decorated.py", CB_DECORATED_STARRED),
+            ],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "the module the star import names binds the name",
+            vec![save(
+                "pkg/cb_settings.py",
+                "from pkg.cb_named import Spare as Named\n",
+            )],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the module the star import names binds it no more",
+            vec![save("pkg/cb_settings.py", "VERBOSE = True\n")],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
             "the class decorator is the only use once more",
             vec![
                 save("pkg/cb_decorated.py", CB_DECORATED),
                 Action::Delete("pkg/cb_named.py"),
+                Action::Delete("pkg/cb_settings.py"),
             ],
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),

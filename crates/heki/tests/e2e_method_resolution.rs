@@ -3387,57 +3387,110 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         &["EFF101"],
     );
     let heuristic = "EFF101 [heuristic]";
-    let rebound = [
+    // What the rows below import: a class, and the names of a star import.
+    let imported = &[(
+        "pkg/models.py",
+        "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
+    )][..];
+    let starred = &[(
+        "pkg/settings.py",
+        "import requests\n\n\nclass Backend(requests.Session):\n    pass\n",
+    )][..];
+    let rebound: [(&str, &str, &str, &str, &[(&str, &str)]); 12] = [
         (
             "switched",
             "def switch():\n    global Named\n    Named = Other\n\n\nswitch()\ninstall(Named)",
             heuristic,
             heuristic,
+            &[],
         ),
         (
             "switched_on_some_paths",
             "def pick(flag):\n    global Named\n    if flag:\n        Named = Other\n\n\npick(True)\ninstall(Named)",
             heuristic,
             heuristic,
+            &[],
         ),
         (
             "alias_switched",
             "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
             heuristic,
             heuristic,
+            &[],
         ),
         (
             "alias_of_a_switched_alias",
             "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\nActive = Backend\ninstall(Active)",
             heuristic,
             heuristic,
+            &[],
         ),
         (
             "bound_again_by_the_module",
             "Backend = Third\ninstall(Backend)\nBackend = Other",
             "EFF101",
             heuristic,
+            &[],
         ),
         (
             "bound_by_the_module",
             "Named = Other\ninstall(Named)",
             heuristic,
             "EFF101",
+            &[],
         ),
         (
             "bound_once",
             "def local():\n    Named = Other\n    return Named\n\n\nlocal()\ninstall(Named)",
             "EFF101",
             "EFF101",
+            &[],
+        ),
+        (
+            "star_import_after_the_binding",
+            "Backend = Third\nfrom pkg.settings import *\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            starred,
+        ),
+        (
+            "star_import_before_the_binding",
+            "from pkg.settings import *\nBackend = Third\ninstall(Backend)",
+            "EFF101",
+            heuristic,
+            starred,
+        ),
+        (
+            "imported",
+            "from pkg.models import Imported as Backend\n\ninstall(Backend)",
+            "EFF101",
+            "EFF101",
+            imported,
+        ),
+        (
+            "import_switched",
+            "from pkg.models import Imported as Backend\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
+            heuristic,
+            heuristic,
+            imported,
+        ),
+        (
+            "import_switched_read_in_a_function",
+            "from pkg.models import Imported as Backend\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\ndef setup():\n    install(Backend)\n\n\nconfigure()\nsetup()",
+            heuristic,
+            heuristic,
+            imported,
         ),
     ];
-    for (name, rebinding, other, third) in rebound {
+    for (name, rebinding, other, third, modules) in rebound {
         let text = (UNTYPED_STORES_REBOUND.replace("{rebinding}", rebinding))
             .replace("{other}", other)
             .replace("{third}", third);
+        let mut files = modules.to_vec();
+        files.push(("pkg/app.py", text.as_str()));
         check_marks(
             &format!("lookup_untyped_stores_rebound_{name}"),
-            &[("pkg/app.py", text.as_str())],
+            &files,
             &["EFF101"],
         );
     }
