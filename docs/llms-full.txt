@@ -8551,8 +8551,9 @@ keeps and how to make the change without crossing it, or to ask a maintainer to 
 ownership table names the functions it allows: "only the functions of `app.store` change these
 attributes after their object is constructed: change them there, or ask a maintainer to change
 this contract"). It leaves `fail` at its default, `true`, so that a report of the contract fails
-`heki check` whatever the rule's tier and the `fail-on` setting. A table of high confidence (below) is ready to
-enable as it is (`ready` in the JSON object), except a `write-owners` table that allows no writer
+`heki check` whatever the rule's tier and the `fail-on` setting. Where a `<kind>-defaults` table
+of the configuration sets `fail = false`, the table writes `fail = true`. A table of high
+confidence (below) is ready to enable as it is (`ready` in the JSON object), except a `write-owners` table that allows no writer
 after construction: it gathers every attribute no code changes today, public names other code may
 set by design among them, so review its targets first.
 
