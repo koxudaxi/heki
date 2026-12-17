@@ -2529,12 +2529,13 @@ impl<'a> Extractor<'a> {
 
     /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
     /// own class for `self`, else the project class the parameter's annotation names. A `None`
-    /// default makes the annotation an implicit `Optional` (PEP 484 before 2018). Where a test
-    /// on the path to the call narrows the value to classes deriving from that class, the one
-    /// class it leaves the value an instance of for certain replaces it. A test of a class that
-    /// does not derive from it leaves none: it passes an instance of a class deriving from both
-    /// outside the project, or of a class registered with an ABC, which may run the methods of
-    /// either. So does a test leaving the value of unknown class.
+    /// default makes the annotation an implicit `Optional` (PEP 484 before 2018). Where a test on
+    /// the path to the call narrows the value, the class holds only when every class the test
+    /// leaves derives from it and has no project class on its MRO that neither is on the
+    /// class's MRO nor derives from it (`Writable(Cache)` for `Cache`). An `isinstance` test of
+    /// another class passes an instance of a class registered with an ABC, or of a class deriving
+    /// from both, which may run the methods of either: the caller's callers decide, as for a
+    /// parameter of unknown class.
     fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
         let declared = if self.self_vars.contains(&var) {
             self.own_line()?
@@ -2550,20 +2551,18 @@ impl<'a> Extractor<'a> {
             return Some(declared);
         }
         let project = self.cx.project;
-        let left = self
-            .val(var)
-            .map_or(&[][..], |v| v.closed().instance_classes());
-        if left.is_empty()
-            || !left
-                .iter()
-                .all(|c| project.derives_from(c, declared.class()))
-        {
-            return None;
-        }
-        match (self.narrowed).certain_val_at(self.pos.0, var, self.types.get(&var)) {
-            Some(Val::Inst(class, _)) => Some(project.lineage(class, false)),
-            _ => Some(declared),
-        }
+        let in_family = |c: &String| {
+            declared.mro.contains(c)
+                || !project.is_project_class(c)
+                || project.derives_from(c, declared.class())
+        };
+        let left = (self.val(var)).map_or(&[][..], |v| v.closed().instance_classes());
+        let kept = !left.is_empty()
+            && (left.iter()).all(|c| {
+                project.derives_from(c, declared.class())
+                    && project.lineage(c, false).mro.iter().all(in_family)
+            });
+        kept.then_some(declared)
     }
 
     /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog
