@@ -1165,6 +1165,20 @@ def count_more(doc: dict) -> int:
     schemas = doc.get("components", {}).get("schemas", {})
     count += len([schema for name, schema in schemas.items() if not has_prefix(name, prefix="_")])
     return count
+
+
+_LOADED = tuple(method.lower() for method in spec.OPERATION_METHODS)
+
+
+def count_loaded(doc: dict) -> int:
+    count = 0
+    for _path, item in path_items(doc):
+        for method, operation in item.items():
+            if method in _LOADED:
+                count += sum(1 for p in kept_parameters(operation) if "schema" in p)
+                count += sum(1 for r in operation.get("responses", {}).values() if "schema" in r)
+    schemas = doc.get("components", {}).get("schemas", {})
+    return count + len([s for n, s in schemas.items() if not has_prefix(n, "_")])
 "#;
 
 fn filter_project(name: &str, mirrors: &str) -> Project {
@@ -1234,11 +1248,12 @@ fn a_mirror_without_the_homes_filters_is_reported_where_it_reads_the_keys() {
 #[test]
 fn shared_steps_predicates_and_more_members_apply_the_homes_filters() {
     // Through the shared generators, predicates returning the home's test or skipping on it, a
-    // display of more members, a comprehension's condition, a constant passed by keyword. The
-    // home's raise-only test and its type guard are no filters.
+    // display of more members, a comprehension's condition, a constant passed by keyword, a set
+    // whose members heki does not know (`_LOADED`). The home's raise-only test and its type guard
+    // are no filters.
     let p = filter_project(
         "walk_filters_shared",
-        r#"["pkg.report.count_shared", "pkg.report.count_by_module", "pkg.report.count_more"]"#,
+        r#"["pkg.report.count_shared", "pkg.report.count_by_module", "pkg.report.count_more", "pkg.report.count_loaded"]"#,
     );
     assert_eq!(reports(&p), []);
     let (code, stdout, stderr) = p.heki(&["inspect", "--walk", "model-count"]);
@@ -1259,6 +1274,7 @@ fn shared_steps_predicates_and_more_members_apply_the_homes_filters() {
 mirror `pkg.report.count_shared`: 0 place(s) not read
 mirror `pkg.report.count_by_module`: 0 place(s) not read
 mirror `pkg.report.count_more`: 0 place(s) not read
+mirror `pkg.report.count_loaded`: 0 place(s) not read
 "#
     );
 }
