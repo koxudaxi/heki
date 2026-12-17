@@ -1226,6 +1226,9 @@ pub(crate) struct ContractTarget {
     namespace: Option<DottedPattern>,
     /// The `exclude` entries of a selector table: the members they name are not the target's.
     pub(crate) exclude: Vec<ContractTarget>,
+    /// The target is a selector table, whose text names no one member: an effect boundary's
+    /// report names the member it matched ([`Self::is_table`]).
+    table: bool,
 }
 
 /// What holds a member an access heki cannot tie to a class writes or reads
@@ -1298,7 +1301,13 @@ impl ContractTarget {
             classes,
             namespace: None,
             exclude,
+            table: true,
         }
+    }
+
+    /// Whether the target is a selector table ([`Self::members`]).
+    pub(crate) fn is_table(&self) -> bool {
+        self.table
     }
 
     /// Whether the target names attribute `attr` of `class`, as a whole or, for an item target,
@@ -2304,6 +2313,7 @@ pub(crate) fn parse_targets(
                     classes: FxHashSet::default(),
                     namespace: Some(DottedPattern::new(t, context)?),
                     exclude: Vec::new(),
+                    table: false,
                 });
                 continue;
             }
@@ -2328,6 +2338,7 @@ pub(crate) fn parse_targets(
                 classes: class_set(cx, &class, all, Subclasses::Covered),
                 namespace: None,
                 exclude: Vec::new(),
+                table: false,
             });
             continue;
         }
@@ -2340,6 +2351,7 @@ pub(crate) fn parse_targets(
                 classes: FxHashSet::default(),
                 namespace: Some(pattern),
                 exclude: Vec::new(),
+                table: false,
             });
             continue;
         }
@@ -2369,6 +2381,7 @@ pub(crate) fn parse_targets(
             classes: classes.clone(),
             namespace: None,
             exclude: Vec::new(),
+            table: false,
         });
     }
     Ok(out)
@@ -2629,6 +2642,12 @@ const TABLE_TEXT: &str = "<selector-table>";
 /// selector table names members of project classes only ([`TABLE_TEXT`]).
 fn external_name(target: &AttributeEntry) -> &str {
     target.pattern().map_or(TABLE_TEXT, named_part)
+}
+
+/// The name outside the project a read target or read entry of a boundary names, as written. A
+/// selector table names members of project classes only ([`TABLE_TEXT`]).
+pub(crate) fn read_name(target: &AttributeEntry) -> &str {
+    target.pattern().unwrap_or(TABLE_TEXT)
 }
 
 /// `name` of the entry of `entries` each of `targets` comes from, one for each target
@@ -8207,12 +8226,9 @@ pub(crate) fn mut203<'c>(
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.
         let targets = parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
-        let external = (expanded_names(&rule.targets, &targets, |t| {
-            t.pattern().unwrap_or(TABLE_TEXT)
-        })
-        .into_iter())
-        .map(|name| FunctionMatcher::named(name, context))
-        .collect::<Result<_, _>>()?;
+        let external = (expanded_names(&rule.targets, &targets, read_name).into_iter())
+            .map(|name| FunctionMatcher::named(name, context))
+            .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
             label: heki_env::contract_label(&rule.name),
             targets,

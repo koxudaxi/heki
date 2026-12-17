@@ -29,9 +29,9 @@ gives every key with its default and the cases it covers.
 
 "Owners" are `write-owners`, `read-owners`, and `call-owners`. Lists of code (`allowed-writers`,
 `scopes`, and the others) also take [function tables](#function-tables), class keys take
-[selector tables](#selector-tables), and the `targets` of `write-owners` and `read-owners` take
-[attribute tables](#attribute-tables). Those targets and the read and write lists of
-`effect-boundaries` take [tables of module names](#tables-of-module-names). A
+[selector tables](#selector-tables), and the `targets` of `write-owners` and `read-owners` and
+the read and write lists of `effect-boundaries` take [attribute tables](#attribute-tables) and
+[tables of module names](#tables-of-module-names). A
 [defaults table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of a kind.
 
 ## Settings to check first
@@ -262,8 +262,9 @@ selects no function, and `unused-allowances` judges one like an entry.
 
 ## Attribute tables
 
-The `targets` of `write-owners` and `read-owners` take an inline table beside a `Class.attr`
-target. It names the members of the classes it selects:
+The `targets` of `write-owners` and `read-owners`, and the read and write lists of
+`effect-boundaries` (`forbid-writes`, `forbid-reads`, `allow-writes`, `allow-reads`), take an
+inline table beside a `Class.attr` target. It names the members of the classes it selects:
 
 ```toml
 [tool.heki.groups]
@@ -290,14 +291,14 @@ forbidden-readers = [{ modules = ["@concerns"] }]
   [judged by itself](governance.md#entries-that-match-nothing), so a misspelt name is reported
   alone.
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
-  (`write-owners` only).
+  (`write-owners` and the write lists of an effect boundary only).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
   (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
   and a store of the attribute itself stay targets. The same holds at every level: an attribute
   table in `exclude` leaves out what it selects, so what its own `exclude` names, an entry with a
   key too, stays a target of the outer table. An entry with a key, or the items of a class
-  (`Class[*]`), anywhere in the `exclude` of a `read-owners` table is a configuration error, as
-  it is as a read target. A read through a protocol is left out only
+  (`Class[*]`), anywhere in the `exclude` of a `read-owners` table or of a table in a read list
+  of an effect boundary is a configuration error, as it is as a read target. A read through a protocol is left out only
   when the exclusions remove the member of every class implementing the protocol.
 
 A table needs both `classes` and `attributes`. `@name` stands for a group's entries inside the
@@ -315,7 +316,9 @@ attribute matched, as such an access may write any entry. A report and a baselin
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
-selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
+selects no attribute. An effect boundary reports a write or read once per member, and names the
+member written or read (`pass:reads:pkg.state.Run.models`), as the table names no one member.
+The targets of `invalidation` take no table yet, and those of `call-owners` take
 [a function table](ownership.md#call-owners) or an attribute table, as the next section says.
 
 ### Attribute tables in call-owners

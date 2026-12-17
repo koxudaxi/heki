@@ -11,7 +11,7 @@ use crate::unmatched::{UnmatchedEntry, judges_entries_of};
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_syntax};
 use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
-use heki_env::{ClassEntry, EntryPlace, FunctionEntry, ImportExclusion, NameEntry};
+use heki_env::{AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, ImportExclusion};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -547,8 +547,10 @@ fn granularity(
         },
         // An item key names one item of an attribute: `Class.attr["key"]`.
         Allowing::Names(entries) => match &entries[position] {
-            NameEntry::Pattern(text) => text.split_once("[\"").map_or(text.as_str(), |(n, _)| n),
-            NameEntry::Names(_) => return Granularity::Pattern,
+            AttributeEntry::Pattern(text) => {
+                text.split_once("[\"").map_or(text.as_str(), |(n, _)| n)
+            }
+            AttributeEntry::Table(_) | AttributeEntry::Names(_) => return Granularity::Pattern,
         },
     };
     let (base, star) = text.strip_suffix(".*").map_or((text, false), |b| (b, true));

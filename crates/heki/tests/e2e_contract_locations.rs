@@ -703,14 +703,22 @@ fn an_error_of_a_group_entry_names_the_file_and_line_of_the_entry() {
         first,
         "error: contracts/a.toml:5:10: invalid `targets` in [[write-owners]]: `names` of a table of module names holds a name in the namespace of the modules, without a dot, as `A.x` is no such name"
     );
+    // A write list of a boundary takes a group of attribute tables as `targets` does, and says
+    // a bad table of a group at its entry.
     let p = names(
         "locations_group_names_boundary",
         "[effect-boundaries-defaults]\nforbid-writes = [\"@member\"]\n\n[[effect-boundaries]]\nscopes = [\"pkg.run\"]\n",
     );
+    let (code, stdout, stderr) = p.check(&["--no-cache"]);
+    assert_ne!(code, 2, "{stdout}{stderr}");
+    let p = names(
+        "locations_group_names_boundary_error",
+        "[effect-boundaries-defaults]\nforbid-writes = [\"@wrong\"]\n\n[[effect-boundaries]]\nscopes = [\"pkg.run\"]\n",
+    );
     let (first, _) = configuration_error(&p);
     assert_eq!(
         first,
-        "error: contracts/a.toml:6:11: invalid `forbid-writes` in [effect-boundaries-defaults]: a table of module names takes `modules` and `names`, not `attributes`: `{ modules = [\"pkg.*\"], names = [\"REGISTRY\"] }`"
+        "error: contracts/a.toml:5:10: invalid `forbid-writes` in [effect-boundaries-defaults]: `names` of a table of module names holds a name in the namespace of the modules, without a dot, as `A.x` is no such name"
     );
 }
 

@@ -6614,10 +6614,13 @@ const AT_BASE: &str = "class AtBase:\n    pass\n";
 
 /// The attribute tables of a contract's `targets` follow the project: a class that becomes a
 /// subclass of the base joins the table's `classes`, and an attribute renamed out of the
-/// `attributes` glob stops being a target.
+/// `attributes` glob stops being a target. So do those of an effect boundary's `forbid-writes`.
 fn steps_attribute_tables() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"at-tables\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\nallowed-writers = [\"pkg.at_base\"]\n"
+    );
+    let boundary = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"at-boundary\"\nscopes = [\"pkg.at_late\"]\nforbid-writes = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\n"
     );
     let late = |base: &str, attr: &str| {
         format!(
@@ -6644,6 +6647,19 @@ fn steps_attribute_tables() -> Vec<Step> {
             vec![save("pkg/at_late.py", &late("(AtBase)", "slot"))],
         )
         .absent(&[("pkg/at_late.py", "MUT201")]),
+        Step::new(
+            "an effect boundary forbids the writes of the table",
+            vec![
+                Action::Configure(boundary),
+                save("pkg/at_late.py", &late("", "_slot")),
+            ],
+        )
+        .absent(&[("pkg/at_late.py", "EFF201")]),
+        Step::new(
+            "the class becomes a subclass of the base again",
+            vec![save("pkg/at_late.py", &late("(AtBase)", "_slot"))],
+        )
+        .present(&[("pkg/at_late.py", "EFF201")]),
         Step::new(
             "the files and the contract are removed",
             vec![

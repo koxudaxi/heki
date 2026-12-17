@@ -1,7 +1,7 @@
 //! The lists of what an effect boundary forbids, end to end through the real binary:
-//! `forbid-writes` with `allow-writes`, `forbid-reads` with `allow-reads` (attributes, names of
-//! a project module, attributes of a module outside the project), `forbid-calls` with
-//! `allow-calls`, and the `forbid` token `import-probes`, alone and with
+//! `forbid-writes` with `allow-writes`, `forbid-reads` with `allow-reads` (attributes, attribute
+//! tables, names of a project module, attributes of a module outside the project), `forbid-calls`
+//! with `allow-calls`, and the `forbid` token `import-probes`, alone and with
 //! `reads-environment`.
 
 mod common;
@@ -26,6 +26,10 @@ const PATHS: &str = "import os.path\n\n\ndef sep():\n    return os.path.sep\n";
 
 const PROBE: &str = "import os\n\n\ndef loader():\n    try:\n        import yaml\n    except ImportError:\n        return None\n    return yaml\n\n\ndef debug():\n    return os.environ.get(\"DEBUG\")\n\n\ndef settings():\n    try:\n        import tomli\n    except ImportError:\n        tomli = None\n    return os.environ.get(\"CONFIG\"), tomli\n";
 
+const STATE: &str = "class ArgsView:\n    def __init__(self, split: bool) -> None:\n        self.split = split\n\n\nclass Run:\n    def __init__(self, args: ArgsView) -> None:\n        self.args = args\n        self.models: list[str] = []\n        self.opts: dict[str, int] = {}\n        self.done = False\n\n\nclass SettleRun(Run):\n    pass\n";
+
+const GATES: &str = "from shop.state import ArgsView, Run, SettleRun\n\n\ndef wants_split(run: Run) -> bool:\n    return run.args.split\n\n\ndef has_models(run: SettleRun) -> bool:\n    return bool(run.models)\n\n\ndef finish(run: Run) -> None:\n    run.done = True\n\n\ndef set_fixed(run: Run) -> None:\n    run.opts[\"fast\"] = 1\n\n\ndef set_opt(run: Run, key: str) -> None:\n    run.opts[key] = 1\n\n\ndef fresh() -> Run:\n    run = Run(ArgsView(False))\n    run.done = True\n    return run\n\n\ndef peek(thing):\n    return thing.split\n\n\ndef peek_models(thing):\n    return thing.models\n\n\ndef poke(thing):\n    thing.done = True\n";
+
 /// The toy shop of the worked examples, with `config` after its `[project]` table.
 fn shop(name: &str, config: &str) -> Project {
     let p = Project::new(name);
@@ -40,6 +44,8 @@ fn shop(name: &str, config: &str) -> Project {
         .write("shop/env.py", ENV)
         .write("shop/paths.py", PATHS)
         .write("shop/probe.py", PROBE)
+        .write("shop/state.py", STATE)
+        .write("shop/gates.py", GATES)
         .write(
             "pyproject.toml",
             &format!(
@@ -314,6 +320,137 @@ fn forbid_keys_are_judged_and_defaulted() {
         reports("forbid_keys_defaults", &defaulted),
         [
             "shop/core/pricing.py:6:5: EFF201 [error, heuristic] `price` writes `Order.status` (by attribute), which effect boundary `b` forbids"
+        ]
+    );
+}
+
+/// The read and write lists take the attribute tables of the owner `targets`: a table names the
+/// members of the classes it selects, leaves out what its `exclude` names, and a report names
+/// the member read or written. Where `pkg.state.*` names the names the module binds, and
+/// `pkg.state.*.*` every class of it, a table leaves a view class out, also for a read on an
+/// object of unknown class.
+#[test]
+fn attribute_tables_name_the_members_of_the_read_and_write_lists() {
+    let state = "{ classes = { modules = [\"shop.state\"], exclude = [\"shop.state.ArgsView\"] }, attributes = \"*\" }";
+    let reads = boundary(
+        "gates",
+        &format!(
+            "scopes = [\"shop.gates.wants_split\", \"shop.gates.has_models\"]\nforbid-reads = [{state}]\nallow-reads = [\"shop.state.Run.args\"]\n"
+        ),
+    );
+    assert_eq!(
+        reports("forbid_keys_table_reads", &reads),
+        [
+            "shop/gates.py:9:17: EFF201 [error, heuristic] `has_models` reads `shop.state.SettleRun.models` (by attribute), which effect boundary `gates` forbids"
+        ]
+    );
+    assert_eq!(
+        targets("forbid_keys_table_reads_targets", &reads),
+        ["gates:reads:shop.state.SettleRun.models"]
+    );
+    // Every class of the module, the view among them.
+    let every = boundary(
+        "gates",
+        "scopes = [\"shop.gates.wants_split\", \"shop.gates.has_models\"]\nforbid-reads = [\"shop.state.*.*\"]\nallow-reads = [\"shop.state.Run.args\"]\n",
+    );
+    assert_eq!(
+        reports("forbid_keys_table_reads_glob", &every),
+        [
+            "shop/gates.py:5:12: EFF201 [error, heuristic] `wants_split` reads `shop.state.*.split` (by attribute), which effect boundary `gates` forbids",
+            "shop/gates.py:9:17: EFF201 [error, heuristic] `has_models` reads `shop.state.*.models` (by attribute), which effect boundary `gates` forbids",
+        ]
+    );
+    // An allowance may be a table too, and one that allows nothing and a forbidden table that
+    // names nothing are named.
+    let judged = boundary(
+        "gates",
+        &format!(
+            "scopes = [\"shop.gates.wants_split\", \"shop.gates.has_models\"]\nforbid-reads = [{state}, {{ classes = \"shop.state.Run\", attributes = \"nope\" }}]\nallow-reads = [{{ classes = \"shop.state.Run\", attributes = \"args\" }}, {{ classes = \"shop.state.ArgsView\", attributes = \"split\" }}]\nunused-allowances = \"warning\"\n"
+        ),
+    );
+    assert_eq!(
+        reports("forbid_keys_table_judged", &judged),
+        [
+            "shop/gates.py:9:17: EFF201 [error, heuristic] `has_models` reads `shop.state.SettleRun.models` (by attribute), which effect boundary `gates` forbids",
+            "warning: `allow-reads` entry `{ classes = \"shop.state.ArgsView\", attributes = \"split\" }` of effect-boundaries `gates` (from pyproject.toml:11; contract at pyproject.toml:7) allowed no access in the analyzed files",
+            "warning: `forbid-reads` entry `{ classes = \"shop.state.Run\", attributes = \"nope\" }` of effect-boundaries `gates` (from pyproject.toml:10; contract at pyproject.toml:7) selects no attribute: `classes` names 2 classes, `attributes = nope` none of their members",
+        ]
+    );
+    // On an object of unknown class a table names the members of the classes it selects: the
+    // view's name is no read of it, where the glob over the module names it.
+    let unknown = |entries: &str| {
+        boundary(
+            "gates",
+            &format!(
+                "scopes = [\"shop.gates.peek\", \"shop.gates.peek_models\"]\n{entries}unresolved = \"report\"\n"
+            ),
+        )
+    };
+    assert_eq!(
+        targets(
+            "forbid_keys_table_unknown",
+            &unknown(&format!("forbid-reads = [{state}]\n"))
+        ),
+        ["gates:unresolved-reads:models"]
+    );
+    assert_eq!(
+        targets(
+            "forbid_keys_table_unknown_glob",
+            &unknown(
+                "forbid-reads = [\"shop.state.*.*\"]\nallow-reads = [\"shop.state.ArgsView.*\"]\n"
+            )
+        ),
+        [
+            "gates:unresolved-reads:models",
+            "gates:unresolved-reads:split"
+        ]
+    );
+    // A table writing its member out names it on an object of unknown class by its name, with
+    // an `exclude` entry too.
+    let poke = boundary(
+        "gates",
+        "scopes = [\"shop.gates.poke\"]\nforbid-writes = [{ classes = { modules = [\"shop.state\"] }, attributes = \"done\", exclude = [\"shop.state.SettleRun.done\"] }]\nunresolved = \"report\"\n",
+    );
+    assert_eq!(
+        targets("forbid_keys_table_unknown_written_out", &poke),
+        ["gates:unresolved-writes:done"]
+    );
+    // A read table names no entry of an attribute.
+    let p = shop(
+        "forbid_keys_table_read_key",
+        &boundary(
+            "gates",
+            "scopes = [\"shop.gates\"]\nforbid-reads = [{ classes = \"shop.state.Run\", attributes = \"opts\", key = \"fast\" }]\n",
+        ),
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("invalid effect-boundaries.forbid-reads target `{ classes = \"shop.state.Run\", attributes = \"opts\", key = \"fast\" }`: a container entry"),
+        "{stderr}"
+    );
+    // The write lists, and a write into an object the function constructs, which stays allowed.
+    let writes = boundary(
+        "gates",
+        "scopes = [\"shop.gates.finish\", \"shop.gates.set_fixed\", \"shop.gates.fresh\"]\nforbid-writes = [{ classes = { modules = [\"shop.state\"] }, attributes = \"*\" }]\nallow-writes = [{ classes = \"shop.state.Run\", attributes = \"done\", exclude = [\"shop.state.SettleRun.done\"] }]\n",
+    );
+    assert_eq!(
+        reports("forbid_keys_table_writes", &writes),
+        [
+            "shop/gates.py:17:5: EFF201 [error, heuristic] `set_fixed` writes `shop.state.Run.opts` (in place), which effect boundary `gates` forbids"
+        ]
+    );
+    // A table with a key names that entry, and a write under a key heki cannot tell is one of
+    // the entries of the member written.
+    let keyed = boundary(
+        "gates",
+        "scopes = [\"shop.gates.set_fixed\", \"shop.gates.set_opt\"]\nforbid-writes = [{ classes = \"shop.state.Run\", attributes = \"opts\", key = \"fast\" }]\n",
+    );
+    assert_eq!(
+        targets("forbid_keys_table_keyed", &keyed),
+        [
+            "gates:shop.state.Run.opts[\"fast\"]",
+            "gates:shop.state.Run.opts[?]"
         ]
     );
 }

@@ -349,7 +349,7 @@ fn a_table_of_module_names_the_reader_cannot_read_is_an_error_at_its_line() {
         ),
         (
             "forbid-reads = [1]",
-            "expected an attribute target, or a table of module names".to_owned(),
+            "expected an attribute target, or a table selecting attributes".to_owned(),
         ),
     ];
     for (i, (entries, said)) in cases.iter().enumerate() {
