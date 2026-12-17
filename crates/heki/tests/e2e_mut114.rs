@@ -5731,6 +5731,7 @@ fn mut114_is_exact_only_where_the_code_establishes_the_receivers_class() {
                     open[0].clone(),
                 ],
             ),
+            ("listed".to_owned(), "heuristic".to_owned(), open),
         ]
     );
 }
