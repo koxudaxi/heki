@@ -608,7 +608,9 @@ impl Recorder {
             (allocs | params != 0).then_some((pos, attr, known, allocs, params))
         });
         let (stored, rebound): (Vec<_>, Vec<_>) = parts.partition(|p| p.2.is_some());
-        let mut stores = Vec::new();
+        // The stores by id (stores of one attribute under the same tests share one), with the
+        // objects of each.
+        let mut by_id: FxHashMap<usize, (&str, CallTests, u64, u64)> = FxHashMap::default();
         for (pos, attr, known, allocs, params) in stored {
             let at = CallTests {
                 args: Vec::new(),
@@ -618,10 +620,13 @@ impl Recorder {
                 by: KeptBy::Part(attr.to_string()),
                 at: at.clone(),
             });
-            stores.push((id, attr, at, allocs, params));
+            let store = by_id.entry(id).or_insert_with(|| (attr, at, 0, 0));
+            (store.2, store.3) = (store.2 | allocs, store.3 | params);
             let by = Some(id);
             actions.push((*pos, 1, Action::Escape(Kept { allocs, params, by })));
         }
+        let mut stores: Vec<_> = by_id.into_iter().collect();
+        stores.sort_unstable_by_key(|(id, _)| *id);
         // A hand-over of an object a part of which was stored: from then on the store keeps it
         // until a callee handed it rebinds the attribute, which only the callee's summary tells.
         // Each store gets an id per set of such callees, of at most `MAX_UNTIL` of them, and
@@ -629,7 +634,7 @@ impl Recorder {
         const MAX_UNTIL: usize = 2;
         const MAX_SETS: usize = 64;
         let mut moves: Vec<Vec<(usize, usize)>> = vec![Vec::new(); handovers.len()];
-        for (id, attr, at, allocs, params) in stores {
+        for (id, (attr, at, allocs, params)) in stores {
             let mut family: Vec<(usize, Vec<(FuncKey, u8)>)> = vec![(id, Vec::new())];
             let mut next = 0;
             while let Some((from, set)) = family.get(next).cloned() {
@@ -653,7 +658,8 @@ impl Recorder {
                 }
             }
         }
-        for ((pos, allocs, params, ..), moves) in handovers.iter().zip(moves) {
+        let handing = (handovers.iter().zip(moves)).filter(|(_, moves)| !moves.is_empty());
+        for ((pos, allocs, params, ..), moves) in handing {
             let moves = moves
                 .into_iter()
                 .map(|(from, to)| (from, Some(to)))
