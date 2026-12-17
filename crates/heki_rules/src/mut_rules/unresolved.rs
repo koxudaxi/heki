@@ -39,8 +39,9 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     // By the place of a target's contract in `rules` and its place there.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
     let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
-        let family = t.classes.iter().map(String::as_str);
-        globs.borrow_mut().of(cx, at, family).membership(member)
+        let mut globs = globs.borrow_mut();
+        let family = globs.of(cx, at, |members| t.family_members(members, cx.decls));
+        family.membership(member)
     };
     // Whether a write of an attribute name on an object of unknown class may be one of the
     // targets it hits ([`unique_to`]), by rule and name.
@@ -60,7 +61,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 if let Unresolved::Receiver(attr) = &w.what
                     && !hits.is_empty()
                     && !*unique.entry((r, attr.as_str())).or_insert_with(|| {
-                        let in_family = |c: &str| hits.iter().any(|t| t.classes.contains(c));
+                        let in_family = |c: &str| hits.iter().any(|t| t.keeps(c, attr));
                         unique_to(
                             rule.unresolved,
                             &mut globs.borrow_mut(),
@@ -216,11 +217,11 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
 }
 
 /// The targets of a rule an access of an attribute name on an object of unknown class may be
-/// one of ([`ContractTarget::matches_on_unknown`]), the classes they cover, and whether an object
-/// of unknown class may be one of them: one has the name ([`Membership::Has`]) rather than only
-/// an instance of its classes holding it, and under `"unique"` no project class outside them has
-/// it too ([`unique_to`]).
-type MatchedTargets<'r> = (Vec<&'r ContractTarget>, FxHashSet<&'r str>, bool);
+/// one of ([`ContractTarget::matches_on_unknown`]), and whether an object of unknown class may be
+/// one of them: one has the name ([`Membership::Has`]) rather than only an instance of its
+/// classes holding it, and under `"unique"` no project class outside them has it too
+/// ([`unique_to`]).
+type MatchedTargets<'r> = (Vec<&'r ContractTarget>, bool);
 
 /// The places of the targets of a `call-owners` rule a call of a method name on an object of
 /// unknown class may be one of, and the places of those of them having the name
@@ -259,31 +260,31 @@ pub(super) fn mut206(
                 continue;
             };
             for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let (hits, family, named) =
-                    matched.entry((r, a.name.as_str())).or_insert_with(|| {
-                        let mut named = false;
-                        let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
-                            .filter(|(k, t)| {
-                                let membership = t.matches_on_unknown(&a.name, || {
-                                    let family = t.classes.iter().map(String::as_str);
-                                    globs.of(cx, (r, *k), family).membership(&a.name)
-                                });
-                                named |= membership == Membership::Has;
-                                membership != Membership::Lacks
-                            })
-                            .map(|(_, t)| t)
-                            .collect();
-                        let family: FxHashSet<&str> = hits
-                            .iter()
-                            .flat_map(|t| t.classes.iter().map(String::as_str))
-                            .collect();
-                        let named = named
-                            && unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), |c| {
-                                family.contains(c)
+                // The classes of the targets an access of the name is one of through
+                // ([`ContractTarget::keeps`]).
+                let kept_by =
+                    |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| t.keeps(c, &a.name));
+                let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
+                    let mut named = false;
+                    let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
+                        .filter(|(k, t)| {
+                            let membership = t.matches_on_unknown(&a.name, || {
+                                let at = (r, *k);
+                                let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
+                                family.membership(&a.name)
                             });
-                        (hits, family, named)
-                    });
-                let reads_target = |class: &str| family.contains(class);
+                            named |= membership == Membership::Has;
+                            membership != Membership::Lacks
+                        })
+                        .map(|(_, t)| t)
+                        .collect();
+                    let named = named
+                        && unique_to(rule.unresolved, &mut globs, cx, (&a.name, true), |c| {
+                            kept_by(&hits, c)
+                        });
+                    (hits, named)
+                });
+                let reads_target = |class: &str| kept_by(hits, class);
                 let owner = cx.index.owner_at(key, a.span);
                 let access = Unseen {
                     func: owner,
@@ -387,7 +388,9 @@ pub(super) fn mut207(
                             } else {
                                 Box::new(p.family().iter().map(String::as_str))
                             };
-                            globs.of(cx, (r, i), family).membership(&a.name)
+                            let at = (r, i);
+                            let family = globs.of(cx, at, |m| m.of_family(cx.decls, family));
+                            family.membership(&a.name)
                         });
                         if membership != Membership::Lacks {
                             matching.0.push(i);
@@ -489,9 +492,10 @@ pub(super) fn mut207(
     });
 }
 
-/// The member names of the class families of the glob targets of strict rules
-/// ([`ClassMembers::of_family`]), found the first time an access on an object of unknown class
-/// needs a target's, by target (the rule and the target's place in it).
+/// The member names of the class families of the targets of strict rules that a match on an
+/// object of unknown class asks: a glob's, or those a target with `exclude` entries names
+/// ([`ContractTarget::family_members`]). Found the first time an access needs a target's, by
+/// target (the rule and the target's place in it).
 #[derive(Default)]
 pub(crate) struct GlobFamilies<'a> {
     members: Option<ClassMembers<'a>>,
@@ -502,18 +506,19 @@ pub(crate) struct GlobFamilies<'a> {
 }
 
 impl<'a> GlobFamilies<'a> {
-    pub(crate) fn of<'f>(
+    /// The member names of the target's class family, `family` finding them the first time.
+    pub(crate) fn of(
         &mut self,
         cx: &CheckContext<'a>,
         target: (usize, usize),
-        family: impl Iterator<Item = &'f str>,
+        family: impl FnOnce(&ClassMembers<'a>) -> FamilyMembers<'a>,
     ) -> &FamilyMembers<'a> {
         let members = self
             .members
             .get_or_insert_with(|| ClassMembers::new(cx.index));
         self.families
             .entry(target)
-            .or_insert_with(|| members.of_family(cx.decls, family))
+            .or_insert_with(|| family(members))
     }
 
     /// Whether the member `name` is only of the project classes `in_family` takes

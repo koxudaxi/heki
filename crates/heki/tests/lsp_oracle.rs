@@ -8617,13 +8617,18 @@ fn steps_outside_targets() -> Vec<Step> {
 /// class gives no class the name. A strict `write-owners` glob target and an effect boundary's
 /// glob read entry read the same names: the reader's untyped write is a `MUT205`, and its scope
 /// function's read an `EFF201`, while a parser has `_cache`. Another class gaining a name changes
-/// no other file's results, and no other file is analyzed again.
+/// no other file's results, and no other file is analyzed again. A strict attribute table whose
+/// `exclude` takes `_cache` from the parser matches the read only while another class it selects
+/// has the name.
 fn steps_glob_members() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-readers = [\"pkg.glob_model\"]\nunresolved = \"report\"\n"
     );
     let writes_and_boundary = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"parser-writes\"\ntargets = [\"pkg.glob_model.Parser._*\"]\nallowed-writers = [\"pkg.glob_model\", \"pkg.glob_fill\"]\nunresolved = \"report\"\n\n[[tool.heki.effect-boundaries]]\nname = \"peek-pure\"\nscopes = [\"pkg.glob_peek\"]\nforbid-reads = [\"pkg.glob_model.Parser._*\"]\nunresolved = \"report\"\n"
+    );
+    let excluded = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"parser-state\"\ntargets = [{{ classes = {{ modules = [\"pkg.glob_model\", \"pkg.glob_spare\"] }}, attributes = \"_*\", exclude = [\"pkg.glob_model.Parser._cache\"] }}]\nallowed-readers = [\"pkg.glob_model\"]\nunresolved = \"report\"\n"
     );
     let poke = "def poke(parser):\n    parser._cache = 2\n";
     let model = "class Parser:\n    def __init__(self) -> None:\n        self._state = 1\n";
@@ -8715,6 +8720,24 @@ fn steps_glob_members() -> Vec<Step> {
             ("pkg/glob_peek.py", "EFF201"),
         ])
         .contained(),
+        Step::new(
+            "a strict attribute table excluding the name from the parser, which has it",
+            vec![
+                Action::Configure(excluded),
+                save("pkg/glob_fill.py", &fill("parser._cache = 1")),
+            ],
+        )
+        .absent(&[("pkg/glob_peek.py", "MUT206")]),
+        Step::new(
+            "another class the table selects gains the name",
+            vec![save("pkg/glob_spare.py", &spare("spare._cache = 1"))],
+        )
+        .present(&[("pkg/glob_peek.py", "MUT206")]),
+        Step::new(
+            "it loses the name",
+            vec![save("pkg/glob_spare.py", &spare("return None"))],
+        )
+        .absent(&[("pkg/glob_peek.py", "MUT206")]),
     ]
 }
 
