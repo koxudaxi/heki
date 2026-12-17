@@ -20329,33 +20329,20 @@ impl<'a> TypeCtx<'a> {
     ) -> ListedTargets {
         let (project, asker) = (self.project, self.asker());
         let class = project.canonical(class);
-        let key = (reach.clone(), class.clone(), name.to_owned(), asker);
+        let outside = match &reach {
+            MemberReach::Exact => return self.exact_member_targets(&class, name),
+            MemberReach::Any => Excluded::EMPTY,
+            MemberReach::Outside(owner) => Excluded::NONE.adding([owner.clone()]),
+        };
+        let key = (reach, class.clone(), name.to_owned(), asker);
         project.kept(&project.member_targets, key, || {
-            let listed = |recv: Recv<'_>| {
-                let callee = self.method_call_targets(Some(recv), name);
-                let complete = self.targets_complete_on(recv, name, &callee);
-                let keys = match callee {
-                    Callee::Project(keys, _) => keys.into(),
-                    _ => Arc::default(),
-                };
-                ListedTargets { keys, complete }
-            };
-            let outside;
-            let excluded = match &reach {
-                MemberReach::Exact => return listed(Recv::Exact(&class)),
-                MemberReach::Any => Excluded::NONE,
-                MemberReach::Outside(owner) => {
-                    outside = Excluded::NONE.adding([owner.clone()]);
-                    &outside
-                }
-            };
-            let any = listed(Recv::Inst(&class, excluded));
-            if any.complete || !project.every_instance_class(&class, excluded, asker, |_| true) {
+            let any = self.listed_targets(Recv::Inst(&class, &outside), name);
+            if any.complete || !project.every_instance_class(&class, &outside, asker, |_| true) {
                 return any;
             }
             let (mut keys, mut complete) = (any.keys.to_vec(), true);
-            project.every_instance_class(&class, excluded, asker, |c| {
-                let one = self.member_targets(c, name, MemberReach::Exact);
+            project.every_instance_class(&class, &outside, asker, |c| {
+                let one = self.exact_member_targets(c, name);
                 keys.extend(one.keys.iter().cloned());
                 complete &= one.complete;
                 true
@@ -20367,6 +20354,31 @@ impl<'a> TypeCtx<'a> {
                 complete,
             }
         })
+    }
+
+    /// [`Self::member_targets`] of an instance of exactly the class `class`, kept the same way.
+    fn exact_member_targets(&self, class: &str, name: &str) -> ListedTargets {
+        let project = self.project;
+        let key = (
+            MemberReach::Exact,
+            class.to_owned(),
+            name.to_owned(),
+            self.asker(),
+        );
+        project.kept(&project.member_targets, key, || {
+            self.listed_targets(Recv::Exact(class), name)
+        })
+    }
+
+    /// The targets of calling `name` on `recv` and whether they are every one the call runs.
+    fn listed_targets(&self, recv: Recv<'_>, name: &str) -> ListedTargets {
+        let callee = self.method_call_targets(Some(recv), name);
+        let complete = self.targets_complete_on(recv, name, &callee);
+        let keys = match callee {
+            Callee::Project(keys, _) => keys.into(),
+            _ => Arc::default(),
+        };
+        ListedTargets { keys, complete }
     }
 
     fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {

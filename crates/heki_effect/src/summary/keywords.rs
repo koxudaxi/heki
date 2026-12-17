@@ -334,13 +334,9 @@ impl<'a> Extractor<'a> {
             .collect();
         let resolved =
             |(a, kept): (&Alternative, &bool)| *kept && !matches!(a.callee, Callee::Unresolved);
-        if !alternatives.iter().zip(&kept).any(resolved) {
-            return alternatives;
-        }
-        let mut kept = kept.into_iter();
-        alternatives
-            .into_iter()
-            .filter(|_| kept.next() == Some(true))
+        let keep_all = !alternatives.iter().zip(&kept).any(resolved);
+        (alternatives.into_iter().zip(kept))
+            .filter_map(|(a, kept)| (keep_all || kept).then_some(a))
             .collect()
     }
 
