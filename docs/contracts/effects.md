@@ -44,17 +44,12 @@ forbid = ["reads-environment", "import-probes"]
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) or attribute tables the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, attribute tables, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
 | `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](advanced.md#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). |
+| `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
+| `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](ownership.md#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-
-Keys most tables leave at their defaults ([Advanced keys](advanced.md#keys-of-each-kind)):
-
-| Key | Default | Meaning |
-| --- | ------- | ------- |
-| `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
-| `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allow-calls`, `allow-writes`, and `allow-reads` that allowed no effect the boundary forbids. See [Unused allowances](governance.md#unused-allowances). |
 
 | `forbid` token | Forbids |
@@ -87,10 +82,6 @@ call of another scope function is reported in that function only. Boundaries tak
   project (`time.sleep`, `os.getenv`, `random.random`, a library's network call).
 - a write of what `forbid-writes` names, a read of what `forbid-reads` names, and a call of what
   `forbid-calls` names, as `write-owners`, `read-owners` and `call-owners` see them.
-- what the project classes implementing a protocol do, at a call through a value typed with the
-  protocol (`repo.load()` with `repo: OrderRepo` reaches what each project class implementing
-  `OrderRepo` reaches), as for every rule that follows calls
-  ([What runs without configuration](../effects.md#what-runs-without-configuration)).
 - an import probe, only when `forbid` holds `import-probes`.
 
 A run without a report of the boundary says that no function of its scopes reaches what it

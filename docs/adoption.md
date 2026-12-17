@@ -178,8 +178,8 @@ forbid-imports = ["app.web.*"]
 
 - heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds at the
   project root, without merging them: move every `[tool.heki]` setting into `heki.toml`.
-- A contract's reports fail the run (`fail = false` keeps one advisory), and every other warning
-  and heuristic report stays advisory. `fail-on = "warning"` would fail on all of them, which a project
+- A contract's reports fail the run unless it sets `fail = false`, and leave every other warning
+  and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline first
   (`uvx heki==0.32.0 check --update-baseline`), so that only new ones fail. A baseline refuses
   new findings once it exists, so delete the one `heki init` wrote, if any, before you record it
