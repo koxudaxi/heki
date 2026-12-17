@@ -845,6 +845,26 @@ fn an_entry_naming_only_an_empty_package_names_nothing() {
         let (_, _, stderr) = p.heki(&["check", "plug/plugins"]);
         assert!(reported(&stderr).is_empty(), "{stderr}");
     }
+    // A package with no module below it: the report offers no other form.
+    let p = Project::new("unmatched_empty_package_alone");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"empty\"\n\
+         importers = [\"plug.empty\"]\nforbidden-imports = [\"plug.loader\"]\n",
+    )
+    .write("plug/__init__.py", "")
+    .write("plug/empty/__init__.py", "")
+    .write("plug/loader.py", "def load() -> None:\n    pass\n");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "error: "),
+        [
+            "`importers` entry `plug.empty` of import-boundaries `empty` names only the package \
+          `plug.empty`, whose `__init__.py` holds no code"
+        ],
+        "{stderr}"
+    );
     let p = plugins("unmatched_package_star", "", "plug.plugins.*");
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
