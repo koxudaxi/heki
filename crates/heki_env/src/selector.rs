@@ -725,9 +725,10 @@ pub enum FunctionEntry {
 impl FunctionEntry {
     /// The entry `text` writes: a pattern, or the table [`TESTS`] stands for.
     fn from_text(text: String) -> Self {
-        match text == TESTS {
-            true => Self::Table(Box::new(FunctionTable::tests())),
-            false => Self::Pattern(text),
+        if text == TESTS {
+            Self::Table(Box::new(FunctionTable::tests()))
+        } else {
+            Self::Pattern(text)
         }
     }
 

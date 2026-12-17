@@ -841,6 +841,25 @@ fn tests_with_no_test_module_is_an_unmatched_entry() {
     );
 }
 
+/// The configuration writes `<tests>` back as written, also in a table's `exclude`, beside a
+/// table it writes inline (`--generate-prompt` shows the contracts as TOML).
+#[test]
+fn tests_is_written_back_as_written() {
+    let p = writers_project(
+        "selectors_tests_written",
+        r#"["<tests>", { modules = ["pkg.*"], exclude = ["<tests>"] }]"#,
+        "",
+    );
+    let (code, out, err) = p.heki(&["check", "--generate-prompt"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains(
+            "allowed-writers = [\"<tests>\", { exclude = [\"<tests>\"], modules = [\"pkg.*\"] }]\n"
+        ),
+        "{out}"
+    );
+}
+
 /// A function table selects the body of a class as the string naming its module does: the class
 /// owns the lines its `class` statement runs. A table whose keys hold for the class names them,
 /// also where nothing else of the module is left (`unmatched-contract-entries`), and in a list of

@@ -2061,9 +2061,9 @@ impl Boundary {
         (!allowed).then_some(d)
     }
 
-    /// Either the generator or the function iterating it can allow a write, and the body run
-    /// through the type of the receiver the methods of that type ([`Self::allows_through`]). A
-    /// function returning the generator runs its own body at a different site.
+    /// Either the generator or the function iterating it can allow a write, and so can the
+    /// methods of the receiver's type a call runs through ([`Self::allows_through`]). A function
+    /// returning the generator runs its own body at a different site.
     fn refusing_callees(
         &self,
         cx: &CheckContext<'_>,
