@@ -359,7 +359,6 @@ name = "pure-render"
 scopes = ["app.render.*"]
 forbid = ["blocking"]
 message = "render from data the caller already loaded"
-fail = true
 ```
 
 `exclude` beside `scopes` leaves part of a package out, the functions added to it later included: `scopes = ["app.*"]` with `exclude = ["app.settings"]` keeps the code of `app.settings` out of the boundary, and a call of it from the scope is still reported. A function table in `scopes` has an `exclude` that takes code out of that table only (`{ modules = ["app.*"], exclude = ["app.settings"] }`, [Leaving part of a scope out](contracts/effects.md#leaving-part-of-a-scope-out)).

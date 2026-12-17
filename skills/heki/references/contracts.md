@@ -29,9 +29,9 @@ say what to write instead.
 
 ## 3. Declare the ideal wall, and put the old violations in a baseline
 
-Write the wall as the team wants it to hold: `fail = true` on the table (contract reports are
-heuristic, so without it `heki check` does not fail on them) and a `message` that tells the
-reader what to do instead. `fail-on = "warning"` would also make every other warning fail the
+Write the wall as the team wants it to hold, with a `message` that tells the reader what to do
+instead. A contract's reports fail `heki check` whatever their tier, unless the table sets
+`fail = false`. `fail-on = "warning"` would also make every other warning fail the
 run; use it only when you want that.
 
 Say in the `message` why the wall exists and where the code goes instead: heki adds up to three
@@ -46,7 +46,6 @@ name = "generation-store"
 targets = ["pkg.model.DataModel.fields"]
 allowed-writers = ["Store.*"]
 message = "fields change only through GenerationStore, which keeps the index in step: use GenerationStore.set_fields()"
-fail = true
 ```
 
 When `heki check` then reports code that already crosses the wall, record those reports once:

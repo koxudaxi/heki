@@ -136,7 +136,6 @@ each other freely. One block serves many packages:
 [[tool.heki.import-boundaries]]
 name = "entry-packages"
 entry-packages = ["app.billing", "app.billing.invoice", "app.shipping"]
-fail = true
 ```
 
 An import of a project module strictly below a listed package, by an importer outside that

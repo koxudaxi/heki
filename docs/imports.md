@@ -125,7 +125,6 @@ name = "domain-leaf"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*"]
 message = "the domain must not know the web layer"
-fail = true
 ```
 
 `forbid-imports = ["<private>"]` keeps each package's private modules (`pkg.model._impl`) to

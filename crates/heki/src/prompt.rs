@@ -64,9 +64,9 @@ const GUIDANCE: &[&str] = &[
      a `heki.toml` (`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`, \
      `readonly-returns`, `invalidation`, `import-boundaries`), whose names are dotted patterns or \
      globs. See https://heki.koxudaxi.dev/configuration/#contracts.",
-    "When you draft a contract, write the thin wall the maintainers intend in `heki.toml`, with \
-     `fail = true` on each table and a `message` that says what to do instead. Do not copy the \
-     coupling the code has today into an `allowed-*` list: record the violations that already \
+    "When you draft a contract, write the thin wall the maintainers intend in `heki.toml`, with a \
+     `message` on each table that says what to do instead. Do not copy the coupling the code has \
+     today into an allowed list (`allowed-*`, `allow-imports`): record the violations that already \
      exist in a baseline (`heki check --baseline <file> --update-baseline`), so that only new ones \
      fail.",
     "Answer with the files and functions to change, the change itself, and the `heki check` \

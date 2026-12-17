@@ -115,7 +115,6 @@ name = "cache-entries"
 targets = ["pkg.cache.Cache._entries", "pkg.cache.Cache._hits"]
 guarded-by = "pkg.cache.Cache._lock"
 allowed-writers = ["Cache.close"]        # may write without the lock (after the threads stop)
-fail = true
 
 [[tool.heki.write-owners]]
 targets = ["pkg.state._REGISTRY"]

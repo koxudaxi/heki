@@ -414,7 +414,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                            own receiver change these attributes after their object is \
                            constructed: change them there, or ask a maintainer to change this \
                            contract",
-               "unresolved": "ignore", "own-receiver": "allow", "fail": true})
+               "unresolved": "ignore", "own-receiver": "allow"})
     );
     assert_eq!(items["candidates"], json!(4));
     // `Order` and `Cart` both have the public `tags`, a name other code may be meant to use:
@@ -468,7 +468,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "message": "only the functions of `app.models.Order.*` and methods through their \
                            own receiver read these attributes: read them there, or ask a \
                            maintainer to change this contract",
-               "own-receiver": "allow", "fail": true})
+               "own-receiver": "allow"})
     );
     assert_eq!(
         level["evidence"]["functions"]["items"],
@@ -480,8 +480,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
                "targets": ["app.models.Order.kind", "app.models.Order.oid"],
                "message": "these attributes are set only while their object is constructed: \
                            pass the value when it is constructed, or ask a maintainer to change \
-                           this contract",
-               "fail": true})
+                           this contract"})
     );
     // A table allowing no writer gathers names other code may set by design: it is not ready to
     // enable as it is, whatever its confidence. A high table of any other shape is.
@@ -583,7 +582,7 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
              allowed-writers = [\"app.store.Store.*\"]\nmessage = \"only the functions of \
              `app.store.Store.*` and methods through their own receiver change these attributes \
              after their object is constructed: change them there, or ask a maintainer to change \
-             this contract\"\nunresolved = \"ignore\"\nown-receiver = \"allow\"\nfail = true\n"
+             this contract\"\nunresolved = \"ignore\"\nown-receiver = \"allow\"\n"
         ),
         "{block}"
     );
@@ -1273,8 +1272,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
         block["entry"],
         json!({"name": "scopes without blocking calls",
                "scopes": ["app.domain.*", "app.payments", "app.pricing", "lib.*"],
-               "forbid": ["blocking"], "message": common::RECOMMEND_BLOCKING_MESSAGE,
-               "fail": true})
+               "forbid": ["blocking"], "message": common::RECOMMEND_BLOCKING_MESSAGE})
     );
     let declared = Project::new("recommend_contract_boundaries_declared");
     for file in ["lib/a.py", "lib/b.py"] {
@@ -2202,7 +2200,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
                                 their own receiver change these attributes after their object \
                                 is constructed: change them there, or ask a maintainer to change \
                                 this contract",
-                    "own-receiver": "allow", "fail": true}),
+                    "own-receiver": "allow"}),
             &json!("high")
         )
     );
@@ -2219,7 +2217,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
                "message": "only methods through their own receiver change these attributes \
                            after their object is constructed: change them there, or ask a \
                            maintainer to change this contract",
-               "own-receiver": "allow", "fail": true})
+               "own-receiver": "allow"})
     );
     // Every private attribute of `Base` is read only by its methods: one pattern names them. It
     // also names those of the subclasses and those added later, which their own methods read
@@ -2528,7 +2526,7 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
                "scopes": [{"modules": ["app.core.*"],
                            "exclude": ["app.core.rules.<module>"]}],
                "forbid": ["reads-environment"],
-               "message": ENVIRONMENT_MESSAGE, "fail": true})
+               "message": ENVIRONMENT_MESSAGE})
     );
     assert_eq!(block["evidence"]["audience"]["items"], json!(["app.cli"]));
     let notes: Vec<&str> = (report["notes"].as_array().unwrap().iter())
@@ -2828,8 +2826,7 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
             &json!({"name": "methods called by app.ledger",
                     "targets": ["app.ledger.Index.put", "app.ledger.Ledger._recount",
                                 "app.ledger.Ledger.record"],
-                    "allowed-callers": ["app.ledger"], "message": message,
-                    "fail": true}),
+                    "allowed-callers": ["app.ledger"], "message": message}),
             &json!("high"),
             &json!({"MUT204": 0, "MUT207": 0}),
         ),
@@ -2974,7 +2971,7 @@ fn a_subclass_calling_through_its_own_receiver_allows_the_receiver() {
                                 their own receiver call these methods, which change their \
                                 object: call them from there, or ask a maintainer to change \
                                 this contract",
-                    "own-receiver": "allow", "fail": true}),
+                    "own-receiver": "allow"}),
             &json!("high")
         ),
         "{report:#}"

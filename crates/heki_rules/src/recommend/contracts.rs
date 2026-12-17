@@ -449,15 +449,16 @@ impl Entry {
         !matches!(self, Self::Write(e) if e.allowed_writers.is_empty() && e.own_receiver.is_none())
     }
 
-    /// Set what the entry says when it is kept: its `message`, and `fail = true`, so that a
-    /// report of its contract fails `heki check` whatever the rule's tier.
+    /// Set what the entry says when it is kept: its `message`. A report of its contract fails
+    /// `heki check` whatever the rule's tier, as `fail` defaults to `true`, so the entry leaves
+    /// the key out.
     fn set_stance(&mut self) {
         let message = Some(self.message());
         match self {
-            Self::Write(e) => (e.message, e.fail) = (message, Some(true)),
-            Self::Read(e) => (e.message, e.fail) = (message, Some(true)),
-            Self::Call(e) => (e.message, e.fail) = (message, Some(true)),
-            Self::Boundary(e) => (e.message, e.fail) = (message, Some(true)),
+            Self::Write(e) => e.message = message,
+            Self::Read(e) => e.message = message,
+            Self::Call(e) => e.message = message,
+            Self::Boundary(e) => e.message = message,
         }
     }
 

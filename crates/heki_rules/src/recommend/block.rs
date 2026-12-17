@@ -405,7 +405,6 @@ mod tests {
                     "targets": ["app.models.Order.items"],
                     "allowed-writers": ["app.store"],
                     "unresolved": "report",
-                    "fail": true,
                 })
             );
             assert_eq!(

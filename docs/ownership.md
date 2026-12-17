@@ -36,7 +36,6 @@ name = "order-store"
 targets = ["app.models.Order.items"]
 allowed-writers = ["app.store.*"]
 message = "change Order.items through app.store"
-fail = true
 ```
 
 ```python
