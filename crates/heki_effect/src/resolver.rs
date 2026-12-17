@@ -1419,8 +1419,10 @@ pub struct ClassDecl {
     /// any other `__init__`, and without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_init: Option<Box<PlainInit>>,
-    /// The names the class defines: class-body names (methods, annotations, assignments) and
-    /// the attributes its methods set or annotate on `self` (structural typing, `Protocol`).
+    /// The names the class defines: class-body names (methods, annotations, assignments), the
+    /// slots its `__slots__` lists, and the attributes its methods set or annotate on `self`
+    /// (structural typing, `Protocol`). Of a class defined in several `class` statements
+    /// ([`Self::other_bases`]), the names of each statement.
     pub members: BTreeSet<String>,
     /// The class-body names bound to a `property` (`@property`, `@x.setter`, `@x.deleter`,
     /// `x = property(...)`): storing or deleting the attribute on an instance runs the
@@ -14115,11 +14117,15 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.other_bases.clear();
             c.other_custom_metaclass = false;
         }
+        // The class is the one the statement the module ran made: it has the names of one of
+        // the statements' bodies, any of them.
         if again && !replaces {
             c.other_bases.push(std::mem::replace(&mut c.bases, bases));
             c.other_custom_metaclass |= c.custom_metaclass;
+            c.members.extend(members);
         } else {
             c.bases = bases;
+            c.members = members;
         }
         c.metaclass = metaclass;
         c.custom_metaclass = custom_metaclass;
@@ -14132,7 +14138,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         c.model_frozen = model_frozen;
         c.closed_keyword = closed_keyword;
         c.opens_typed_dict_keys = opens_typed_dict_keys;
-        c.members = members;
     }
     // Class-body annotations without a value, and what methods set or annotate on `self`.
     let mut param_attrs: FxHashMap<&str, BTreeMap<Box<str>, Option<u8>>> = FxHashMap::default();
@@ -15260,6 +15265,7 @@ fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             class.alternative_values = names.values.alternatives;
             class.class_vars = class_vars;
             class.body_value_kinds = names.value_kinds;
+            class.members.extend(names.slots);
         }
     }
 }
@@ -15277,6 +15283,8 @@ struct BodyNames {
     values: BodyValues,
     /// The builtin classes of what it binds its names to ([`ClassDecl::body_value_kinds`]).
     value_kinds: Box<[BuiltinKind]>,
+    /// The names its `__slots__` lists ([`slot_names`]).
+    slots: Vec<String>,
 }
 
 /// Collect possible bindings for namespace lookup and definite values for method lookup in
@@ -15298,6 +15306,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     // The method names the body defines in blocks that never run (`if TYPE_CHECKING:`).
     let mut unrun = BTreeSet::new();
     let mut discarded_fields = BTreeSet::new();
+    let mut slots = Vec::new();
     let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
     let insts = f
         .blocks
@@ -15363,6 +15372,9 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         );
         if binds && !matches!(inst.kind, InstKind::LoadName { .. }) {
             bound.insert(name.to_owned());
+            if name == "__slots__" {
+                slots.extend(slot_names(shape, value));
+            }
             // The copy binding a private method under its mangled name shares the
             // definition's span. An assignment of a method to an alias has its own.
             let method = match value {
@@ -15460,6 +15472,28 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         unsure_definitions: unsure_definitions.into(),
         values,
         value_kinds,
+        slots,
+    }
+}
+
+/// The names a binding of `__slots__` in a class body to `value` lists: a string names one
+/// slot, a tuple, list or set display its string items, and a dict display its string keys (the
+/// values document the slots). Each is a descriptor the class makes in its namespace, so a
+/// member of the class whether or not code stores it.
+fn slot_names(shape: &FnShape<'_>, value: Option<&InstKind>) -> Vec<String> {
+    let name = |v: &VarId| shape.str_const(shape.copy_root(*v)).map(str::to_owned);
+    // An unpacked dict is no string: it names none.
+    let key = |e: &DictEntry| match e {
+        DictEntry::KeyValue { key, .. } | DictEntry::Unpack { dict: key } => name(key),
+    };
+    match value {
+        Some(InstKind::Const {
+            literal: ConstLiteral::Str(s),
+            ..
+        }) => vec![s.clone()],
+        Some(InstKind::AllocBuiltin { elems, .. }) => elems.iter().filter_map(name).collect(),
+        Some(InstKind::DictLiteral { entries, .. }) => entries.iter().filter_map(key).collect(),
+        _ => Vec::new(),
     }
 }
 
