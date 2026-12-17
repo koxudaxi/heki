@@ -4788,15 +4788,15 @@ fn correlated_isinstance_guards() {
 /// An attribute holding the caller's file or a file opened from a path, the second stored only
 /// under `isinstance(self._input, PathLike)` with `_input` bound in `__init__` alone: a method
 /// called on it runs the opened file's method only where the call's own block establishes that
-/// test, wherever the caller calls it from, as 0.31.0 read such a call: also behind a flag
-/// stored beside the file (`elif self._owned:`) and on the file a tuple assignment takes out
-/// (`file, self._file = self._file, None`). The same holds for a project class's method beside
-/// a buffer's. Where the store tests only the truth of `_input`, which a change in place may
-/// alter, where another method binds `_input` again, where another store opens a file under no
-/// test (also on another instance), where the constructor
-/// binds the tested attribute twice or a copy's namespace (also through a local holding it)
-/// takes another value of it, and where a dataclass field declares the file's class, the call
-/// may run the opened file's method wherever it is made.
+/// test, wherever the caller calls it from, as 0.31.0 read such a call: also behind a flag stored
+/// beside the file (`elif self._owned:`) and on the file a tuple assignment takes out (`file,
+/// self._file = self._file, None`). A project class's method beside a buffer's runs wherever the
+/// call is made: only a library method is left out. Where the store tests only the truth of
+/// `_input`, which a change in place may alter, where another method binds `_input` again, where
+/// another store opens a file under no test (also on another instance), where the constructor binds
+/// the tested attribute twice or a copy's namespace (also through a local holding it) takes another
+/// value of it, and where a dataclass field declares the file's class, the call may run the opened
+/// file's method wherever it is made.
 const BOUND: &str = r#"import asyncio
 import io
 from copy import copy
@@ -4970,10 +4970,10 @@ class Buffered:
 
     async def arewind(self):
         if not isinstance(self._input, PathLike):
-            self.rewind()
+            self.rewind()  # EFF105
 
     async def arewind_any(self):
-        self.rewind()
+        self.rewind()  # EFF105
 
     async def aseek_path(self):
         if isinstance(self._input, PathLike):
@@ -5087,6 +5087,64 @@ class Field:
         if not isinstance(self.src, PathLike):
             self.rewind()  # EFF105
 "#;
+
+/// A client of one of two classes, the library session stored only under a test of the token:
+/// where the call's block does not establish the test the session's method is left out, yet a
+/// claim that every target waits still counts it, so a call whose other target waits too is
+/// exact, and one whose other target does not wait is not reported where the test is not made.
+const BOUND_CLIENTS: &str = r#"import requests
+
+
+class Client:
+    def get(self, url):
+        return requests.get(url)
+
+
+class Quiet:
+    def get(self, url):
+        return url
+
+
+class Worker:
+    def __init__(self, token: str | None):
+        self.token = token
+        self.client = Client()
+
+    def configure(self):
+        if self.token is not None:
+            self.client = requests.Session()
+
+    async def run(self, url):
+        return self.client.get(url)  # EFF101
+
+
+class Idle:
+    def __init__(self, token: str | None):
+        self.token = token
+        self.client = Quiet()
+
+    def configure(self):
+        if self.token is not None:
+            self.client = requests.Session()
+
+    async def run(self, url):
+        return self.client.get(url)
+
+    async def run_signed(self, url):
+        if self.token is not None:
+            return self.client.get(url)  # EFF101 [heuristic]
+        return None
+"#;
+
+#[test]
+fn a_left_out_library_target_still_counts_where_every_target_waits() {
+    check_marks(
+        "guards_bound_clients",
+        &[("pkg/__init__.py", ""), ("pkg/clients.py", BOUND_CLIENTS)],
+        &[],
+        &["EFF101"],
+    );
+}
 
 #[test]
 fn a_class_an_attribute_holds_only_under_a_test_of_a_fixed_attribute() {

@@ -1475,11 +1475,19 @@ pub(crate) struct BindingTests {
     bound_once: RefCell<FxHashMap<(String, String), bool>>,
     /// The stores of the module's code by the attribute they name, those that may name any
     /// under `None` ([`prepare_binding_tests`]).
-    stores: OnceCell<FxHashMap<Option<String>, Vec<AttrBinding>>>,
+    stores: OnceCell<FxHashMap<Option<String>, NamedStores>>,
     /// The input tests holding at each store a method makes through `self` in an attribute
     /// whose stores bind values of several classes, by function and block
     /// ([`prepare_binding_tests`]).
     at_stores: OnceCell<FxHashMap<(usize, BlockId), Vec<InputGuard>>>,
+}
+
+/// The stores of one attribute name ([`BindingTests::stores`]): through `self` in a method, by
+/// the method's class, and through another receiver.
+#[derive(Default)]
+struct NamedStores {
+    own: FxHashMap<String, Vec<AttrBinding>>,
+    other: Vec<AttrBinding>,
 }
 
 /// A store or deletion of an attribute in the module's code ([`prepare_binding_tests`]).
@@ -1539,7 +1547,7 @@ fn prepare_binding_tests(
         .filter(|(_, s)| several(s))
         .map(|(a, _)| &**a)
         .collect();
-    let mut stores: FxHashMap<Option<String>, Vec<AttrBinding>> = FxHashMap::default();
+    let mut stores: FxHashMap<Option<String>, NamedStores> = FxHashMap::default();
     let mut at_stores: FxHashMap<(usize, BlockId), Vec<InputGuard>> = FxHashMap::default();
     let functions = cx.ir().functions.iter().enumerate();
     for (function, f) in functions.filter(|_| !united.is_empty()) {
@@ -1566,7 +1574,11 @@ fn prepare_binding_tests(
             }
         }
         for (name, store) in found {
-            stores.entry(name).or_default().push(store);
+            let named = stores.entry(name).or_default();
+            match store.own.clone() {
+                Some(class) => named.own.entry(class).or_default().push(store),
+                None => named.other.push(store),
+            }
         }
     }
     let _ = cx.binding_tests.stores.set(stores);
@@ -1795,6 +1807,10 @@ struct Extractor<'a> {
     alternative_calls: FxHashSet<Position>,
     /// While [`Self::one_of_calls`] records a call's target: which one it is.
     one_of: Option<crate::OneOfTarget>,
+    /// While [`Self::one_of_calls`] records a library target the call leaves out
+    /// ([`Self::held_alternatives`]): its site is kept ([`CallSite::left_out`]), its effects are
+    /// none of the function's.
+    left_out: bool,
     /// The project calls (`Call` / `MethodCall`), for the sites of the objects they return.
     project_calls: Vec<ProjectCall>,
     contracts: Option<&'a dyn Contracts>,
@@ -2416,6 +2432,7 @@ impl<'a> Extractor<'a> {
             call_classes: FxHashMap::default(),
             alternative_calls: FxHashSet::default(),
             one_of: None,
+            left_out: false,
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
             lambdas: OnceCell::new(),
@@ -8752,7 +8769,10 @@ impl<'a> Extractor<'a> {
                 _ => None,
             };
             match alternatives {
-                Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+                Some(alternatives) => {
+                    let alternatives = alternatives.into_iter().map(|c| (c, false)).collect();
+                    self.one_of_calls((bb, index), callee, alternatives, &call);
+                }
                 None => self.call_inst((bb, index), callee, target, &call),
             }
             return;
@@ -8841,7 +8861,10 @@ impl<'a> Extractor<'a> {
         };
         self.deep_copy(&target, call.passed(), span);
         match alternatives {
-            Some(alternatives) => self.one_of_calls((bb, index), callee, alternatives, &call),
+            Some(alternatives) => {
+                let alternatives = alternatives.into_iter().map(|c| (c, false)).collect();
+                self.one_of_calls((bb, index), callee, alternatives, &call);
+            }
             None => self.call_inst((bb, index), callee, target, &call),
         }
     }
@@ -8855,16 +8878,18 @@ impl<'a> Extractor<'a> {
         &mut self,
         (bb, index): Position,
         name: &str,
-        alternatives: Vec<Callee>,
+        alternatives: Vec<(Callee, bool)>,
         call: &Call<'_>,
     ) {
         self.alternative_calls.insert((bb, index));
         let of = u16::try_from(alternatives.len()).unwrap_or(u16::MAX);
-        for (at, alternative) in (0..=u16::MAX).zip(alternatives) {
+        for (at, (alternative, left_out)) in (0..=u16::MAX).zip(alternatives) {
             let before = self.sites.len();
             self.one_of = Some(crate::OneOfTarget { at, of });
+            self.left_out = left_out;
             self.call_inst((bb, index), name, alternative, call);
             self.one_of = None;
+            self.left_out = false;
             // The call's own sites, not those of a callable it hands on.
             for site in &mut self.sites[before..] {
                 if site.runs_targets_here() && site.handed_callable.is_none() {
@@ -8878,26 +8903,32 @@ impl<'a> Extractor<'a> {
     }
 
     /// The targets of a method call on `recv` running one of several, each with the classes
-    /// whose method it is (`TypeCtx::alternative_method_callees`), that the call runs where the
-    /// tests `facts` hold: one whose classes the receiver holds only under tests these do not
-    /// establish ([`Self::binding_guards`]) is left out, and a target heki does not follow
-    /// stands for it, as for a target it cannot resolve.
+    /// whose method it is (`TypeCtx::alternative_method_callees`), and whether the call leaves
+    /// it out where the tests `facts` hold: a library method of classes the receiver holds only
+    /// under tests these do not establish ([`Self::binding_guards`]), while another target
+    /// stays. A target left out keeps its site, so a claim of what every target does still
+    /// counts it, and adds no effect the call may have ([`Self::left_out`]).
     fn held_alternatives(
         &self,
         alternatives: Vec<(Callee, Vec<String>)>,
         recv: VarId,
         facts: &[InputGuard],
-    ) -> Vec<Callee> {
+    ) -> Vec<(Callee, bool)> {
         let held = |classes: &[String]| {
             (self.binding_guards(recv, classes).iter()).all(|t| facts.contains(t))
         };
-        let (mut kept, left_out): (Vec<_>, Vec<_>) = alternatives
-            .into_iter()
-            .partition(|(_, classes)| held(classes));
-        let unresolved = kept.iter().any(|(c, _)| *c == Callee::Unresolved);
-        let stand_in = !left_out.is_empty() && !unresolved;
-        kept.extend(stand_in.then(|| (Callee::Unresolved, Vec::new())));
-        kept.into_iter().map(|(c, _)| c).collect()
+        let out: Vec<(Callee, bool)> = (alternatives.into_iter())
+            .map(|(c, classes)| {
+                let left_out = matches!(c, Callee::External(_)) && !held(&classes);
+                (c, left_out)
+            })
+            .collect();
+        let stays = out
+            .iter()
+            .any(|(c, left_out)| !left_out && *c != Callee::Unresolved);
+        out.into_iter()
+            .map(|(c, left_out)| (c, left_out && stays))
+            .collect()
     }
 
     /// The tests of the function's inputs under which the attribute of a parameter's object that
@@ -9042,21 +9073,17 @@ impl<'a> Extractor<'a> {
         let module = self.cx.module_name();
         let family = (self.cx.project).attr_bound_in_module(holder, attr, module, value)?;
         let stores = self.cx.binding_tests.stores.get();
-        let named = [Some(attr.to_owned()), None];
+        let names = [Some(attr.to_owned()), None];
         let mut out = Vec::new();
-        for store in named
-            .iter()
-            .filter_map(|n| stores.and_then(|s| s.get(n)))
-            .flatten()
-        {
-            let own = store.own.as_ref().map(|c| family.contains(c));
-            let foreign = (store.receiver.as_ref())
-                .is_none_or(|classes| classes.iter().any(|c| family.contains(c)));
-            if own == Some(true) {
-                out.push(store);
-            } else if own.is_none() && foreign {
+        for named in names.iter().filter_map(|n| stores.and_then(|s| s.get(n))) {
+            let may_be_holder = |s: &AttrBinding| {
+                (s.receiver.as_ref())
+                    .is_none_or(|classes| classes.iter().any(|c| family.contains(c)))
+            };
+            if named.other.iter().any(may_be_holder) {
                 return None;
             }
+            out.extend(family.iter().filter_map(|c| named.own.get(c)).flatten());
         }
         Some(out)
     }
@@ -11815,6 +11842,7 @@ impl<'a> Extractor<'a> {
                         made_by: None,
                         module_member: None,
                         one_of: None,
+                        left_out: false,
                         cleanup: self.in_cleanup(bb, call.span),
                     });
                 }
@@ -13651,6 +13679,7 @@ impl<'a> Extractor<'a> {
             made_by: None,
             module_member: None,
             one_of: None,
+            left_out: false,
             cleanup: self.in_cleanup(bb, span),
         }
     }
@@ -14906,7 +14935,10 @@ impl<'a> Extractor<'a> {
             Some(_) => Vec::new(),
             None => self.value_guards(&symbol, entry, passed, &effects),
         };
-        for e in effects.iter().chain(guarded.into_iter().flatten()) {
+        // A target the call leaves out has no effect of the function's: its site alone stays.
+        let left_out = self.left_out;
+        let may = effects.iter().chain(guarded.into_iter().flatten());
+        for e in may.filter(|_| !left_out) {
             let mut guards = crate::EffectGuards {
                 bounded_queue: own_param.filter(|_| !effects.contains(e)),
                 ..occurrence_of(e)
@@ -14930,7 +14962,10 @@ impl<'a> Extractor<'a> {
             let cleanup = self.in_cleanup(bb, span);
             self.summary.add_way(*e, needs, cleanup, chain, true);
         }
-        for w in while_full.iter().filter(|_| own_param.is_none()) {
+        for w in while_full
+            .iter()
+            .filter(|_| own_param.is_none() && !left_out)
+        {
             for e in &w.effects {
                 self.summary.capacity_waits.push(CapacityWait {
                     wait: WhileFull {
@@ -14975,6 +15010,7 @@ impl<'a> Extractor<'a> {
         };
         let mut site = self.site(bb, target, is_awaited, span);
         site.complete &= own;
+        site.left_out = left_out;
         // A patch in force may have replaced the call by a double.
         if let Some(hop) = hop.filter(|_| !site.under_patch) {
             for e in must {
@@ -15973,6 +16009,7 @@ fn role_site(
         made_by: Some(site.span),
         module_member: None,
         one_of: None,
+        left_out: false,
         cleanup: site.cleanup,
     }
 }
@@ -16678,6 +16715,7 @@ impl CallSite {
             made_by: None,
             module_member: None,
             one_of: None,
+            left_out: false,
             cleanup: false,
         }
     }

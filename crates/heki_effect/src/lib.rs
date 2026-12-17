@@ -3862,6 +3862,12 @@ pub struct CallSite {
     /// them, and a must-fact of the call needs each one's ([`callgraph::site_must_chain`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one_of: Option<OneOfTarget>,
+    /// For a library target of such a call: the call leaves it out where it is made, as the
+    /// receiver holds an instance of its classes only under tests the call does not establish.
+    /// The site counts as a target where a claim needs what every target does, and has no
+    /// effect the call may have (`ProjectIndex::site_effects`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out: bool,
 }
 
 /// Which target of a call running one of several a call site is the call of
@@ -5261,6 +5267,8 @@ impl ProjectIndex {
             reset_loops(None, &site.kept)
         };
         match &site.target {
+            // A target the call leaves out runs none of its effects there.
+            CallTarget::Layer2 { .. } if site.left_out => {}
             CallTarget::Layer2 {
                 symbol, effects, ..
             } => {
