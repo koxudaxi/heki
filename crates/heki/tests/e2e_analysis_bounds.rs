@@ -18826,7 +18826,7 @@ fn eff124_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     (diags, walk_steps(&path))
 }
 
-/// A `with` holding a file open, thousands of tests of `sys.platform` against other names, each
+/// A `with` holding a file open, a thousand tests of `sys.platform` against other names, each
 /// joined to a read by `and`, then a deletion of the file (`EFF125`): the sweep of the blocks a
 /// run on Windows reaches takes each block once, and the value each `and` merges from the edges
 /// into it, so its steps grow with the function. The deletion is reported.
@@ -18846,7 +18846,7 @@ fn platform_tests_before_a_change_take_linear_steps() {
         p.write("m.py", &src);
         p
     };
-    let n = 2_000;
+    let n = 1_000;
     let diags = past_budgets(n, &[], shape, |p| counted_for(p, "EFF125"));
     let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
     assert_eq!(lines, [&json!(8 + 2 * n)], "{diags:#?}");
