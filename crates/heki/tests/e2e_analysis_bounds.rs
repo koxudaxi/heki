@@ -2979,11 +2979,12 @@ fn the_values_and_blocks_between_a_cached_call_and_its_removal_are_walked_once()
     assert_eq!(reported, vec!["keep"]);
 }
 
-/// A module whose cache item a caller removes after the call, beside `n` functions each reading
-/// the cache under one key into a value that `n` branches may replace, `n` new lists stored
-/// under keys of their own, and one list stored under `n` other keys: what each function does
-/// with the cache is walked once per function, each stored object once however many stores
-/// hold it, and the reads, returned and stored nowhere, the new lists, and the list held under
+/// A module whose cache item a caller removes after the call, beside a function storing a value
+/// that `n` branches may replace with a read of the cache under a key of their own, `n`
+/// functions each returning a read of the cache under one key, `n` new lists stored under keys
+/// of their own, and one list stored under `n` other keys: what each function does with the
+/// cache is walked once per function, each stored object once however many stores hold it,
+/// and the reads of other keys, stored or returned, the new lists, and the list held under
 /// other keys leave the removal freeing the object. A caller changing the result without the
 /// removal is reported.
 #[test]
@@ -2991,6 +2992,7 @@ fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
     let found = check_linear(200, |n| {
         let mut lines = vec![
             "_cache = {}".to_owned(),
+            "_saved = []".to_owned(),
             String::new(),
             String::new(),
             "def build(path):".to_owned(),
@@ -3009,7 +3011,7 @@ fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
             ]);
         }
         lines.extend([
-            "    return v".to_owned(),
+            "    _saved.append(v)".to_owned(),
             String::new(),
             String::new(),
             "def fill():".to_owned(),
