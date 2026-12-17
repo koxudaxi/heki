@@ -12210,12 +12210,15 @@ impl<'a> Extractor<'a> {
             let holds = matches!(&callee, Callee::Project(keys, _) if keys.contains(key));
             (holds || self.cx.targets_complete_on(recv, name, &callee)).then_some(holds)
         };
-        // Whether an instance of `class` runs `key`, judged class by class.
+        // Whether an instance of `class` runs `key`, judged class by class once the classes are
+        // known to be within the limit.
         let each_runs = |class: &str| {
-            let mut any = false;
-            let known = project.every_instance_class(class, Excluded::NONE, self.cx.asker(), |c| {
-                runs(Recv::Exact(c)).inspect(|&r| any |= r).is_some()
-            });
+            let (asker, mut any) = (self.cx.asker(), false);
+            let within = project.every_instance_class(class, Excluded::NONE, asker, |_| true);
+            let known = within
+                && project.every_instance_class(class, Excluded::NONE, asker, |c| {
+                    runs(Recv::Exact(c)).inspect(|&r| any |= r).is_some()
+                });
             known.then_some(any)
         };
         let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
