@@ -3827,33 +3827,29 @@ fn outside_allowed(
 }
 
 /// The callers of a reported function that make it run outside the allowed functions
-/// ([`outside_allowed`]): its project callers whose paths up the callers start outside them, the
-/// first two found, each with the calls from where the path starts down to the function, and
-/// the number of the others. A function nothing calls from outside names none.
+/// ([`outside_allowed`]): for each such caller, a path up the callers that starts outside them,
+/// as the calls from where it starts down to the function, and the place among them of the
+/// caller's call. The caller is the lowest function on the path that runs what it calls rather
+/// than handing it back ([`Facts::Result`]: a generator an owner returns runs where it is
+/// iterated). A message names the first two and counts the others. A function nothing calls
+/// from outside names none.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Entering {
-    paths: Vec<Vec<CallHop>>,
-    more: usize,
+    paths: Vec<(Vec<CallHop>, usize)>,
 }
 
 impl Entering {
-    /// Add the path `hops`, whose last call is the reported function's caller's, unless a path
-    /// through that caller is there already (`callers`, the callers added).
-    fn add(&mut self, callers: &mut FxHashSet<FuncKey>, hops: Vec<CallHop>) {
-        let caller = &hops.last().expect("a path of calls").caller;
-        if !callers.insert(caller.clone()) {
-            return;
-        }
-        if self.paths.len() < 2 {
-            self.paths.push(hops);
-        } else {
-            self.more += 1;
+    /// Add the path `hops` whose call `runs` is its caller's, unless a path through that caller
+    /// is there already (`callers`, the callers added).
+    fn add(&mut self, callers: &mut FxHashSet<FuncKey>, (hops, runs): (Vec<CallHop>, usize)) {
+        if callers.insert(hops[runs].caller.clone()) {
+            self.paths.push((hops, runs));
         }
     }
 
     /// The calls of the paths, as the report's related locations.
     pub(crate) fn hops(&self) -> impl Iterator<Item = &CallHop> {
-        self.paths.iter().flatten()
+        self.paths.iter().flat_map(|(hops, _)| hops)
     }
 
     /// What a report's message says of the callers (`: called from `f` (line 3), which is not
@@ -3862,22 +3858,23 @@ impl Entering {
         if self.paths.is_empty() {
             return Text::default();
         }
+        let more = self.paths.len().saturating_sub(2);
         let mut text = Text::from(": called from ");
-        for (k, hops) in self.paths.iter().enumerate() {
+        for (k, (hops, runs)) in self.paths.iter().take(2).enumerate() {
             if k > 0 {
-                text.push_str(if self.more == 0 { " and " } else { ", " });
+                text.push_str(if more == 0 { " and " } else { ", " });
             }
-            let call = hops.last().expect("a path of calls");
+            let call = &hops[*runs];
             text.append(text![
                 format!("`{}` (line ", call.caller.fqn()),
                 Piece::Line(heki_ast::Place::new(&call.path, call.span)),
                 ")"
             ]);
         }
-        if self.more > 0 {
-            text.push_str(&format!(", and {} more", self.more));
+        if more > 0 {
+            text.push_str(&format!(", and {more} more"));
         }
-        text.push_str(if self.paths.len() + self.more == 1 {
+        text.push_str(if self.paths.len() == 1 {
             ", which is not an owner"
         } else {
             ", which are not owners"
@@ -3896,10 +3893,16 @@ struct Above<'a> {
     calls: Option<(usize, &'a Path, Span)>,
 }
 
-/// The calls from the function of state `j` of a walk down to its start, the first call first.
-fn calls_down(states: &[Above<'_>], mut j: usize) -> Vec<CallHop> {
+/// The calls from the function of state `j` of a walk down to its start, the first call first,
+/// and the place among them of the lowest call by a function that runs what it calls (not
+/// [`Facts::Result`]), if one does.
+fn calls_down(states: &[Above<'_>], mut j: usize) -> (Vec<CallHop>, Option<usize>) {
     let mut hops = Vec::new();
+    let mut runs = None;
     while let Some((below, path, span)) = states[j].calls {
+        runs = (states[j].facts != Facts::Result)
+            .then_some(hops.len())
+            .or(runs);
         hops.push(CallHop {
             caller: states[j].func.clone(),
             callee: states[below].func.fqn(),
@@ -3908,7 +3911,7 @@ fn calls_down(states: &[Above<'_>], mut j: usize) -> Vec<CallHop> {
         });
         j = below;
     }
-    hops
+    (hops, runs)
 }
 
 /// The walk of [`runs_inside_allowed`] from `func` along the paths through its callers `first`:
@@ -3956,7 +3959,8 @@ fn walk_callers(
             // A function without project callers, outside every allowed context.
             let found = outside.get_or_insert_default();
             if names && i > 0 {
-                found.add(&mut entering, calls_down(&states, i));
+                let (hops, runs) = calls_down(&states, i);
+                found.add(&mut entering, (hops, runs.unwrap_or(0)));
             }
         }
         for c in callers {
@@ -3994,8 +3998,9 @@ fn walk_callers(
                         span: c.site.span,
                         path: c.path.to_path_buf(),
                     };
-                    let hops = std::iter::once(call).chain(calls_down(&states, i));
-                    found.add(&mut entering, hops.collect());
+                    let (below, runs) = calls_down(&states, i);
+                    let hops = std::iter::once(call).chain(below).collect();
+                    found.add(&mut entering, (hops, runs.map_or(0, |k| k + 1)));
                 }
             } else if visited.insert((c.caller.clone(), c.into, caller_obj)) {
                 states.push(above(c.into));

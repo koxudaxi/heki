@@ -1275,7 +1275,7 @@ def drop(order: Order) -> None:
 "#;
 
 const NAMED_BATCH: &str = r#"from shop.core.models import Order
-from shop.core.store import archive
+from shop.core.store import archive, void
 
 
 def bulk(order: Order) -> None:
@@ -1288,6 +1288,10 @@ def nightly(order: Order) -> None:
 
 def weekly(order: Order) -> None:
     bulk(order)
+
+
+def purge(order: Order) -> None:
+    void(order)
 "#;
 
 fn named_project(name: &str) -> Project {
@@ -1454,7 +1458,8 @@ fn a_report_made_by_callers_outside_the_owners_names_them() {
         ]
     );
     assert_eq!(related("scribble"), []);
-    // A run over the files of the calls shows the reports they cause.
+    // A run over the files of the calls shows the reports they cause, also through a caller the
+    // message only counts.
     let (code, stdout, stderr) = p.check(&[
         "--touched",
         "shop/web/batch.py",
@@ -1463,9 +1468,13 @@ fn a_report_made_by_callers_outside_the_owners_names_them() {
     ]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     let shown: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT")).collect();
-    assert_eq!(shown.len(), 1, "{stdout}");
+    assert_eq!(shown.len(), 2, "{stdout}");
     assert!(
         shown[0].starts_with("shop/core/store.py:22:5: MUT201"),
+        "{stdout}"
+    );
+    assert!(
+        shown[1].starts_with("shop/core/store.py:30:5: MUT201"),
         "{stdout}"
     );
     // SARIF lists the calls with the places of the contract.
@@ -1489,4 +1498,44 @@ fn a_report_made_by_callers_outside_the_owners_names_them() {
         })
         .collect();
     assert_eq!(places[0], ("shop/web/views.py", 7), "{result:#}");
+}
+
+#[test]
+fn a_generator_an_owner_hands_back_names_the_caller_iterating_it() {
+    // The owner `save` returns the generator of `updates` without running it: its body runs where
+    // the generator is iterated, so the report names `export` and not the owner.
+    let p = Project::new("attribution_named_generator");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "state"
+targets = ["pkg.store.Order.status"]
+allowed-writers = ["pkg.store.save"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "from collections.abc import Iterator\n\n\nclass Order:\n    status: int = 0\n\n\ndef updates(o: Order) -> Iterator[Order]:\n    o.status = 1\n    yield o\n\n\ndef save(o: Order) -> Iterator[Order]:\n    return updates(o)\n",
+    )
+    .write(
+        "pkg/views.py",
+        "from pkg.store import Order, save\n\n\ndef export(o: Order) -> list[Order]:\n    return list(save(o))\n",
+    );
+    assert_eq!(
+        reports(&p),
+        vec![report(
+            "pkg/store.py",
+            9,
+            5,
+            "MUT201",
+            "`updates` writes `pkg.store.Order.status` (by attribute) outside the write owners of `state`: called from `pkg.views.export` (line 5), which is not an owner"
+        )]
+    );
 }
