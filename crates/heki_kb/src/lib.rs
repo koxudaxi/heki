@@ -1245,6 +1245,20 @@ pub struct Starts {
     /// for the end of a `with` statement over it.
     #[serde(default)]
     pub ends: Vec<String>,
+    /// Where the call gives what the party wrote to its standard output, when it waits for the
+    /// party and hands it back.
+    #[serde(default)]
+    pub stdout: Option<StdoutAt>,
+}
+
+/// Where a [`Starts`] call gives the party's standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StdoutAt {
+    /// The call returns it (`subprocess.check_output`).
+    Result,
+    /// The `stdout` attribute of what the call returns holds it (`subprocess.run`).
+    ResultAttribute,
 }
 
 impl Starts {
