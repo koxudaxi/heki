@@ -126,7 +126,7 @@ from being changed in place:
 [[import-boundaries]]   # experimental
 name = "domain-is-a-leaf"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*", "app.infra.*"]
+forbid-imports = ["app.web.*", "app.infra.*"]
 message = "pass what the domain needs in as an argument"
 fail = true
 
@@ -172,7 +172,7 @@ fail = true
 [[import-boundaries]]   # experimental
 name = "domain-without-web"
 importers = ["app.domain.*"]
-forbidden-imports = ["app.web.*"]
+forbid-imports = ["app.web.*"]
 fail = true
 ```
 

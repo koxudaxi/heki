@@ -64,12 +64,12 @@ Set `baseline = "heki-baseline.toml"` in `heki.toml`. The old violations can the
 a new one fails at once.
 
 Never add an old or undesired writer, reader, caller, or import to `allowed-writers`,
-`allowed-readers`, `allowed-callers`, `allowed-imports`, or another `allowed-*` list to turn
+`allowed-readers`, `allowed-callers`, `allow-imports`, or another allowed list to turn
 `heki check` green: that writes today's debt into the architecture, and nothing reports it again.
 
 ## 4. Never weaken a wall silently
 
-Do not widen an `allowed-*` list, loosen `forbid`, grow a baseline, or add `# heki: ignore[...]`,
+Do not widen an allowed list (`allowed-*`, `allow-*`), loosen `forbid`, grow a baseline, or add `# heki: ignore[...]`,
 `# noqa`, or `ignore` to make a check pass, unless the maintainer has approved that exact change.
 
 Present a change to `heki.toml` as a small diff the maintainer can review. Say what each wall

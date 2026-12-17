@@ -439,7 +439,7 @@ fn import_project(name: &str, reach: &str, paths: &[&str]) -> Project {
              [tool.heki.groups]\nlegacy = {{ reason = \"The old CLI loads the store.\", entries = [\"pkg.tools\"] }}\n\n\
              [[tool.heki.import-boundaries]]\nname = \"no-db\"\nimporters = [\"pkg.api\", \"pkg.cli\", \"pkg.tools\"]\n\
              exclude = [\"pkg.cli\", \"@legacy\", {{ importer = \"pkg.core\", imported = \"pkg.db\" }}, {{ importer = \"pkg.web\", imported = \"pkg.db\" }}]\n\
-             forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.core\", \"pkg.db\"]\n{reach}\n\
+             forbid-imports = [\"pkg.db\"]\nallow-imports = [\"pkg.core\", \"pkg.db\"]\n{reach}\n\
              unused-allowances = \"error\"\n"
         ),
     )
@@ -465,8 +465,8 @@ fn import_boundaries_judge_their_allowing_keys() {
     assert_eq!(
         unused(&stderr),
         [
-            "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
-            "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `allow-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
+            "error: `allow-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
             "error: `exclude` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
             "error: `exclude` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
             "error: `exclude` entry `{ importer = \"pkg.core\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
@@ -492,8 +492,8 @@ fn a_walk_marks_the_entries_on_its_chains() {
     assert_eq!(
         unused(&stderr),
         [
-            "error: `allowed-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
-            "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+            "error: `allow-imports` entry `pkg.core` of import-boundaries `no-db` allowed no access",
+            "error: `allow-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
             "error: `exclude` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
             "error: `exclude` entry `{ importer = \"pkg.web\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
         ],
@@ -696,7 +696,7 @@ fn contract_project(name: &str, contract: &str, files: &[(&str, &str)]) -> Proje
 
 #[test]
 fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
-    let importers = "importers = [\"pkg.api\"]\nforbidden-imports = [\"pkg.db\"]\n";
+    let importers = "importers = [\"pkg.api\"]\nforbid-imports = [\"pkg.db\"]\n";
     // The accepted import is one the contract forbids: used, in a statement check and in a walk.
     for reach in ["", "reach = \"all\"\n"] {
         let p = contract_project(
@@ -748,7 +748,7 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     // A pair and an allowed entry both clearing one import of a forbidden module are both used,
     // however the import names it, and neither is where the module is not forbidden.
     let both = [
-        "error: `allowed-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
+        "error: `allow-imports` entry `pkg.db` of import-boundaries `no-db` allowed no access",
         "error: `exclude` entry `{ importer = \"pkg.api\", imported = \"pkg.db\" }` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, import, expected) in [
@@ -761,8 +761,8 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
         let p = contract_project(
             "unused_allowances_ignored_and_allowed",
             &format!(
-                "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"pkg.db\"]\nexclude = [{{ importer = \"pkg.api\", imported = \"pkg.db\" }}]\n"
+                "importers = [\"pkg.api\"]\nforbid-imports = [\"{forbidden}\"]\n\
+                 allow-imports = [\"pkg.db\"]\nexclude = [{{ importer = \"pkg.api\", imported = \"pkg.db\" }}]\n"
             ),
             &[("pkg/api.py", &format!("{import}\n"))],
         );
@@ -777,21 +777,21 @@ fn an_ignored_import_is_used_where_the_contract_breaks_without_it() {
     }
 }
 
-/// An entry naming a name a `from` import takes (`allowed-imports = ["yaml.safe_load"]`, an
+/// An entry naming a name a `from` import takes (`allow-imports = ["yaml.safe_load"]`, an
 /// import pair of `exclude` with a name) is used only where the import breaks the contract without
 /// it: not where the contract forbids another module.
 #[test]
 fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     let unused_entries = [
-        "error: `allowed-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `allow-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
         "error: `exclude` entry `{ importer = \"pkg.api\", imported = \"yaml.dump\" }` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, expected) in [("pkg.db", &unused_entries[..]), ("yaml", &[][..])] {
         let p = contract_project(
             "unused_allowances_name",
             &format!(
-                "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"yaml.safe_load\"]\nexclude = [{{ importer = \"pkg.api\", imported = \"yaml.dump\" }}]\n"
+                "importers = [\"pkg.api\"]\nforbid-imports = [\"{forbidden}\"]\n\
+                 allow-imports = [\"yaml.safe_load\"]\nexclude = [{{ importer = \"pkg.api\", imported = \"yaml.dump\" }}]\n"
             ),
             &[("pkg/api.py", "from yaml import dump, safe_load\n")],
         );
@@ -809,7 +809,7 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     // import breaks the contract without them, in a statement check and in a walk, and neither
     // where it breaks nothing.
     let both = [
-        "error: `allowed-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
+        "error: `allow-imports` entry `yaml.safe_load` of import-boundaries `no-db` allowed no access",
         "error: `exclude` entry `{ importer = \"pkg.api\", imported = \"yaml.safe_load\" }` of import-boundaries `no-db` allowed no access",
     ];
     for (forbidden, reach, expected) in [
@@ -825,8 +825,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
         let p = contract_project(
             "unused_allowances_name_twice",
             &format!(
-                "importers = [\"pkg.api\"]\nforbidden-imports = [\"{forbidden}\"]\n\
-                 allowed-imports = [\"yaml.safe_load\"]\n\
+                "importers = [\"pkg.api\"]\nforbid-imports = [\"{forbidden}\"]\n\
+                 allow-imports = [\"yaml.safe_load\"]\n\
                  exclude = [{{ importer = \"pkg.api\", imported = \"yaml.safe_load\" }}]\n{reach}"
             ),
             &[("pkg/api.py", "from yaml import safe_load\n")],
@@ -845,8 +845,8 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     // allowing keys empty, so the pattern and the name entries are all used.
     let p = contract_project(
         "unused_allowances_name",
-        "importers = [\"pkg.api\"]\nforbidden-imports = [\"yaml.*\"]\n\
-         allowed-imports = [\"yaml.*\", \"yaml.safe_load\"]\n\
+        "importers = [\"pkg.api\"]\nforbid-imports = [\"yaml.*\"]\n\
+         allow-imports = [\"yaml.*\", \"yaml.safe_load\"]\n\
          exclude = [{ importer = \"pkg.api\", imported = \"yaml.dump\" }]\n",
         &[("pkg/api.py", "from yaml import dump, safe_load\n")],
     );
@@ -856,7 +856,7 @@ fn a_name_entry_is_used_only_where_the_import_breaks_the_contract_without_it() {
     assert_eq!(code, 0, "{stdout}{stderr}");
 }
 
-/// With `reach`, an `allowed-imports` entry naming the name a step of the walk imports stops the
+/// With `reach`, an `allow-imports` entry naming the name a step of the walk imports stops the
 /// walk there, and is used only where the walk would go on past the step to an import the
 /// contract breaks with its allowing keys empty: a module it forbids, also through a parent
 /// package the step loads first, a forbidden name a module there takes, an open import with
@@ -868,7 +868,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     let with_helper = |head: &str| format!("{head}{helper}");
     let unused_entry = |entry: &str| {
         vec![format!(
-            "error: `allowed-imports` entry `{entry}` of import-boundaries `no-db` allowed no access"
+            "error: `allow-imports` entry `{entry}` of import-boundaries `no-db` allowed no access"
         )]
     };
     let db_import = with_helper("import pkg.db\n");
@@ -877,7 +877,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     let forbidden_name = with_helper("from pkg.db import secret\n");
     let fine_import = with_helper("from pkg.rel import thing\n");
     let back = with_helper("import pkg.api\n");
-    let base = "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.util.helper\"]\n";
+    let base = "forbid-imports = [\"pkg.db\"]\nallow-imports = [\"pkg.util.helper\"]\n";
     let all = "reach = \"all\"\n";
     let rel_import = with_helper("import pkg.rel\n");
     let two_importers = "importers = [\"pkg.api\", \"pkg.sub.x\"]\n";
@@ -903,7 +903,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         (
             "external",
             format!(
-                "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"yaml.safe_load\"]\n{all}"
+                "forbid-imports = [\"pkg.db\"]\nallow-imports = [\"yaml.safe_load\"]\n{all}"
             ),
             vec![("pkg/api.py", "from yaml import safe_load\n")],
             false,
@@ -978,7 +978,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         (
             "parent package",
             format!(
-                "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"other.util.helper\"]\n{all}"
+                "forbid-imports = [\"pkg.db\"]\nallow-imports = [\"other.util.helper\"]\n{all}"
             ),
             vec![
                 ("pkg/api.py", "from other.util import helper\n"),
@@ -996,7 +996,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         (
             "forbidden name",
             format!(
-                "forbidden-imports = [\"pkg.db.secret\"]\nallowed-imports = [\"pkg.util.helper\"]\n{all}"
+                "forbid-imports = [\"pkg.db.secret\"]\nallow-imports = [\"pkg.util.helper\"]\n{all}"
             ),
             vec![
                 ("pkg/db.py", "secret = 1\n"),
@@ -1009,7 +1009,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         (
             "package of another importer",
             format!(
-                "{three_importers}forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.sub.helper\"]\n{all}"
+                "{three_importers}forbid-imports = [\"pkg.db\"]\nallow-imports = [\"pkg.sub.helper\"]\n{all}"
             ),
             vec![
                 ("pkg/api.py", "from pkg.sub import helper\n"),
@@ -1022,7 +1022,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         (
             "open import of a package of another importer",
             format!(
-                "{two_importers}forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.sub.helper\"]\n{all}unresolved = \"report\"\n"
+                "{two_importers}forbid-imports = [\"pkg.db\"]\nallow-imports = [\"pkg.sub.helper\"]\n{all}unresolved = \"report\"\n"
             ),
             vec![
                 ("pkg/api.py", "from pkg.sub import helper\n"),
@@ -1034,7 +1034,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         (
             "private module of the importer",
             format!(
-                "forbidden-imports = [\"<private>\"]\nallowed-imports = [\"pkg.other._impl.helper\"]\n{all}"
+                "forbid-imports = [\"<private>\"]\nallow-imports = [\"pkg.other._impl.helper\"]\n{all}"
             ),
             vec![
                 ("pkg/api.py", "from pkg.other._impl import helper\n"),
@@ -1058,7 +1058,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         let (code, stdout, stderr) = p.heki(&["check"]);
         assert!(!stdout.contains("IMP20"), "{shape}: {stdout}");
         let entry = (contract.lines())
-            .find_map(|l| l.strip_prefix("allowed-imports = [\""))
+            .find_map(|l| l.strip_prefix("allow-imports = [\""))
             .and_then(|l| l.strip_suffix("\"]"))
             .unwrap();
         let expected = if used {
@@ -1069,7 +1069,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
         assert_eq!(unused(&stderr), expected, "{shape}: {stderr}");
         assert_eq!(code, i32::from(!used), "{shape}: {stdout}{stderr}");
         // Without the entry, the contract reports the import exactly where it was used.
-        let bare = contract.replace(&format!("allowed-imports = [\"{entry}\"]\n"), "");
+        let bare = contract.replace(&format!("allow-imports = [\"{entry}\"]\n"), "");
         p.write(
             "pyproject.toml",
             &format!(
@@ -1084,7 +1084,7 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
 
 #[test]
 fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_full() {
-    let contract = "importers = [\"pkg.api\"]\nallowed-imports = [\"<stdlib>\"]\n\
+    let contract = "importers = [\"pkg.api\"]\nallow-imports = [\"<stdlib>\"]\n\
                     relative-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"pkg.api\", imported = \"pkg.rel\" }]\n";
     for (import, used) in [("import pkg.rel", true), ("from . import rel", false)] {
         let p = contract_project(
@@ -1105,7 +1105,7 @@ fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_f
 fn a_module_of_relative_imports_is_allowed_where_a_walk_reaches_it() {
     let p = contract_project(
         "unused_allowances_walk_relative",
-        "importers = [\"pkg.api\"]\nallowed-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg.rel\"]\n\
+        "importers = [\"pkg.api\"]\nallow-imports = [\"<stdlib>\"]\nrelative-imports = [\"pkg.rel\"]\n\
          reach = \"all\"\n",
         &[("pkg/api.py", "from . import rel\n")],
     );
@@ -1114,7 +1114,7 @@ fn a_module_of_relative_imports_is_allowed_where_a_walk_reaches_it() {
     assert_eq!(
         unused(&stderr),
         [
-            "error: `allowed-imports` entry `<stdlib>` of import-boundaries `no-db` allowed no access"
+            "error: `allow-imports` entry `<stdlib>` of import-boundaries `no-db` allowed no access"
         ],
         "{stderr}"
     );
@@ -1125,25 +1125,25 @@ fn a_module_of_relative_imports_is_allowed_where_a_walk_reaches_it() {
 fn an_allowed_pattern_covering_an_open_import_is_used_only_where_the_contract_may_break() {
     let by_name = "import importlib\n\n\ndef plugin(name: str) -> object:\n    \
                    return importlib.import_module(f\"pkg.plugins.{name}\")\n";
-    let unused_entry = "error: `allowed-imports` entry `pkg.plugins.*` of import-boundaries `no-db` allowed no access";
+    let unused_entry = "error: `allow-imports` entry `pkg.plugins.*` of import-boundaries `no-db` allowed no access";
     for (contract, is_used) in [
         // Nothing forbidden: the open import may break the contract by not being allowed.
         (
-            "allowed-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\nunresolved = \"report\"\n",
+            "allow-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\nunresolved = \"report\"\n",
             true,
         ),
         // The open import is not reported without `unresolved = "report"`.
         (
-            "allowed-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\n",
+            "allow-imports = [\"<stdlib>\", \"pkg.plugins.*\"]\n",
             false,
         ),
         // A forbidden pattern that may match under the head, or none that can.
         (
-            "forbidden-imports = [\"pkg.*\"]\nallowed-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
+            "forbid-imports = [\"pkg.*\"]\nallow-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
             true,
         ),
         (
-            "forbidden-imports = [\"pkg.db\"]\nallowed-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
+            "forbid-imports = [\"pkg.db\"]\nallow-imports = [\"pkg.plugins.*\"]\nunresolved = \"report\"\n",
             false,
         ),
     ] {
@@ -1168,7 +1168,7 @@ fn an_exempt_importer_reading_a_forbidden_module_by_value_is_used_with_module_re
         let p = contract_project(
             "unused_allowances_exempt_module_read",
             &format!(
-                "importers = [\"pkg.*\"]\nforbidden-imports = [\"pkg.db\"]\n\
+                "importers = [\"pkg.*\"]\nforbid-imports = [\"pkg.db\"]\n\
                  exclude = [\"pkg.cli\"]\n{module_reads}"
             ),
             &[
@@ -1208,8 +1208,8 @@ fn a_walk_past_its_budget_marks_every_allowance_of_its_contract() {
     let p = long_chain(
         "unused_allowances_walk_budget",
         2_000,
-        "importers = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n\
-         allowed-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"c.m1\", imported = \"c.m2\" }]\n",
+        "importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n\
+         allow-imports = [\"pkg.rel\"]\nexclude = [{ importer = \"c.m1\", imported = \"c.m2\" }]\n",
     );
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");

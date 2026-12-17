@@ -267,11 +267,11 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["pkg.model.testing", { importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),
     (
-        "import-boundaries.allowed-imports",
+        "import-boundaries.allow-imports",
         r#"["<stdlib>", "pkg.model.*"]"#,
     ),
     (
-        "import-boundaries.forbidden-imports",
+        "import-boundaries.forbid-imports",
         r#"["pkg.backends.*"]"#,
     ),
     (
@@ -687,6 +687,16 @@ const KEY_HELP: &[(&str, &str, &str)] = &[
         "import-boundaries",
         "ignored-imports",
         "`ignored-imports` is now `exclude`: move its import pair tables into `exclude`, beside the module patterns of the importers it leaves out. A contract's `exclude` replaces the one of the defaults table, so a contract that set one of `exempt-importers` and `ignored-imports` while the defaults table set the other lists the entries of both",
+    ),
+    (
+        "import-boundaries",
+        "allowed-imports",
+        "`allowed-imports` is now `allow-imports`: rename the key, its entries are the same",
+    ),
+    (
+        "import-boundaries",
+        "forbidden-imports",
+        "`forbidden-imports` is now `forbid-imports`: rename the key, its entries are the same",
     ),
     (
         "invalidation",

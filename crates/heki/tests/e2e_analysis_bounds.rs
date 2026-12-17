@@ -12751,7 +12751,7 @@ fn import_chain_reaching(modules: usize, importers: &str, reach: &str) -> Projec
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"{importers}\"]\nforbidden-imports = [\"json\"]\nreach = \"{reach}\"\n"
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"{importers}\"]\nforbid-imports = [\"json\"]\nreach = \"{reach}\"\n"
         ),
     );
     p
@@ -12778,8 +12778,8 @@ fn the_import_a_long_chain_of_a_contract_goes_through_is_found_once() {
 
 /// A module importing thousands of forbidden modules of the project, each a report of a
 /// contract with `reach = "import-time"`.
-fn forbidden_imports_of_one_module(modules: usize) -> Project {
-    let p = Project::new("bounds_forbidden_imports");
+fn forbid_imports_of_one_module(modules: usize) -> Project {
+    let p = Project::new("bounds_forbid_imports");
     p.write("c/__init__.py", "");
     let imports: String = (0..modules).map(|i| format!("import c.f{i}\n")).collect();
     p.write("c/m0.py", &imports);
@@ -12788,7 +12788,7 @@ fn forbidden_imports_of_one_module(modules: usize) -> Project {
     }
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-f\"\nimporters = [\"c.m0\"]\nforbidden-imports = [\"c.f*\"]\nreach = \"import-time\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-f\"\nimporters = [\"c.m0\"]\nforbid-imports = [\"c.f*\"]\nreach = \"import-time\"\n",
     );
     p
 }
@@ -12799,7 +12799,7 @@ fn forbidden_imports_of_one_module(modules: usize) -> Project {
 #[test]
 fn the_import_searches_of_one_walk_share_one_budget() {
     let modules = 2_000;
-    let diags = check_past_budgets(modules, &["import_cuts"], forbidden_imports_of_one_module);
+    let diags = check_past_budgets(modules, &["import_cuts"], forbid_imports_of_one_module);
     let helps: Vec<&Value> = (diags.iter())
         .filter(|d| d["rule_code"] == "IMP201")
         .map(|d| &d["help"])
@@ -12849,7 +12849,7 @@ fn import_lattice(modules: usize, extra: &str) -> Project {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbidden-imports = [\"json\"]\nreach = \"all\"\n{extra}"
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n{extra}"
         ),
     );
     p.write("c/__init__.py", "");
@@ -12891,7 +12891,7 @@ fn the_importers_of_an_import_contract_share_their_walks() {
 #[test]
 fn the_walks_judging_the_allowances_of_an_import_contract_share_one_budget() {
     let modules = 2_000;
-    let extra = "allowed-imports = [\"c.m0\"]\nunused-allowances = \"warning\"\n";
+    let extra = "allow-imports = [\"c.m0\"]\nunused-allowances = \"warning\"\n";
     let diags = check_past_budgets(modules, &["import_allowance_walks"], |n| {
         import_lattice(n, extra)
     });
@@ -12909,7 +12909,7 @@ fn the_walks_back_from_the_reported_modules_take_a_module_imported_many_times_on
         let p = Project::new("bounds_import_registry");
         p.write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-vendor\"\nimporters = [\"wrappers\"]\nforbidden-imports = [\"vendor*\"]\nreach = \"all\"\n",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-vendor\"\nimporters = [\"wrappers\"]\nforbid-imports = [\"vendor*\"]\nreach = \"all\"\n",
         );
         let wrappers: String = (0..n)
             .map(|i| format!("def load_{i}():\n    import registry\n\n    return registry\n\n\n"))
@@ -12940,7 +12940,7 @@ fn the_walks_back_from_the_reported_modules_share_one_budget() {
             let p = import_chain(n);
             p.write(
                 "pyproject.toml",
-                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"chain\"\nimporters = [\"c.m0\"]\nforbidden-imports = [\"c.m*\"]\nreach = \"all\"\n",
+                "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"chain\"\nimporters = [\"c.m0\"]\nforbid-imports = [\"c.m*\"]\nreach = \"all\"\n",
             );
             p
         },
@@ -12965,7 +12965,7 @@ fn the_walks_back_from_the_reported_modules_share_one_budget() {
 /// `importers` modules `a.r{i}`, each taking a name of `c.f{j}` for every `j` below `takers`,
 /// every `c.f{j}` importing the head of a chain of `modules` modules whose last one imports a
 /// module of `a`, under an `import-boundaries` contract with `reach = "all"` over them and
-/// `b.r0`, whose `allowed-imports` entry names every name taken. The package `a` imports the
+/// `b.r0`, whose `allow-imports` entry names every name taken. The package `a` imports the
 /// forbidden module, and holds every importer but `b.r0`, so a walk from `a` does not enter it:
 /// each step the entry stops is searched past it, where nothing breaks the contract.
 fn name_steps_into_a_chain(importers: usize, takers: usize, modules: usize) -> Project {
@@ -12997,7 +12997,7 @@ fn name_steps_into_a_chain(importers: usize, takers: usize, modules: usize) -> P
     }
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"a.r*\", \"b.r0\"]\nforbidden-imports = [\"json\"]\nallowed-imports = [\"c.f*.helper\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"a.r*\", \"b.r0\"]\nforbid-imports = [\"json\"]\nallow-imports = [\"c.f*.helper\"]\nreach = \"all\"\nunused-allowances = \"error\"\n",
     );
     p
 }

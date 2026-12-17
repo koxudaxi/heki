@@ -118,35 +118,35 @@ invalidators = ["Index.refresh"]
 [[tool.heki.import-boundaries]]
 name = "imports"
 importers = ["pkg.imp_user"]
-forbidden-imports = ["pkg.imp_db", "pkg.imp_pkg.sub"]
+forbid-imports = ["pkg.imp_db", "pkg.imp_pkg.sub"]
 
 [[tool.heki.import-boundaries]]
 name = "startup"
 importers = ["pkg.imp_cli"]
-forbidden-imports = ["pkg.imp_heavy"]
+forbid-imports = ["pkg.imp_heavy"]
 reach = "import-time"
 
 [[tool.heki.import-boundaries]]
 name = "private"
 importers = ["pkg.imp_priv"]
-forbidden-imports = ["pkg.imp_privmod._*", "pkg.imp_banned"]
+forbid-imports = ["pkg.imp_privmod._*", "pkg.imp_banned"]
 unresolved = "report"
 
 [[tool.heki.import-boundaries]]
 name = "private-modules"
 importers = ["pkg.imp_pv_user"]
-forbidden-imports = ["<private>"]
+forbid-imports = ["<private>"]
 
 [[tool.heki.import-boundaries]]
 name = "copied"
 importers = ["pkg.imp_rt.*"]
-allowed-imports = ["<stdlib>"]
+allow-imports = ["<stdlib>"]
 relative-imports = ["pkg.imp_rt.*"]
 
 [[tool.heki.import-boundaries]]
 name = "shared-startup"
 importers = ["pkg.imp_sh_a", "pkg.imp_sh_b"]
-forbidden-imports = ["pkg.imp_sh_heavy"]
+forbid-imports = ["pkg.imp_sh_heavy"]
 reach = "import-time"
 
 [[tool.heki.invalidation]]
@@ -16228,7 +16228,7 @@ invalidators = [\"pkg.dials.recalibrate\"]
 [[import-boundaries]]
 name = \"dial-layers\"
 importers = [\"pkg.dial_user\"]
-forbidden-imports = [\"pkg.imp_db\", \"pkg.dial_o*\"]
+forbid-imports = [\"pkg.imp_db\", \"pkg.dial_o*\"]
 ";
 
 const DIAL_CONTRACT_REPORTS: &[(&str, &str)] = &[
@@ -17040,7 +17040,7 @@ const SHARED_STARTUP: &[(&str, &str)] =
 /// is a read of a module only while another file defines that submodule.
 fn steps_module_reads() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbidden-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"reads\"\nimporters = [\"pkg.mr_user\"]\nforbid-imports = [\"pkg.mr_pkg.private\"]\nmodule-reads = \"report\"\n"
     );
     let using = "import pkg.mr_pkg\n\n\ndef f():\n    return pkg.mr_pkg.private\n";
     vec![

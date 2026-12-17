@@ -4,9 +4,29 @@ A configuration that writes a contract form or key heki no longer reads fails ev
 reads it with exit code 2, and the help of the error says what to write instead. This page lists
 these changes for each release, in the order to apply them.
 
-- For a configuration that heki 0.29 reads, follow [From heki 0.29](#from-heki-029).
+- For a configuration that heki 0.30 to 0.33 reads, follow [From heki 0.33](#from-heki-033).
+- For one that heki 0.29 reads, follow [From heki 0.29](#from-heki-029), then
+  [From heki 0.33](#from-heki-033).
 - For one that heki 0.28 reads, rewrite it as [From heki 0.28](#from-heki-028) says, then as
-  [From heki 0.29](#from-heki-029) says. Run `heki baseline upgrade` once, after both.
+  the two sections above say. Run `heki baseline upgrade` once, after all of them.
+
+## From heki 0.33
+
+In heki 0.34.0 the import lists follow the rule of the other key names: a noun names the code
+that acts (`allowed-writers`, `forbidden-callers`), and a verb names what it may reach
+(`allow-calls`, `forbid-writes`, `forbid-imports`). For a configuration that heki 0.33 reads:
+
+1. Write each entry of the [table below](#renamed-keys-and-forms) in its new spelling. A renamed
+   key is an error that names its new spelling, one at a time.
+2. Run `heki check`. Baseline entries do not move: an `IMP201` entry is keyed by the module
+   imported, not by the key that forbids it.
+
+### Renamed keys and forms
+
+| Written before | Where | Write now |
+| -------------- | ----- | --------- |
+| `allowed-imports` | `import-boundaries` | `allow-imports`, with the same entries |
+| `forbidden-imports` | `import-boundaries` | `forbid-imports`, with the same entries |
 
 ## From heki 0.29
 

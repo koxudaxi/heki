@@ -4239,9 +4239,9 @@
       "default": [],
       "items": {
         "additionalProperties": false,
-        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups, and `<private>` (in `forbidden-imports`) the\nprivate modules of another package.",
+        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups, and `<private>` (in `forbid-imports`) the\nprivate modules of another package.",
         "properties": {
-          "allowed-imports": {
+          "allow-imports": {
             "default": [],
             "description": "The modules the importers may import: every other import is reported.",
             "items": {
@@ -4310,7 +4310,7 @@
             "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
             "type": "boolean"
           },
-          "forbidden-imports": {
+          "forbid-imports": {
             "default": [],
             "description": "When set, only imports of these modules are reported (less the allowed ones).",
             "items": {
@@ -4408,7 +4408,7 @@
       "additionalProperties": false,
       "description": "The value of a key that a table of `import-boundaries` leaves out. `name`, `targets` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
-        "allowed-imports": {
+        "allow-imports": {
           "default": [],
           "description": "The modules the importers may import: every other import is reported.",
           "items": {
@@ -4477,7 +4477,7 @@
           "description": "`true` (default): the reports of this contract make `heki check` fail (exit code 1)\nwhatever their tier and severity, apart from the ones a baseline or a suppression hides;\n`false`: they fail the run only as `lint.fail-on` says.",
           "type": "boolean"
         },
-        "forbidden-imports": {
+        "forbid-imports": {
           "default": [],
           "description": "When set, only imports of these modules are reported (less the allowed ones).",
           "items": {

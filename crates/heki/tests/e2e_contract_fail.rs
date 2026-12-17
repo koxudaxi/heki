@@ -108,7 +108,7 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         key: "import-boundaries",
-        table: "name = \"o\"\nimporters = [\"pkg.a\"]\nforbidden-imports = [\"pkg.b\"]\n",
+        table: "name = \"o\"\nimporters = [\"pkg.a\"]\nforbid-imports = [\"pkg.b\"]\n",
         files: &[
             ("pkg/__init__.py", ""),
             ("pkg/a.py", "import pkg.b\n"),

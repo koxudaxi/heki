@@ -103,7 +103,7 @@ writes the target keeps its place in `allowed-writers`, and a later write there 
 unseen. `unused-allowances` on a `write-owners`, `read-owners`, `call-owners`,
 `import-boundaries`, `invalidation`, or `effect-boundaries` contract, or in its
 [defaults table](advanced.md#defaults-for-the-tables-of-a-kind), reports each entry of its allowing keys
-(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allowed-imports`,
+(`allowed-writers`, `allowed-readers`, `allowed-callers`, `allowed-protocols`, `allow-imports`,
 the `exclude` of `import-boundaries`, `allow-calls`, `allow-writes`, `allow-reads`) that allowed
 no access the contract would report without them, and for an import pair of `exclude` that also
 stopped no step of a `reach` walk:
@@ -128,18 +128,18 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   `allowed-protocols` entry, the protocol the access
   goes through. A caller of a function that is reported anyway allowed nothing.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
-  keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
+  keys empty: an `allow-imports` entry, a module it allows that `forbid-imports` names or
   that the contract would not allow otherwise (an open import only with
-  `unresolved = "report"`). An `allowed-imports` entry naming a name that a `from` import takes
+  `unresolved = "report"`). An `allow-imports` entry naming a name that a `from` import takes
   (`yaml.safe_load`, `pkg.util.helper`) stops a walk (`reach`) at that import, and allowed it
   only where the walk would go on past it to an import the contract would report with its
   allowing keys empty, or where these judgments run out of the budget they share. An import
   pair of `exclude`, an import it accepts, or a step of a walk it stops (`reach`), whatever
   lies past it. Each entry is judged by itself: an import that a pair accepts and an
-  `allowed-imports` entry allows (a module or a name) uses both, and a walk judges no module it
+  `allow-imports` entry allows (a module or a name) uses both, and a walk judges no module it
   reaches only through a step it stops. A module pattern of `exclude`, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
-  left out. A walk that runs out of its budget counts every `allowed-imports` entry and import
+  left out. A walk that runs out of its budget counts every `allow-imports` entry and import
   pair of its contract as used. The module patterns of `exclude` are judged by their own probe
   of each importer they leave out, with a budget of its own, so a walk that ran out does not
   mark them: an entry is used when its probe finds something to report or runs out of its own
@@ -301,7 +301,7 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
-  `exclude`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides of an
+  `exclude`, `allow-imports`, `forbid-imports`, `relative-imports`, and both sides of an
   import pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
@@ -460,7 +460,7 @@ Modules named one function at a time:
 ```
 
 - Every entry of an allowing key (`allowed-writers`, `allowed-readers`, `allowed-callers`,
-  `allowed-protocols`, `allowed-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
+  `allowed-protocols`, `allow-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
   `allow-writes`, `allow-reads`) counts once in each contract that holds it, with groups,
   included files, and defaults tables written out. An entry naming a module or a package
   (`pkg.store`, `pkg.store.*`) is a module, one naming one function, method, class, or attribute

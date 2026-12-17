@@ -169,7 +169,7 @@ const KINDS: &[Kind] = &[
     Kind {
         key: "import-boundaries",
         defaults: &[
-            ("forbidden-imports", r#"["json"]"#),
+            ("forbid-imports", r#"["json"]"#),
             ("message", r#""use the codec module""#),
         ],
         tables: &[

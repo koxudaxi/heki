@@ -1360,7 +1360,7 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
-    /// A group that only names imports to forbid (`<private>`) in `allowed-imports`.
+    /// A group that only names imports to forbid (`<private>`) in `allow-imports`.
     #[error("group `{pattern}` in {context}: the group names imports a contract forbids")]
     AllowedGroup {
         pattern: String,
@@ -1401,9 +1401,10 @@ pub enum RuleConfigError {
         expected: &'static str,
         values: &'static [&'static str],
     },
-    /// A `module:name` in an import contract list that takes none, or with an empty part.
+    /// A colon in a module pattern of an import contract that no dotted spelling replaces
+    /// (`pkg.a:`, `a:b:c`).
     #[error(
-        "invalid name `{pattern}` in {context} (a module and a name of it, `module:name`, only in `allowed-imports`, `forbidden-imports` and the imported side of an import pair of `exclude`)"
+        "invalid name `{pattern}` in {context} (expected a module or a dotted name a module binds, without a colon)"
     )]
     ImportName {
         pattern: String,
@@ -1528,7 +1529,7 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::AllowedGroup { pattern, context } => (
-                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an import pair of `exclude`")),
+                problem.help(format!("move `{pattern}` to `forbid-imports`, and allow a module of it by name in `allow-imports` or an import pair of `exclude`")),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::EntryPackage { pattern, context } => (
@@ -1540,11 +1541,11 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImporterGroup { pattern, context } => (
-                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an import pair of `exclude`"),
+                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allow-imports`, `forbid-imports`, or the imported side of an import pair of `exclude`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportName { pattern, context } => (
-                problem.help("write the module, one colon, and the name: `\"pkg.db:Session\"` in `allowed-imports`"),
+                problem.help("write a module and a name it binds as one dotted name: `\"pkg.db.Session\"` in `allow-imports`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportPair { pattern, context } => (

@@ -240,8 +240,8 @@ const JUDGED_BY_FIRST_NAME: [&str; 10] = [
     "readonly-returns.producers",
     "import-boundaries.importers",
     "import-boundaries.exclude",
-    "import-boundaries.allowed-imports",
-    "import-boundaries.forbidden-imports",
+    "import-boundaries.allow-imports",
+    "import-boundaries.forbid-imports",
     "import-boundaries.relative-imports",
 ];
 
@@ -692,13 +692,13 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Module,
             ),
             (
-                "import-boundaries.allowed-imports",
-                Listed::Texts(&r.allowed_imports),
+                "import-boundaries.allow-imports",
+                Listed::Texts(&r.allow_imports),
                 Imported,
             ),
             (
-                "import-boundaries.forbidden-imports",
-                Listed::Texts(&r.forbidden_imports),
+                "import-boundaries.forbid-imports",
+                Listed::Texts(&r.forbid_imports),
                 Imported,
             ),
             (

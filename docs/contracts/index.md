@@ -212,12 +212,12 @@ with every token of `forbid`.
 [[tool.heki.import-boundaries]]
 name = "core-below-web"
 importers = ["shop.core.*"]
-forbidden-imports = ["shop.web.*"]
+forbid-imports = ["shop.web.*"]
 message = "shop.core does not import shop.web."
 ```
 
 No module of `shop.core` may import `shop.web` or a module below it. heki reports the import in
-`shop/core/report.py`. With `allowed-imports` instead, the importers may import only the modules
+`shop/core/report.py`. With `allow-imports` instead, the importers may import only the modules
 it names, so the list usually holds `<stdlib>` (the standard library) too.
 
 ### `readonly-returns`

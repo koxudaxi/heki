@@ -544,7 +544,7 @@ pub struct CallOwnerRule {
 
 /// `[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of
 /// `importers` may import. Module patterns are whole module names or globs; `<stdlib>`,
-/// `<project>`, and `<third-party>` name groups, and `<private>` (in `forbidden-imports`) the
+/// `<project>`, and `<third-party>` name groups, and `<private>` (in `forbid-imports`) the
 /// private modules of another package.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -557,9 +557,9 @@ pub struct ImportBoundaryRule {
     /// accepts. An `@name` entry stands for the entries of a group.
     pub exclude: Vec<ImportExclusion>,
     /// The modules the importers may import: every other import is reported.
-    pub allowed_imports: Vec<String>,
+    pub allow_imports: Vec<String>,
     /// When set, only imports of these modules are reported (less the allowed ones).
-    pub forbidden_imports: Vec<String>,
+    pub forbid_imports: Vec<String>,
     /// Packages entered from outside only through their own module (`__init__.py`): an import of
     /// a module below one by an importer outside it, not a test module, is reported like a
     /// forbidden one.
