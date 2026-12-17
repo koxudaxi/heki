@@ -4415,7 +4415,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let shape = &self.s.shape;
         let handed = |v: VarId| {
             matches!(shape.def(v), Def::Param)
-                || matches!(shape.inst(v).map(|i| &i.kind), Some(InstKind::LoadDeref { .. }))
+                || matches!(
+                    shape.inst(v).map(|i| &i.kind),
+                    Some(InstKind::LoadDeref { .. })
+                )
         };
         let read_out_of = |v: VarId| match &shape.inst(v)?.kind {
             InstKind::SubscriptLoad { obj, .. } | InstKind::AttrLoad { obj, .. } => Some(*obj),
