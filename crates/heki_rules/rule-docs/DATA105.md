@@ -16,15 +16,21 @@ of words written in the call or handed to it by the project's own wrapper
 `["git", "-C", str(root), *args]`).
 
 heki follows the output through `decode`, `strip`, `split` and `splitlines`, items, slices,
-iteration, `+`, f-strings, lists built of it, returns, and the calls of the project, to a use of a
-pathname:
+iteration, `+`, f-strings, sets and lists built of it, returns, and the calls of the project, to a
+use of a pathname:
 
-- a path made of a line or a piece of one: `Path(...)` and the other `pathlib` path classes, `/`,
-  `open`, an `os.path` function, and the path argument of a catalog call that reads, holds, or
-  changes a path (`shutil.copy`, `os.listdir`).
-- for a listing whose lines are whole pathnames (`--name-only`, `ls-files`, `grep -l`,
-  `check-ignore`), a line kept as a set member or a dict key, a line looked up `in` a container or
-  a name looked up `in` the lines, and `startswith`, `endswith`, and `fnmatch`.
+- a path made of a name or a piece of one: `Path(...)` and the other `pathlib` path classes, `/`,
+  `open`, an `os.path` function, the path argument of a catalog call that reads, holds, or
+  changes a path (`shutil.copy`, `os.listdir`), and a word of another git command line (a
+  pathspec, `f"{rev}:{name}"`).
+- a whole name looked up `in` a container, a name looked up `in` the lines, and `startswith`,
+  `endswith`, and `fnmatch`.
+
+For a listing whose lines hold fields before the name (`--name-status`, `--raw`, `--numstat`,
+`status --porcelain`, `ls-files --stage`, `ls-tree`), the name is the last field
+(`line.split("\t")[-1]`) or the rest of the line past a column (`line[3:]`). For `log`, `show`,
+and `whatchanged` with `--name-only`, which print each commit's lines too unless the format is
+empty (`--format=`), a line counts when the code iterates the lines, not one it takes at an index.
 
 A use in the function is reported there. A project function whose parameter reaches a use is
 reported where a line is passed to it. Each git command is reported once in a function, at its
@@ -32,11 +38,20 @@ first use.
 
 It does not report:
 
-- a command with `-z` or `--null`, or one run with `-c core.quotepath=off`.
-- output that is only tested for being empty, kept as text, printed, or counted, and a command
-  that lists no pathnames (`git rev-parse`, `git log --format=%s`).
-- a line of a listing with other fields (`--name-status`, `status --porcelain`) used where a
-  whole line is the name (a set, `startswith`): the code reads a field of it first.
+- a command with `-z` (also among one-letter flags, `-zU3`) or `--null`, or one run with
+  `-c core.quotepath=off`.
+- a command list the code changes after building it (`cmd.append("-z")`), and a parameter left
+  out whose default may be a flag.
+- output that is only tested for being empty, kept as text, printed, or counted, kept in a set or
+  a dict without a lookup of a name, and a command that lists no pathnames (`git rev-parse`,
+  `git log --format=%s`, `ls-files --format=...`, `diff --stat`).
+- a field of a listing other than the name (`line.split()[1]` of `ls-files --stage`), and a line
+  of `log --name-only` taken at an index (the first line is the commit's).
+- an item of a list or tuple of several values taken at an index.
+- a use on one side of a test of a parameter whose default is `True`, `False`, or `None`
+  (`if read: open(name)`): a caller may never run it.
+- a flow the function tests for git's quotes (`line.startswith('"')`, `'"' in line`): it reads
+  them.
 - a command line heki cannot read: a word before the subcommand that is no literal, any number
   of words heki does not know (`*flags` from a caller it cannot see), a shell command string.
 - a value that passes through a call heki cannot resolve.
@@ -90,8 +105,10 @@ def changed_tests(root: Path, base: str) -> list[str]:
 No automatic fix: the split changes with `-z`.
 
 ## Known limitations
-- A generator expression over the lines (`frozenset(line for line in out.splitlines())`) is not
-  followed.
+- A generator expression over the lines (`frozenset(line for line in out.splitlines())`), or one
+  reading a line it captures (`any(name.startswith(r) for r in roots)`), is not followed.
+- A dict keyed by the names is not followed, and neither is a field of a listing with fields
+  taken at an index other than the last (`status, name = line.split("\t")`).
 - `subprocess.Popen` and `communicate()` are not followed, nor a command line built in a loop
   or through a call.
 - `GIT_CONFIG_*` environment variables setting `core.quotepath` are not read.

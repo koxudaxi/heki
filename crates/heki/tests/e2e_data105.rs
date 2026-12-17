@@ -4,10 +4,13 @@
 //! returned `CompletedProcess`), followed through `decode`, `strip`, `split`, `splitlines`,
 //! slices, items, iteration, `+`, a helper returning its argument, comprehensions in both forms,
 //! and a helper using its parameter as a path. The uses are a path made of it, `os.path`, `open`,
-//! a set, a dict key, `in`, `startswith`. And the shapes left silent: `-z`, `core.quotepath`
-//! turned off, commands listing no pathnames, output tested for being empty, counted, printed,
-//! or only read for its exit status, the fields of `status --porcelain` matched as whole lines,
-//! a command line heki cannot read, and a value through a call heki cannot resolve. Every line
+//! a word of another git command, `in`, `startswith`, for whole names, the last field, and the
+//! lines of `log` iterated. And the shapes left silent: `-z` (also bundled), a command list
+//! changed after it is built, a default `-z`, `core.quotepath` turned off, commands listing no
+//! pathnames, output tested for being empty, counted, printed, kept in a set or a dict, or only
+//! read for its exit status, other fields, the commit line of `log` at an index, an item of a
+//! tuple of several values, a use under a flag, a flow tested for quotes, a command line heki
+//! cannot read, and a value through a call heki cannot resolve. Every line
 //! marked `# DATA105` in the sources is reported, and no other.
 
 mod common;
@@ -76,15 +79,15 @@ def first_lines(root: str) -> list[str]:
     return heads
 
 
-def tracked(root: Path) -> set[str]:
-    return set(_git(root, "ls-files").split("\n"))  # DATA105
+def tracked(root: Path, name: str) -> bool:
+    return name in set(_git(root, "ls-files").split("\n"))  # DATA105
 
 
-def staged(root: Path) -> dict[str, int]:
-    sizes = {}
+def restage(root: Path) -> list[int]:
+    codes = []
     for name in _git_list(root, ["diff", "--cached", "--name-only"]).split():
-        sizes[name] = len(name)  # DATA105
-    return sizes
+        codes.append(subprocess.run(["git", "add", name], cwd=root).returncode)  # DATA105
+    return codes
 
 
 def changed_docs(root: Path) -> list[str]:
@@ -119,9 +122,24 @@ def renamed(root: Path) -> list[str]:
 def is_tracked(root: Path, name: str) -> bool:
     listed = _git(root, "ls-files").splitlines()
     return name in listed  # DATA105
+
+
+def touched(root: Path) -> list[Path]:
+    out = _git(root, "log", "--name-only", "--format=%H", "-5")
+    return [root / line for line in out.splitlines() if line]  # DATA105
+
+
+def first_changed(root: Path, rev: str) -> Path:
+    return root / _git(root, "show", "--name-only", "--format=", rev).splitlines()[0]  # DATA105
+
+
+def porcelain_names(root: Path) -> list[Path]:
+    out = _git(root, "status", "--porcelain")
+    return [root / line.split()[-1] for line in out.splitlines()]  # DATA105
 "#;
 
-const SILENT: &str = r#"import subprocess
+const SILENT: &str = r#"import ast
+import subprocess
 from pathlib import Path
 
 from pkg.wrappers import _git, _git_unquoted
@@ -184,6 +202,87 @@ def shell(root: Path) -> list[Path]:
 
 def normalized(root: Path) -> list[Path]:
     return [Path(normalize(line)) for line in _git(root, "ls-files").splitlines()]
+
+
+def appended(root: Path) -> list[Path]:
+    cmd = ["git", "ls-files"]
+    cmd.append("-z")
+    out = subprocess.check_output(cmd, cwd=root, text=True)
+    return [Path(p) for p in out.split("\0") if p]
+
+
+def _listing(root: Path, flag: str = "-z") -> str:
+    return _git(root, "ls-files", flag)
+
+
+def defaulted(root: Path) -> list[Path]:
+    return [Path(p) for p in _listing(root).split("\0") if p]
+
+
+def bundled(root: Path) -> list[Path]:
+    return [Path(p) for p in _git(root, "diff", "-zU3", "--name-only").split("\0") if p]
+
+
+def objects(root: Path, cache: Path) -> list[Path]:
+    return [cache / oid for oid in _git(root, "ls-files", "--format=%(objectname)").splitlines()]
+
+
+def stat(root: Path) -> list[Path]:
+    return [root / line for line in _git(root, "diff", "--stat").splitlines()]
+
+
+def staged_blobs(root: Path, cache: Path) -> list[Path]:
+    return [cache / line.split()[1] for line in _git(root, "ls-files", "--stage").splitlines()]
+
+
+def status_codes(root: Path) -> set[str]:
+    return {line[:2] for line in _git(root, "status", "--porcelain").splitlines() if line.startswith("A")}
+
+
+def last_commit(root: Path, cache: Path) -> Path:
+    return cache / _git(root, "log", "-1", "--format=%H", "--name-only").splitlines()[0]
+
+
+def manifest(root: Path) -> None:
+    for line in _git(root, "ls-files").splitlines():
+        record = ("manifest.txt", line)
+        with open(record[0], "a") as fh:
+            print(record[1], file=fh)
+
+
+def _unquote(line: str) -> str:
+    if line.startswith('"'):
+        return ast.literal_eval(line).encode("latin1").decode()
+    return line
+
+
+def display(root: Path) -> None:
+    for line in _git(root, "ls-files").splitlines():
+        print(_unquote(line))
+
+
+def _emit(line: str, read: bool = False) -> None:
+    if read:
+        print(Path(line).read_text())
+    else:
+        print(line)
+
+
+def preview(root: Path) -> None:
+    for line in _git(root, "ls-files").splitlines():
+        _emit(line, read=False)
+
+
+def distinct(root: Path) -> int:
+    return len(set(_git(root, "ls-files").splitlines()))
+
+
+def sizes(root: Path) -> dict[str, int]:
+    return {name: len(name) for name in _git(root, "ls-files").splitlines()}
+
+
+def skip_quoted(root: Path) -> list[Path]:
+    return [Path(n) for n in _git(root, "ls-files").splitlines() if not n.startswith('"')]
 "#;
 
 const SOURCES: &[(&str, &str)] = &[
@@ -302,8 +401,8 @@ fn a_report_names_the_command_where_it_runs_and_the_use() {
              a path here:"
     ));
     assert!(message_at(&diags, "pkg/reported.py", 31).starts_with(
-        "a line of `git ls-files` output (run by `_git`, called at line 31) is kept here as a \
-             set member or a dict key:"
+        "a line of `git ls-files` output (run by `_git`, called at line 31) is looked up here \
+             among pathnames:"
     ));
     assert!(message_at(&diags, "pkg/reported.py", 43).contains(
         "`git diff --name-only` output (run by `_run`, called at line 42) is matched here as a \
