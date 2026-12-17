@@ -10797,10 +10797,10 @@ impl ProjectDecls {
     }
 
     /// The objects a class body binding a name to `name` holds, each with `is_static` (whether
-    /// `staticmethod` wraps the name): the object the name names, or, for an attribute a project
-    /// class inherits (`pkg.backend.Backend.flush` of `class Backend(Base)`, `Base` defining
-    /// `flush`), the methods reading it on that class finds along its MRO
-    /// ([`Self::member_methods`]), as for an attribute of a class of the module
+    /// `staticmethod` wraps the name): the object the name names, or, for a `classmethod` or a
+    /// `staticmethod` a project class inherits (`pkg.backend.Backend.flush` of `class
+    /// Backend(Base)`, `Base` defining `flush`), the functions reading it on that class finds
+    /// along its MRO ([`Self::inherited_methods`]), as for an attribute of a class of the module
     /// ([`Self::member_objects`]). Where that lookup has no answer, the name, which calls
     /// nothing heki names.
     fn objects_named<'d>(
@@ -10817,23 +10817,30 @@ impl ProjectDecls {
         }
     }
 
-    /// The methods reading the attribute the name `name` names on its project class finds along
-    /// the class's MRO ([`Self::member_methods`]), when that class's body binds no such name
-    /// and its methods store none on `self` ([`ClassDecl::members`]): it inherits the
-    /// attribute. Every MRO another `class` statement may give the class finds them alike
-    /// ([`Self::finds_on_every_path`]). For a read in the code `asker` names.
+    /// The `classmethod`s and `staticmethod`s reading the attribute the name `name` names on its
+    /// project class finds along the class's MRO ([`Self::member_methods`]), when that class's
+    /// body binds no such name and its methods store none on `self` ([`ClassDecl::members`]):
+    /// it inherits the attribute. The read runs no hook ([`AttrRead::runs_hook`]: a metaclass
+    /// heki does not know), no code binds the name again along the MRO
+    /// ([`Self::lookup_rebound`]: a store on a base, a decorator storing through `cls`), and every
+    /// MRO another `class` statement may give the class finds them alike
+    /// ([`Self::finds_on_every_path`]). A method found there is left out: an instance of the
+    /// class holding the copy binds it, which its code does not take for one of its own class.
+    /// For a read in the code `asker` names.
     fn inherited_methods(&self, name: &str, asker: Asker) -> Option<Vec<FuncKey>> {
         let (class, attr) = name.rsplit_once('.')?;
         let class = self.object_named(class, asker);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         if self.class(&class)?.members.contains(attr)
+            || self.attr_read(&class, attr).runs_hook(false)
+            || self.lookup_rebound(&self.mro(&class), attr, asker)
             || !self.finds_on_every_path((&class, &class), (attr, LookupOn::Class), None, asker)
         {
             return None;
         }
         let (mut keys, last) = self.member_methods(&class, attr)?;
         keys.push(last);
-        Some(keys)
+        (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
     }
 
     /// What the body of the project class `class` binds `name` to. A name it binds on every
