@@ -414,7 +414,13 @@ impl<'f> PathCx<'_, '_, 'f> {
     fn passed_something(&self, inst: &Inst, slot: &ArgSlot) -> bool {
         let none = |v: VarId| {
             let kind = self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
-            matches!(kind, Some(InstKind::Const { literal: ConstLiteral::None, .. }))
+            matches!(
+                kind,
+                Some(InstKind::Const {
+                    literal: ConstLiteral::None,
+                    ..
+                })
+            )
         };
         call_operands(&inst.kind).is_some_and(|(_, args, kwargs, star_from)| {
             match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
