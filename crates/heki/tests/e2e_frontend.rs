@@ -2150,9 +2150,9 @@ fn rule_and_explain_commands() {
         "Code Name Certainty Severity Activation Fix"
     );
     assert!(lines[0].ends_with("  Summary"), "{all}");
-    assert_eq!(lines[65], "", "{all}");
+    assert_eq!(lines[66], "", "{all}");
     assert_eq!(
-        lines[66],
+        lines[67],
         "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it."
     );
     assert_eq!(

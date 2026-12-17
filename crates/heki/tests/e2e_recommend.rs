@@ -799,7 +799,7 @@ fn rules_worth_enabling_follow_the_policy() {
     let listed = quiet_lines(&["--all"]);
     assert!(
         listed[0].ends_with(
-            "; experimental and exact: MUT111; heuristic: DATA102, DATA103, DATA104, EFF106, EFF112, EFF114, \
+            "; experimental and exact: MUT111; heuristic: DATA102, DATA103, DATA104, DATA105, EFF106, EFF112, EFF114, \
              EFF115, EFF117, EFF118, EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, \
              MUT108, MUT112, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
         ),
@@ -3427,7 +3427,7 @@ fn the_text_report_is_colored_as_heki_check_colors() {
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
         format!("\n  see the 3 report(s): {COMMAND}{check}{RESET}\n"),
-        format!("; {COMMAND}heki recommend --all{RESET} names the 31 heuristic one(s)\n"),
+        format!("; {COMMAND}heki recommend --all{RESET} names the 32 heuristic one(s)\n"),
         format!("\n\n{BOLD}Notes{RESET}\n"),
         format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
     ] {
