@@ -3893,6 +3893,162 @@ fn mut112_keeps_a_cached_object_another_function_of_the_module_may_hold() {
     );
 }
 
+/// A public cache another module fills, by an item store through an import of the global or by
+/// `update` through the module: a removal of the item leaves the object that module's caller
+/// holds held. A module that only tests, reads, and removes the item leaves it free.
+const FILLED_ELSEWHERE: &str = r#"CACHE = {}
+MERGED = {}
+READ = {}
+
+
+def rows(fresh):
+    if fresh:
+        return []
+    return CACHE.get("rows", [])
+
+
+def update(fresh):
+    items = rows(fresh)
+    CACHE.pop("rows", None)
+    items.append(1)
+
+
+def merged_rows(fresh):
+    if fresh:
+        return []
+    return MERGED.get("rows", [])
+
+
+def update_merged(fresh):
+    items = merged_rows(fresh)
+    MERGED.pop("rows", None)
+    items.append(1)
+
+
+def read_rows(fresh):
+    if fresh:
+        return []
+    if "rows" not in READ:
+        READ["rows"] = []
+    return READ["rows"]
+
+
+def update_read(fresh):
+    items = read_rows(fresh)
+    READ.pop("rows", None)
+    items.append(1)
+"#;
+
+const FILLED_ELSEWHERE_FILL: &str = r#"from pkg import cache
+from pkg.accessor import lent
+from pkg.cache import CACHE, READ
+
+
+def put(rows):
+    CACHE["rows"] = rows
+
+
+def merge(more):
+    cache.MERGED.update(more)
+
+
+def lend(rows):
+    lent()["rows"] = rows
+
+
+def peek():
+    if "rows" in READ:
+        return len(READ["rows"])
+    return 0
+
+
+def drop():
+    READ.pop("rows", None)
+"#;
+
+/// A function handing the cache dict back to its callers (`cache()`), which fill it here or in
+/// another module: every item may hold an object a caller holds. A function returning only the
+/// size of another cache leaves that cache's removals free.
+const FILLED_THROUGH_AN_ACCESSOR: &str = r#"_cache = {}
+_lent = {}
+_kept = {}
+
+
+def cache():
+    return _cache
+
+
+def put(rows):
+    cache()["rows"] = rows
+
+
+def rows(fresh):
+    if fresh:
+        return []
+    return _cache.get("rows", [])
+
+
+def update(fresh):
+    items = rows(fresh)
+    _cache.pop("rows", None)
+    items.append(1)
+
+
+def lent():
+    return _lent
+
+
+def lent_rows(fresh):
+    if fresh:
+        return []
+    return _lent.get("rows", [])
+
+
+def update_lent(fresh):
+    items = lent_rows(fresh)
+    _lent.pop("rows", None)
+    items.append(1)
+
+
+def kept_count():
+    return len(_kept)
+
+
+def kept_rows(fresh):
+    if fresh:
+        return []
+    if "rows" not in _kept:
+        _kept["rows"] = []
+    return _kept["rows"]
+
+
+def update_kept(fresh):
+    items = kept_rows(fresh)
+    _kept.pop("rows", None)
+    items.append(1)
+"#;
+
+#[test]
+fn mut112_keeps_a_cached_object_another_module_or_an_accessors_caller_may_fill() {
+    let p = Project::new("mut112_filled_elsewhere");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/cache.py", FILLED_ELSEWHERE)
+        .write("pkg/fill.py", FILLED_ELSEWHERE_FILL)
+        .write("pkg/accessor.py", FILLED_THROUGH_AN_ACCESSOR);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let (c, a) = ("pkg/cache.py", "pkg/accessor.py");
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(a, 23, "update", "items"),
+            d(a, 39, "update_lent", "items"),
+            d(c, 15, "update", "items"),
+            d(c, 27, "update_merged", "items"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A callee returning an attribute of its parameter on one path and a new object on another: the
 /// attribute is part of the caller's argument, so a caller passing an object it made changes its
 /// own object on both paths. A parameter, an attribute, a global, or the caller's `self` or `cls`
