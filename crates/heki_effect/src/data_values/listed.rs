@@ -705,6 +705,12 @@ pub(crate) struct LocalInput<'f, 'c> {
 
 type Node = (VarId, Rel);
 
+/// A piece of a command line [`LocalFlow::words`] reads: its words, or a list still to read.
+enum Part {
+    Words(Vec<Word>),
+    List(VarId),
+}
+
 enum Step {
     To(VarId, Rel),
     End(ListedEnd),
@@ -735,12 +741,13 @@ pub(crate) fn local_facts(
     input: LocalInput<'_, '_>,
     calls: &[DataCall<'_>],
 ) -> Option<Box<ListedFacts>> {
-    let budget = Budget::of_function("git listing flow", input.f);
     let flow = LocalFlow {
+        budget: Budget::of_function("git listing flow", input.f),
         guarded: guarded_blocks(&input),
         input,
         calls: calls.iter().map(|c| (c.at, c)).collect(),
     };
+    let budget = &flow.budget;
     let sources = flow.sources(calls);
     if sources.is_empty() {
         return None;
@@ -752,7 +759,7 @@ pub(crate) fn local_facts(
     let mut flows = Vec::new();
     for (source, v) in sources {
         let reached = closure.ask(
-            &budget,
+            budget,
             (v, Rel::IDENTITY),
             |node| {
                 let (own, next) = flow.node(node, &mut ends_of, &mut end_ids);
@@ -788,17 +795,15 @@ pub(crate) fn local_facts(
 
 /// The blocks that run only on one side of a test of a flag: a parameter whose default is
 /// `True`, `False`, or `None` (`if read:`, `if not dry_run:`, `if limit is None:`). A caller
-/// passing the flag may never run them, so what they do with a value is no use of it.
+/// passing the flag may never run them, so what they do with a value is no use of it. Such a
+/// block is one the target of the test's edge dominates, when that edge is the only way into
+/// the target.
 fn guarded_blocks(input: &LocalInput<'_, '_>) -> rustc_hash::FxHashSet<BlockId> {
     let f = input.f;
     let flags: Vec<VarId> = (f.params.iter())
         .filter(|p| matches!(p.default, Some(ConstLiteral::Bool(_) | ConstLiteral::None)))
         .map(|p| p.var)
         .collect();
-    let mut out = rustc_hash::FxHashSet::default();
-    if flags.is_empty() {
-        return out;
-    }
     let flag = |v: VarId| flags.contains(&input.shape.copy_root(v));
     let tests_flag = |cond: VarId| {
         let root = input.shape.copy_root(cond);
@@ -809,37 +814,34 @@ fn guarded_blocks(input: &LocalInput<'_, '_>) -> rustc_hash::FxHashSet<BlockId> 
                 _ => false,
             }
     };
-    let reach = |cut: Option<(BlockId, BlockId)>| {
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut stack = vec![BlockId(0)];
-        while let Some(b) = stack.pop() {
-            if seen.insert(b) {
-                let next = f.block(b).terminator.successors();
-                stack.extend(next.into_iter().filter(|n| cut != Some((b, *n))));
-            }
-        }
-        seen
-    };
-    let all = reach(None);
-    for bb in &f.blocks {
-        if let Terminator::Branch {
-            cond,
-            then_bb,
-            else_bb,
-        } = &bb.terminator
-            && tests_flag(*cond)
-        {
-            for side in [*then_bb, *else_bb] {
-                let without = reach(Some((bb.id, side)));
-                out.extend(all.iter().filter(|b| !without.contains(b)));
-            }
-        }
+    let sides: Vec<BlockId> = (f.blocks.iter())
+        .filter_map(|bb| match &bb.terminator {
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } if !flags.is_empty() && tests_flag(*cond) => Some((bb.id, [*then_bb, *else_bb])),
+            _ => None,
+        })
+        .flat_map(|(test, sides)| sides.map(|side| (test, side)))
+        .filter(|(test, side)| input.shape.preds(*side) == [*test])
+        .map(|(_, side)| side)
+        .collect();
+    if sides.is_empty() {
+        return rustc_hash::FxHashSet::default();
     }
-    out
+    let tree = heki_ir::DominatorTree::of(input.shape);
+    let guarded = tree.dominated_by(sides);
+    (f.blocks.iter())
+        .map(|bb| bb.id)
+        .filter(|b| tree.contains(&guarded, *b))
+        .collect()
 }
 
 struct LocalFlow<'f, 'c> {
     input: LocalInput<'f, 'c>,
+    /// The one budget of the function's walks.
+    budget: Budget,
     calls: FxHashMap<(BlockId, usize), &'c DataCall<'c>>,
     /// [`guarded_blocks`].
     guarded: rustc_hash::FxHashSet<BlockId>,
@@ -902,18 +904,43 @@ impl<'f> LocalFlow<'f, '_> {
     /// spreads a parameter's words), `+` of two of them, or a parameter's. A list that may change
     /// after it is built, other than by the call at `handed` it is handed to ([`Self::changed`]),
     /// holds words heki does not know.
-    fn words(&self, v: VarId, depth: u8, handed: Option<(BlockId, usize)>) -> Vec<Word> {
+    fn words(&self, v: VarId, handed: Option<(BlockId, usize)>) -> Vec<Word> {
+        let mut parts = vec![Part::List(v)];
+        // Four levels of displays and `+` at most: a list read deeper holds unknown words.
+        for _ in 0..4 {
+            if !parts.iter().any(|p| matches!(p, Part::List(_))) {
+                break;
+            }
+            parts = (parts.into_iter())
+                .flat_map(|p| match p {
+                    Part::List(v) => self.parts(v, handed),
+                    words => vec![words],
+                })
+                .collect();
+        }
+        (parts.into_iter())
+            .flat_map(|p| match p {
+                Part::Words(words) => words,
+                Part::List(v) => vec![
+                    self.param(self.input.shape.copy_root(v))
+                        .map_or(Word::Unknown, Word::Spread),
+                ],
+            })
+            .collect()
+    }
+
+    /// One level of [`Self::words`]: the words of the list `v`, and the lists it is made of.
+    fn parts(&self, v: VarId, handed: Option<(BlockId, usize)>) -> Vec<Part> {
         let root = self.input.shape.copy_root(v);
         if let Some(p) = self.param(root) {
-            return vec![Word::Spread(p)];
+            return vec![Part::Words(vec![Word::Spread(p)])];
         }
-        let Some(inst) = self.input.shape.inst(root).filter(|_| depth < 4) else {
-            return vec![Word::Unknown];
+        let unknown = || vec![Part::Words(vec![Word::Unknown])];
+        let Some(inst) = self.input.shape.inst(root) else {
+            return unknown();
         };
         match &inst.kind {
-            InstKind::AllocBuiltin { .. } if self.changed(root, inst, handed) => {
-                vec![Word::Unknown]
-            }
+            InstKind::AllocBuiltin { .. } if self.changed(root, inst, handed) => unknown(),
             InstKind::AllocBuiltin {
                 kind: BuiltinKind::List | BuiltinKind::Tuple,
                 elems,
@@ -921,17 +948,21 @@ impl<'f> LocalFlow<'f, '_> {
             } => {
                 let starred =
                     (self.input.shape.first_starred(root)).map_or(elems.len(), |s| s as usize);
-                let mut out: Vec<Word> = elems[..starred].iter().map(|e| self.word(*e)).collect();
+                let mut out = vec![Part::Words(
+                    elems[..starred].iter().map(|e| self.word(*e)).collect(),
+                )];
                 if let Some(first) = elems.get(starred) {
-                    out.extend(self.words(*first, depth + 1, handed));
+                    out.push(Part::List(*first));
                 }
                 // Past the first starred item, an item may be starred too.
-                for e in elems.iter().skip(starred + 1) {
-                    out.push(match self.literal(*e) {
-                        Some(s) => Word::Lit(s.to_owned()),
-                        None => Word::Unknown,
-                    });
-                }
+                out.push(Part::Words(
+                    (elems.iter().skip(starred + 1))
+                        .map(|e| match self.literal(*e) {
+                            Some(s) => Word::Lit(s.to_owned()),
+                            None => Word::Unknown,
+                        })
+                        .collect(),
+                ));
                 out
             }
             InstKind::BinOp {
@@ -939,19 +970,15 @@ impl<'f> LocalFlow<'f, '_> {
                 lhs,
                 rhs,
                 ..
-            } => {
-                let mut out = self.words(*lhs, depth + 1, handed);
-                out.extend(self.words(*rhs, depth + 1, handed));
-                out
-            }
-            _ => vec![Word::Unknown],
+            } => vec![Part::List(*lhs), Part::List(*rhs)],
+            _ => unknown(),
         }
     }
 
-    /// Whether the list `list` (built by `inst`) may change after it is built: a method of it is
-    /// called (`cmd.append("-z")`), an item is stored or deleted, or it is handed to a project
-    /// function other than the call at `handed` or stored where other code reaches it. A tuple
-    /// never changes.
+    /// Whether the list `list` (built by `inst`) may change after it is built: a method of it or
+    /// of a copy is called (`cmd.append("-z")`), `+=` extends it, an item is stored or deleted,
+    /// or it is handed to a project function other than the call at `handed` or stored where
+    /// other code reaches it. A tuple never changes.
     fn changed(&self, list: VarId, inst: &heki_ir::Inst, handed: Option<(BlockId, usize)>) -> bool {
         if !matches!(
             inst.kind,
@@ -962,37 +989,45 @@ impl<'f> LocalFlow<'f, '_> {
         ) {
             return false;
         }
-        let mut seen = vec![list];
-        let mut i = 0;
-        while let Some(&v) = seen.get(i) {
-            i += 1;
-            for u in self.input.shape.readers(v) {
-                let Use::Inst(b, n) = *u else { continue };
+        // The list and its copies, each read once: a walk past the budget changes it.
+        let copies = |v: VarId, out: &mut Vec<VarId>| {
+            out.extend(self.input.shape.readers(v).iter().filter_map(|u| match *u {
+                Use::Inst(b, n) => match self.inst_kind((b, n as usize)) {
+                    InstKind::Copy { dst, .. } => Some(*dst),
+                    _ => None,
+                },
+                _ => None,
+            }));
+        };
+        let changes = |v: VarId| {
+            self.input.shape.readers(v).iter().any(|u| {
+                let Use::Inst(b, n) = *u else { return false };
                 let at = (b, n as usize);
                 match self.inst_kind(at) {
-                    InstKind::Copy { dst, .. } if !seen.contains(dst) => seen.push(*dst),
-                    InstKind::Copy { .. } => {}
-                    InstKind::MethodCall { recv, .. } if *recv == v => return true,
+                    InstKind::MethodCall { recv, .. } if *recv == v => true,
                     InstKind::SubscriptStore { obj, .. }
-                    | InstKind::SubscriptDelete { obj, .. }
-                        if *obj == v =>
-                    {
-                        return true;
-                    }
+                    | InstKind::SubscriptDelete { obj, .. } => *obj == v,
+                    InstKind::BinOp {
+                        lhs,
+                        in_place: true,
+                        ..
+                    } => *lhs == v,
                     InstKind::AttrStore { .. }
                     | InstKind::StoreGlobal { .. }
-                    | InstKind::StoreDeref { .. } => return true,
-                    InstKind::Call { .. } | InstKind::MethodCall { .. }
-                        if handed != Some(at)
-                            && matches!(self.input.callees.get(&at), Some(Callee::Project(..))) =>
-                    {
-                        return true;
+                    | InstKind::StoreDeref { .. } => true,
+                    InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                        handed != Some(at)
+                            && matches!(self.input.callees.get(&at), Some(Callee::Project(..)))
                     }
-                    _ => {}
+                    _ => false,
                 }
-            }
-        }
-        false
+            })
+        };
+        let found = reach(&self.budget, [list], copies, |v| match changes(v) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
+        });
+        found.open_means(Some(())).is_some()
     }
 
     /// What the call at `at` hands a parameter of `callee` for the words of its commands: a
@@ -1026,7 +1061,7 @@ impl<'f> LocalFlow<'f, '_> {
                             },
                         ..
                     }),
-                ) => Arg::List(self.words(root, 0, Some(at))),
+                ) => Arg::List(self.words(root, Some(at))),
                 _ => Arg::Opaque,
             };
             out.push((p, arg));
@@ -1071,7 +1106,7 @@ impl<'f> LocalFlow<'f, '_> {
             return vec![Word::Unknown];
         }
         let mut out: Vec<Word> = args[first..starred].iter().map(|a| self.word(*a)).collect();
-        out.extend(self.words(args[starred], 0, Some(at)));
+        out.extend(self.words(args[starred], Some(at)));
         if args.len() > starred + 1 {
             out.push(Word::Unknown);
         }
@@ -1160,26 +1195,31 @@ impl<'f> LocalFlow<'f, '_> {
 
     /// Whether the list or tuple `display` is the command line of a call starting git.
     fn git_argv(&self, display: VarId) -> bool {
-        let mut seen = vec![display];
-        let mut i = 0;
-        while let Some(&v) = seen.get(i) {
-            i += 1;
-            for u in self.input.shape.readers(v) {
-                let Use::Inst(b, n) = *u else { continue };
-                let at = (b, n as usize);
-                match self.inst_kind(at) {
-                    InstKind::Copy { dst, .. } if !seen.contains(dst) => seen.push(*dst),
-                    InstKind::Call { args, kwargs, .. }
-                    | InstKind::MethodCall { args, kwargs, .. }
-                        if self.argv(at, args, kwargs) == Some(v) =>
-                    {
-                        return self.words(display, 0, None).first().is_some_and(runs_git);
-                    }
-                    _ => {}
+        let readers = |v: VarId| {
+            (self.input.shape.readers(v).iter()).filter_map(|u| match *u {
+                Use::Inst(b, n) => Some((b, n as usize)),
+                _ => None,
+            })
+        };
+        let copies = |v: VarId, out: &mut Vec<VarId>| {
+            out.extend(readers(v).filter_map(|at| match self.inst_kind(at) {
+                InstKind::Copy { dst, .. } => Some(*dst),
+                _ => None,
+            }));
+        };
+        let handed = |v: VarId| {
+            readers(v).any(|at| match self.inst_kind(at) {
+                InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
+                    self.argv(at, args, kwargs) == Some(v)
                 }
-            }
-        }
-        false
+                _ => false,
+            })
+        };
+        let found = reach(&self.budget, [display], copies, |v| match handed(v) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
+        });
+        found.open_means(None).is_some() && self.words(display, None).first().is_some_and(runs_git)
     }
 
     /// Whether the comparison tests a value for git's quotes: `'"' in line`, `line[:1] == '"'`.
@@ -1215,7 +1255,7 @@ impl<'f> LocalFlow<'f, '_> {
             heki_kb::StdoutAt::Result => Shape::Text,
             heki_kb::StdoutAt::ResultAttribute => Shape::Process,
         };
-        let words = self.words(self.argv(at, args, kwargs)?, 0, None);
+        let words = self.words(self.argv(at, args, kwargs)?, None);
         if !words.first().is_some_and(runs_git) || (closed(&words) && listing(&words).is_none()) {
             return None;
         }

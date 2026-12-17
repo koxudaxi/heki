@@ -211,6 +211,14 @@ def appended(root: Path) -> list[Path]:
     return [Path(p) for p in out.split("\0") if p]
 
 
+def extended(root: Path) -> list[Path]:
+    cmd = ["git", "ls-files"]
+    args = cmd
+    args += ["-z"]
+    out = subprocess.check_output(cmd, cwd=root, text=True)
+    return [Path(p) for p in out.split("\0") if p]
+
+
 def _listing(root: Path, flag: str = "-z") -> str:
     return _git(root, "ls-files", flag)
 
