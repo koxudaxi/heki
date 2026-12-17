@@ -39,7 +39,8 @@ code no longer needs, and removes only what is proved unused.
    off again (with them on, their own reports count as growth), make the removals above, then
    run `heki check --update-baseline`. It writes the smaller entries and refuses growth: exit
    code 1 leaves the file untouched, and the pass is `blocked`. Never delete the baseline and
-   record it again, or run `heki baseline upgrade`: both can record new findings.
+   record it again, add `--accept-moves` or `--record-contract`, or run `heki baseline upgrade`:
+   each can record new findings.
 4. Inline suppressions. Run `heki check --report-suppressed <file outside the project>` and list
    each report a suppression hides, by `file`, `function`, `code`, and `target`, the bare ones
    (`heki-ignore-bare`, `noqa-bare`) first. When the project runs other linters and type
