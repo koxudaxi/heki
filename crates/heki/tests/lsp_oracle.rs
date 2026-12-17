@@ -18051,9 +18051,27 @@ impl Session {
                 ));
             }
         }
-        if step.propagates && after["dependent_reanalyses"] == before["dependent_reanalyses"] {
+        let edited: BTreeSet<String> = step
+            .actions
+            .iter()
+            .map(|a| match a {
+                Action::Save(rel, _)
+                | Action::Change(rel, _)
+                | Action::Create(rel, _)
+                | Action::Delete(rel)
+                | Action::Close(rel)
+                | Action::Write(rel, _) => self.uri(rel),
+                Action::Configure(_) => self.uri("pyproject.toml"),
+            })
+            .collect();
+        // A file the edit reaches is analyzed again, or only checked again and published.
+        let reached = after["dependent_reanalyses"] != before["dependent_reanalyses"]
+            || self.lsp.publications[first..]
+                .iter()
+                .any(|u| !edited.contains(u));
+        if step.propagates && !reached {
             out.push(format!(
-                "step `{}`: no caller's file was re-analyzed: stats before {before}, after {after}",
+                "step `{}`: no other file was analyzed or checked again: stats before {before}, after {after}",
                 step.name
             ));
         }
@@ -18064,19 +18082,6 @@ impl Session {
             ));
         }
         if step.cutoff || step.contained {
-            let edited: BTreeSet<String> = step
-                .actions
-                .iter()
-                .map(|a| match a {
-                    Action::Save(rel, _)
-                    | Action::Change(rel, _)
-                    | Action::Create(rel, _)
-                    | Action::Delete(rel)
-                    | Action::Close(rel)
-                    | Action::Write(rel, _) => self.uri(rel),
-                    Action::Configure(_) => self.uri("pyproject.toml"),
-                })
-                .collect();
             let others: BTreeSet<&String> = self.lsp.publications[first..]
                 .iter()
                 .filter(|u| !edited.contains(*u))
