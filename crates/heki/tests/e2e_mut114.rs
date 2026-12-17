@@ -6465,3 +6465,227 @@ fn mut114_resolves_a_method_on_each_definition_of_a_class() {
         "{diags:#?}"
     );
 }
+
+/// The method `Store.export` changing in place what the cached `rows` returns, for the modules
+/// below to bind.
+const BORROWED_STORE: &str = r#"from functools import cache
+
+
+class Store:
+    @cache
+    def rows(self, key):
+        return [key]
+
+    def export(self):
+        self.rows(1).append(2)
+"#;
+
+/// The class body of another class binds the method (`dump = Store.export`): `Live().dump()` runs
+/// it on a `Live`, whose own `rows` is no cache.
+const BORROWED_IN_MODULE: &str = r#"from functools import cache
+
+
+class Store:
+    @cache
+    def rows(self, key):
+        return [key]
+
+    def export(self):
+        self.rows(1).append(2)
+
+
+class Live:
+    dump = Store.export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// Another module's class binds it, wrapped in `staticmethod`: `Live.export(live)` runs it on
+/// whatever its caller passes.
+const BORROWED_STATIC: &str = r#"from pkg.static_store import Store
+
+
+class Live:
+    export = staticmethod(Store.export)
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// Another module's class binds it, read off a subclass that inherits it.
+const BORROWED_VIA_SUBCLASS: &str = r#"from pkg.sub_store import Store
+
+
+class Sub(Store):
+    pass
+
+
+class Live:
+    export = Sub.export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// A sibling of the class binds it: both derive from `Base`, whose `rows` is no cache.
+const BORROWED_BY_SIBLING: &str = r#"from functools import cache
+
+
+class Base:
+    def rows(self, key):
+        return [key]
+
+
+class Store(Base):
+    @cache
+    def rows(self, key):
+        return [key]
+
+    def export(self):
+        self.rows(1).append(2)
+
+
+class Other(Base):
+    export = Store.export
+"#;
+
+/// The method is decorated: what the class holds still runs it on the instance it is bound to.
+const BORROWED_DECORATED: &str = r#"import functools
+from functools import cache
+
+
+def logged(f):
+    @functools.wraps(f)
+    def inner(*args, **kwargs):
+        return f(*args, **kwargs)
+
+    return inner
+
+
+class Store:
+    @cache
+    def rows(self, key):
+        return [key]
+
+    @logged
+    def export(self):
+        self.rows(1).append(2)
+
+
+class Live:
+    export = Store.export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+/// The neighbours that keep the receiver: a subclass binding the method under another name, a
+/// subclass inheriting it, and a class method another class binds, which reading it off its
+/// class binds to that class.
+const BORROWED_NEIGHBOURS: &str = r#"from functools import cache
+
+
+class Kept:
+    @cache
+    def rows(self, key):
+        return [key]
+
+    def export(self):
+        self.rows(1).append(2)
+
+
+class KeptSub(Kept):
+    dump = Kept.export
+
+
+class Inherited:
+    @cache
+    def rows(self, key):
+        return [key]
+
+    def export(self):
+        self.rows(1).append(2)
+
+
+class InheritedSub(Inherited):
+    pass
+
+
+class Builder:
+    @classmethod
+    @cache
+    def rows(cls, key):
+        return [key]
+
+    @classmethod
+    def build(cls):
+        cls.rows(1).append(2)
+
+
+class Live:
+    build = Builder.build
+
+    @classmethod
+    def rows(cls, key):
+        return [key]
+"#;
+
+/// A test module's class binds the method: production code never runs it on a `FakeStore`.
+const BORROWED_IN_TESTS: &str = r#"from pkg.tested_store import Store
+
+
+class FakeStore:
+    export = Store.export
+
+    def rows(self, key):
+        return [key]
+"#;
+
+#[test]
+fn mut114_a_method_another_class_binds_has_an_open_receiver() {
+    let p = Project::new("mut114_borrowed_methods");
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/in_module.py", BORROWED_IN_MODULE);
+    p.write("pkg/static_store.py", BORROWED_STORE);
+    p.write("pkg/static_live.py", BORROWED_STATIC);
+    p.write("pkg/sub_store.py", BORROWED_STORE);
+    p.write("pkg/sub_live.py", BORROWED_VIA_SUBCLASS);
+    p.write("pkg/sibling.py", BORROWED_BY_SIBLING);
+    p.write("pkg/decorated.py", BORROWED_DECORATED);
+    p.write("pkg/neighbours.py", BORROWED_NEIGHBOURS);
+    p.write("pkg/tested_store.py", BORROWED_STORE);
+    p.write("tests/test_fakes.py", BORROWED_IN_TESTS);
+    let expected: &[(&str, &str, u64, &str)] = &[
+        ("pkg/decorated.py", "Store.export", 20, "heuristic"),
+        ("pkg/in_module.py", "Store.export", 10, "heuristic"),
+        ("pkg/neighbours.py", "Kept.export", 10, "exact"),
+        ("pkg/neighbours.py", "Inherited.export", 23, "exact"),
+        ("pkg/neighbours.py", "Builder.build", 38, "exact"),
+        ("pkg/sibling.py", "Store.export", 15, "heuristic"),
+        ("pkg/static_store.py", "Store.export", 10, "heuristic"),
+        ("pkg/sub_store.py", "Store.export", 10, "heuristic"),
+        ("pkg/tested_store.py", "Store.export", 10, "exact"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, &str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable_by_key(|r| (r.0, r.2));
+    assert_eq!(reports, expected, "{diags:#?}");
+    let open = vec!["Every implementation: receiver-class-not-established".to_owned()];
+    let premises: Vec<(String, String, Vec<String>)> = open_premise_reports(&p)
+        .into_iter()
+        .filter(|(_, certainty, _)| certainty == "heuristic")
+        .collect();
+    let heuristic = |qualname: &str| (qualname.to_owned(), "heuristic".to_owned(), open.clone());
+    assert_eq!(premises, vec![heuristic("Store.export"); 5]);
+}

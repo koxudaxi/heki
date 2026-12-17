@@ -81,6 +81,7 @@ pub(crate) mod tables {
         pub(crate) ReturningNames = "index ProjectDecls::returning_names";
         pub(crate) BindingNames = "index ProjectDecls::binding_names";
         pub(crate) AliasNames = "index ProjectDecls::alias_names";
+        pub(crate) TakenMembers = "index ProjectDecls::taken_members";
         pub(crate) TypedDicts = "index ProjectDecls::typed_dicts";
         pub(crate) Frozen = "index ProjectDecls::frozen";
         pub(crate) Built = "index ProjectDecls::built";
@@ -142,6 +143,7 @@ struct Indexes {
     returning_names: Metered<FxHashSet<String>, tables::ReturningNames>,
     binding_names: Metered<FxHashSet<String>, tables::BindingNames>,
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
+    taken_members: Metered<FxHashMap<String, Vec<TakenMember>>, tables::TakenMembers>,
     frozen: Metered<FxHashSet<String>, tables::Frozen>,
     built: Metered<FxHashMap<String, Built>, tables::Built>,
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
@@ -4803,6 +4805,9 @@ pub enum KeyKind {
     /// along an MRO asks of each class it passes, and names a key per name only for a class
     /// some module binds a name on ([`ProjectDecls::lookup_rebound`]).
     ReboundOwner,
+    /// A method name looked up among the names class bodies read off a class to bind
+    /// ([`ProjectDecls::bound_elsewhere`]).
+    TakenMember,
 }
 
 /// Keys into the project declarations: what one analysis read of them
@@ -5142,6 +5147,10 @@ pub struct ProjectDecls {
     /// (`ClassDecl::named_attrs`): an attribute with another name is no class alias
     /// ([`Self::class_alias`]), without walking any class hierarchy.
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
+    /// The methods class bodies bind by reading them off a class (`export = Store.export`,
+    /// [`NamedAttr::body_member`], [`NamedAttr::body`], [`NamedAttr::body_paths`]), by the name
+    /// read: the classes whose instances may run such a method ([`Self::bound_elsewhere`]).
+    taken_members: Metered<FxHashMap<String, Vec<TakenMember>>, tables::TakenMembers>,
     /// Every project class deriving (transitively) from `TypedDict`.
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
     /// Every frozen project class (`Self::transform_builds`).
@@ -5707,6 +5716,7 @@ impl ProjectDecls {
                     returning_names,
                     binding_names,
                     alias_names,
+                    taken_members,
                     frozen,
                     built,
                     typed_dicts,
@@ -5741,6 +5751,7 @@ impl ProjectDecls {
             returning_names,
             binding_names,
             alias_names,
+            taken_members,
             typed_dicts,
             frozen,
             built,
@@ -5869,6 +5880,11 @@ impl ProjectDecls {
             &before.alias_names,
             &self.alias_names,
         );
+        for name in (before.taken_members.keys()).chain(self.taken_members.keys()) {
+            if before.taken_members.get(name) != self.taken_members.get(name) {
+                out.insert(KeyKind::TakenMember, name);
+            }
+        }
         differ(&mut out, KeyKind::ClassFact, &before.frozen, &self.frozen);
         differ(
             &mut out,
@@ -5981,6 +5997,7 @@ impl ProjectDecls {
             returning_names: self.returning_names.clone(),
             binding_names: self.binding_names.clone(),
             alias_names: self.alias_names.clone(),
+            taken_members: self.taken_members.clone(),
             frozen: self.frozen.clone(),
             built: self.built.clone(),
             typed_dicts: self.typed_dicts.clone(),
@@ -6062,6 +6079,7 @@ impl ProjectDecls {
         let mut returning_names = FxHashSet::default();
         let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
+        let mut taken_members: FxHashMap<String, Vec<TakenMember>> = FxHashMap::default();
         let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let plugins = fixtures::plugin_modules(out.modules.values().map(|m| &**m));
         for m in out.modules.values() {
@@ -6079,6 +6097,13 @@ impl ProjectDecls {
                 for (attr, named) in &class.named_attrs {
                     if named.names_objects() {
                         alias_names.insert(attr.clone());
+                    }
+                    for (holder, name) in named.taken_members(&m.module_name) {
+                        (taken_members.entry(name.to_owned()).or_default()).push(TakenMember {
+                            binder: fqn.clone(),
+                            holder,
+                            by: Asker::of(m.test_module),
+                        });
                     }
                 }
                 // A class a type checker reads as a subclass may be one at run time: an
@@ -6127,6 +6152,7 @@ impl ProjectDecls {
         self.returning_names = Metered::new(returning_names);
         self.binding_names = Metered::new(binding_names);
         self.alias_names = Metered::new(alias_names);
+        self.taken_members = Metered::new(taken_members);
         // Before the indexes below: `Self::value_classes` of a family's class reads it.
         self.families = Metered::new(self.family_members());
         self.forget_class_reads();
@@ -10780,6 +10806,28 @@ impl ProjectDecls {
             Some(InitStep::StdDataclass | InitStep::PydanticDataclass) => true,
             step => step == Some(&InitStep::Open) && self.built.contains_key(class),
         }
+    }
+
+    /// Whether the body of a project class outside the family of the project class `owner`
+    /// (`owner`, its subclasses) binds the method `qualname` of `module` for code `asker` names,
+    /// reading it off a class whose lookup finds it (`export = Store.export`, also wrapped in
+    /// `staticmethod`, [`Self::taken_members`]): the method then runs on instances of a class
+    /// that need not derive from `owner`.
+    pub(crate) fn bound_elsewhere(
+        &self,
+        owner: &str,
+        module: &str,
+        qualname: &str,
+        asker: Asker,
+    ) -> bool {
+        let name = mangling::member_name(qualname);
+        self.read(|k| k.note(KeyKind::TakenMember, &name));
+        let taken = self.taken_members.get(name.as_ref()).into_iter().flatten();
+        taken.filter(|t| stores::sees(t.by, asker)).any(|t| {
+            let found = self.mro_method(&self.canonical(&t.holder), &name);
+            found.is_some_and(|k| k.module == module && k.qualname == qualname)
+                && !self.mro(&t.binder).iter().any(|c| c == owner)
+        })
     }
 
     /// The method `name` defined directly in project class `class`.
@@ -18977,6 +19025,17 @@ struct SuperLookup {
     passed: Box<[String]>,
     /// Whether code binds the name again along the MRO ([`ProjectDecls::lookup_rebound`]).
     rebound: bool,
+}
+
+/// A class whose body binds a method it reads off a class ([`ProjectDecls::taken_members`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TakenMember {
+    /// The class binding it, by fqn.
+    binder: String,
+    /// What it reads the method off, by the fqn its module gives it.
+    holder: String,
+    /// The code whose runs see the binding: that of a test module, or all code.
+    by: Asker,
 }
 
 /// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).
