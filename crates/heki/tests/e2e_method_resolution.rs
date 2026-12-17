@@ -3387,7 +3387,8 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         &["EFF101"],
     );
     let heuristic = "EFF101 [heuristic]";
-    // What the rows below import: a class, and the names of a star import.
+    // What the rows below import: nothing, a class, or the names of a star import.
+    let alone: &[(&str, &str)] = &[];
     let imported = &[(
         "pkg/models.py",
         "import requests\n\n\nclass Imported(requests.Session):\n    pass\n",
@@ -3396,55 +3397,55 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         "pkg/settings.py",
         "import requests\n\n\nclass Backend(requests.Session):\n    pass\n",
     )][..];
-    let rebound: [(&str, &str, &str, &str, &[(&str, &str)]); 12] = [
+    let rebound = [
         (
             "switched",
             "def switch():\n    global Named\n    Named = Other\n\n\nswitch()\ninstall(Named)",
             heuristic,
             heuristic,
-            &[],
+            alone,
         ),
         (
             "switched_on_some_paths",
             "def pick(flag):\n    global Named\n    if flag:\n        Named = Other\n\n\npick(True)\ninstall(Named)",
             heuristic,
             heuristic,
-            &[],
+            alone,
         ),
         (
             "alias_switched",
             "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
             heuristic,
             heuristic,
-            &[],
+            alone,
         ),
         (
             "alias_of_a_switched_alias",
             "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\nActive = Backend\ninstall(Active)",
             heuristic,
             heuristic,
-            &[],
+            alone,
         ),
         (
             "bound_again_by_the_module",
             "Backend = Third\ninstall(Backend)\nBackend = Other",
             "EFF101",
             heuristic,
-            &[],
+            alone,
         ),
         (
             "bound_by_the_module",
             "Named = Other\ninstall(Named)",
             heuristic,
             "EFF101",
-            &[],
+            alone,
         ),
         (
             "bound_once",
             "def local():\n    Named = Other\n    return Named\n\n\nlocal()\ninstall(Named)",
             "EFF101",
             "EFF101",
-            &[],
+            alone,
         ),
         (
             "star_import_after_the_binding",
