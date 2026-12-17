@@ -13,7 +13,7 @@ version, run `heki baseline upgrade` once
 ### Changed
 
 - On the corpus of 378 projects, the default output of 0.32.1 holds the same 528 reports as 0.32.0. With every rule, the exact reports stay at 2,632 and the heuristic reports go from 15,699 to 15,698: one `EFF103` report is removed, which was false. It was a call in a loop under a `backend == "disk"` test, through an attribute that holds a Redis client only when the constructor took the other branch.
-- On a large project with many contracts, `heki check` no longer gives the four heuristic `EFF105` reports that 0.32.0 added, and gives the same reports as 0.31.0.
+- On a large project with many contracts, run with its own configuration and baseline, `heki check` gives the same reports as 0.31.0 again. 0.32.0 gave four heuristic `EFF105` reports there that 0.31.0 did not. The comparison behind the 0.32.0 entry below ran on an older commit of that project, which did not have the code these reports came from.
 
 ### Fixed
 
