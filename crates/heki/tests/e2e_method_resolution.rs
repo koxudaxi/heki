@@ -2318,9 +2318,10 @@ async def alias_found_past_a_plain_base():
 /// `Callable`, and a parameter of the helper of no class, of any class or of a protocol, also
 /// joined with a fallback, which its default or a caller may make a function, an item, an
 /// element or an attribute of one, what a method of one returns, and a parameter of an
-/// enclosing function the helper reads. Another name, and a value of no named object (a
+/// enclosing function the helper reads, also as the builtins read one (`getattr`, `next`,
+/// `iter`) or a bound method of one returns. Another name, and a value of no named object (a
 /// constant, a parameter of a class that is none, a captured constant, a value of any class a
-/// library call returns), leave the method the one that runs.
+/// library call or a project function returns), leave the method the one that runs.
 const UNTYPED_STORES: &str = r#"import json
 import time
 from collections.abc import Callable
@@ -2406,6 +2407,18 @@ def install_loaded(obj, text):
     obj.seek = json.loads(text)
 
 
+def make_default():
+    return json.loads("null")
+
+
+def install_read(obj, hooks, settings, **options):
+    obj.peek = next(iter(hooks))
+    get = options.get
+    obj.poll = get("poll", quiet)
+    obj.ping = getattr(settings, "on_ping", quiet)
+    obj.spin = make_default()
+
+
 class Remote:
     def get(self):
         time.sleep(1)
@@ -2465,6 +2478,18 @@ class Remote:
         time.sleep(1)
 
     def seek(self):
+        time.sleep(1)
+
+    def peek(self):
+        time.sleep(1)
+
+    def poll(self):
+        time.sleep(1)
+
+    def ping(self):
+        time.sleep(1)
+
+    def spin(self):
         time.sleep(1)
 
 
@@ -2572,6 +2597,17 @@ async def stored_a_captured_constant(remote: Remote):
 
 async def stored_a_value_a_library_call_returns(remote: Remote):
     remote.seek()  # EFF101
+
+
+async def stored_what_the_builtins_or_a_bound_method_read(remote: Remote, settings):
+    install_read(remote, [quiet], settings, poll=quiet)
+    remote.peek()  # EFF101 [heuristic]
+    remote.poll()  # EFF101 [heuristic]
+    remote.ping()  # EFF101 [heuristic]
+
+
+async def stored_what_a_named_function_returns(remote: Remote):
+    remote.spin()  # EFF101
 
 
 def write_record(self):
