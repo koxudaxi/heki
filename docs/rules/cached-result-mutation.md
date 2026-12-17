@@ -88,9 +88,16 @@ set that a cached function returned:
   passes the classes any code registers with it, or a metaclass that may decide the test itself,
   leaves the receiver one candidate only, also past later tests on the same path, and the report
   is heuristic. So does a value the tested one flows into, whatever its declarations say: a join
-  of it with another value, and what a method call, an attribute or item read, iteration,
-  `await`, or `with` gives from it, until a true test of an ordinary class that leaves only its
-  instances decides its class (`if not isinstance(p, Provider): p = Provider()` too). A receiver
+  of it with another value, what a method call, an attribute or item read, iteration, an
+  operator, `await`, or `with` gives from it, a display holding it (an unpacking takes the item
+  at its position, also of what `zip` yields), a list it is appended to (as a comprehension's
+  elements are), what a builtin or library function gives when handed it by position
+  (`next(iter(...))`, `enumerate`, `getattr`, `itertools.chain`, `zip`) unless the function
+  fixes a builtin scalar class for it (`str(...)`, `len(...)`), and a closure cell a lambda or nested function
+  reads, until a true test of an ordinary class that leaves only its instances decides its class
+  (`if not isinstance(p, Provider): p = Provider()` too). Class patterns of several classes
+  (`case Fast() | Live():`, also bound with `as`) decide only that it is one of them. A value of
+  a builtin scalar class (`str`, `int`), or holding only such values, passes nothing on. A receiver
   that an unpacking or a sequence pattern without `*_` takes from a subject is of the class
   iterating the subject yields: a stored item of a builtin container, also of a subclass that
   defines `__getitem__`, what `__getitem__` gives where the class takes `__iter__` from

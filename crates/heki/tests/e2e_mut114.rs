@@ -3863,6 +3863,343 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
     );
 }
 
+const OPEN_VALUE_DERIVED: &str = r#"import abc
+import itertools
+from collections.abc import Iterator
+from functools import cache
+from itertools import chain
+
+
+class Cached:
+    @cache
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Live:
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Fast(Cached):
+    pass
+
+
+class Catalog(abc.ABC):
+    name: str
+    names: list[str]
+    start: int
+    stores: list[Fast]
+
+    def provider(self) -> Fast | None:
+        return Fast()
+
+    def __iter__(self) -> Iterator[Fast]:
+        return iter(self.stores)
+
+
+class Plain:
+    stores: list[Fast]
+
+
+def pattern_union(source):
+    if isinstance(source, Catalog):
+        p = source.provider()
+        match p:
+            case Fast() | Live():
+                p.items("k").append("v")
+
+
+def either_test(source):
+    if isinstance(source, Catalog):
+        p = source.provider()
+        if isinstance(p, Fast) or isinstance(p, Live):
+            p.items("k").append("v")
+
+
+def unpacked(source, key):
+    if isinstance(source, Catalog):
+        p, k = source.provider(), key.lower()
+        p.items(k).append("v")
+
+
+def first(source):
+    if isinstance(source, Catalog):
+        next(iter(source.stores)).items("k").append("v")
+
+
+def numbered(source):
+    if isinstance(source, Catalog):
+        for i, store in enumerate(source.stores):
+            store.items(str(i)).append("v")
+
+
+def grouped(source):
+    if isinstance(source, Catalog):
+        groups = {"main": source.stores}
+        for store in groups["main"]:
+            store.items("k").append("v")
+
+
+def dynamic(source):
+    if isinstance(source, Catalog):
+        for store in getattr(source, "stores", []):
+            store.items("k").append("v")
+
+
+def deferred(source):
+    if isinstance(source, Catalog):
+        store = source.stores[0]
+        return lambda: store.items("k").append("v")
+
+
+def chained(source):
+    if isinstance(source, Catalog):
+        for store in itertools.chain(source.stores, []):
+            store.items("k").append("v")
+
+
+def filtered(source):
+    if isinstance(source, Catalog):
+        [store for store in source.stores if store][0].items("k").append("v")
+
+
+def gathered(source):
+    if isinstance(source, Catalog):
+        found = []
+        found.append(source)
+        found[0].stores[0].items("k").append("v")
+
+
+def captured_pattern(source):
+    if isinstance(source, Catalog):
+        match source.provider():
+            case (Fast() | Live()) as p:
+                p.items("k").append("v")
+
+
+def zipped(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store, other in zip(source.stores, local):
+            store.items("k").append("v")
+
+
+def iterated_itself(source):
+    if isinstance(source, Catalog):
+        next(iter(source)).items("k").append("v")
+
+
+def grown(source):
+    if isinstance(source, Catalog):
+        found = []
+        found += source.stores
+        found[0].items(str(not source.stores)).append("v")
+
+
+def paired(source):
+    if isinstance(source, Catalog):
+        pairs = list(zip(["k"], source.stores))
+        for key, store in pairs:
+            store.items(key).append("v")
+
+
+def chained_after(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store in chain(local, source.stores):
+            store.items("k").append("v")
+
+
+def handed(source, handler):
+    if isinstance(source, Catalog):
+        handler(source.stores).items("k").append("v")
+
+
+def pattern_one(source):
+    if isinstance(source, Catalog):
+        p = source.provider()
+        match p:
+            case Fast():
+                p.items("k").append("v")
+
+
+def pattern_union_plain(p: Fast | None):
+    match p:
+        case Fast() | Live():
+            p.items("k").append("v")
+
+
+def unpacked_beside(source, fast: Fast):
+    if isinstance(source, Catalog):
+        p, q = source.provider(), fast
+        q.items("k").append("v")
+
+
+def first_plain(source):
+    if isinstance(source, Plain):
+        next(iter(source.stores)).items("k").append("v")
+
+
+def deferred_plain(source):
+    if isinstance(source, Catalog):
+        store = Fast()
+        return lambda: store.items("k").append("v")
+
+
+def filtered_plain(source):
+    if isinstance(source, Plain):
+        [store for store in source.stores if store][0].items("k").append("v")
+
+
+def pair(source, local: Fast):
+    if isinstance(source, Catalog):
+        stores = source.provider(), local
+        stores[1].items("k").append("v")
+
+
+def zipped_beside(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store, other in zip(source.stores, local):
+            other.items("k").append("v")
+
+
+def ordered(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store in sorted(local, key=id, reverse=bool(source.stores)):
+            store.items("k").append("v")
+
+
+def looked_up(source, registry: dict[str, Fast], local: Fast):
+    if isinstance(source, Catalog):
+        registry.get(source.name, local).items("k").append("v")
+
+
+def zipped_counted(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for i, (store, other) in enumerate(zip(source.stores, local)):
+            other.items(str(i)).append("v")
+
+
+def seeded(source, primary: Fast, backup: Fast):
+    if isinstance(source, Catalog):
+        for label, store in [(str(source.name), primary), ("backup", backup)]:
+            store.items(label).append("v")
+
+
+def deferred_tested(source):
+    if isinstance(source, Catalog):
+        store = source.stores[0]
+
+        def refresh():
+            local = store
+            if isinstance(local, Fast):
+                local.items("k").append("v")
+
+        return refresh
+
+
+def numbered_from(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for i, store in enumerate(local, source.start):
+            store.items(str(i)).append("v")
+
+
+def paired_names(source, local: list[Fast]):
+    if isinstance(source, Catalog):
+        for store, name in list(zip(local, source.names)):
+            store.items(name).append("v")
+
+
+def indexed(source, local: Fast):
+    if isinstance(source, Catalog):
+        by_name = {source.name: local}
+        by_name[source.name].items("k").append("v")
+
+
+def labeled(source, local: Fast, backup: Fast):
+    if isinstance(source, Catalog):
+        for name, store in [(source.name, local), ("backup", backup)]:
+            store.items(name).append("v")
+"#;
+
+/// A value read from one a true `isinstance` test of an ABC let through stays open where it is
+/// unpacked from a tuple display or from what `zip` yields, read back from a dict display, handed
+/// by position to a builtin or a library function (`next(iter(...))`, `enumerate`, `getattr`,
+/// `itertools.chain`, also after another argument, `list(zip(...))`), collected by a
+/// comprehension (appended to the list it builds, or, before Python 3.12, in a frame of its own),
+/// added to a list with `+=`, or captured by a lambda, and so does the tested value appended to a
+/// list or iterated itself. A call of a callable of unknown class it is handed claims nothing.
+/// Class patterns of several classes (`case Fast() | Live():`, also with `as`, and two tests
+/// joined by `or`) decide only that the value is one of them, so the class it held before them
+/// stays open. One class pattern decides the class, also of a copy in a nested function of a value
+/// it reads from a closure cell, and a value of an ordinary class keeps the claim exact through the
+/// same flows: the patterns, the item beside an open one in a tuple display, also one bound to a
+/// name, or in what iterating `zip` yields, a builtin call, a lambda capturing a new instance, a
+/// comprehension, a call handed the open value by keyword (`sorted(..., reverse=...)`) or a method
+/// looking it up (`registry.get(key, ...)`), a call whose callee fixes a builtin scalar result
+/// (`str(...)`) beside an ordinary value in a display, and an open value of a builtin scalar class
+/// or holding only such values (`enumerate(local, source.start)`, `zip(local, source.names)`, a
+/// key or a label read from it in a display). What `enumerate(zip(...))` yields holds the open
+/// column and the other alike.
+#[test]
+fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open() {
+    let p = Project::new("mut114_open_value_derived");
+    p.write("derived.py", OPEN_VALUE_DERIVED);
+    let expected: &[(&str, u64, &str)] = &[
+        ("pattern_union", 45, "heuristic"),
+        ("either_test", 52, "heuristic"),
+        ("unpacked", 58, "heuristic"),
+        ("first", 63, "heuristic"),
+        ("numbered", 69, "heuristic"),
+        ("grouped", 76, "heuristic"),
+        ("dynamic", 82, "heuristic"),
+        ("deferred.<locals>.<lambda>", 88, "heuristic"),
+        ("chained", 94, "heuristic"),
+        ("filtered", 99, "heuristic"),
+        ("gathered", 106, "heuristic"),
+        ("captured_pattern", 113, "heuristic"),
+        ("zipped", 119, "heuristic"),
+        ("iterated_itself", 124, "heuristic"),
+        ("grown", 131, "heuristic"),
+        ("paired", 138, "heuristic"),
+        ("chained_after", 144, "heuristic"),
+        ("pattern_one", 157, "exact"),
+        ("pattern_union_plain", 163, "exact"),
+        ("unpacked_beside", 169, "exact"),
+        ("first_plain", 174, "exact"),
+        ("deferred_plain.<locals>.<lambda>", 180, "exact"),
+        ("filtered_plain", 185, "exact"),
+        ("pair", 191, "exact"),
+        ("zipped_beside", 197, "exact"),
+        ("ordered", 203, "exact"),
+        ("looked_up", 208, "exact"),
+        ("zipped_counted", 214, "heuristic"),
+        ("seeded", 220, "exact"),
+        ("deferred_tested.<locals>.refresh", 230, "exact"),
+        ("numbered_from", 238, "exact"),
+        ("paired_names", 244, "exact"),
+        ("indexed", 250, "exact"),
+        ("labeled", 256, "exact"),
+    ];
+    // Before Python 3.12 a comprehension runs in a frame of its own, called with what it
+    // iterates, instead of appending to a list in the function.
+    for target in [&[][..], &["--target-version", "py311"][..]] {
+        let mut args = vec!["--select", "MUT114"];
+        args.extend_from_slice(target);
+        let diags = diagnostics(&p, &args);
+        let reports: Vec<(&str, u64, &str)> = diags
+            .iter()
+            .map(|d| {
+                (
+                    d["qualname"].as_str().unwrap(),
+                    d["line"].as_u64().unwrap(),
+                    d["certainty"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(reports, expected, "{target:?} {diags:#?}");
+    }
+}
+
 const STANDARD_LIBRARY_ABC_BASES: &str = r#"import io
 from contextlib import ExitStack
 from enum import Enum
