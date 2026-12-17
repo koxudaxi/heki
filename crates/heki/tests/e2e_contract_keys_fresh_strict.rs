@@ -2978,6 +2978,169 @@ fn unique_leaves_out_the_names_of_targets_no_project_class_has() {
     assert_eq!(found(&diagnostics(&p, &[])), []);
 }
 
+const ONE_CLASS_MODEL: &str = r#"import argparse
+import logging
+
+
+class Settings:
+    verbose = False
+
+
+class Config(argparse.Namespace):
+    debug = False
+
+
+class Transaction:
+    def commit(self) -> None:
+        pass
+
+
+class Ledger(logging.Logger):
+    def settle(self) -> None:
+        pass
+
+
+class Record:
+    def update(self, values) -> None:
+        pass
+
+
+class Cache(dict):
+    pass
+
+
+class Command:
+    @property
+    def options(self):
+        return argparse.Namespace()
+
+    @property
+    def raw(self):
+        return getattr(self, "_raw")
+"#;
+
+const ONE_CLASS_USE: &str = r#"import argparse
+import logging
+import sqlite3
+
+from pkg.model import Cache, Command, Record
+
+
+def parse() -> object:
+    opts = Command().options
+    opts.verbose = True
+    return opts.verbose
+
+
+def parse_raw() -> object:
+    opts = Command().raw
+    opts.verbose = True
+    return opts.verbose
+
+
+def run() -> None:
+    def finish(db) -> None:
+        db.commit()
+
+    finish(db=sqlite3.connect(":memory:"))
+
+
+def close() -> None:
+    def settle(log) -> None:
+        log.settle()
+
+    settle(logging.getLogger("ledger"))
+
+
+def tweak(ns) -> None:
+    ns.debug = True
+
+
+def tweak_args(parser: argparse.ArgumentParser) -> None:
+    tweak(parser.parse_args())
+
+
+def refresh() -> None:
+    def apply(cache=Cache()) -> None:
+        cache.update({"active": True})
+
+    apply()
+
+
+def push(rec) -> None:
+    rec.update({"active": True})
+
+
+def push_record() -> None:
+    push(Record())
+"#;
+
+/// Under `"unique"`, the default, an access on an object heki ties to one class outside the
+/// targets is none of theirs: what an unannotated property returns (`argparse.Namespace()`, as
+/// a method without an annotation gives it), an object of a class outside the project a caller
+/// passes (`sqlite3.connect(...)`), and a name a project class takes from a base outside the
+/// project (`update` of `Cache(dict)`), which makes the name no target's alone. Kept: a property
+/// whose value heki cannot tell, a library object whose class a target class derives from
+/// (`Ledger(logging.Logger)`, `Config(argparse.Namespace)`: the object may be one), and a caller
+/// binding an instance of the target's class.
+#[test]
+fn unique_ties_an_object_to_one_class_outside_the_targets() {
+    let p = Project::new("unique_one_class");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207"]
+
+[[tool.heki.write-owners]]
+name = "settings"
+targets = ["pkg.model.Settings.verbose"]
+allowed-writers = ["pkg.model.*"]
+
+[[tool.heki.read-owners]]
+name = "settings"
+targets = ["pkg.model.Settings.verbose"]
+allowed-readers = ["pkg.model.*"]
+
+[[tool.heki.write-owners]]
+name = "configs"
+targets = ["pkg.model.Config.debug"]
+allowed-writers = ["pkg.model.*"]
+
+[[tool.heki.call-owners]]
+name = "transactions"
+targets = ["pkg.model.Transaction.commit"]
+allowed-callers = ["pkg.model.*"]
+
+[[tool.heki.call-owners]]
+name = "ledgers"
+targets = ["pkg.model.Ledger.settle"]
+allowed-callers = ["pkg.model.*"]
+
+[[tool.heki.call-owners]]
+name = "records"
+targets = ["pkg.model.Record.update"]
+allowed-callers = ["pkg.model.*"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", ONE_CLASS_MODEL)
+    .write("pkg/use.py", ONE_CLASS_USE);
+    let u = "pkg/use.py";
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d(u, 16, "MUT205", "parse_raw", "verbose"),
+            d(u, 17, "MUT206", "parse_raw", "verbose"),
+            d(u, 29, "MUT207", "close.<locals>.settle", "settle"),
+            d(u, 35, "MUT205", "tweak", "debug"),
+            d(u, 50, "MUT207", "push", "update"),
+        ]
+    );
+}
+
 #[test]
 fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
     let p = strict_access_project("strict_access_scopes", "unresolved = \"report\"\n");

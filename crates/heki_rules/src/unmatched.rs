@@ -2021,6 +2021,7 @@ fn names_definition<'a>(
         Definition::CallTarget => {
             let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
             functions.iter().any(|k| m.matches(k))
+                || m.looks_up_any()
                 || classes().any(|c| m.names_def(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn)))
                 || binds_imported_name(cx, &m)
         }

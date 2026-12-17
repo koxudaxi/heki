@@ -542,8 +542,8 @@ impl<'a> GlobFamilies<'a> {
         let members = self
             .members
             .get_or_insert_with(|| ClassMembers::new(cx.index));
-        let names =
-            (self.names).get_or_insert_with(|| MemberNames::new(cx.index, cx.decls, members));
+        let names = (self.names)
+            .get_or_insert_with(|| MemberNames::new(cx.index, (cx.decls, cx.kb), members));
         names.only_family_has(name, named, in_family)
     }
 }
@@ -734,8 +734,10 @@ struct Ends<'f> {
 /// cannot rule out (`ends`): one of
 /// unknown class (a caller passes one that is not its own parameter, typed with a protocol
 /// whose implementations heki cannot list, or the path ends in a function without project
-/// callers), or an instance of a class `ends.leave` accepts. Arguments of other project classes
-/// end a path.
+/// callers), or an instance of a class `ends.leave` accepts. Arguments of other classes end a
+/// path: of other project classes, and of a class outside the project the caller types them with
+/// (`sqlite3.connect(...)`) unless `ends.leave` accepts it or a project class deriving from it,
+/// which without `ends.leave` leaves the object of unknown class ([`outside_instance`]).
 fn unknown_above(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
@@ -793,6 +795,17 @@ fn unknown_above(
                             }
                             continue;
                         }
+                        if let Some((class, derived)) = origin.and_then(|o| outside_instance(cx, o))
+                        {
+                            // A project class deriving from it may be a target's: `leave` judges
+                            // it, and without one (a write, which `MUT201` ties at the caller to
+                            // the class heki knows) the object stays of unknown class.
+                            let may = |c: &String| ends.leave.is_none_or(|l| l(c));
+                            if ends.leave.is_some_and(|l| l(class)) || derived.iter().any(may) {
+                                return true;
+                            }
+                            continue;
+                        }
                         match origin.and_then(|o| o.param.as_ref()) {
                             Some(&(p, None)) => {
                                 let up = 1u64 << p;
@@ -811,4 +824,25 @@ fn unknown_above(
     }
     allowed_on_paths.into_iter().for_each(|k| allowance.mark(k));
     false
+}
+
+/// The class outside the project the caller types an argument `o` with
+/// ([`heki_effect::ArgOrigin::class`]: `sqlite3.connect(...)`, `parser.parse_args()`), with the
+/// project classes deriving from it that the argument may be an instance of too: none when the
+/// caller constructs it by naming the class ([`heki_effect::ArgOrigin::exact`]). `None` for an
+/// argument of no such class, and for `object`, which any object is.
+fn outside_instance<'o>(
+    cx: &CheckContext<'_>,
+    o: &'o heki_effect::ArgOrigin,
+) -> Option<(&'o str, Vec<String>)> {
+    let class = o.class.as_deref()?.class();
+    if class == "builtins.object" || cx.decls.is_project_class(class) {
+        return None;
+    }
+    let derived = if o.exact {
+        Vec::new()
+    } else {
+        cx.decls.subclasses_of(class, heki_effect::Asker::Tests)
+    };
+    Some((class, derived))
 }

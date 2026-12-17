@@ -30,6 +30,7 @@ use crate::{
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
 use heki_effect::{ProjectDeclarations, ProjectIndex};
 use heki_env::{ConfigLayout, HekiConfig, LintConfig, Severity};
+use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -540,7 +541,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         let trial = contracts::trial_config(&tried, &generated);
         let rules_run = contracts::trial_rules(&generated);
         let mut generated = generated;
-        let read = |index: &ProjectIndex| generated.read_members(index);
+        let read =
+            |index: &ProjectIndex, kb: &EffectiveEcosystemKb| generated.read_members(index, kb);
         let (analyzed, kept, suppressed) =
             analyze_reading(project, trial, &rules_run, &decls, read)?;
         project = analyzed;
@@ -722,7 +724,7 @@ fn analyze(
     codes: &[&str],
     declarations: &ProjectDeclarations,
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
-    analyze_reading(project, cfg, codes, declarations, |_| ())
+    analyze_reading(project, cfg, codes, declarations, |_, _| ())
 }
 
 /// [`analyze`], with `read` given the index of the run before it is dropped.
@@ -731,7 +733,7 @@ fn analyze_reading(
     cfg: HekiConfig,
     codes: &[&str],
     declarations: &ProjectDeclarations,
-    read: impl FnOnce(&ProjectIndex),
+    read: impl FnOnce(&ProjectIndex, &EffectiveEcosystemKb),
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
@@ -741,7 +743,7 @@ fn analyze_reading(
     let Indexed {
         mut project, index, ..
     } = indexed;
-    read(&index);
+    read(&index, &project.env.kb);
     drop(index);
     project.set_config(own)?;
     Ok((project, kept, suppressed))

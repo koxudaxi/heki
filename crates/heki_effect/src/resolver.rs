@@ -2261,6 +2261,13 @@ impl FunctionDecl {
         self.is_property || self.property_type.is_some()
     }
 
+    /// What reading the property whose getter this is gives: the getter's return annotation,
+    /// else what every return gives ([`Self::inferred_return`]), as a call of a method without
+    /// an annotation does. A test module's rebinding of a global a return reads counts.
+    pub(crate) fn property_value<'d>(&'d self, project: &'d ProjectDecls) -> Option<&'d Ty> {
+        (self.property_type.as_ref()).or_else(|| self.inferred_return(project, Asker::Tests))
+    }
+
     /// What calling it gives when its declaration says it returns `returned`: for an
     /// `async def` that no decorator replaces, the coroutine that awaiting gives `returned`.
     /// The value calling it gives by the declarations: what every return gives when it is
@@ -10923,23 +10930,23 @@ impl ProjectDecls {
     }
 
     /// The declared type of reading `attr` on an instance of `class`, from the first class along
-    /// the MRO (past `class` itself with `skip_self`, for `super()`) that declares it: the
-    /// return annotation of a property getter (with or without a setter; another function of a
-    /// name some project property has gives none), or the Priority 3 attribute type. Overriding
-    /// subclasses do not count for an annotation, as for a type checker; an inferred type joins
-    /// what the project's code stores into the instances of every class whose code may store
-    /// into the instance ([`Self::stored_attr_type`]). A bare container annotation (`list`)
-    /// gives its class only: with the items of that join where `__init__` or `__post_init__`
-    /// establishes the attribute and the join is an instance of the class. An attribute only
-    /// other methods store (`setUp`, `connect`) has the same join where a read before they run
-    /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
-    /// like any other (`KeyKind::Module`).
+    /// the MRO (past `class` itself with `skip_self`, for `super()`) that declares it: what a
+    /// property getter gives ([`FunctionDecl::property_value`], with or without a setter; another
+    /// function of a name some project property has gives none), or the Priority 3 attribute
+    /// type. Overriding subclasses do not count for an annotation, as for a type checker; an
+    /// inferred type joins what the project's code stores into the instances of every class
+    /// whose code may store into the instance ([`Self::stored_attr_type`]). A bare container
+    /// annotation (`list`) gives its class only: with the items of that join where `__init__` or
+    /// `__post_init__` establishes the attribute and the join is an instance of the class. An
+    /// attribute only other methods store (`setUp`, `connect`) has the same join where a read
+    /// before they run finds nothing ([`Self::found_before_stores`]). The getter's module is a
+    /// declaration read like any other (`KeyKind::Module`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
         self.read(|k| k.note(KeyKind::PropertyName, attr));
         let property = self.property_names.contains(attr);
         for c in self.mro(class).iter().skip(usize::from(skip_self)) {
             if property && let Some(key) = self.own_method(c, attr) {
-                return self.function_decl(&key)?.property_type.clone();
+                return self.function_decl(&key)?.property_value(self).cloned();
             }
             let Some(decl) = self.class(c) else {
                 continue;
@@ -11024,8 +11031,9 @@ impl ProjectDecls {
 
     /// The declared value of the property `attr` when the definition of `attr` that an instance
     /// of `class` finds first along the MRO (past `class` itself with `skip_self`) is a
-    /// property's getter, with or without a setter: its return annotation, `Some(None)` without
-    /// one. Overriding subclasses do not count, as for a type checker.
+    /// property's getter, with or without a setter: its return annotation, or what every return
+    /// gives ([`FunctionDecl::property_value`]), `Some(None)` without either. Overriding
+    /// subclasses do not count, as for a type checker.
     pub(crate) fn declared_property(
         &self,
         class: &str,
@@ -11037,8 +11045,7 @@ impl ProjectDecls {
             return None;
         }
         let decl = self.function_decl(&self.mro_definition(class, attr, skip_self)?)?;
-        decl.reads_as_property()
-            .then_some(decl.property_type.as_ref())
+        decl.reads_as_property().then(|| decl.property_value(self))
     }
 
     /// Whether `class.__new__` (found past `class` itself with `skip_self`, as for `super()`)
