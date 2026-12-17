@@ -2526,7 +2526,8 @@ impl Resolver<'_> {
     /// of the objects its project functions return, and the tests of the function's inputs
     /// under which a store, its own or one of those functions', may have kept the object
     /// (`None` when one may keep it whatever the function is passed). A test of the state of an
-    /// input of `filled` ([`Self::filled`]) decides nothing.
+    /// input of `filled` ([`Self::filled`]) the stores carry decides nothing; one holding at a
+    /// store's call still rules out what it contradicts, since the fill may have come later.
     fn holds(&self, cond: &NewCond, own: bool, filled: u64) -> Option<(NewKind, MayGiven)> {
         let mut kind = NewKind::Own;
         let mut kept = MayGiven::default();
@@ -2540,7 +2541,7 @@ impl Resolver<'_> {
                 return None;
             }
             kind = kind.min(r);
-            kept.join(&given_at_call(stored, &guards::opened(&from.at, filled)));
+            kept.join(&given_at_call(stored, &from.at));
         }
         for keep in cond.keeps() {
             let given = match &keep.by {
@@ -2557,7 +2558,7 @@ impl Resolver<'_> {
                 KeptBy::Holder(from) if !(self.in_scc)(&from.callee) => {
                     let summary = self.index.summary(&from.callee)?;
                     if let Some((_, stored)) = summary.returns_new.at_call(from.empty_params) {
-                        kept.join(&given_at_call(stored, &guards::opened(&from.at, filled)));
+                        kept.join(&given_at_call(stored, &from.at));
                         continue;
                     }
                     MayGiven::given(Vec::new())
@@ -2579,36 +2580,39 @@ impl Resolver<'_> {
                     }
                 }
             };
-            kept.join(&given_at_call(&given, &guards::opened(&keep.at, filled)));
+            kept.join(&given_at_call(&given, &keep.at));
         }
+        let kept = guards::without_state_tests(&kept, filled);
         (!kept.always()).then_some((kind, kept))
     }
 
-    /// The inputs of the function that a callee handed them before the point `cond` answers
-    /// for (of `param`, when it asks about a parameter) may have filled: a test of their state
-    /// there is not one of what the caller passes (`validate(child, errors)` before
-    /// `if errors:`). The hand-overs are the stores the answer names: of the parameter asked
-    /// about in its keeps, of the others in its prior stores ([`Prior`]), where a parameter kept
-    /// outright, or past the stores a prior names, may have been filled too.
+    /// The inputs of the function that may have been filled before the point `cond` answers for
+    /// (of `param`, when it asks about a parameter): a test of their state there is not one of
+    /// what the caller passes (`validate(child, errors)` before `if errors:`). The answer names
+    /// the hand-overs: of the parameter asked about in its keeps, a callee changing it in place;
+    /// of the others in its prior stores ([`Prior`]), such a callee, or a store keeping it where
+    /// other code may fill it (`self.errors = errors`), also outright or past the stores a prior
+    /// names.
     fn filled(&self, cond: &NewCond, param: Option<u8>) -> u64 {
         let filling =
             |keep: &Keep| matches!(&keep.by, KeptBy::Callee(callee, at) if self.fills(callee, *at));
         let own = (param.filter(|_| cond.keeps().iter().any(filling)))
             .map_or(0, |p| 1u64.checked_shl(u32::from(p)).unwrap_or(0));
         let others = cond.prior().map_or(0, |prior| {
-            (prior.tested.iter().filter(|(_, keep)| filling(keep)))
+            let kept = |keep: &Keep| keep.by == KeptBy::Store || filling(keep);
+            (prior.tested.iter().filter(|(_, keep)| kept(keep)))
                 .fold(prior.stored, |mask, (params, _)| mask | params)
         });
         own | others
     }
 
     /// Whether the project function `callee` may change in place what its parameter `p` holds,
-    /// or keep it where other code may (`Validator(errors)` storing `self.errors`): one of the
-    /// call cycle being computed may.
+    /// or keeps it whatever it is passed, where other code may (`Validator(errors)` storing
+    /// `self.errors`): one of the call cycle being computed may.
     fn fills(&self, callee: &FuncKey, p: u8) -> bool {
         (self.in_scc)(callee)
             || (self.index.summary(callee)).is_none_or(|facts| {
-                facts.changes_param(p, &ParamChange::Itself) || !facts.retained_given(p).never()
+                facts.changes_param(p, &ParamChange::Itself) || facts.retained_given(p).always()
             })
     }
 
@@ -2651,20 +2655,21 @@ impl Resolver<'_> {
             stored: prior.stored,
             ..Prior::default()
         };
-        // `filled` is in the caller's terms at a call, else in the function's own.
+        // At a call, `filled` are the caller's inputs filled before it: the callee's tests of
+        // them, and the caller's holding there, decide nothing. Among the function's own stores,
+        // which may come before the fill, the tests holding at a store still decide.
         let at_call = call.map(|(site, bc)| {
             guards::opened(&CallTests::of_call(&bc.params, &site.guards), filled).into_owned()
         });
-        let own = if call.is_some() { 0 } else { filled };
         for (params, keep) in &prior.tested {
             let single = NewCond::new(Vec::new(), vec![keep.clone()]);
-            let Some((_, given)) = self.holds(&single, false, own) else {
+            let Some((_, given)) = self.holds(&single, false, 0) else {
                 out.stored |= params;
                 continue;
             };
             let given = match &at_call {
                 Some(at) => given_at_call(&given, at),
-                None => given,
+                None => guards::without_state_tests(&given, filled),
             };
             for tests in given.alternatives() {
                 if tests.is_empty() {

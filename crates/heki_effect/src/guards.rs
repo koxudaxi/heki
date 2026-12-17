@@ -648,6 +648,24 @@ fn tests_state(g: &InputGuard) -> bool {
         )
 }
 
+/// Whether `g` tests the state of one of the parameters `inputs` (bit `i`: parameter `i`).
+fn tests_state_of(g: &InputGuard, inputs: u64) -> bool {
+    tests_state(g) && 1u64.checked_shl(u32::from(g.subject.param)).unwrap_or(0) & inputs != 0
+}
+
+/// `given` without the tests of the state of the parameters `inputs`, which a callee may have
+/// filled before them ([`opened`]).
+pub(crate) fn without_state_tests(given: &MayGiven, inputs: u64) -> MayGiven {
+    if inputs == 0 {
+        return given.clone();
+    }
+    let mut out = MayGiven::default();
+    for tests in given.alternatives() {
+        out.add((tests.iter().filter(|g| !tests_state_of(g, inputs)).cloned()).collect());
+    }
+    out
+}
+
 /// `at` where the caller's inputs `filled` (bit `i`: parameter `i`) may have been filled before
 /// it: their state at a callee's test, or at one of the tests holding there, is not what the
 /// caller was passed. A test of their `None`-ness or class still is (`ArgView::ChangedInput`).
@@ -665,7 +683,7 @@ pub(crate) fn opened(at: &CallTests, filled: u64) -> Cow<'_, CallTests> {
         })
         .collect();
     let known = (at.known.iter())
-        .filter(|g| !(tests_state(g) && is_filled(g.subject.param)))
+        .filter(|g| !tests_state_of(g, filled))
         .cloned()
         .collect();
     Cow::Owned(CallTests { args, known })

@@ -1254,7 +1254,8 @@ def dict_rebound_by_a_helper_to_one_it_is_handed(record: dict[str, list[int]]) -
 /// object does, unless it stores it in a list of its own or rebinds the attribute first, itself or
 /// by a helper (`renew`) it hands the object after the store, also between helpers only reading it.
 /// A helper storing the dictionary, then rebinding the attribute to a dictionary it is handed before
-/// changing it (`load_published`), changes the new value: what the call passes is not followed.
+/// changing it (`load_published`), is reported for changing its caller's dictionary, not at its
+/// call.
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1268,9 +1269,17 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     .write("pkg/views.py", RECEIVED_USES);
     let v = "pkg/views.py";
     let entry = |line: u64| d(v, line, "MUT201", r#"pkg.model.Order.data["options"]"#);
+    // `load_published` changes the dictionary its caller hands it.
+    let helper = d(
+        "pkg/store.py",
+        27,
+        "MUT201",
+        r#"pkg.model.Order.data["options"]"#,
+    );
     assert_eq!(
         found(&diagnostics(&p, &[])),
         vec![
+            helper,
             entry(36),
             entry(40),
             entry(46),

@@ -546,11 +546,60 @@ def relay_testing_first(parent: Node, child: Node, errors: list[str]) -> None:
         return
     validate(child, errors)
     add_flagged(parent, child, errors=errors)
+
+
+def recorded_before_the_fill(parent: Node, child: Node, errors: list[str]) -> None:
+    if errors:
+        return
+    register_failed(child, errors)
+    validate(child, errors)
+    child.parent = parent
+
+
+class Linker:
+    def check(self, child: Node) -> None:
+        if child.parent is None:
+            self.errors.append("no parent")
+
+    def link(self, parent: Node, child: Node, errors: list[str]) -> None:
+        if errors:
+            return
+        self.errors = errors
+        self.check(child)
+        add_flagged(parent, child, errors=errors)
+
+
+def pages(rows: list[str]) -> int:
+    return len(rows) // 50
+
+
+def wide(rows: list[str]) -> bool:
+    return len(rows) > 10
+
+
+def capped(rows: list[str]) -> bool:
+    return len(rows) >= 1000
+
+
+def register_empty(child: Node, rows: list[str]) -> None:
+    if not rows:
+        KEPT.append(child)
+
+
+def read_four_times(parent: Node, child: Node, rows: list[str]) -> None:
+    if rows:
+        count(rows)
+        pages(rows)
+        wide(rows)
+        capped(rows)
+        register_empty(child, rows)
+    child.parent = parent
 "#;
 
 /// The functions handing those helpers a node they make: those whose names end in `_kept` are
 /// reported at their call of the helper.
 const WRITING_PASSES: &str = r#"from pkg.model import (
+    Linker,
     Node,
     _add_child,
     add_checked,
@@ -560,6 +609,8 @@ const WRITING_PASSES: &str = r#"from pkg.model import (
     add_registered,
     add_validated,
     checked_relay,
+    read_four_times,
+    recorded_before_the_fill,
     relay,
     relay_checking_after,
     relay_testing_first,
@@ -667,6 +718,24 @@ def errors_tested_then_filled_before_a_relayed_call_kept(parent: Node) -> Node:
     child = Node()
     relay_testing_first(parent, child, [])
     return child
+
+
+def errors_filled_after_a_helper_testing_them(parent: Node) -> Node:
+    child = Node()
+    recorded_before_the_fill(parent, child, [])
+    return child
+
+
+def errors_stored_then_filled_kept(parent: Node) -> Node:
+    child = Node()
+    Linker().link(parent, child, [])
+    return child
+
+
+def rows_read_by_four_helpers(parent: Node, rows: list[str]) -> Node:
+    child = Node()
+    read_four_times(parent, child, rows)
+    return child
 "#;
 
 /// A helper storing its parameter only where a flag is true and writing it after the store: a
@@ -675,7 +744,8 @@ def errors_tested_then_filled_before_a_relayed_call_kept(parent: Node) -> Node:
 /// `write-owners` contract judging the private helper's write at its calls. An empty list a call
 /// of the helper fills, or keeps where other code may fill it, before the write decides nothing,
 /// also for a test a helper it calls makes, or one a helper the relay calls after the fill makes,
-/// even where the relay tested the list before the fill;
+/// even where the relay tested the list before the fill, or kept it where a method fills it; a
+/// test made before a call that only reads the list, or before the fill, still decides it;
 /// one filled only after the write or the relayed call, or handed before the test to a call only
 /// reading it, still decides the test.
 #[test]
