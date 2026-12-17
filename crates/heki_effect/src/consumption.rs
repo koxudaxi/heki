@@ -446,16 +446,19 @@ impl IterFlow {
                 }
             }
         }
-        Self::with_callees(shape, tcx, types, roots, callees)
+        Self::with_callees(shape, tcx, types, roots, callees, &FxHashSet::default())
     }
 
-    /// Analyze `f` with the callee of every `Call` / `MethodCall` already resolved.
+    /// Analyze `f` with the callee of every `Call` / `MethodCall` already resolved. A call in
+    /// `one_of_calls` runs one of several callables: no one callee is recorded for it, but its
+    /// result is a project call's where any of them is a project function.
     pub fn with_callees(
         shape: &FnShape<'_>,
         tcx: &TypeCtx<'_>,
         types: &FxHashMap<VarId, Val>,
         roots: Roots,
         callees: FxHashMap<(BlockId, usize), Callee>,
+        one_of_calls: &FxHashSet<(BlockId, usize)>,
     ) -> Self {
         let f = shape.f;
         let links = alias_links(f);
@@ -514,9 +517,11 @@ impl IterFlow {
                     _ => continue,
                 };
                 let callee = &flow.callees[&(bb.id, index)];
+                let project =
+                    matches!(callee, Callee::Project(..)) || one_of_calls.contains(&(bb.id, index));
                 if let Some(w) = source_wraps(tcx, callee, args) {
                     flow.add_root(*dst, (bb.id, index), w.exhausted, w.stepped);
-                } else if roots == Roots::Summary && matches!(callee, Callee::Project(..)) {
+                } else if roots == Roots::Summary && project {
                     flow.add_root(*dst, (bb.id, index), Vec::new(), Vec::new());
                 }
             }

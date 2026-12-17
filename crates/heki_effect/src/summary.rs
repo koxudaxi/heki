@@ -1010,6 +1010,9 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     }
     // A call runs either definition: it reports what both report.
     into.error_report = into.error_report.min(other.error_report);
+    // A call runs either definition: its body waits for the caller to enter a manager only when
+    // each definition is a `contextmanager` generator.
+    into.makes_context_manager &= other.makes_context_manager;
     // The name is bound to either definition: a scope held across the yields of both only.
     if into.task_scopes != other.task_scopes {
         into.task_scopes = None;
@@ -6690,8 +6693,20 @@ impl<'a> Extractor<'a> {
             return;
         }
         let callees = std::mem::take(&mut self.callees);
-        let flow =
-            IterFlow::with_callees(self.shape, self.cx, &self.types, Roots::Summary, callees);
+        // A call of one of several callables records no one callee, but its project targets
+        // are project calls whose result is the call's.
+        let one_of_calls: FxHashSet<Position> = (self.project_calls.iter())
+            .map(|c| c.at)
+            .filter(|at| self.alternative_calls.contains(at))
+            .collect();
+        let flow = IterFlow::with_callees(
+            self.shape,
+            self.cx,
+            &self.types,
+            Roots::Summary,
+            callees,
+            &one_of_calls,
+        );
         let it = param_iteration(self.shape, &flow);
         self.summary.consumes_params = it.consumes;
         self.summary.unconditional_forwards = it.unconditional;
@@ -6699,16 +6714,20 @@ impl<'a> Extractor<'a> {
         if self.project_calls.is_empty() {
             return;
         }
-        let by_dst: FxHashMap<VarId, usize> = self
-            .project_calls
-            .iter()
-            .enumerate()
+        // The project calls by the result each defines: the targets of a call of one of several
+        // callables share one.
+        let mut by_dst: Vec<(VarId, usize)> = (self.project_calls.iter().enumerate())
             .map(|(i, c)| (c.dst, i))
             .collect();
+        by_dst.sort_unstable();
         let calls_in = |roots: &[VarId]| -> Vec<usize> {
-            roots
-                .iter()
-                .filter_map(|r| by_dst.get(r).copied())
+            (roots.iter())
+                .flat_map(|r| {
+                    let from = by_dst.partition_point(|(d, _)| d < r);
+                    (by_dst[from..].iter())
+                        .take_while(move |(d, _)| d == r)
+                        .map(|&(_, c)| c)
+                })
                 .collect()
         };
         // Where each call's result is iterated.
@@ -6740,7 +6759,7 @@ impl<'a> Extractor<'a> {
             }
         }
         if self.opt_in.iterations {
-            let results: FxHashSet<VarId> = by_dst.keys().copied().collect();
+            let results: FxHashSet<VarId> = by_dst.iter().map(|&(d, _)| d).collect();
             let held = iterations::held_results(f, &flow, &results, plain);
             for call in &self.project_calls {
                 if held.contains(&call.dst) {
@@ -6778,7 +6797,13 @@ impl<'a> Extractor<'a> {
                     if !site.is_awaited {
                         let depth = self.shape.loop_depth(bb.id);
                         extra.push((
-                            role_site(site, SiteRole::Call, inst.span, depth, Some((true, false))),
+                            role_site(
+                                site,
+                                SiteRole::Call,
+                                inst.span,
+                                depth,
+                                Some((true, false, false)),
+                            ),
                             Some((bb.id, index)),
                         ));
                     }
@@ -6838,7 +6863,13 @@ impl<'a> Extractor<'a> {
                             iterated: false,
                             returned: false,
                         };
-                        let flags = Some((x_site.is_awaited, x_site.drives_coroutine_manually));
+                        // The callees of `x` iterate the result where `x`'s call runs their
+                        // bodies: awaited, driven or entered as it is.
+                        let flags = Some((
+                            x_site.is_awaited,
+                            x_site.drives_coroutine_manually,
+                            x_site.enters_result,
+                        ));
                         extra.push((
                             role_site(y_site, role, x_site.span, x_site.loop_depth, flags),
                             Some(call.at),
@@ -15973,16 +16004,16 @@ fn entering_operands(
 }
 
 /// Another site of the callees of the call site `site`, for a use of the object the call
-/// returns (`SiteRole`): at `span` and loop depth `depth`, awaited and driven as `flags` says
-/// (the use is no call of the callees themselves).
+/// returns (`SiteRole`): at `span` and loop depth `depth`, awaited, driven and entered as `flags`
+/// says (the use is no call of the callees themselves).
 fn role_site(
     site: &CallSite,
     role: SiteRole,
     span: Span,
     depth: u16,
-    flags: Option<(bool, bool)>,
+    flags: Option<(bool, bool, bool)>,
 ) -> CallSite {
-    let (is_awaited, drives) = flags.unwrap_or((false, false));
+    let (is_awaited, drives, enters_result) = flags.unwrap_or((false, false, false));
     let runs_bodies_here = matches!(role, SiteRole::Iterate | SiteRole::Call);
     CallSite {
         caller: site.caller.clone(),
@@ -15993,7 +16024,7 @@ fn role_site(
         recv_is_self: site.recv_is_self,
         recv_is_super: site.recv_is_super,
         drives_coroutine_manually: drives,
-        enters_result: false,
+        enters_result,
         constructs: None,
         role,
         returned: None,

@@ -347,7 +347,7 @@ fn class_body_names(
     let dataclass = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
     // The `__init__` a stdlib `@dataclass` generates stores each field it takes: `init` left on,
     // and no `__init__` of the class's own, which it would keep.
-    let generated_init = dataclass.as_deref().is_some_and(init_left_on)
+    let generated_init = (dataclass.as_ref()).is_some_and(|a| a.flag("init", true) == Some(true))
         && !bindings.contains_key("__init__")
         && !decls
             .functions

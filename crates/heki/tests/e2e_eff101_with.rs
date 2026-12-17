@@ -255,3 +255,131 @@ async def aentered():
         ]
     );
 }
+
+/// A call runs the body of a `contextmanager` generator where the caller enters its manager, also
+/// when the name has two definitions (the plain one runs its body at the call, unless both make
+/// a manager), when the callee is one of several callables (`(slow if flag else
+/// quiet.manager)()`, a fallback defined where an import fails), and for a generator handed to
+/// the entered manager, whose body iterates it. Managers the caller only returns run nothing
+/// there.
+#[test]
+fn a_context_manager_body_runs_where_any_of_its_callees_is_entered() {
+    let p = Project::new("eff101_contextmanager_callees");
+    let source = r#"import time
+from contextlib import contextmanager
+
+try:
+    from vendored import transaction
+except ImportError:
+
+    @contextmanager
+    def transaction():
+        time.sleep(1)
+        yield
+
+
+@contextmanager
+def make():
+    time.sleep(1)
+    yield
+
+
+def make():
+    time.sleep(1)
+
+
+@contextmanager
+def twice():
+    time.sleep(1)
+    yield
+
+
+@contextmanager
+def twice():
+    time.sleep(1)
+    yield
+
+
+@contextmanager
+def slow():
+    time.sleep(1)
+    yield
+
+
+class Quiet:
+    @contextmanager
+    def manager(self):
+        yield
+
+    def pages(self):
+        yield 2
+
+
+quiet = Quiet()
+
+
+def rows():
+    time.sleep(1)
+    yield 1
+
+
+@contextmanager
+def consuming(items):
+    for _ in items:
+        pass
+    yield
+
+
+async def redefined():
+    make()
+
+
+async def redefined_managers():
+    twice()
+
+
+async def either(flag):
+    with (slow if flag else quiet.manager)():
+        pass
+
+
+async def either_returned(flag):
+    return (slow if flag else quiet.manager)()
+
+
+async def fallback():
+    with transaction():
+        pass
+
+
+async def fallback_returned():
+    return transaction()
+
+
+async def consumed():
+    with consuming(rows()):
+        pass
+
+
+async def consumed_returned():
+    return consuming(rows())
+
+
+async def either_iterated(flag):
+    for _ in (rows if flag else quiet.pages)():
+        pass
+"#;
+    p.write("m.py", source);
+    let at =
+        |needle: &str| (source[..source.find(needle).unwrap()].matches('\n').count() + 1) as u64;
+    assert_eq!(
+        eff101(&p),
+        [
+            (at("    make()"), "redefined".to_owned()),
+            (at("    with (slow"), "either".to_owned()),
+            (at("    with transaction()"), "fallback".to_owned()),
+            (at("    with consuming(rows())"), "consumed".to_owned()),
+            (at("    for _ in (rows"), "either_iterated".to_owned()),
+        ]
+    );
+}
