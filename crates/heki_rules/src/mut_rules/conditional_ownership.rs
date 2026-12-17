@@ -1458,6 +1458,28 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 .map(Vec::len)
                 .sum()
         };
+        // The values whose object the function may store somewhere: the stored values and, back
+        // through phis, copies, casts, and in-place operators, the values they may be
+        // ([`Self::may_be`]), each walked once. Past the budget, every value.
+        let budget = Budget::of_function("conditional_ownership::FnCheck::share_items", self.f);
+        let mut kept: FxHashSet<VarId> = FxHashSet::default();
+        let back = |v: VarId, next: &mut Vec<VarId>| match self.shape.def(v) {
+            Def::Phi(b, i) => {
+                next.extend((self.f.block(b).phis[i as usize].incoming.iter()).map(|(_, w)| *w));
+            }
+            Def::Inst(b, i) => {
+                if let Source::Same(w) = self.source(&self.f.block(b).insts[i as usize]) {
+                    next.push(w);
+                }
+            }
+            Def::Param | Def::None => {}
+        };
+        let every = reach(&budget, stores.keys().copied(), back, |v| {
+            kept.insert(v);
+            Step::<()>::Expand
+        })
+        .is_open();
+        let kept = |v: VarId| every || kept.contains(&v);
         // An object the function makes and stores in the item alone, once.
         let alone = |v: VarId, at: BlockId| {
             let origin = self.origin(v);
@@ -1494,13 +1516,17 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             // A copy of the dict holds its items, unless it is the global's new dict.
             if let Source::Copy(ops) = self.source(inst)
                 && let Some(g) = ops.iter().find_map(|o| dict_of(*o))
-                && (inst.kind.dst()).is_none_or(|d| rebound.get(&self.shape.copy_root(d)) != Some(&g))
+                && (inst.kind.dst())
+                    .is_none_or(|d| rebound.get(&self.shape.copy_root(d)) != Some(&g))
             {
                 out.share(g, None);
             }
             let (read, key, g) = match &inst.kind {
                 InstKind::SubscriptLoad {
-                    dst, obj, key_const, ..
+                    dst,
+                    obj,
+                    key_const,
+                    ..
                 } => (Some(*dst), key_const.as_deref(), dict_of(*obj)),
                 InstKind::MethodCall {
                     dst,
@@ -1518,14 +1544,14 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                             && !container_mutator(method);
                     match dict_of(*recv) {
                         Some(g) if !reads && !plain => (None, None, Some(g)),
-                        g => (Some(*dst).filter(|_| reads), key, g.filter(|_| reads)),
+                        g => (reads.then_some(*dst), key, g.filter(|_| reads)),
                     }
                 }
                 InstKind::BinOp { lhs, rhs, .. } => (None, None, dict_of(*lhs).or(dict_of(*rhs))),
                 _ => (None, None, None),
             };
             match (g, read) {
-                (Some(g), Some(read)) if stored(read) > 0 => out.share(g, key),
+                (Some(g), Some(read)) if kept(read) => out.share(g, key),
                 (Some(g), None) => out.share(g, None),
                 _ => {}
             }
@@ -1533,8 +1559,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             // container method other than one storing its argument itself takes in its items
             // (`other.update(G)`).
             if let Some(call) = CallInst::of(&inst.kind) {
-                let project = (self.sites_at(inst.span).iter())
-                    .any(|s| !s.project_callees().is_empty());
+                let project =
+                    (self.sites_at(inst.span).iter()).any(|s| !s.project_callees().is_empty());
                 let merges = call.recv.is_some_and(|(_, m)| {
                     container_mutator(m) && !ownership::STORING_METHODS.contains(&m)
                 });

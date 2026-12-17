@@ -3391,28 +3391,28 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
         .write("pkg/filled.py", REMOVED_FILLED)
         .write("pkg/elsewhere.py", REMOVED_ELSEWHERE);
     let diags = diagnostics(&p, &["--select", "MUT112"]);
-    let (s, o) = ("pkg/hosts.py", "pkg/elsewhere.py");
+    let (s, f, o) = ("pkg/hosts.py", "pkg/filled.py", "pkg/elsewhere.py");
     assert_eq!(
         found(&diags),
         vec![
             d(o, 9, "add_host_elsewhere", "hosts"),
+            d(f, 16, "build", "hosts"),
+            d(f, 28, "render", "hosts"),
+            d(f, 42, "refill", "hosts"),
+            d(f, 62, "refill_kept", "hosts"),
+            d(f, 79, "add_batched", "hosts"),
+            d(f, 92, "add_defaulted", "hosts"),
             d(s, 106, "popped_first", "hosts"),
             d(s, 112, "other_key", "hosts"),
             d(s, 119, "one_branch", "hosts"),
             d(s, 124, "popped_after", "hosts"),
             d(s, 150, "add_mixed", "hosts"),
             d(s, 160, "add_wrapped", "hosts"),
-            d(s, 172, "rotate", "hosts"),
-            d(s, 179, "archive", "hosts"),
-            d(s, 193, "build", "hosts"),
-            d(s, 205, "render", "hosts"),
-            d(s, 227, "flush", "hosts"),
-            d(s, 245, "flush_bound", "hosts"),
-            d(s, 259, "refill", "hosts"),
-            d(s, 266, "rollover", "hosts"),
-            d(s, 286, "refill_kept", "hosts"),
-            d(s, 303, "add_batched", "hosts"),
-            d(s, 316, "add_defaulted", "hosts"),
+            d(s, 169, "rotate", "hosts"),
+            d(s, 176, "archive", "hosts"),
+            d(s, 198, "flush", "hosts"),
+            d(s, 216, "flush_bound", "hosts"),
+            d(s, 223, "rollover", "hosts"),
         ],
         "{diags:#?}"
     );
@@ -3877,7 +3877,17 @@ fn mut112_keeps_a_cached_object_another_function_of_the_module_may_hold() {
     assert_eq!(
         found(&diags),
         vec![
-            d(s, 0, "update_given", "items"),
+            d(s, 20, "update_given", "items"),
+            d(s, 55, "process_merged", "items"),
+            d(s, 72, "process_joined", "items"),
+            d(s, 103, "archive_cast", "items"),
+            d(s, 128, "update_keyed", "items"),
+            d(s, 149, "update_snapped", "items"),
+            d(s, 170, "update_mirrored", "items"),
+            d(s, 211, "update_read", "items"),
+            d(s, 227, "update_settings", "items"),
+            d(s, 243, "update_seeded", "items"),
+            d(s, 263, "update_helped", "items"),
         ],
         "{diags:#?}"
     );
