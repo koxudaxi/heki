@@ -8805,6 +8805,20 @@ fn steps_contract_extensions() -> Vec<Step> {
             ("pkg/chain_low.py", "MUT204"),
         ]),
         Step::new(
+            "a line above the call of the writers in the module between moves the call their reports name",
+            vec![Action::Save("pkg/chain_mid.py", format!("# relay\n{CHAIN_MID}"))],
+        )
+        .present(&[
+            ("pkg/chain_low.py", "MUT201"),
+            ("pkg/chain_low.py", "MUT203"),
+            ("pkg/chain_low.py", "MUT204"),
+        ]),
+        Step::new(
+            "the line goes again",
+            vec![save("pkg/chain_mid.py", CHAIN_MID)],
+        )
+        .present(&[("pkg/chain_low.py", "MUT201")]),
+        Step::new(
             "only the allowed caller is left two modules above",
             vec![save("pkg/chain_top.py", CHAIN_TOP)],
         )

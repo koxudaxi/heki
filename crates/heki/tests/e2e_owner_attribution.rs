@@ -1172,3 +1172,321 @@ fn the_code_of_a_class_statement_the_module_body_runs_is_the_classs() {
         outside_class(&[(34, "MUT203", "<module>")])
     );
 }
+
+const NAMED_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204"]
+
+[[tool.heki.write-owners]]
+name = "order-status"
+targets = ["shop.core.models.Order.status"]
+allowed-writers = ["shop.core.store.Store.*"]
+
+[[tool.heki.read-owners]]
+name = "order-total"
+targets = ["shop.core.models.Order.total"]
+allowed-readers = ["shop.core.store.Store.*"]
+
+[[tool.heki.call-owners]]
+name = "refunds"
+targets = ["shop.core.payments.pay_back"]
+allowed-callers = ["shop.core.store.Store.*"]
+
+[[tool.heki.write-owners]]
+name = "order-note"
+targets = ["shop.core.models.Order.note"]
+forbidden-writers = ["shop.core.notes.*"]
+"#;
+
+const NAMED_STORE: &str = r#"from shop.core.models import Order
+from shop.core.payments import pay_back
+
+
+class Store:
+    def pay(self, order: Order) -> None:
+        archive(order)
+        reopen(order)
+        void(order)
+
+    def refund(self, order: Order) -> int:
+        set_status(order, "refunded")
+        issue_refund(order)
+        return total_of(order) + quote(order)
+
+
+def set_status(order: Order, status: str) -> None:
+    order.status = status
+
+
+def archive(order: Order) -> None:
+    order.status = "archived"
+
+
+def reopen(order: Order) -> None:
+    order.status = "open"
+
+
+def void(order: Order) -> None:
+    order.status = "void"
+
+
+def total_of(order: Order) -> int:
+    return order.total
+
+
+def issue_refund(order: Order) -> None:
+    pay_back(1)
+
+
+def quote(order: Order) -> int:
+    return _peek(order)
+
+
+def _peek(order: Order) -> int:
+    return order.total
+"#;
+
+const NAMED_VIEWS: &str = r#"from shop.core.models import Order
+from shop.core.notes import scribble
+from shop.core.store import issue_refund, quote, reopen, set_status, total_of, void
+
+
+def cancel(order: Order) -> int:
+    set_status(order, "cancelled")
+    issue_refund(order)
+    scribble(order)
+    return total_of(order) + quote(order)
+
+
+def hold(order: Order) -> None:
+    reopen(order)
+    void(order)
+
+
+def resume(order: Order) -> None:
+    reopen(order)
+    void(order)
+
+
+def drop(order: Order) -> None:
+    void(order)
+"#;
+
+const NAMED_BATCH: &str = r#"from shop.core.models import Order
+from shop.core.store import archive
+
+
+def bulk(order: Order) -> None:
+    archive(order)
+
+
+def nightly(order: Order) -> None:
+    bulk(order)
+
+
+def weekly(order: Order) -> None:
+    bulk(order)
+"#;
+
+fn named_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pyproject.toml", NAMED_CONFIG)
+        .write("shop/__init__.py", "")
+        .write("shop/core/__init__.py", "")
+        .write("shop/web/__init__.py", "")
+        .write(
+            "shop/core/models.py",
+            "class Order:\n    def __init__(self, total: int) -> None:\n        self.total = total\n        self.status = \"new\"\n        self.note = \"\"\n",
+        )
+        .write(
+            "shop/core/payments.py",
+            "def pay_back(amount: int) -> None:\n    print(amount)\n",
+        )
+        .write(
+            "shop/core/notes.py",
+            "from shop.core.models import Order\n\n\ndef scribble(order: Order) -> None:\n    order.note = \"seen\"\n",
+        )
+        .write("shop/core/store.py", NAMED_STORE)
+        .write("shop/web/views.py", NAMED_VIEWS)
+        .write("shop/web/batch.py", NAMED_BATCH);
+    p
+}
+
+#[test]
+fn a_report_made_by_callers_outside_the_owners_names_them() {
+    // A helper of the owners is reported once a function outside them calls it. The report names
+    // the callers of the helper whose paths of calls start outside the owners (the first two and
+    // how many more), at their call of the helper, and lists the calls of such a path as related
+    // locations. A `forbidden-*` contract judges the function itself and names none.
+    let p = named_project("attribution_named_callers");
+    let status = "outside the write owners of `order-status`";
+    let total = "outside the read owners of `order-total`";
+    assert_eq!(
+        reports(&p),
+        vec![
+            report(
+                "shop/core/notes.py",
+                5,
+                5,
+                "MUT201",
+                "`scribble` writes `shop.core.models.Order.note` (by attribute) inside the forbidden writers of `order-note`"
+            ),
+            report(
+                "shop/core/store.py",
+                18,
+                5,
+                "MUT201",
+                &format!(
+                    "`set_status` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.cancel` (line 7), which is not an owner"
+                )
+            ),
+            // `bulk` is the caller on both paths, from `nightly` and from `weekly`.
+            report(
+                "shop/core/store.py",
+                22,
+                5,
+                "MUT201",
+                &format!(
+                    "`archive` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.batch.bulk` (line 6), which is not an owner"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                26,
+                5,
+                "MUT201",
+                &format!(
+                    "`reopen` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.hold` (line 14) and `shop.web.views.resume` (line 19), which are not owners"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                30,
+                5,
+                "MUT201",
+                &format!(
+                    "`void` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.drop` (line 24), `shop.web.views.hold` (line 15), and 1 more, which are not owners"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                34,
+                12,
+                "MUT203",
+                &format!(
+                    "`total_of` reads `shop.core.models.Order.total` (by attribute) {total}: called from `shop.web.views.cancel` (line 10), which is not an owner"
+                )
+            ),
+            report(
+                "shop/core/store.py",
+                38,
+                5,
+                "MUT204",
+                "`issue_refund` calls `shop.core.payments.pay_back` outside the call owners of `refunds`: called from `shop.web.views.cancel` (line 8), which is not an owner"
+            ),
+            // The report of the private helper's read at its caller names that caller's callers.
+            report(
+                "shop/core/store.py",
+                42,
+                12,
+                "MUT203",
+                &format!(
+                    "`quote` reads `shop.core.models.Order.total` (by attribute) via `shop.core.store._peek` {total}: called from `shop.web.views.cancel` (line 10), which is not an owner"
+                )
+            ),
+        ]
+    );
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let related = |qualname: &str| -> Vec<(String, u64, String)> {
+        let d = (diags.iter())
+            .find(|d| d["qualname"] == qualname)
+            .unwrap_or_else(|| panic!("no report of {qualname}: {stdout}"));
+        (d["related"].as_array().unwrap().iter())
+            .map(|r| {
+                (
+                    r["path"].as_str().unwrap().replace('\\', "/"),
+                    r["line"].as_u64().unwrap(),
+                    r["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let hop = |path: &str, line: u64, message: &str| (path.to_owned(), line, message.to_owned());
+    assert_eq!(
+        related("set_status"),
+        [hop(
+            "shop/web/views.py",
+            7,
+            "`cancel` calls `shop.core.store.set_status`"
+        )]
+    );
+    assert_eq!(
+        related("archive"),
+        [
+            hop(
+                "shop/web/batch.py",
+                10,
+                "`nightly` calls `shop.web.batch.bulk`"
+            ),
+            hop(
+                "shop/web/batch.py",
+                6,
+                "`bulk` calls `shop.core.store.archive`"
+            ),
+        ]
+    );
+    assert_eq!(
+        related("quote"),
+        [
+            hop(
+                "shop/core/store.py",
+                42,
+                "`quote` calls `shop.core.store._peek`"
+            ),
+            hop(
+                "shop/web/views.py",
+                10,
+                "`cancel` calls `shop.core.store.quote`"
+            ),
+        ]
+    );
+    assert_eq!(related("scribble"), []);
+    // A run over the files of the calls shows the reports they cause.
+    let (code, stdout, stderr) = p.check(&[
+        "--touched",
+        "shop/web/batch.py",
+        "--output-format",
+        "concise",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let shown: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT")).collect();
+    assert_eq!(shown.len(), 1, "{stdout}");
+    assert!(
+        shown[0].starts_with("shop/core/store.py:22:5: MUT201"),
+        "{stdout}"
+    );
+    // SARIF lists the calls with the places of the contract.
+    let (_, stdout, _) = p.check(&["--output-format", "sarif"]);
+    let sarif: Value = serde_json::from_str(&stdout).unwrap();
+    let result = (sarif["runs"][0]["results"].as_array().unwrap().iter())
+        .find(|r| {
+            r["message"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("`set_status`")
+        })
+        .unwrap();
+    let places: Vec<(&str, u64)> = (result["relatedLocations"].as_array().unwrap().iter())
+        .map(|l| {
+            let at = &l["physicalLocation"];
+            (
+                at["artifactLocation"]["uri"].as_str().unwrap(),
+                at["region"]["startLine"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(places[0], ("shop/web/views.py", 7), "{result:#}");
+}

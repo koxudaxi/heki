@@ -3945,7 +3945,8 @@ fn walk_callers(
     let mut entering = FxHashSet::default();
     let mut first = Some(first);
     let mut i = 0;
-    while i < states.len() {
+    // Without `names`, the walk stops after the state where a path starts outside.
+    while i < states.len() && (names || outside.is_none()) {
         let (callee, facts, obj) = (states[i].func.clone(), states[i].facts, states[i].obj);
         let mut callers = callers_of(cx.index, sites, &callee, facts);
         if let Some(first) = first.take() {
@@ -3953,11 +3954,8 @@ fn walk_callers(
         }
         if callers.is_empty() {
             // A function without project callers, outside every allowed context.
-            if !names {
-                return Some(Entering::default());
-            }
             let found = outside.get_or_insert_default();
-            if i > 0 {
+            if names && i > 0 {
                 found.add(&mut entering, calls_down(&states, i));
             }
         }
@@ -3966,16 +3964,16 @@ fn walk_callers(
             if allowance.is_lexical() && caller_obj == 0 {
                 return Some(Entering::default());
             }
-            let above = Above {
+            let above = |facts| Above {
                 func: c.caller.clone(),
-                facts: c.into,
+                facts,
                 obj: caller_obj,
                 calls: Some((i, c.path, c.site.span)),
             };
             // A function returning the object does not run what iterating it runs.
             if c.into == Facts::Result {
                 if visited.insert((c.caller.clone(), Facts::Result, caller_obj)) {
-                    states.push(above);
+                    states.push(above(Facts::Result));
                 }
                 continue;
             }
@@ -3988,19 +3986,19 @@ fn walk_callers(
             } else if initializes_itself(cx, c.caller, family, caller_obj) {
                 allowed_contexts = true;
             } else if is_initializer(c.caller) {
-                if !names {
-                    return Some(Entering::default());
+                let found = outside.get_or_insert_default();
+                if names {
+                    let call = CallHop {
+                        caller: c.caller.clone(),
+                        callee: callee.fqn(),
+                        span: c.site.span,
+                        path: c.path.to_path_buf(),
+                    };
+                    let hops = std::iter::once(call).chain(calls_down(&states, i));
+                    found.add(&mut entering, hops.collect());
                 }
-                let call = CallHop {
-                    caller: c.caller.clone(),
-                    callee: callee.fqn(),
-                    span: c.site.span,
-                    path: c.path.to_path_buf(),
-                };
-                let hops = std::iter::once(call).chain(calls_down(&states, i));
-                (outside.get_or_insert_default()).add(&mut entering, hops.collect());
             } else if visited.insert((c.caller.clone(), c.into, caller_obj)) {
-                states.push(above);
+                states.push(above(c.into));
             }
         }
         i += 1;
