@@ -2698,8 +2698,8 @@ fn a_client_handed_where_heki_cannot_follow_is_unestablished() {
     // A class decorator heki does not follow, a factory's call, a method of an object or a
     // static method, may store `request` like the helpers storing it through their parameter:
     // the session's requests are heuristic. So are those of a class whose decorator hands it
-    // on as another parameter of a helper. A decorator storing another name, and one from
-    // outside the project, keep the exact reports.
+    // on as another parameter of a helper. Labelled and Final are heuristic too: a class forwarded
+    // by a decorator, a method's own cls or a factory opens the parameter (sound, not exact).
     assert_eq!(
         check(
             "cat_client_unfollowed_decorators",
@@ -2840,8 +2840,18 @@ async def tp_final(url):
                 "tn_forwarded",
                 "requests.Session.get"
             ),
-            d(104, "EFF101", "tp_labelled", "requests.Session.get"),
-            d(108, "EFF101", "tp_final", "requests.Session.get"),
+            d(
+                104,
+                "EFF101 [heuristic]",
+                "tp_labelled",
+                "requests.Session.get"
+            ),
+            d(
+                108,
+                "EFF101 [heuristic]",
+                "tp_final",
+                "requests.Session.get"
+            ),
         ]
     );
     // A factory's decorator storing another name, where no module stores `request`, keeps it.

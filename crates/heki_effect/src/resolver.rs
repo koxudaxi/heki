@@ -928,6 +928,26 @@ pub struct StoresElsewhere {
     /// name on any class or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_callables: BTreeSet<String>,
+    /// Those of them a function of its own that is no method stores through its own parameter
+    /// instead, as `(function, position, name)`: such a store binds on the classes the project's
+    /// class decorators and calls of the function hand the parameter by name
+    /// ([`ProjectDecls::hooked_class`]), and on any class where those are not all its uses
+    /// ([`ProjectDecls::callable_stored_untyped`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub param_callables: BTreeSet<(String, u8, String)>,
+    /// The parameters a function that is no method stores an attribute of
+    /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a project
+    /// class by its name, or leaves their default or binds through an unpacking, as
+    /// `(function, position)`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_unknown: BTreeSet<(String, u8)>,
+    /// The project functions that are no methods and store through a parameter
+    /// ([`FunctionDecl::stores_on_params`]) its code reads otherwise than as the callee of a
+    /// call (`partial(install, cls)`, `patch = staticmethod(install)`) or decorates, and the
+    /// project modules it reads otherwise than for a member (`setup(hooks)`): code heki does not
+    /// follow may call such a function, or one of such a module, with anything.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub escaped: BTreeSet<String>,
     /// Those of them it stores through a global of a project module, by the global's fqn
     /// (`api.service.fetch = fake`, `setattr(service, "fetch", fake)` after
     /// `from api import service`): what a global holds is decided after the stores, so the
@@ -2103,6 +2123,10 @@ pub struct FunctionDecl {
     /// The parameters of enclosing functions a nested scope reads through its closure cells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_params: Option<Box<CapturedParams>>,
+    /// The parameters (bit `i < 64`) the function stores an attribute of by name, or through
+    /// `setattr` (`cls.get = quiet`), whose calls [`StoresElsewhere::handed_unknown`] notes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stores_on_params: u64,
     /// The parameters (bit `i`; a nested scope's captured ones at their positions) whose value
     /// the function calls on its own thread, itself, in a nested function it calls, or through
     /// a function it hands the value to ([`handed::complete`]): a call binding one to a known
@@ -2127,6 +2151,42 @@ pub struct FunctionDecl {
     /// module's function of the name there. Sorted, each once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls_members: Option<Box<[CalledMember]>>,
+}
+
+/// [`FunctionDecl::stores_on_params`] of `f`: the parameters an attribute store or a `setattr`
+/// call of its body has as its object, unchanged. Only those of functions that are no methods
+/// are read.
+fn stores_on_params(f: &IrFunction) -> u64 {
+    if f.owner_class_qualname.is_some() || f.params.is_empty() {
+        return 0;
+    }
+    let shape = FnShape::new(f);
+    let param = |v: VarId| {
+        let root = shape.copy_root(v);
+        (f.params.iter().take(64)).position(|p| p.var == root)
+    };
+    let setattr = |callee: VarId| match shape.inst(shape.copy_root(callee)).map(|i| &i.kind) {
+        Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
+            name == "setattr"
+        }
+        _ => false,
+    };
+    let mut mask = 0u64;
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let obj = match &inst.kind {
+            InstKind::AttrStore { obj, .. } => Some(*obj),
+            InstKind::Call {
+                callee_var: Some(callee),
+                args,
+                ..
+            } if setattr(*callee) => args.first().copied(),
+            _ => None,
+        };
+        if let Some(k) = obj.and_then(param) {
+            mask |= 1u64 << k;
+        }
+    }
+    mask
 }
 
 /// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
@@ -14465,6 +14525,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             awaits_params: 0,
             handing: None,
             passes_params: 0,
+            stores_on_params: stores_on_params(f),
             calls_members: None,
         };
         if !is_overload(f) {
