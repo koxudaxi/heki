@@ -6648,7 +6648,10 @@ impl<'a> Reach<'a> {
                 _ => String::new(),
             };
             let name = effect_name(*effect);
-            let message = forbids(format!("`{}` reaches {name} (`{sink}`{via})", key.qualname));
+            // The report spells the effect as the `forbid` token naming it alone does
+            // (`blocking-db`), and the baseline key keeps its catalog name (`blocking_db`).
+            let token = name.replace('_', "-");
+            let message = forbids(format!("`{}` reaches {token} (`{sink}`{via})", key.qualname));
             let chain: Vec<&CallHop> = found.chain.iter().collect();
             emit(
                 found,
