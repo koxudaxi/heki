@@ -2375,8 +2375,9 @@ pub fn contract_roles<'a>(
     ContractRoles::new(&cx)
 }
 
-/// The entries of the contracts of `env`'s configuration that match nothing in the files of
-/// `index` (`heki check`, `heki recommend`), whose declarations are `decls`
+/// The entries of the contracts of `env`'s configuration, and the scopes of its inline-suppression
+/// allow tables, that match nothing in the files of `index` (`heki check`, `heki recommend`), whose
+/// declarations are `decls`
 /// ([`project::Indexed::decls`]).
 pub fn unmatched_entries(
     env: &project::ProjectEnv,
@@ -2386,7 +2387,9 @@ pub fn unmatched_entries(
 ) -> Result<Vec<unmatched::UnmatchedEntry>, RuleConfigError> {
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
-    unmatched::unmatched_entries(&cx)
+    let mut found = unmatched::unmatched_entries(&cx)?;
+    unmatched::place_inline_scopes(&mut found, &env.root, env.config_file.as_deref());
+    Ok(found)
 }
 
 /// The `import-boundaries` contracts of `env`'s configuration whose walks leave importers of the

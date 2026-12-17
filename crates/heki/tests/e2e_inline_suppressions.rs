@@ -275,6 +275,41 @@ class Store:
     assert_eq!(lines(&scoped("\"pkg.*\"")), [0; 0]);
 }
 
+/// A `scopes` entry that names nothing allows the comments nowhere. It is reported as a contract
+/// entry that names nothing is: a warning at the entry, from a pattern or a table, which
+/// `unmatched-contract-entries` makes an error. An entry naming code says nothing.
+#[test]
+fn a_scope_that_names_nothing_is_reported() {
+    let source = "class Store:\n    def put(self):\n        return 1  # noqa: E501\n";
+    let run = |lint: &str, scopes: &str| {
+        let lint = format!(
+            "{lint}[tool.heki.lint.inline-suppressions]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"linters\"]\nscopes = [{scopes}]\n"
+        );
+        let p = project("inline_scopes_unmatched", &lint, &[("pkg/repo.py", source)]);
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        let notes = (stderr.lines())
+            .filter(|l| l.contains("names no"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        (code, notes, format!("{stdout}{stderr}"))
+    };
+    let (code, notes, out) = run("", "\"repo\", \"Store.put\", { modules = [\"pkg.gone\"] }");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        notes,
+        [
+            "warning: `scopes` entry `repo` of `lint.inline-suppressions.allow` (from pyproject.toml:10) names no function or method in the analyzed files",
+            "warning: `scopes` entry `{ modules = [\"pkg.gone\"] }` of `lint.inline-suppressions.allow` (from pyproject.toml:10) names no module in the analyzed files",
+        ],
+        "{out}"
+    );
+    let (code, notes, out) = run("unmatched-contract-entries = \"error\"\n", "\"repo\", \"Store.put\"");
+    assert_eq!((code, notes.len()), (1, 1), "{out}");
+    assert!(notes[0].starts_with("error: `scopes` entry `repo`"), "{out}");
+    let (code, notes, out) = run("", "\"pkg.repo\", \"Store\"");
+    assert_eq!((code, notes.len()), (0, 0), "{out}");
+}
+
 /// A function table in `scopes` holds what it selects with what is nested in it, as in a
 /// contract's `allowed-*` entries: every function of a module but its body, the code of the
 /// functions a glob names in several modules, and its `exclude` taken out again at any depth.
