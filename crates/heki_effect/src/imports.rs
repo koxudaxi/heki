@@ -10,6 +10,7 @@ mod circular;
 mod cuts;
 mod distributions;
 mod handlers;
+mod imported;
 mod loading;
 
 pub use circular::CircularFailure;
@@ -17,6 +18,7 @@ pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions};
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
+pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 
 use crate::resolver::{FromImport, ProjectDecls, resolve_relative_module};
@@ -1064,6 +1066,35 @@ fn tests_truth(shape: &FnShape<'_>, b: &BasicBlock) -> bool {
 }
 
 /// The site of the import `statement` of `input`, placed `at`.
+/// The level and the module an import statement names: `a.b` of `import a.b`, and `.a` of `from
+/// .a import b`.
+fn module_part(imp: &heki_semantic::ModuleImport) -> (u32, Option<&str>) {
+    if imp.is_from {
+        (imp.level, imp.module.as_deref())
+    } else {
+        (0, Some(imp.imported_name.as_str()))
+    }
+}
+
+/// The module the import statement `imp` of the module `input` names, made absolute: `a.b` of
+/// `import a.b` and of `from a.b import c`, the package of `from . import c`. `None` for a
+/// relative import climbing past its top-level package, which raises, and for the root package
+/// of a project that is one, which heki names no module.
+pub(crate) fn statement_module(
+    input: &ModuleInput<'_>,
+    imp: &heki_semantic::ModuleImport,
+) -> Option<String> {
+    let (level, module) = module_part(imp);
+    resolve_relative_module(
+        &input.module_name,
+        input.is_package,
+        level,
+        module,
+        input.root_is_package,
+    )
+    .filter(|m| !m.is_empty())
+}
+
 fn statement_site(
     input: &ModuleInput<'_>,
     placements: &Placements<'_>,
@@ -1074,18 +1105,15 @@ fn statement_site(
 ) -> ImportSite {
     let runner = placements.runners[at.runner];
     let (level, module, form, in_type_checking) = match statement {
-        Statement::Import(imp) if imp.is_from => (
-            imp.level,
-            imp.module.as_deref(),
-            ImportForm::From(imp.imported_name.clone()),
-            imp.in_type_checking,
-        ),
-        Statement::Import(imp) => (
-            0,
-            Some(imp.imported_name.as_str()),
-            ImportForm::Import,
-            imp.in_type_checking,
-        ),
+        Statement::Import(imp) => {
+            let (level, module) = module_part(imp);
+            let form = if imp.is_from {
+                ImportForm::From(imp.imported_name.clone())
+            } else {
+                ImportForm::Import
+            };
+            (level, module, form, imp.in_type_checking)
+        }
         Statement::Star(star) => (
             star.level,
             star.module.as_deref(),

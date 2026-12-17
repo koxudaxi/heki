@@ -4564,6 +4564,303 @@ fn a_write_to_the_output_makes_the_function_impure() {
     assert_eq!(code, 0, "{out}\n{err}");
 }
 
+const IMPORTING_RUN: &str = r#"import importlib
+import importlib.util
+from typing import TYPE_CHECKING
+try:
+    import ujson
+except ImportError:
+    ujson = None
+
+
+def load(name):
+    return importlib.import_module(name)
+
+
+def load_plugin(name):
+    return importlib.import_module(f"pkg.plugins.{name}")
+
+
+def load_spec(spec):
+    return __import__(spec["module"])
+
+
+def load_default(name="toy_default"):
+    return importlib.import_module(name)
+
+
+def find(name):
+    return importlib.util.find_spec(name)
+
+
+def local_imports():
+    import json.decoder
+    from pkg import helpers
+    from . import helpers as again
+    return json.decoder, helpers, again
+
+
+def typed_only():
+    if TYPE_CHECKING:
+        import toy_never
+    return None
+
+
+if ujson is not None:
+    def parse(text):
+        import ujson as fast
+        return fast.loads(text)
+else:
+    def parse(text):
+        import json
+        return json.loads(text)
+
+
+def load_prefixed(name):
+    return importlib.import_module(f"toy_{name}")
+
+
+def load_level(name):
+    return __import__(name, globals(), locals(), [], 1)
+
+
+def walk_a(name, depth):
+    import toy_a
+    if depth:
+        return walk_b(name, depth - 1)
+    return importlib.import_module(name)
+
+
+def walk_b(name, depth):
+    import toy_b
+    return walk_a(name, depth)
+"#;
+
+const IMPORTING_USE: &str = r#"from concurrent.futures import ProcessPoolExecutor
+
+from pkg import run
+
+
+def start():
+    return run.load("toy_pets")
+
+
+def through(module_name):
+    return run.load(module_name)
+
+
+def start_through():
+    return through("toy_cats")
+
+
+def computed(names):
+    return run.load(names[0])
+
+
+def relative():
+    return run.load(".toy_rel")
+
+
+def in_pool():
+    with ProcessPoolExecutor() as ex:
+        return ex.submit(run.load, "toy_far").result()
+
+
+def plugin():
+    return run.load_plugin("csv")
+
+
+def defaulted():
+    return run.load_default()
+
+
+def twice():
+    through("toy_twice")
+    return run.load("toy_twice")
+
+
+def walk():
+    return run.walk_a("toy_c", 2)
+"#;
+
+/// Each module of `imports` as `name by at [chain] keys`, the name being the module, `<param>`,
+/// or `?`.
+fn imported(v: &Value) -> Vec<String> {
+    (v["imports"]["modules"].as_array().unwrap().iter())
+        .map(|m| {
+            let name = match (m["module"].as_str(), m["param"].as_str()) {
+                (Some(module), _) => module.to_owned(),
+                (None, Some(param)) => format!("<{param}>"),
+                (None, None) => "?".to_owned(),
+            };
+            let at = format!("{}:{}", m["at"]["path"].as_str().unwrap(), m["at"]["line"]);
+            let chain: Vec<String> = (hops(&m["chain"]).into_iter())
+                .map(|(line, calls)| format!("{line} {calls}"))
+                .collect();
+            format!(
+                "{name} by {} at {at} [{}] {}",
+                m["by"].as_str().unwrap(),
+                chain.join(", "),
+                strings(&m["keys"]).join(" ")
+            )
+        })
+        .collect()
+}
+
+/// The modules a function may import when it runs: its own `import` statements and calls
+/// importing by name, and those of the functions its calls run, a module a parameter names as
+/// each call passes it. Neither an effect nor a reason for `impure`.
+#[test]
+fn imports_list_the_modules_a_function_and_its_calls_import() {
+    let p = Project::new("inspect_imported_modules");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/plugins/__init__.py", "")
+        .write("pkg/helpers.py", "VALUE = 1\n")
+        .write("pkg/run.py", IMPORTING_RUN)
+        .write("pkg/use.py", IMPORTING_USE);
+    let load = report(&p, "pkg.run.load");
+    assert_eq!(
+        imported(&load),
+        ["<name> by importlib.import_module at pkg/run.py:11 [] "]
+    );
+    assert_eq!(load["imports"]["more"], json!(false));
+    assert_eq!(load["purity"]["verdict"], json!("pure"), "{load:#}");
+    assert_eq!(load["effects"], json!([]));
+    assert_eq!(
+        imported(&report(&p, "pkg.run.load_plugin")),
+        [
+            "pkg.plugins.* by importlib.import_module at pkg/run.py:15 [] pkg pkg.plugins pkg.plugins.*"
+        ]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.run.load_prefixed")),
+        ["toy_* by importlib.import_module at pkg/run.py:54 [] toy_*"]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.run.load_spec")),
+        ["? by builtins.__import__ at pkg/run.py:19 [] "]
+    );
+    // A statement in a function names its module, a `from` import the package it names, a
+    // relative one made absolute.
+    let local = report(&p, "pkg.run.local_imports");
+    assert_eq!(
+        imported(&local),
+        [
+            "json.decoder by import at pkg/run.py:31 [] json json.decoder",
+            "pkg by import at pkg/run.py:32 [] pkg",
+        ]
+    );
+    assert_eq!(local["purity"]["verdict"], json!("pure"), "{local:#}");
+    // Both definitions of one name.
+    assert_eq!(
+        imported(&report(&p, "pkg.run.parse")),
+        [
+            "json by import at pkg/run.py:49 [] json",
+            "ujson by import at pkg/run.py:45 [] ujson",
+        ]
+    );
+    for silent in ["pkg.run.find", "pkg.run.typed_only", "pkg.use.in_pool"] {
+        assert_eq!(
+            imported(&report(&p, silent)),
+            Vec::<String>::new(),
+            "{silent}"
+        );
+    }
+    // A caller passing a constant names the module, one passing its own parameter hands it on,
+    // and one passing a computed value or a relative name leaves it unknown.
+    assert_eq!(
+        imported(&report(&p, "pkg.use.start")),
+        ["toy_pets by importlib.import_module at pkg/run.py:11 [7 pkg.run.load] toy_pets"]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.use.through")),
+        ["<module_name> by importlib.import_module at pkg/run.py:11 [11 pkg.run.load] "]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.use.start_through")),
+        [
+            "toy_cats by importlib.import_module at pkg/run.py:11 [15 pkg.use.through, 11 pkg.run.load] toy_cats"
+        ]
+    );
+    for unknown in ["pkg.use.computed", "pkg.use.relative"] {
+        assert_eq!(
+            imported(&report(&p, unknown)),
+            [format!(
+                "? by importlib.import_module at pkg/run.py:11 [{} pkg.run.load] ",
+                if unknown.ends_with("computed") {
+                    19
+                } else {
+                    23
+                }
+            )],
+            "{unknown}"
+        );
+    }
+    assert_eq!(
+        imported(&report(&p, "pkg.use.plugin")),
+        [
+            "pkg.plugins.* by importlib.import_module at pkg/run.py:15 [32 pkg.run.load_plugin] pkg pkg.plugins pkg.plugins.*"
+        ]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.use.defaulted")),
+        [
+            "toy_default by importlib.import_module at pkg/run.py:23 [36 pkg.run.load_default] toy_default"
+        ]
+    );
+    // A name imported relative to a package is no module a caller's constant names.
+    assert_eq!(
+        imported(&report(&p, "pkg.run.load_level")),
+        ["? by builtins.__import__ at pkg/run.py:58 [] "]
+    );
+    // Around a call cycle, each member's own imports and the other's.
+    assert_eq!(
+        imported(&report(&p, "pkg.run.walk_b")),
+        [
+            "toy_a by import at pkg/run.py:62 [70 pkg.run.walk_a] toy_a",
+            "toy_b by import at pkg/run.py:69 [] toy_b",
+            "<name> by importlib.import_module at pkg/run.py:65 [70 pkg.run.walk_a] ",
+        ]
+    );
+    assert_eq!(
+        imported(&report(&p, "pkg.use.walk")),
+        [
+            "toy_a by import at pkg/run.py:62 [45 pkg.run.walk_a] toy_a",
+            "toy_b by import at pkg/run.py:69 [45 pkg.run.walk_a, 64 pkg.run.walk_b] toy_b",
+            "toy_c by importlib.import_module at pkg/run.py:65 [45 pkg.run.walk_a] toy_c",
+        ]
+    );
+    // Of two ways to one module, the shorter one, also when it comes second.
+    assert_eq!(
+        imported(&report(&p, "pkg.use.twice")),
+        ["toy_twice by importlib.import_module at pkg/run.py:11 [41 pkg.run.load] toy_twice"]
+    );
+    let (_, out, _) = p.heki(&["inspect", "pkg.use.start_through"]);
+    assert!(
+        out.contains("imports  toy_cats\n  sys.modules[\"toy_cats\"] by importlib.import_module at pkg/run.py:11, through pkg/use.py:15 use.through -> pkg/use.py:11 run.load\n"),
+        "{out}"
+    );
+    let (_, out, _) = p.heki(&["inspect", "pkg.run.load"]);
+    assert!(
+        out.contains("imports  <name>\n  sys.modules[<name>] by importlib.import_module at pkg/run.py:11, named by the parameter `name`\n"),
+        "{out}"
+    );
+    let (_, out, _) = p.heki(&["inspect", "pkg.run.local_imports"]);
+    assert!(
+        out.contains(
+            "  sys.modules[\"json.decoder\"] and its packages by import at pkg/run.py:31\n"
+        ),
+        "{out}"
+    );
+    let (_, out, _) = p.heki(&["inspect", "pkg.use.computed"]);
+    assert!(
+        out.contains("imports  unknown\n  sys.modules[?] by importlib.import_module"),
+        "{out}"
+    );
+    let (_, out, _) = p.heki(&["inspect", "pkg.run.find"]);
+    assert!(!out.contains("imports"), "{out}");
+}
+
 /// The slots of a holder class: what the project's changes in place add
 /// to the containers its instances' attributes hold, listed on each of its methods, also where
 /// an annotation names the items as `Any`. `self` added in a method is that method's class.

@@ -6,7 +6,9 @@
 use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
-use crate::imports::{ImportForm, ImportHandlers, ImportSite, Named, Spelling, Timing};
+use crate::imports::{
+    ImportForm, ImportHandlers, ImportSite, ImportedName, Named, STATEMENT, Spelling, Timing,
+};
 use crate::patches;
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Use, Visit, reach};
@@ -663,6 +665,65 @@ impl Extractor<'_> {
                 (Answer::Open, Spelling::Absolute),
             );
         }
+    }
+
+    /// Record the module the import statement `inst` at `span` imports when the function runs
+    /// ([`crate::EffectSummary::imported`]): one under `if TYPE_CHECKING:` never runs, and one
+    /// of the module body runs when the module loads.
+    pub(super) fn imported_by_statement(&mut self, inst: &InstKind, span: Span) {
+        if let InstKind::Import { .. } = inst
+            && self.timing_at(span) == Timing::Function
+            && let Some(module) = self.cx.imported_module(span)
+        {
+            let name = ImportedName::Module(module.to_owned());
+            self.imported_at(name, STATEMENT, span);
+        }
+    }
+
+    /// Record the modules a call of `symbol` imports by name when the catalog says it loads
+    /// one (`heki_kb::EcosystemEntry::loads_module`; [`crate::EffectSummary::imported`]): each
+    /// one the code fixes for the name ([`Self::imported_texts`]), else the function's own
+    /// parameter the name is, as itself, which each call of the function decides, else a
+    /// module heki cannot tell.
+    pub(super) fn imported_by_call(&mut self, symbol: &str, call: &Call<'_>) {
+        let Some(loads) = (self.cx.catalog(symbol)).and_then(|e| e.loads_module.as_deref()) else {
+            return;
+        };
+        let passed = call.passed();
+        let fixed = self.imported_texts(
+            &passed,
+            slot(&loads.name),
+            loads.package.as_ref().map(slot),
+            loads.level.as_ref().map(slot),
+        );
+        let names: Vec<ImportedName> = match fixed {
+            Some((names, _)) => (names.into_iter())
+                .map(|named| match named {
+                    Named::Module(module) => ImportedName::Module(module),
+                    Named::Under(head) => ImportedName::Under(head),
+                })
+                .collect(),
+            // A name the call imports relative to a package (`level` past 0) is no module a
+            // caller's constant names by itself.
+            None => {
+                let absolute = (loads.level.as_ref().and_then(|l| passed.var(slot(l))))
+                    .is_none_or(|level| self.shape.int_const(level) == Some(0));
+                let param = (passed.var(slot(&loads.name)))
+                    .and_then(|v| self.own_param(v))
+                    .filter(|_| absolute);
+                vec![param.map_or(ImportedName::Unknown, ImportedName::Param)]
+            }
+        };
+        for name in names {
+            self.imported_at(name, symbol, call.span);
+        }
+    }
+
+    /// Add the module `name` that the import `by` at `span` imports to the function's fact.
+    fn imported_at(&mut self, name: ImportedName, by: &str, span: Span) {
+        let import = self.hop(by.to_owned(), span);
+        let imported = self.summary.imported.get_or_insert_default();
+        imported.add_own(name, import);
     }
 
     /// When code of the function at `span` runs, as an import statement there would: never

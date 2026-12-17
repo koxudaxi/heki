@@ -19159,6 +19159,9 @@ pub struct TypeCtx<'a> {
     pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
     import_by_span: FxHashMap<Span, String>,
+    /// `Import` instruction span -> the module the statement names, of the statements in a
+    /// function or class body ([`crate::imports::statement_module`]).
+    imported_by_span: FxHashMap<Span, String>,
     /// Inference state shared by the functions of the module (child scopes and their parents).
     pub(crate) scopes: crate::infer::Scopes,
     /// The module's functions whose variables nested functions capture, by qualname, as indices
@@ -19312,6 +19315,10 @@ impl<'a> TypeCtx<'a> {
                 import_by_span.insert(imp.span, t);
             }
         }
+        let imported_by_span = (input.semantic.imports.iter())
+            .filter(|imp| imp.scope != heki_semantic::ScopeId(0))
+            .filter_map(|imp| Some((imp.span, crate::imports::statement_module(input, imp)?)))
+            .collect();
         Self {
             project,
             module: project.module(&input.module_name).unwrap_or(&EMPTY_DECLS),
@@ -19323,6 +19330,7 @@ impl<'a> TypeCtx<'a> {
             ir: input.ir,
             semantic: input.semantic,
             import_by_span,
+            imported_by_span,
             scopes: crate::infer::Scopes::default(),
             captured: std::sync::OnceLock::new(),
             sort_keys: crate::order_flow::SortKeys::default(),
@@ -21661,6 +21669,12 @@ impl<'a> TypeCtx<'a> {
     /// `Import` refers to).
     pub fn import_target(&self, span: Span) -> Option<&str> {
         self.import_by_span.get(&span).map(String::as_str)
+    }
+
+    /// The module the import statement at `span` of a function or class body names (`a.b` of
+    /// `import a.b` and of `from a.b import c`), relative imports made absolute.
+    pub(crate) fn imported_module(&self, span: Span) -> Option<&str> {
+        self.imported_by_span.get(&span).map(String::as_str)
     }
 
     /// Value bound by an `Import` instruction (needs the span-keyed semantic import).

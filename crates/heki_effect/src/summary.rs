@@ -838,6 +838,7 @@ fn absorb_class_body(
     extend_boxed(&mut into.patch_undos, body.patch_undos);
     into.private_calls.extend(body.private_calls);
     into.unknown_calls |= body.unknown_calls;
+    join_imported(into, body.imported.as_deref());
     add_state_changes(into, body.shared_state.as_deref());
     into.capacity_waits.extend(body.capacity_waits);
     let mut locks = body.locks;
@@ -863,6 +864,13 @@ fn merge_container_params(
         bound_once: a.bound_once & b.bound_once,
     };
     *into = (merged.annotated != 0).then(|| Box::new(merged));
+}
+
+/// Add the modules another body of the function imports (`other`) to `into`'s.
+fn join_imported(into: &mut EffectSummary, other: Option<&crate::imports::ImportedModules>) {
+    other
+        .into_iter()
+        .for_each(|o| into.imported.get_or_insert_default().join(o));
 }
 
 /// Add the changes of shared state of another body of the function (`other`'s changed state,
@@ -1105,6 +1113,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.private_calls.extend(other.private_calls);
     into.offloads_blocking_params |= other.offloads_blocking_params;
     into.unknown_calls |= other.unknown_calls;
+    join_imported(into, other.imported.as_deref());
     // The caller normalizes the shared state once all definitions are merged.
     append_state_changes(into, other.shared_state.as_deref());
     // A must-fact: new in every definition.
@@ -4827,10 +4836,14 @@ impl<'a> Extractor<'a> {
         let names_namespaces = self.contracts.is_some_and(|c| c.names_namespaces());
         let reads_modules = self.contracts.is_some_and(|c| c.reads_modules());
         let computed_reads = self.contracts.is_some_and(|c| c.computed_reads());
+        let imported_modules = self.opt_in.imported_modules;
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
                 self.pos = (bb.id, index);
                 self.visit(bb.id, index, &inst.kind, inst.span);
+                if imported_modules {
+                    self.imported_by_statement(&inst.kind, inst.span);
+                }
                 if reads_external {
                     self.external_read(&inst.kind, inst.span);
                 }
@@ -11844,6 +11857,9 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
                     self.loads_dynamically |= imports::loads_dynamically(symbol);
+                }
+                if self.opt_in.imported_modules {
+                    self.imported_by_call(symbol, call);
                 }
                 if self.contracts.is_some_and(|c| c.external_call(symbol))
                     || self.keeps_environment(symbol, false)

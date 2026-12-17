@@ -208,6 +208,7 @@ pub(crate) fn propagate_with_budget(
         vec![Membership::Off; nodes.len()]
     };
 
+    let imports = index.opt_in.imported_modules;
     let sccs = tarjan_scc(nodes.len(), &succ);
     for level in scc_levels(&sccs, &succ) {
         // A component of one function that does not call itself takes one step of the worklist:
@@ -227,7 +228,7 @@ pub(crate) fn propagate_with_budget(
                 .filter_map(|&c| {
                     let i = sccs[c][0];
                     let in_scc = |k: &FuncKey| pos.get(k) == Some(&i);
-                    let new = recompute(shared, &out, &nodes[i], &in_scc, &on_cycle[i]);
+                    let new = recompute(shared, &out, &nodes[i], &in_scc, &on_cycle[i], imports);
                     let resolver = Resolver {
                         index: shared,
                         in_scc: &in_scc,
@@ -263,7 +264,9 @@ pub(crate) fn propagate_with_budget(
                     break;
                 }
                 let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
-                let new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i]);
+                let mut new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i], false);
+                // The imports go round the cycle below, on their own passes.
+                new.imported = index.summary(&nodes[i]).and_then(|s| s.imported.clone());
                 let fresh = Resolver {
                     index,
                     in_scc: &in_scc,
@@ -291,6 +294,42 @@ pub(crate) fn propagate_with_budget(
                         // Past the pass limit nothing the cycle reads is established.
                         s.lose_cycle_facts(index.opt_in.raises);
                         store(index, &nodes[i], s);
+                    }
+                }
+            }
+            if !imports {
+                continue;
+            }
+            // The modules the members import go round the cycle once its other facts are
+            // settled, on passes of their own that never spend those facts' limit. Past the
+            // limit a member keeps what it imports itself and through calls leaving the cycle,
+            // and may import more: its fact no longer changes with the others'.
+            let mut queue: VecDeque<usize> = scc.iter().copied().collect();
+            let mut queued: FxHashSet<usize> = members.clone();
+            let mut steps = 0;
+            while let Some(i) = queue.pop_front() {
+                queued.remove(&i);
+                steps += 1;
+                let past = steps > budget;
+                let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
+                let func = &nodes[i];
+                let local = &index.files[&index.func_files[func]].local_functions[func];
+                let sites = out.get(func).map_or(&[][..], Vec::as_slice);
+                let imported =
+                    imports_through_calls(index, local.imported.as_deref(), sites, |k| {
+                        past && in_scc(k)
+                    });
+                let mut s = index
+                    .summary(func)
+                    .expect("a cycle member is stored")
+                    .clone();
+                if s.imported != imported {
+                    s.imported = imported;
+                    store(index, func, s);
+                    for &p in &preds[i] {
+                        if members.contains(&p) && queued.insert(p) {
+                            queue.push_back(p);
+                        }
                     }
                 }
             }
@@ -682,6 +721,7 @@ fn recompute(
     func: &FuncKey,
     in_scc: &dyn Fn(&FuncKey) -> bool,
     on_cycle: &Membership,
+    imports: bool,
 ) -> EffectSummary {
     let path = &index.func_files[func];
     let file = &index.files[path];
@@ -852,8 +892,45 @@ fn recompute(
     if index.opt_in.raises {
         join_raises(index, out.get(func).map_or(&[], Vec::as_slice), &mut s);
     }
+    if imports {
+        let sites = out.get(func).map_or(&[][..], Vec::as_slice);
+        s.imported = imports_through_calls(index, local.imported.as_deref(), sites, |_| false);
+    }
     s.refresh_typed_field_writes(func);
     s
+}
+
+/// [`EffectSummary::imported`] of a function calling at `sites`: its own imports (`local`)
+/// joined with what each callee whose body a call runs on the caller's stack imports, a module
+/// the callee's parameter names being the one the call passes for it
+/// ([`crate::imports::ImportedModules::join_call`]). The callees `left_out` gives are not
+/// joined, and the fact then says the function may import more.
+fn imports_through_calls(
+    index: &ProjectIndex,
+    local: Option<&crate::imports::ImportedModules>,
+    sites: &[(PathBuf, usize)],
+    left_out: impl Fn(&FuncKey) -> bool,
+) -> Option<Box<crate::imports::ImportedModules>> {
+    let mut imported = local.cloned().unwrap_or_default();
+    let mut any_left_out = false;
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        let callees = (site.project_callees().iter())
+            .filter(|bc| {
+                let out = left_out(&bc.callee);
+                any_left_out |= out;
+                !out
+            })
+            .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
+            .filter(|(_, callee)| body_runs_on_stack(site, callee))
+            .filter_map(|(bc, callee)| Some((bc, callee.imported.as_deref()?)));
+        for (bc, theirs) in callees {
+            let hop = Arc::new(site_hop(site, path, bc.callee.fqn()));
+            imported.join_call((&bc.callee, theirs), &hop, |p| bc.passed_key(p));
+        }
+    }
+    imported.more |= any_left_out;
+    (imported != crate::imports::ImportedModules::default()).then(|| Box::new(imported))
 }
 
 /// [`EffectSummary::raises`]: the local fact joined with what each call running a callee's body
