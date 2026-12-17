@@ -4436,10 +4436,11 @@ These are not seen by default:
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
 - a store or deletion the class refuses, which raises and writes nothing: a field of a
-  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and a public name
-  of a frozen pydantic model. A subclass that unfreezes the model or defines `__setattr__` makes
-  it a write again. `object.__setattr__` and a change in place of what the field holds are
-  writes.
+  `NamedTuple` or a frozen dataclass (also through `setattr` and `delattr`), and an annotated
+  public field of a frozen pydantic model. A subclass that unfreezes the model or defines
+  `__setattr__` makes it a write again, and so does a second `class` statement of the same name
+  (`if TYPE_CHECKING:`) or a `model_config` replaced after the class body. `object.__setattr__`,
+  a `cached_property` and a change in place of what the field holds (also by `+=`) are writes.
 
 ### Removed keys
 
