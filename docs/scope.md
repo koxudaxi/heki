@@ -297,7 +297,15 @@ it is a `classmethod` or a `staticmethod` read from another class (`make = Facto
 whose handler finishes the body) leaves the definition after it a candidate too: the call is
 exact only when every candidate gives the same fact. The `__init__` a `@dataclass` with init on
 generates, where the class body runs none, is the class's own: it does not run the base's
-`__init__`, and constructing the class through it makes no exact claim.
+`__init__`, and constructing the class through it makes no exact claim. `super().get()` in a class
+looks the name up past the class along the MRO of each class the instance may be: a project subclass
+with more bases may put another class there (`class Store(Wrapper, Offline)` runs `Offline.get` from
+`super().get()` in `Wrapper`), whose method is a candidate too. A base outside the project that such
+a subclass puts before the method, a mixin whose own MRO finds no method, more candidates than a
+call names, and more than 32 different such MROs (whose classes are then not looked at) leave the
+call with no exact claim. Where the class's own MRO reaches a library method
+(`requests.Session.get`) that a subclass's MRO replaces, the library method stays the target, with
+no exact claim.
 
 Two more cases stay quiet by design:
 

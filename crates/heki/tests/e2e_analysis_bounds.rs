@@ -31,7 +31,8 @@
 //! to them, the facts of thousands of class statements a module body runs, each class a scope, the
 //! subclasses of a base that a loop in each of them iterates or a method of each constructs, or that
 //! many modules define beside a construction of the base, the own `get` of hundreds of `dict`
-//! subclasses handing back what `super().get` reads with the default they are passed, the
+//! subclasses handing back what `super().get` reads with the default they are passed, the MROs of
+//! hundreds of subclasses that `super()` in their base looks hundreds of names up along, the
 //! attributes bound on both sides of hundreds of branches in a class body, the receivers
 //! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the namespaces
@@ -167,9 +168,10 @@ const KNOWN_READS: &[(&str, usize, &[&str], &str)] = &[
             "index ProjectDecls::modules",
             "index ProjectDecls::rebound_owners",
             "index ProjectDecls::subclasses",
+            "index ProjectDecls::production_subclasses",
             "index ProjectDecls::elsewhere.hooked_classes",
         ],
-        "the MRO of each class of the chain walks its bases (`depth_first_bases`), and each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain, asking whether a special method (`__bases__`, `__class__`) is stored on it (`bound_on_class`)",
+        "the MRO of each class of the chain walks its bases (`depth_first_bases`), each call the lookups of a rebound member read each class of the receiver's MRO, as deep as the chain, asking whether a special method (`__bases__`, `__class__`) is stored on it (`bound_on_class`), and the `super()` call of each class reads its subclasses, as many as the classes below it, for those with more than one base (`super_tails`)",
     ),
     (
         "calls_of_a_method_of_a_wide_class_graph_look_up_its_overrides_once",
@@ -933,6 +935,60 @@ fn own_gets_handing_on_their_default_take_steps_linear_in_the_classes() {
     let found = check_linear(400, shape);
     let changes = found.iter().filter(|d| d["rule_code"] == "MUT114").count();
     assert_eq!(changes, 400);
+}
+
+/// A class tracing `methods` methods of its base through `super()`, and as many subclasses, each
+/// deriving from it and from a class of its own that defines one of the methods: each subclass
+/// puts another class between the tracing class and its base.
+fn super_past_many_tails(methods: usize) -> String {
+    let mut out: Vec<String> = ["import time", "", "class Api:"]
+        .map(str::to_owned)
+        .to_vec();
+    for m in 0..methods {
+        out.extend([
+            format!("    def call{m}(self):"),
+            "        time.sleep(1)".to_owned(),
+        ]);
+    }
+    out.extend([String::new(), "class Traced(Api):".to_owned()]);
+    for m in 0..methods {
+        out.extend([
+            format!("    async def call{m}(self):"),
+            format!("        return super().call{m}()"),
+        ]);
+    }
+    for m in 0..methods {
+        out.extend([
+            String::new(),
+            format!("class Device{m}(Api):"),
+            format!("    def call{m}(self):"),
+            "        return None".to_owned(),
+            String::new(),
+            format!("class TracedDevice{m}(Traced, Device{m}):"),
+            "    pass".to_owned(),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// `super()` in a class looks a name up along the parts past it of its subclasses' MROs only up to
+/// a fixed number of such parts: hundreds of subclasses each adding a base, and hundreds of
+/// names, take steps linear in them, not their product. Past the limit each call runs the base's
+/// method as its own MRO finds it, with no exact claim.
+#[test]
+fn super_past_many_subclass_mros_takes_steps_linear_in_them() {
+    let shape = |methods: usize| {
+        let p = Project::new(&format!("bounds_super_tails_{methods}"));
+        p.write("m.py", &super_past_many_tails(methods));
+        p
+    };
+    let found = check_linear(400, shape);
+    let heuristic = |d: &&Value| d["rule_code"] == "EFF101" && d["certainty"] == "heuristic";
+    assert_eq!(found.iter().filter(heuristic).count(), 400);
+    assert_eq!(
+        found.iter().filter(|d| d["rule_code"] == "EFF101").count(),
+        400
+    );
 }
 
 /// A function of four `bool` flags with `sections` sections, each raising unless one of the

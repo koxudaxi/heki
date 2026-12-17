@@ -833,6 +833,209 @@ fn a_dataclass_init_hides_the_init_of_its_bases() {
     );
 }
 
+/// Owners of `super()` calls and the subclasses whose MROs put classes after them.
+const SUPER_OWNERS: &str = r#"import time
+
+import requests
+
+
+def quick(self):
+    return 0
+
+
+class Remote:
+    def get(self, key=None):
+        time.sleep(1)
+
+
+class Offline(Remote):
+    def get(self):
+        return 0
+
+
+class Slow(Remote):
+    def get(self):
+        time.sleep(2)
+
+
+class Fast(Remote):
+    def get(self):
+        time.sleep(3)
+
+
+class Logging(Remote):
+    def log(self):
+        return 0
+
+
+class Wrapper(Remote):
+    async def load(self):
+        return super().get()  # EFF101 [heuristic]
+
+
+class Store(Wrapper, Offline):
+    pass
+
+
+class Waiting(Remote):
+    async def load(self):
+        return super().get()  # EFF101
+
+
+class Both(Waiting, Slow):
+    pass
+
+
+class Single(Remote):
+    async def load(self):
+        return super().get()  # EFF101
+
+
+class SingleStore(Single):
+    def get(self):
+        return 0
+
+
+class Alone(Remote):
+    async def load(self):
+        return super().get()  # EFF101
+
+
+class Logged(Remote):
+    async def load(self):
+        return super().get()  # EFF101
+
+
+class LoggedStore(Logged, Logging):
+    pass
+
+
+class LoggedAgain(Logged, Remote):
+    pass
+
+
+class Keyed(Remote):
+    async def load(self):
+        return super().get("key")  # EFF101 [heuristic]
+
+
+class KeyedDict(Keyed, dict, Remote):
+    pass
+
+
+class DictMixin:
+    async def load(self):
+        return super().get("key")
+
+
+class DictBacked(DictMixin, dict, Remote):
+    pass
+
+
+class Patchable(Remote):
+    async def load(self):
+        return super().get()  # EFF101 [heuristic]
+
+
+class Patched(Patchable, Fast):
+    pass
+
+
+Fast.get = quick
+
+
+class Mixin:
+    async def load(self):
+        return super().get()  # EFF101 [heuristic]
+
+
+class Mixed(Mixin, Remote):
+    pass
+
+
+class Later(Remote):
+    async def load(self):
+        return super().get()  # EFF101 [heuristic]
+
+
+class Client(requests.Session):
+    async def fetch(self, url):
+        return super().get(url)  # EFF101
+
+
+class Traced:
+    def trace(self):
+        return 0
+
+
+class TracedClient(Client, Traced):
+    pass
+
+
+class Pooled(requests.Session):
+    async def fetch(self, url):
+        return super().get(url)  # EFF101 [heuristic]
+
+
+class Cached(requests.Session):
+    def get(self, url):
+        return url
+
+
+class CachedPool(Pooled, Cached):
+    pass
+"#;
+
+/// `Fetcher` and eight subclasses each putting another class with its own `get` after it: one
+/// candidate more than a call names.
+fn many_super_candidates() -> String {
+    let mut out = String::from(
+        "import time\n\nfrom pkg.owners import Remote\n\n\nclass Fetcher(Remote):\n    async def load(self):\n        return super().get()  # EFF101 [heuristic]\n",
+    );
+    for i in 0..8 {
+        out.push_str(&format!(
+            "\n\nclass Remote{i}(Remote):\n    def get(self):\n        time.sleep({i})\n\n\nclass Fetcher{i}(Fetcher, Remote{i}):\n    pass\n"
+        ));
+    }
+    out
+}
+
+/// A subclass in another module that gives `Later` a second base.
+const SUPER_SUBCLASSES: &str = r#"from pkg.owners import Later, Offline
+
+
+class LateStore(Later, Offline):
+    pass
+"#;
+
+/// `super()` in a method of a class finds the definition after the class along the MRO of the
+/// instance's class, which a subclass with more bases may put another class into: `Store` runs
+/// `Offline.get` from `Wrapper.load`, and `LateStore`, in another module, `Offline.get` from
+/// `Later.load`, so the call names each candidate and no exact claim. Every candidate waiting (`Both`) keeps it, and so do a subclass with one base
+/// (`SingleStore`), no subclass (`Alone`), a second base binding nothing (`LoggedStore`) or
+/// already along the MRO (`LoggedAgain`), and a library base after the class (`TracedClient`
+/// reaches `requests.Session.get` too). A library
+/// base before the definition (`KeyedDict` runs `dict.get`), a definition the module stores
+/// again (`Fast.get = quick`), and a mixin whose own MRO finds none (`Mixin` alone raises)
+/// leave no exact claim. A definition past such a library base is no candidate: `DictBacked`
+/// runs `dict.get` from `DictMixin.load`. Where a subclass's MRO finds a method of the project
+/// and the class's own MRO a library member (`Pooled` reaches `requests.Session.get`), or the
+/// subclasses give more candidates than a call names (`Fetcher`), the class's own find stays
+/// the target, with no exact claim.
+#[test]
+fn super_finds_what_the_mro_of_each_subclass_puts_after_the_class() {
+    let many = many_super_candidates();
+    check_marks(
+        "super_mros",
+        &[
+            ("pkg/owners.py", SUPER_OWNERS),
+            ("pkg/stores.py", SUPER_SUBCLASSES),
+            ("pkg/many.py", &many),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A named class constructs itself and finds its own methods; `cls` in a class method may be
 /// any subclass.
 const NAMED: &str = r#"import time
