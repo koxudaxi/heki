@@ -111,3 +111,6 @@ No fix is offered: keying by kind changes what the set or mapping holds, and its
 ## Known limitations
 - An attribute declared `data-value` is found on an instance whose class heki knows exactly.
 - Iterating a JSON object yields its `str` keys, which heki still follows as JSON values.
+- A value handed to a generator expression is not followed into it when the function makes
+  another generator expression (or, before Python 3.12, another comprehension of the same kind):
+  heki keeps one summary for both.

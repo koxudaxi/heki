@@ -1112,8 +1112,9 @@ fn a_declared_field_holds_on_validated_instances_and_subclasses() {
 /// A generator returns what it yields, held as a list holds its items: a generator function, a
 /// generator expression, `yield from`, also through `next()` of one. The `== 1` on
 /// `Selector.first` was reported while the model's instance was unknown and is kept now that
-/// `model_validate_json` gives the instance. Names and lengths yielded are no JSON values, and
-/// a display holding the value's class keeps the kinds apart.
+/// `model_validate_json` gives the instance. Names and lengths yielded are no JSON values, a
+/// display holding the value's class keeps the kinds apart, and two generator expressions of
+/// one function, which share one summary, take nothing from each other.
 const GENERATORS: &str = r#"import json
 
 from pydantic import BaseModel
@@ -1184,6 +1185,13 @@ def lengths(text):
 
 def kinds(text):
     return set((type(v), v) for v in json.loads(text))
+
+
+def two_scans(text):
+    parts = text.split("/")
+    if any(parts[:index] for index in range(3)):
+        return None
+    return all(isinstance(p, str) for p in json.loads(text))
 "#;
 
 #[test]

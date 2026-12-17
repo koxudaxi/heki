@@ -777,7 +777,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         // A child scope (a generator expression, a comprehension before 3.12) has no parameters:
         // it receives the iterable its creator hands it as `.0`, parameter 0 of its flow
         // ([`LocalFlow::inst_use`]).
-        if f.passed_from.is_some()
+        if self.handed_its_iterable(f)
             && let Some(i) = f.var_names.iter().position(|n| n.as_deref() == Some(".0"))
         {
             out.push((DataSource::Param(0), VarId(i as u32), ValueKind::SOURCE));
@@ -987,6 +987,22 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     }
 
     /// What the instruction at `at` does with the data value (or holder) `v`.
+    /// Whether the child scope `f` (a generator expression, a comprehension before 3.12) is
+    /// handed the iterable its creator runs it on: when no other scope of the module has its
+    /// qualname. Two generator expressions of one function share one summary, which would give
+    /// either one the other's flows.
+    fn handed_its_iterable(&self, f: &IrFunction) -> bool {
+        f.passed_from.is_some()
+            && !(self.input.cx).defined_more_than_once(crate::resolver::func_qualname(f))
+    }
+
+    /// Whether the function is a child scope sharing its summary with another of its qualname:
+    /// what it returns is not followed out of it.
+    fn shares_its_summary(&self) -> bool {
+        let f = self.input.f;
+        f.passed_from.is_some() && !self.handed_its_iterable(f)
+    }
+
     fn inst_use(&self, at: (BlockId, usize), v: VarId, kind: ValueKind, out: &mut Vec<Step>) {
         let inst = &self.input.f.block(at.0).insts[at.1];
         let span = inst.span;
@@ -994,7 +1010,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             // A child scope the function makes (a generator expression, a comprehension before
             // 3.12) runs the code written here on the iterable it is handed: its parameter 0.
             make if let Some((child, iterable)) = heki_ir::passed_iterable(make)
-                && iterable == v =>
+                && iterable == v
+                && self.handed_its_iterable(self.input.cx.ir().function(child)) =>
             {
                 let child = self.input.cx.ir().function(child);
                 out.push(Step::End(DataEnd::Arg {
@@ -1010,11 +1027,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             InstKind::Copy { dst, .. } => out.push(Step::To(*dst, kind)),
             // A generator returns what it yields, held as a list holds its items, and what it
-            // yields from.
-            InstKind::Yield { value: Some(x), .. } if *x == v => {
+            // yields from: a generator expression only when its summary is its own.
+            InstKind::Yield { value: Some(x), .. } if *x == v && !self.shares_its_summary() => {
                 out.push(Step::End(DataEnd::Return(kind.holding())));
             }
-            InstKind::YieldFrom { value, .. } if *value == v => {
+            InstKind::YieldFrom { value, .. } if *value == v && !self.shares_its_summary() => {
                 out.push(Step::End(DataEnd::Return(kind)));
             }
             InstKind::SubscriptLoad { dst, obj, .. } if *obj == v => {

@@ -42,9 +42,15 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         return;
     }
     let summary_of = |k: &FuncKey| cx.index.summary(k);
-    let children: FxHashSet<FuncKey> = (unit.input.ir.functions.iter())
-        .filter(|f| f.passed_from.is_some())
-        .map(|f| CheckContext::key(unit, f))
+    // The child scopes with a summary of their own: those sharing a qualname share one.
+    let mut defined: FxHashMap<FuncKey, (bool, usize)> = FxHashMap::default();
+    for f in &unit.input.ir.functions {
+        let seen = defined.entry(CheckContext::key(unit, f)).or_default();
+        *seen = (f.passed_from.is_some(), seen.1 + 1);
+    }
+    let children: FxHashSet<FuncKey> = (defined.into_iter())
+        .filter(|(_, seen)| *seen == (true, 1))
+        .map(|(key, _)| key)
         .collect();
     for f in &unit.input.ir.functions {
         let key = CheckContext::key(unit, f);
@@ -78,9 +84,9 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
 /// One rule's reading of the facts: `Live::Own` for `DATA102`, which takes the sites but
 /// truthiness, `Live::Loaded` for `DATA103`, which takes those. `children` are the module's
 /// child scopes receiving the iterable their creator hands them as their parameter 0 (a
-/// generator expression, a comprehension before 3.12): Python runs their code where it is
-/// written, so their sites are found in place, as they are for a comprehension Python 3.12 runs
-/// in the creator's frame.
+/// generator expression, a comprehension before 3.12) and holding a summary of their own:
+/// Python runs their code where it is written, so their sites are found in place, as they are
+/// for a comprehension Python 3.12 runs in the creator's frame.
 struct Rule<'a> {
     summary_of: &'a dyn Fn(&FuncKey) -> Option<&'a EffectSummary>,
     children: &'a FxHashSet<FuncKey>,
