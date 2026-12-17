@@ -15,7 +15,9 @@ own:
 | [`readonly-returns`](ownership.md#readonly-returns) | results every caller shares | `MUT202` |
 | [`invalidation`](ownership.md#invalidation) | writes that must be announced | `MUT208` |
 
-A rule runs as soon as the configuration has a table of its kind, an experimental one too. The
+A rule runs as soon as the configuration has a table of its kind, an experimental one too, and
+needs no `select`. The rules of the `unresolved` modes (`MUT205`, `MUT206`, `MUT207`, `IMP202`)
+run by default too: a `select` that leaves one out, or an `ignore` naming it, turns it off. The
 page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
 [Import contracts](imports.md)) gives all of its keys and says what the kind reports and what
 it does not see. [Advanced keys](advanced.md) lists the keys that change how a contract matches,
@@ -258,6 +260,10 @@ functions that may change the target without the call.
 - `Store.*` names every method and attribute of `Store`. In a list of functions such as
   `allowed-writers`, and in `scopes`, the class name alone (`shop.core.store.Store`) names the
   class body, its methods, and the functions nested in them.
+- A package's name alone (`shop.core`) names only its `__init__.py`. Write `shop.core.*` for the
+  package and every module below it.
+- In `targets`, `Store.save` covers the methods that override it in subclasses too. In a list of
+  code such as `allowed-callers`, the same name is that one method.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
@@ -286,6 +292,23 @@ have](ownership.md#names-other-classes-have)). A
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](governance.md#named-groups).
+
+## An owner or a boundary
+
+Three tables can keep a layer from changing a field, and each reports different code. Take
+`shop.services`, with the owner `OrderService.pay` and a public helper `set_status`, which both
+assign `Order.status`, and three functions of the module `shop.web`: `cancel_view` assigns
+`order.status` itself, `refund_view` calls `set_status`, and `pay_view` calls
+`OrderService().pay`.
+
+| You want | Write | `cancel_view` | `refund_view` | `pay_view` |
+| --- | --- | --- | --- | --- |
+| only `OrderService` changes the status, whoever calls it | `write-owners`, `allowed-writers = ["shop.services.OrderService"]` | reported | reported, in `set_status` | not reported |
+| `shop.web` never assigns the status itself | `write-owners`, `forbidden-writers = ["shop.web"]` | reported | not reported | not reported |
+| nothing `shop.web` runs, however deep, changes the status | `effect-boundaries`, `scopes = ["shop.web"]`, `forbid-writes = ["shop.models.Order.status"]` | reported | reported | reported |
+
+[Where an access is judged](ownership.md#where-an-access-is-judged) says why the first table
+reports `set_status` and not `refund_view`.
 
 ## Naming a contract
 

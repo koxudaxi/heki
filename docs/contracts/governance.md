@@ -33,7 +33,7 @@ allowed-callers = ["@parser", "tests.*"]
   (`{ reason = "...", entries = [...] }`, [below](#reasons-for-allowances)). Its entries are
   neither sorted nor merged: an entry listed twice stays twice.
 - Only a whole entry that starts with `@` names a group. An `@` anywhere else is part of the
-  entry, as in the item key of `'pkg.model:Model.fields["user@example.com"]'`.
+  entry, as in the item key of `'pkg.model.Model.fields["user@example.com"]'`.
 - The groups of one list write at most 10,000 entries into it. A group that names another twice
   doubles it, so a few lines could otherwise write out more entries than memory holds.
 - Group names are shared by the main configuration file and the files it
@@ -267,7 +267,8 @@ the contracts that hold it and the existing names one part away (the same holder
 last part, or the same last part and a like holder), and
 [`heki recommend`](../recommend.md) lists them. An entry of what a contract guards or confines,
 its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
-of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning:
+of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
+which leaves the exit code as the reports make it:
 
 ```console
 $ heki check
@@ -278,6 +279,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   `allowed-protocols` of `write-owners`, `read-owners`, and `call-owners`. The `scopes`, `forbid-writes`, and `allow-writes` of
   `effect-boundaries`. The `targets`, `invalidators`, and
   `allowed-writers` of `invalidation`.
+- A `scopes` entry of an [inline-suppression `allow` table](../configuration.md#denying-inline-suppressions)
+  is judged whatever rules run, as an allowed list of code, and is a warning.
 - A [`lambda-parameters` table](effects.md#types-of-the-lambdas-parameters) is judged whatever
   rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
   it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`

@@ -21,7 +21,12 @@ are dotted names, as in contracts. For a configuration that heki 0.33 reads:
    key is an error that names its new spelling, one at a time. The entries with a colon come out
    together in one error, with the new spelling of each.
 2. Run `heki check`. Baseline entries do not move: an `IMP201` entry is keyed by the module
-   imported, not by the key that forbids it.
+   imported, not by the key that forbids it. Two changes of 0.34.0 may add reports. An owner
+   table that leaves out `unresolved` takes `"unique"`, which reports an access of a target's
+   name on an object of unknown class when only the targets' classes have the name
+   (`unresolved = "ignore"` keeps the old reports). An entry of `targets`, `scopes`,
+   `importers`, or `producers` that names nothing in the analyzed files is an error: fix or
+   remove the entry.
 
 ### Renamed keys and forms
 
