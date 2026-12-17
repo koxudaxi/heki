@@ -4371,7 +4371,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// the budget it may be.
     fn may_be_none(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
-        self.reached_by(value, |v| {
+        let none = |v: VarId| {
             matches!(
                 shape.inst(v).map(|i| &i.kind),
                 Some(InstKind::Const {
@@ -4379,40 +4379,63 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     ..
                 })
             )
-        })
+        };
+        self.reached_by(value, none, |_| None)
     }
 
     /// Whether a call of the attribute a store binds to `value` may run it: an object heki
     /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
-    /// value of a type heki does not know or of any class that may be a parameter, which a caller
-    /// or the default may make any function (`def install(obj, callback=quiet): obj.save =
-    /// callback`).
+    /// value of a type heki does not know, of any class or of a protocol (any class implementing
+    /// it) that may come from a caller ([`Self::may_be_handed`]), which may make it any function
+    /// (`def install(obj, callback=quiet): obj.save = callback`).
     fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        let project = self.cx.project;
         value.ty.is_some_and(|t| match t {
             Some(t) => {
                 matches!(
                     t.through_open(),
                     Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
                 ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
-                    || ((t.members().iter()).any(|o| of_any_class(&o.class))
+                    || ((t.members().iter())
+                        .any(|o| of_any_class(&o.class) || project.is_protocol(&o.class))
                         && self.may_be_handed(value.var))
             }
             None => self.may_be_handed(value.var),
         })
     }
 
-    /// Whether `value` may be a parameter of the function, what a caller passes or its default:
-    /// one reaches it through copies and branches (`callback or quiet`). Past the budget it may
-    /// be. Each value is walked once, so many stores of it spend no more of the budget.
+    /// Whether `value` may come from a caller: a parameter of the function (what a caller passes
+    /// or its default) or a variable of an enclosing function it reads (`hook` in `def
+    /// make(hook): def install(obj): obj.save = hook`), reached through copies and branches
+    /// (`callback or quiet`), or read out of one: an item, an element, an attribute, or what a
+    /// method of it returns (`args[0]`, `kwargs["flush"]`, `for hook in hooks`,
+    /// `options.on_save`, `kwargs.get("flush")`). Past the budget it may. Each value is walked
+    /// once, so many stores of it spend no more of the budget.
     fn may_be_handed(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
+        let handed = |v: VarId| {
+            matches!(shape.def(v), Def::Param)
+                || matches!(shape.inst(v).map(|i| &i.kind), Some(InstKind::LoadDeref { .. }))
+        };
+        let read_out_of = |v: VarId| match &shape.inst(v)?.kind {
+            InstKind::SubscriptLoad { obj, .. } | InstKind::AttrLoad { obj, .. } => Some(*obj),
+            InstKind::MethodCall { recv, .. } => Some(*recv),
+            InstKind::IterNext { iter, .. } => Some(*iter),
+            InstKind::MakeIter { iterable, .. } => Some(*iterable),
+            _ => None,
+        };
         *(self.handed.borrow_mut().entry(value))
-            .or_insert_with(|| self.reached_by(value, |v| matches!(shape.def(v), Def::Param)))
+            .or_insert_with(|| self.reached_by(value, handed, read_out_of))
     }
 
-    /// Whether a value `source` picks reaches `value` through copies and branches. Past the
-    /// budget one may.
-    fn reached_by(&self, value: VarId, source: impl Fn(VarId) -> bool) -> bool {
+    /// Whether a value `source` picks reaches `value` through copies and branches, and from the
+    /// value an instruction reads (`also`). Past the budget one may.
+    fn reached_by(
+        &self,
+        value: VarId,
+        source: impl Fn(VarId) -> bool,
+        also: impl Fn(VarId) -> Option<VarId>,
+    ) -> bool {
         let shape = &self.s.shape;
         let f = self.s.f;
         let next = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
@@ -4424,6 +4447,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 if let Some(InstKind::Copy { src, .. }) = shape.inst(v).map(|i| &i.kind) {
                     out.push(*src);
                 }
+                out.extend(also(v));
             }
             Def::Param | Def::None => {}
         };
