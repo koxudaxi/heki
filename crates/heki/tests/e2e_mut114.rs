@@ -3510,10 +3510,11 @@ def copied(headers: dict[str, Header]) -> None:
 /// class, for a sentinel a class body binds, for a name bound twice, which is no sentinel, for `==`,
 /// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
 /// sentinel, and for a change of a copy. The call on the narrowed value runs every
-/// implementation the narrowed class has, as past a failed `isinstance` test, but the value is an
-/// item of a container (or what a helper or `getattr` gives), whose class the code does not
-/// establish, so the claim is heuristic. A test of a class heki does not know leaves the value of
-/// no known class.
+/// implementation the narrowed class has, as past a failed `isinstance` test, which keeps the
+/// claim exact on a parameter annotated with a union of ordinary classes. The value a `get`,
+/// `next`, `getattr` or helper gives is an item of a container or a call's result, whose class the
+/// code does not establish, so those claims are heuristic. A test of a class heki does not know
+/// leaves the value of no known class.
 #[test]
 fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     let p = Project::new("mut114_sentinel_gets");
@@ -3532,7 +3533,7 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     assert_eq!(
         reports,
         [
-            ("instance_tested", "heuristic"),
+            ("instance_tested", "exact"),
             ("instance_unknown", "heuristic"),
             ("returned", "heuristic"),
             ("raised", "heuristic"),
