@@ -3829,3 +3829,81 @@ fn mut112_takes_an_attribute_of_a_parameter_as_part_of_the_argument() {
         "{diags:#?}"
     );
 }
+
+/// A callee returning an attribute of its parameter on one path: an argument the caller did not
+/// build (`cls`, `type(self)`, `super()`, a library result, or a parameter left to `**kwargs`)
+/// still borrows; one it built (a literal, a copy, a constructor call) is its own.
+const BORROWED_ARGUMENTS: &str = r#"import logging
+
+
+class Box:
+    def __init__(self, data):
+        self.data = data
+
+
+def pick(obj, reuse):
+    if reuse:
+        return obj.data
+    return []
+
+
+def pick_keyword(reuse, *, obj):
+    return obj.data if reuse else []
+
+
+class Store:
+    data = []
+
+    @classmethod
+    def add(cls, reuse):
+        rows = pick(cls, reuse)
+        rows.append(1)
+
+    def record(self, reuse):
+        rows = pick(type(self), reuse)
+        rows.append(1)
+
+
+class Sub(Store):
+    def save(self, reuse):
+        rows = pick(super(), reuse)
+        rows.append(1)
+
+
+def library(reuse):
+    rows = pick(logging.getLogger(), reuse)
+    rows.append(1)
+
+
+def forward(reuse, **kwargs):
+    rows = pick_keyword(reuse, **kwargs)
+    rows.append(1)
+
+
+def built(reuse):
+    first = pick(Box([]), reuse)
+    first.append(1)
+    values = [1, 2, 3]
+    second = pick(values.copy(), reuse)
+    second.append(1)
+    third = pick_keyword(reuse, obj=Box([]))
+    third.append(1)
+"#;
+
+#[test]
+fn mut112_borrows_a_part_of_an_argument_the_caller_did_not_build() {
+    let p = Project::new("mut112_borrowed_arguments");
+    p.write("borrowed.py", BORROWED_ARGUMENTS);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d("borrowed.py", 25, "Store.add", "rows"),
+            d("borrowed.py", 29, "Store.record", "rows"),
+            d("borrowed.py", 35, "Sub.save", "rows"),
+            d("borrowed.py", 40, "library", "rows"),
+            d("borrowed.py", 45, "forward", "rows"),
+        ],
+        "{diags:#?}"
+    );
+}
