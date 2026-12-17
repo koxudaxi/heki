@@ -461,6 +461,8 @@ struct PlaceTests<'t> {
     /// of them: such a set makes any other test of membership.
     sets: bool,
     unknown_set: bool,
+    /// Each test's rank in the order of the sites ([`PlaceTests::seal`]).
+    rank: Vec<u32>,
     /// The test of membership with known members the mirror makes first.
     first_set: Option<usize>,
 }
@@ -471,21 +473,24 @@ impl<'t> PlaceTests<'t> {
         let at = self.tests.len();
         if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_)) {
             self.sets = true;
-            match members {
-                None => self.unknown_set = true,
-                Some(_) => {
-                    let first = |i: usize| self.tests[i].1;
-                    if self.first_set.is_none_or(|f| site < first(f)) {
-                        self.first_set = Some(at);
-                    }
-                }
-            }
+            self.unknown_set |= members.is_none();
         }
         for key in test_keys(test, members) {
             self.by_key.entry(key).or_default().push(at);
         }
         self.exact.insert(test);
         self.tests.push((test, site, members));
+    }
+
+    /// Ranks the tests by their sites, once all are added.
+    fn seal(&mut self) {
+        let mut order: Vec<usize> = (0..self.tests.len()).collect();
+        order.sort_by_key(|&i| self.tests[i].1);
+        self.rank = vec![0; order.len()];
+        for (rank, &i) in (0u32..).zip(&order) {
+            self.rank[i] = rank;
+        }
+        self.first_set = order.into_iter().find(|&i| self.tests[i].2.is_some());
     }
 
     /// Whether a test of the mirror makes the home's `test` of `members`: an equal one, else one
@@ -512,17 +517,19 @@ impl<'t> PlaceTests<'t> {
     /// The mirror's test of membership lacking the fewest of `members`, the first among equals,
     /// with the members it lacks.
     fn closest_set(&self, members: &'t [LiteralValue]) -> Option<(WalkSite, Vec<LiteralValue>)> {
-        let mut shared: BTreeMap<usize, usize> = BTreeMap::new();
+        // The counts only grow, so the best so far is the best of the counts so far.
+        let mut shared = vec![0u32; self.tests.len()];
+        let key = |i: usize, shared: &[u32]| (shared[i], std::cmp::Reverse(self.rank[i]));
+        let mut best: Option<usize> = None;
         for m in members {
             for &i in self.by_key.get(&TestKey::Member(m)).into_iter().flatten() {
-                *shared.entry(i).or_default() += 1;
+                shared[i] += 1;
+                if best.is_none_or(|b| key(i, &shared) > key(b, &shared)) {
+                    best = Some(i);
+                }
             }
         }
-        let best = (shared.iter())
-            .map(|(&i, &n)| (std::cmp::Reverse(n), self.tests[i].1, i))
-            .min()
-            .map(|(.., i)| i)
-            .or(self.first_set)?;
+        let best = best.or(self.first_set)?;
         let (_, site, mirror) = self.tests[best];
         let mirror = mirror?;
         let lacking = (members.iter())
@@ -563,6 +570,7 @@ fn missing_filters<'t>(
                 for &(at, t, site) in nodes.iter().flat_map(|&n| &tree.nodes[n].tests) {
                     by_place.entry(at).or_default().add(t, site, index);
                 }
+                by_place.values_mut().for_each(PlaceTests::seal);
                 (first, by_place)
             })
         });
