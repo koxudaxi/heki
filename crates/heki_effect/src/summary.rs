@@ -4391,6 +4391,14 @@ impl<'a> Extractor<'a> {
         stores::update_keys(self.cx, self.f, other, &def, &self.types)
     }
 
+    /// Whether the call of `symbol` storing or deleting the attribute `name` on `obj`'s object
+    /// raises: `setattr` or `delattr` where a plain store would ([`Self::store_raises`]), not
+    /// `object.__setattr__`, which gets past the class's own refusal.
+    fn refused(&self, symbol: &str, obj: VarId, name: &AttrName<'_>) -> bool {
+        matches!(symbol, "builtins.setattr" | "builtins.delattr")
+            && matches!(name, AttrName::Named(attr) if self.store_raises(obj, attr))
+    }
+
     /// A store (`removes`: a deletion) of the attribute `name` names on `owner`'s object through
     /// its namespace or `setattr`: a write of each name a constant gives, or of a name heki
     /// cannot read ([`Self::computed_name`]).
@@ -10123,8 +10131,25 @@ impl<'a> Extractor<'a> {
     }
 
     fn write_attr(&mut self, obj: VarId, attr: &str, kind: WriteKind, span: Span) {
+        if self.store_raises(obj, attr) {
+            return;
+        }
         let owner = self.owner_of(obj);
         self.write_owner_attr(owner, attr, kind, span);
+    }
+
+    /// Whether storing or deleting `attr` on `var`'s object raises on every class it may be
+    /// (`None`, [`ProjectDecls::store_raises`]): the store writes nothing.
+    fn store_raises(&self, var: VarId, attr: &str) -> bool {
+        let classes: &[String] = match self.val(var) {
+            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
+            Some(Val::Union(cs)) => cs,
+            _ => return false,
+        };
+        let project = self.cx.project;
+        classes
+            .iter()
+            .all(|c| c == "builtins.NoneType" || project.store_raises(c, attr, self.cx.asker()))
     }
 
     /// Whether the augmented assignment `lhs op= ...` (defining `dst`) changes the container
@@ -14711,6 +14736,9 @@ impl<'a> Extractor<'a> {
         if symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            if self.refused(&symbol, *obj, &name) {
+                return;
+            }
             let owner = self.owner_of(*obj);
             let name = (&name, args.get(1).copied());
             self.write_named(owner, name, false, WriteKind::SetAttr, span);
@@ -14719,6 +14747,9 @@ impl<'a> Extractor<'a> {
         if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
+            if self.refused(&symbol, *obj, &name) {
+                return;
+            }
             let owner = self.owner_of(*obj);
             let name = (&name, args.get(1).copied());
             self.write_named(owner, name, true, WriteKind::AttrDelete, span);

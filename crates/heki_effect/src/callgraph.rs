@@ -2551,11 +2551,14 @@ impl Resolver<'_> {
                 }
                 KeptBy::ReadBack(_) => MayGiven::default(),
                 // The holder is new at that call: it may have been kept where its function
-                // stores it, in the caller's terms already; otherwise it is old.
+                // stores it, and the value with it where the link into it ran too. Otherwise
+                // it is old.
                 KeptBy::Holder(from) if !(self.in_scc)(&from.callee) => {
                     let summary = self.index.summary(&from.callee)?;
                     if let Some((_, stored)) = summary.returns_new.at_call(from.empty_params) {
-                        kept.join(&given_at_call(stored, &from.at));
+                        let mut at = from.at.clone();
+                        at.known.extend(keep.at.known.iter().cloned());
+                        kept.join(&given_at_call(stored, &at));
                         continue;
                     }
                     MayGiven::given(Vec::new())

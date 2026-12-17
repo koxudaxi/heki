@@ -2578,3 +2578,161 @@ fn calling_a_callable_value_gives_the_one_class_it_returns() {
     ]);
     assert_eq!(reported(&p, &[], "pkg/callables.py"), expected);
 }
+
+const REFUSED_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "values"
+targets = [
+    "Amount.value",
+    "Frozen.value",
+    "Frozen.items",
+    "Settings.debug",
+    "Settings._cache",
+    "Base.debug",
+    "Thawed.value",
+    "Counter.value",
+]
+allowed-writers = ["pkg.refusing.*"]
+"#;
+
+const REFUSING: &str = r#"import dataclasses
+from typing import NamedTuple
+
+from pydantic import BaseModel, ConfigDict
+
+
+class Amount(NamedTuple):
+    value: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Frozen:
+    value: int = 0
+    items: list[int] = dataclasses.field(default_factory=list)
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    debug: bool = False
+    _cache: int = 0
+
+
+class Base(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    debug: bool = False
+
+
+class Open(Base):
+    model_config = ConfigDict(frozen=False)
+
+
+@dataclasses.dataclass(frozen=True)
+class Thawed:
+    value: int = 0
+
+
+class Thawing(Thawed):
+    def __setattr__(self, name: str, value: object) -> None:
+        object.__setattr__(self, name, value)
+
+
+class Counter:
+    def __init__(self) -> None:
+        self.value = 0
+"#;
+
+const REFUSED: &str = r#"import argparse
+
+from pkg.refusing import Amount, Base, Counter, Frozen, Settings, Thawed
+
+
+def stores_a_named_tuple_field(a: Amount) -> None:
+    a.value = 1
+
+
+def stores_a_frozen_field(f: Frozen) -> None:
+    f.value = 1
+
+
+def deletes_a_frozen_field(f: Frozen) -> None:
+    del f.value
+
+
+def sets_a_frozen_field(f: Frozen) -> None:
+    setattr(f, "value", 1)
+
+
+def deletes_with_delattr(f: Frozen) -> None:
+    delattr(f, "value")
+
+
+def stores_on_a_frozen_model(s: Settings) -> None:
+    s.debug = True
+
+
+def stores_on_a_frozen_model_or_none(s: Settings | None) -> None:
+    s.debug = True
+
+
+def stores_on_a_library_object(ns: argparse.Namespace) -> None:
+    ns.value = 1
+
+
+def stores_on_an_untyped_object(obj) -> None:
+    obj.value = 1
+
+
+def changes_a_container_in_a_frozen_field(f: Frozen) -> None:
+    f.items.append(1)
+
+
+def stores_past_the_guard(f: Frozen) -> None:
+    object.__setattr__(f, "value", 1)
+
+
+def stores_a_private_name(s: Settings) -> None:
+    s._cache = 1
+
+
+def stores_on_a_model_a_subclass_unfreezes(b: Base) -> None:
+    b.debug = True
+
+
+def stores_on_a_class_a_subclass_hooks(t: Thawed) -> None:
+    t.value = 1
+
+
+def stores_on_a_plain_class(c: Counter) -> None:
+    c.value = 1
+"#;
+
+/// A store or deletion the class refuses raises and writes nothing: a field of a `NamedTuple`
+/// or of a frozen dataclass (also through `setattr` and `delattr`), a public name of a frozen
+/// pydantic model. A change in place of a container a frozen field holds, a store past the
+/// class's `__setattr__`, a private name of a model, and a store on a class a subclass unfreezes
+/// or gives a `__setattr__` are writes.
+#[test]
+fn a_store_the_class_refuses_writes_nothing() {
+    let p = Project::new("refused_stores");
+    p.write("pyproject.toml", REFUSED_CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/refusing.py", REFUSING)
+        .write("pkg/refused.py", REFUSED);
+    let expected: BTreeSet<(String, String)> = [
+        "changes_a_container_in_a_frozen_field",
+        "stores_past_the_guard",
+        "stores_a_private_name",
+        "stores_on_a_model_a_subclass_unfreezes",
+        "stores_on_a_class_a_subclass_hooks",
+        "stores_on_a_plain_class",
+    ]
+    .into_iter()
+    .map(|q| (q.to_owned(), "MUT201".to_owned()))
+    .collect();
+    assert_eq!(reported(&p, &[], "pkg/refused.py"), expected);
+}
