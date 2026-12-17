@@ -1928,7 +1928,10 @@ def wrapped(value):
     ),
     (
         "tests/test_param.py",
-        r#"def test_uses(value):
+        r#"import pytest
+
+
+def test_uses(value):
     assert value == 1
 
 
@@ -1948,6 +1951,16 @@ def test_plugged(plugged):
     pass
 
 
+@pytest.mark.parametrize("value", [3])
+def test_direct(value):
+    pass
+
+
+@pytest.mark.parametrize("value", [3], indirect=True)
+def test_indirect(value):
+    pass
+
+
 def helper(value):
     return value
 "#,
@@ -1961,8 +1974,16 @@ def helper(value):
         "import pytest\n\nfrom sel.core import other\n\n\n@pytest.fixture(autouse=True)\ndef cleanup():\n    other()\n",
     ),
     (
+        "tests/bases.py",
+        "import pytest\n\n\n@pytest.mark.usefixtures(\"marked\")\nclass Marked:\n    pass\n",
+    ),
+    (
         "tests/test_mark.py",
         r#"import pytest
+
+from tests.bases import Marked
+
+requires_marked = pytest.mark.usefixtures("marked")
 
 
 @pytest.mark.usefixtures("marked")
@@ -1974,7 +1995,27 @@ def test_marked():
 class TestMarked:
     def test_in_class(self):
         pass
+
+
+class TestBody:
+    pytestmark = pytest.mark.usefixtures("marked")
+
+    def test_body(self):
+        pass
+
+
+class TestChild(Marked):
+    def test_child(self):
+        pass
+
+
+def test_plain():
+    pass
 "#,
+    ),
+    (
+        "tests/test_module_mark.py",
+        "import pytest\n\npytestmark = [pytest.mark.usefixtures(\"marked\")]\n\n\ndef test_in_module():\n    pass\n",
     ),
     (
         "tests/test_class.py",
@@ -2013,27 +2054,28 @@ def reset():
     ),
     (
         "tests/sub/test_near.py",
-        "def test_near(value):\n    pass\n\n\ndef test_deep(marked):\n    pass\n",
+        "def test_near(value):\n    pass\n\n\ndef test_deep(marked):\n    pass\n\n\ndef test_sub_wrapped(wrapped):\n    pass\n",
     ),
 ];
 
-/// The caller entries pytest makes by calling a fixture function, as `(fqn, depth, via,
-/// "name by", candidates)`.
-fn fixture_callers(r: &Value) -> Vec<(String, u64, String, String, u64)> {
+/// The caller entries pytest makes by calling a fixture function, as `depth caller <- callee:
+/// name by`, with `(of n)` when it may call `n` fixture functions for the name.
+fn fixture_callers(r: &Value) -> Vec<String> {
     (r["callers"]["entries"].as_array().unwrap().iter())
         .filter(|c| c.get("fixture").is_some())
         .map(|c| {
             let fixture = &c["fixture"];
-            (
-                c["fqn"].as_str().unwrap().to_owned(),
-                c["depth"].as_u64().unwrap(),
-                c["via"].as_str().unwrap_or_default().to_owned(),
-                format!(
-                    "{} {}",
-                    fixture["name"].as_str().unwrap(),
-                    fixture["by"].as_str().unwrap()
-                ),
-                c["candidates"].as_u64().unwrap(),
+            let of = match c["candidates"].as_u64().unwrap() {
+                1 => String::new(),
+                n => format!(" (of {n})"),
+            };
+            format!(
+                "{} {} <- {}: {} {}{of}",
+                c["depth"],
+                c["fqn"].as_str().unwrap(),
+                c["via"].as_str().unwrap_or_default(),
+                fixture["name"].as_str().unwrap(),
+                fixture["by"].as_str().unwrap(),
             )
         })
         .collect()
@@ -2045,149 +2087,49 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
     for (path, text) in PYTEST_SUITE {
         p.write(path, text);
     }
-    let row = |fqn: &str, depth: u64, via: &str, request: &str, candidates: u64| {
-        (
-            fqn.to_owned(),
-            depth,
-            via.to_owned(),
-            request.to_owned(),
-            candidates,
-        )
-    };
     // As `pytest --fixtures-per-test` binds them: `test_near` gets the `value` of its own
-    // directory's `conftest.py`, `test_missing` requests a name no fixture has, `helper` is no
-    // test, and the autouse fixtures of `tests/sub` run for the tests below it only.
+    // directory's `conftest.py`, and so does `wrapped` for `test_sub_wrapped`; `test_missing`
+    // requests a name no fixture has, `test_direct` gets its value from its parametrize mark,
+    // `helper` is no test, the mark bound to `requires_marked` applies to no test, and the
+    // autouse fixtures of `tests/sub` run for the tests below it only.
     let changed = report_with(&p, &["sel.core.changed", "--callers", "--depth", "3"]);
+    let marked = "tests.conftest.marked";
+    let value = "tests.conftest.value";
     assert_eq!(
         fixture_callers(&changed),
         [
-            row(
-                "tests.sub.test_near.test_deep",
-                2,
-                "tests.conftest.marked",
-                "marked parameter",
-                1
-            ),
-            row(
-                "tests.test_mark.TestMarked.test_in_class",
-                2,
-                "tests.conftest.marked",
-                "marked usefixtures",
-                1
-            ),
-            row(
-                "tests.test_mark.test_marked",
-                2,
-                "tests.conftest.marked",
-                "marked usefixtures",
-                1
-            ),
-            // A fixture requesting `value` gets the one nearest to each test requesting it.
-            row(
-                "tests.conftest.wrapped",
-                2,
-                "tests.conftest.value",
-                "value parameter",
-                2
-            ),
-            row(
-                "tests.test_param.test_async",
-                2,
-                "tests.conftest.value",
-                "value parameter",
-                1
-            ),
-            row(
-                "tests.test_param.test_uses",
-                2,
-                "tests.conftest.value",
-                "value parameter",
-                1
-            ),
-            row(
-                "tests.test_param.test_plugged",
-                2,
-                "tests.plugin.plugged",
-                "plugged parameter",
-                1
-            ),
-            row(
-                "tests.test_class.TestGroup.test_local",
-                2,
-                "tests.test_class.TestGroup.local",
-                "local parameter",
-                1
-            ),
-            row(
-                "tests.test_param.test_wrapped",
-                3,
-                "tests.conftest.wrapped",
-                "wrapped parameter",
-                1
-            ),
+            format!("2 tests.sub.test_near.test_deep <- {marked}: marked parameter"),
+            format!("2 tests.test_mark.TestBody.test_body <- {marked}: marked usefixtures"),
+            format!("2 tests.test_mark.TestChild.test_child <- {marked}: marked usefixtures"),
+            format!("2 tests.test_mark.TestMarked.test_in_class <- {marked}: marked usefixtures"),
+            format!("2 tests.test_mark.test_marked <- {marked}: marked usefixtures"),
+            format!("2 tests.test_module_mark.test_in_module <- {marked}: marked usefixtures"),
+            format!("2 tests.conftest.wrapped <- {value}: value parameter (of 2)"),
+            format!("2 tests.test_param.test_async <- {value}: value parameter"),
+            format!("2 tests.test_param.test_indirect <- {value}: value parameter"),
+            format!("2 tests.test_param.test_uses <- {value}: value parameter"),
+            "2 tests.test_param.test_plugged <- tests.plugin.plugged: plugged parameter".into(),
+            "2 tests.test_class.TestGroup.test_local <- tests.test_class.TestGroup.local: local parameter".into(),
+            "3 tests.sub.test_near.test_sub_wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
+            "3 tests.test_param.test_wrapped <- tests.conftest.wrapped: wrapped parameter".into(),
         ]
     );
     let other = report_with(&p, &["sel.core.other", "--callers", "--depth", "2"]);
+    let near = "tests.sub.test_near";
     assert_eq!(
         fixture_callers(&other),
         [
-            row(
-                "tests.sub.test_near.test_deep",
-                2,
-                "tests.shared.cleanup",
-                "cleanup autouse",
-                1
-            ),
-            row(
-                "tests.sub.test_near.test_near",
-                2,
-                "tests.shared.cleanup",
-                "cleanup autouse",
-                1
-            ),
-            row(
-                "tests.sub.test_near.test_deep",
-                2,
-                "tests.sub.conftest.reset",
-                "reset autouse",
-                1
-            ),
-            row(
-                "tests.sub.test_near.test_near",
-                2,
-                "tests.sub.conftest.reset",
-                "reset autouse",
-                1
-            ),
-            row(
-                "tests.conftest.wrapped",
-                2,
-                "tests.sub.conftest.value",
-                "value parameter",
-                2
-            ),
-            row(
-                "tests.sub.test_near.test_near",
-                2,
-                "tests.sub.conftest.value",
-                "value parameter",
-                1
-            ),
+            format!("2 {near}.test_deep <- tests.shared.cleanup: cleanup autouse"),
+            format!("2 {near}.test_near <- tests.shared.cleanup: cleanup autouse"),
+            format!("2 {near}.test_sub_wrapped <- tests.shared.cleanup: cleanup autouse"),
+            format!("2 {near}.test_deep <- tests.sub.conftest.reset: reset autouse"),
+            format!("2 {near}.test_near <- tests.sub.conftest.reset: reset autouse"),
+            format!("2 {near}.test_sub_wrapped <- tests.sub.conftest.reset: reset autouse"),
+            "2 tests.conftest.wrapped <- tests.sub.conftest.value: value parameter (of 2)".into(),
+            format!("2 {near}.test_near <- tests.sub.conftest.value: value parameter"),
         ]
     );
     // The direct callers of a fixture are the tests and fixtures requesting it.
-    let value = report(&p, "tests.conftest.value");
-    let direct: Vec<_> = (callers_of(&value).into_iter())
-        .map(|(fqn, ..)| fqn)
-        .collect();
-    assert_eq!(
-        direct,
-        [
-            "tests.conftest.wrapped",
-            "tests.test_param.test_async",
-            "tests.test_param.test_uses"
-        ]
-    );
     let callers_text = |symbol: &str| {
         let (code, out, err) = p.heki(&["inspect", symbol]);
         assert_eq!(code, 0, "{err}");
@@ -2198,20 +2140,31 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        callers_text("tests.conftest.marked"),
+        callers_text("tests.conftest.value"),
         [
-            "callers  3",
-            "  test_near.test_deep  tests/sub/test_near.py:5  (fixture marked)",
-            "  TestMarked.test_in_class  tests/test_mark.py:11  (usefixtures marked)",
-            "  test_mark.test_marked  tests/test_mark.py:5  (usefixtures marked)",
+            "callers  4",
+            "  wrapped  tests/conftest.py:17  (fixture value, 1 of 2 candidates)",
+            "  test_param.test_async  tests/test_param.py:16  (fixture value)",
+            "  test_param.test_indirect  tests/test_param.py:30  (fixture value)",
+            "  test_param.test_uses  tests/test_param.py:4  (fixture value)",
         ]
     );
     assert_eq!(
         callers_text("tests.sub.conftest.reset"),
         [
-            "callers  2",
+            "callers  3",
             "  test_near.test_deep  tests/sub/test_near.py:5  (autouse fixture reset)",
             "  test_near.test_near  tests/sub/test_near.py:1  (autouse fixture reset)",
+            "  test_near.test_sub_wrapped  tests/sub/test_near.py:9  (autouse fixture reset)",
+        ]
+    );
+    let usefixtures = callers_text(marked);
+    assert_eq!(
+        usefixtures[..3],
+        [
+            "callers  6",
+            "  test_near.test_deep  tests/sub/test_near.py:5  (fixture marked)",
+            "  TestBody.test_body  tests/test_mark.py:22  (usefixtures marked)",
         ]
     );
     // Settings that change which functions pytest collects leave the tests unknown.
@@ -2219,7 +2172,7 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
         "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\npython_functions = [\"check_*\"]\n";
     p.write("pyproject.toml", settings);
     let changed = report_with(&p, &["sel.core.changed", "--callers", "--depth", "3"]);
-    assert_eq!(fixture_callers(&changed), []);
+    assert_eq!(fixture_callers(&changed), Vec::<String>::new());
 }
 
 const CONTRACTS: &str = r#"[project]
