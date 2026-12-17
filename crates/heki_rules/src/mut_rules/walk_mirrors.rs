@@ -23,6 +23,7 @@ use heki_effect::walks::{argument_fact, place_text};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{HekiConfig, WalkEntry, WalkMirrorRule};
 use heki_kb::{ArgFact, LiteralValue};
+use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What comparing a contract's mirrors with its home finds.
@@ -427,116 +428,202 @@ pub fn compare(
     })
 }
 
-/// What a test any test making it shares: a prefix or a suffix of it, the function it calls,
-/// a member of its set.
+/// What any test making a test of a prefix, a suffix or a function shares with it: a prefix
+/// or a suffix of it, the function it calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum TestKey<'t> {
     Prefix(&'t str),
     Suffix(&'t str),
     Call(&'t FuncKey),
-    Member(&'t LiteralValue),
 }
 
-/// The keys of `test` ([`TestKey`]), with the members of a test of membership.
-fn test_keys<'t>(test: &'t FilterTest, members: Option<&'t [LiteralValue]>) -> Vec<TestKey<'t>> {
+/// The keys of `test` ([`TestKey`]), none for a test of membership.
+fn test_keys(test: &FilterTest) -> Vec<TestKey<'_>> {
     match test {
         FilterTest::Prefix(texts) => texts.iter().map(|t| TestKey::Prefix(t)).collect(),
         FilterTest::Suffix(texts) => texts.iter().map(|t| TestKey::Suffix(t)).collect(),
         FilterTest::Call { callee, .. } => vec![TestKey::Call(callee)],
-        FilterTest::OneOf(_) | FilterTest::InConstant(_) => {
-            members.into_iter().flatten().map(TestKey::Member).collect()
-        }
+        FilterTest::OneOf(_) | FilterTest::InConstant(_) => Vec::new(),
     }
 }
 
-/// The tests a mirror makes of one place where it reads the keys or items above it, with the
-/// members of each test of membership.
+/// The member sets of the tests of membership, each once by its members: two constants of
+/// other names with the same members are one set. The sets the mirror tests are listed by
+/// each of their members.
+#[derive(Default)]
+struct Sets<'t> {
+    members: Vec<&'t [LiteralValue]>,
+    by_address: FxHashMap<(usize, usize), usize>,
+    by_members: FxHashMap<&'t [LiteralValue], usize>,
+    /// The sets the mirror tests that hold each member, and whether a set is listed there.
+    holding: FxHashMap<&'t LiteralValue, Vec<usize>>,
+    listed: Vec<bool>,
+    /// How many members of one set another holds, by their ids, once counted.
+    shared: FxHashMap<(usize, usize), usize>,
+}
+
+impl<'t> Sets<'t> {
+    /// The id of the set of `members` (sorted), listed by its members when the mirror tests it.
+    fn id(&mut self, members: &'t [LiteralValue], mirror: bool) -> usize {
+        let address = (members.as_ptr() as usize, members.len());
+        let id = *self.by_address.entry(address).or_insert_with(|| {
+            let next = self.members.len();
+            let id = *self.by_members.entry(members).or_insert(next);
+            if id == next {
+                self.members.push(members);
+                self.listed.push(false);
+            }
+            id
+        });
+        if mirror && !self.listed[id] {
+            self.listed[id] = true;
+            for member in self.members[id] {
+                self.holding.entry(member).or_default().push(id);
+            }
+        }
+        id
+    }
+
+    /// How many members of the set `home` the set `mirror` holds.
+    fn shared(&mut self, home: usize, mirror: usize) -> usize {
+        let (h, m) = (self.members[home], self.members[mirror]);
+        *self.shared.entry((home, mirror)).or_insert_with(|| {
+            let (few, many) = if h.len() <= m.len() { (h, m) } else { (m, h) };
+            few.iter().filter(|x| many.binary_search(x).is_ok()).count()
+        })
+    }
+}
+
+/// The tests a mirror makes of one place where it reads the keys or items above it.
 #[derive(Default)]
 struct PlaceTests<'t> {
-    tests: Vec<(&'t FilterTest, &'t WalkSite, Option<&'t [LiteralValue]>)>,
+    tests: Vec<(&'t FilterTest, &'t WalkSite)>,
     exact: BTreeSet<&'t FilterTest>,
-    /// The tests by their keys ([`TestKey`]).
+    /// The tests of a prefix, a suffix or a function by their keys ([`TestKey`]).
     by_key: BTreeMap<TestKey<'t>, Vec<usize>>,
+    /// The sets ([`Sets`]) of the tests of membership, each with its first test.
+    sets: BTreeMap<usize, usize>,
     /// Whether some test is of membership, and whether heki does not know the members of one
     /// of them: such a set makes any other test of membership.
-    sets: bool,
+    any_set: bool,
     unknown_set: bool,
-    /// Each test's rank in the order of the sites ([`PlaceTests::seal`]).
-    rank: Vec<u32>,
-    /// The test of membership with known members the mirror makes first.
-    first_set: Option<usize>,
 }
 
 impl<'t> PlaceTests<'t> {
-    fn add(&mut self, test: &'t FilterTest, site: &'t WalkSite, index: &'t ProjectIndex) {
-        let members = members_of(index, test);
+    fn add(
+        &mut self,
+        test: &'t FilterTest,
+        site: &'t WalkSite,
+        sets: &mut Sets<'t>,
+        index: &'t ProjectIndex,
+    ) {
         let at = self.tests.len();
-        if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_)) {
-            self.sets = true;
-            self.unknown_set |= members.is_none();
-        }
-        for key in test_keys(test, members) {
+        self.tests.push((test, site));
+        self.exact.insert(test);
+        for key in test_keys(test) {
             self.by_key.entry(key).or_default().push(at);
         }
-        self.exact.insert(test);
-        self.tests.push((test, site, members));
-    }
-
-    /// Ranks the tests by their sites, once all are added.
-    fn seal(&mut self) {
-        let mut order: Vec<usize> = (0..self.tests.len()).collect();
-        order.sort_by_key(|&i| self.tests[i].1);
-        self.rank = vec![0; order.len()];
-        for (rank, &i) in (0u32..).zip(&order) {
-            self.rank[i] = rank;
-        }
-        self.first_set = order.into_iter().find(|&i| self.tests[i].2.is_some());
-    }
-
-    /// Whether a test of the mirror makes the home's `test` of `members`: an equal one, else one
-    /// of those sharing its rarest key.
-    fn make(&self, test: &'t FilterTest, members: Option<&'t [LiteralValue]>) -> bool {
-        if self.exact.contains(test) {
-            return true;
-        }
-        if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_))
-            && (members.is_none() || self.unknown_set)
-        {
-            return self.sets;
-        }
-        let postings: Option<Vec<&Vec<usize>>> = (test_keys(test, members).iter())
-            .map(|k| self.by_key.get(k))
-            .collect();
-        let rarest = postings.and_then(|p| p.into_iter().min_by_key(|p| p.len()));
-        rarest.into_iter().flatten().any(|&i| {
-            let (mirror, _, mirror_members) = self.tests[i];
-            same_test((test, members), (mirror, mirror_members))
-        })
-    }
-
-    /// The mirror's test of membership lacking the fewest of `members`, the first among equals,
-    /// with the members it lacks.
-    fn closest_set(&self, members: &'t [LiteralValue]) -> Option<(WalkSite, Vec<LiteralValue>)> {
-        // The counts only grow, so the best so far is the best of the counts so far.
-        let mut shared = vec![0u32; self.tests.len()];
-        let key = |i: usize, shared: &[u32]| (shared[i], std::cmp::Reverse(self.rank[i]));
-        let mut best: Option<usize> = None;
-        for m in members {
-            for &i in self.by_key.get(&TestKey::Member(m)).into_iter().flatten() {
-                shared[i] += 1;
-                if best.is_none_or(|b| key(i, &shared) > key(b, &shared)) {
-                    best = Some(i);
+        if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_)) {
+            self.any_set = true;
+            match members_of(index, test) {
+                None => self.unknown_set = true,
+                Some(members) => {
+                    let first = self.sets.entry(sets.id(members, true)).or_insert(at);
+                    if site < self.tests[*first].1 {
+                        *first = at;
+                    }
                 }
             }
         }
-        let best = best.or(self.first_set)?;
-        let (_, site, mirror) = self.tests[best];
-        let mirror = mirror?;
-        let lacking = (members.iter())
+    }
+
+    /// Whether a test of the mirror makes the home's `test`, with the members of a test of
+    /// membership: an equal test, a set holding every member, a predicate called with the same
+    /// constants, the same literals at least.
+    fn make(
+        &self,
+        test: &'t FilterTest,
+        members: Option<&'t [LiteralValue]>,
+        sets: &mut Sets<'t>,
+    ) -> bool {
+        if self.exact.contains(test) {
+            return true;
+        }
+        if matches!(test, FilterTest::OneOf(_) | FilterTest::InConstant(_)) {
+            let Some(members) = members.filter(|_| !self.unknown_set) else {
+                return self.any_set;
+            };
+            // A set holding every member holds the one the fewest sets hold.
+            let home = sets.id(members, false);
+            let candidates: Vec<usize> = if self.sets.len() <= members.len() {
+                self.sets.keys().copied().collect()
+            } else {
+                let holding = members.iter().map(|m| sets.holding.get(m));
+                let rarest = holding.min_by_key(|p| p.map_or(0, |p| p.len())).flatten();
+                let tested_here = |set: &&usize| self.sets.contains_key(set);
+                rarest
+                    .into_iter()
+                    .flatten()
+                    .filter(tested_here)
+                    .copied()
+                    .collect()
+            };
+            return (candidates.into_iter()).any(|set| sets.shared(home, set) == members.len());
+        }
+        let postings: Option<Vec<&Vec<usize>>> = (test_keys(test).iter())
+            .map(|k| self.by_key.get(k))
+            .collect();
+        let rarest = postings.and_then(|p| p.into_iter().min_by_key(|p| p.len()));
+        rarest
+            .into_iter()
+            .flatten()
+            .any(|&i| same_test(test, self.tests[i].0))
+    }
+
+    /// The sets tested here that share members with the set `home`, with how many: counted
+    /// through the sets tested here, or through the sets holding the home's members, whichever
+    /// are fewer.
+    fn sharing(&self, home: usize, sets: &mut Sets<'t>) -> Vec<(usize, usize)> {
+        let members = sets.members[home];
+        let holding = |m| sets.holding.get(m).map_or(0, Vec::len);
+        if self.sets.len() > members.len()
+            && members.iter().map(holding).sum::<usize>() < self.sets.len()
+        {
+            let mut counts: FxHashMap<usize, usize> = FxHashMap::default();
+            for member in members {
+                for &set in sets.holding.get(member).into_iter().flatten() {
+                    if self.sets.contains_key(&set) {
+                        *counts.entry(set).or_default() += 1;
+                    }
+                }
+            }
+            return counts.into_iter().collect();
+        }
+        (self.sets.keys())
+            .map(|&set| (set, sets.shared(home, set)))
+            .filter(|&(_, n)| n > 0)
+            .collect()
+    }
+
+    /// The set tested here lacking the fewest members of the set `home`, the first among
+    /// equals, with the members it lacks.
+    fn closest_set(
+        &self,
+        home: usize,
+        sets: &mut Sets<'t>,
+    ) -> Option<(WalkSite, Vec<LiteralValue>)> {
+        let site = |set: &usize| self.tests[self.sets[set]].1;
+        let best = (self.sharing(home, sets).into_iter())
+            .map(|(set, n)| (std::cmp::Reverse(n), site(&set), set))
+            .min()
+            .map(|(.., set)| set)
+            .or_else(|| self.sets.keys().copied().min_by_key(site))?;
+        let mirror = sets.members[best];
+        let lacking = (sets.members[home].iter())
             .filter(|m| mirror.binary_search(m).is_err())
             .cloned()
             .collect();
-        Some((site.clone(), lacking))
+        Some((site(&best).clone(), lacking))
     }
 }
 
@@ -553,6 +640,7 @@ fn missing_filters<'t>(
     // By anchor: where the mirror reads the keys or items first, and its tests by place below.
     type AnchorTests<'t> = Option<(Option<&'t WalkSite>, BTreeMap<&'t [Step], PlaceTests<'t>>)>;
     let mut at_anchor: BTreeMap<&[Step], AnchorTests<'t>> = BTreeMap::new();
+    let mut sets = Sets::default();
     let mut out = Vec::new();
     for ((tested, test), home_at) in filters {
         let Some((anchor, below)) = anchor_of(tested) else {
@@ -568,9 +656,11 @@ fn missing_filters<'t>(
                 let first = nodes.iter().filter_map(|&n| tree.nodes[n].site).min();
                 let mut by_place: BTreeMap<&[Step], PlaceTests<'t>> = BTreeMap::new();
                 for &(at, t, site) in nodes.iter().flat_map(|&n| &tree.nodes[n].tests) {
-                    by_place.entry(at).or_default().add(t, site, index);
+                    by_place
+                        .entry(at)
+                        .or_default()
+                        .add(t, site, &mut sets, index);
                 }
-                by_place.values_mut().for_each(PlaceTests::seal);
                 (first, by_place)
             })
         });
@@ -579,28 +669,27 @@ fn missing_filters<'t>(
         };
         let members = members_of(index, test);
         let tests = by_place.get(below);
-        if tests.is_some_and(|t| t.make(test, members)) {
+        if tests.is_some_and(|t| t.make(test, members, &mut sets)) {
             continue;
         }
+        let fewer = tests.zip(members).and_then(|(t, members)| {
+            let home = sets.id(members, false);
+            t.closest_set(home, &mut sets)
+        });
         out.push(MissingFilter {
             tested: tested.clone(),
             test: test.clone(),
             home_at: home_at.clone(),
             mirror_at: mirror_at.cloned(),
-            fewer: tests.zip(members).and_then(|(t, m)| t.closest_set(m)),
+            fewer,
         });
     }
     out
 }
 
-/// Whether the mirror's test `mirror` makes the home's test `home`, each with its members
-/// (sorted): the same literals at least (a prefix, a suffix, a member), a predicate called with
-/// the same constants, or a set with the same members at least. A set whose members heki does
-/// not know makes any other test of membership.
-fn same_test(
-    (home, home_members): (&FilterTest, Option<&[LiteralValue]>),
-    (mirror, mirror_members): (&FilterTest, Option<&[LiteralValue]>),
-) -> bool {
+/// Whether the mirror's test `mirror` of a prefix, a suffix or a function makes the home's
+/// test `home`: the same literals at least, or a predicate called with the same constants.
+fn same_test(home: &FilterTest, mirror: &FilterTest) -> bool {
     match (home, mirror) {
         (FilterTest::Prefix(h), FilterTest::Prefix(m))
         | (FilterTest::Suffix(h), FilterTest::Suffix(m)) => h.iter().all(|t| m.contains(t)),
@@ -614,13 +703,6 @@ fn same_test(
                 constants: mc,
             },
         ) => h == m && constants_match(hc, mc),
-        (
-            FilterTest::OneOf(_) | FilterTest::InConstant(_),
-            FilterTest::OneOf(_) | FilterTest::InConstant(_),
-        ) => match (home_members, mirror_members) {
-            (Some(h), Some(m)) => h.iter().all(|t| m.binary_search(t).is_ok()),
-            _ => true,
-        },
         _ => false,
     }
 }
