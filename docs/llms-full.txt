@@ -4290,7 +4290,9 @@ functions that may change the target without the call.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
-  the analyzed files is reported as a warning ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
+  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, and `producers`,
+  which fails the run, and a warning in the other keys
+  ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
 
 [How contracts apply](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply) gives every rule of matching, globs and
 private names included.
@@ -5376,7 +5378,8 @@ allowed-callers = ["@domain"]
 
 A function of `shop.web` that assigns `order._total`, calls `order._recalc()`, and reads
 `order._total` gets one report from each table (`MUT201`, `MUT204`, `MUT203`). In `call-owners`
-the glob names the methods only ([Attribute tables in call-owners](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables-in-call-owners)).
+the glob names the methods it matches (`_recalc`), and the attributes it matches are no call
+targets ([Attribute tables in call-owners](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables-in-call-owners)).
 `<private>` in an `import-boundaries` table is about private modules, not members
 ([Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)).
 
@@ -5681,7 +5684,7 @@ forbid = ["reads-environment", "import-probes"]
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
-| `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect |
+| `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect, as the ecosystem catalog tags the calls: `requests.get` is `blocking-net`, `sqlite3.Connection.execute` `blocking-db`, `open` `blocking-fs`, `subprocess.run` `blocking-subprocess`, `threading.Lock.acquire` `blocking-sync`, `time.sleep` `sleep` |
 | `blocking` | all six blocking effects |
 | `mutates-params` | changing a parameter in place (for a method, `self` is a parameter) |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), such as the environment variables, the platform, the interpreter, and the installed packages. It does not include import probes (`import-probes`) |
