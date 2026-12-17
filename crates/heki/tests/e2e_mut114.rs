@@ -2741,26 +2741,28 @@ def fast_unpacked(grid: FastGrid) -> None:
 /// with a named star and in a nested pattern. With `*_` CPython reads the item by a subscript:
 /// exact. The item's class is
 /// what the iteration yields: a `list` subclass yields its stored items, not what its
-/// `__getitem__` makes (nothing for a lambda default or an unpacking of plain strings, exact for
-/// stored instances in an unpacking and a `for` loop), while a class taking `__iter__` from
+/// `__getitem__` makes (nothing for a lambda default or an unpacking of plain strings, a report
+/// for stored instances in an unpacking and a `for` loop), while a class taking `__iter__` from
 /// `Sequence` yields what its `__getitem__` gives, in a pattern and a `for` loop, and a `dict`
 /// yields its keys. Iterating a class taking `__iter__` from `Sequence` runs its cached
 /// `__getitem__`, so a sequence pattern, an unpacking (also with a star), a `for` loop, and a
-/// comprehension changing the item are exact, and heuristic where a subclass defines its own
+/// comprehension changing the item are reported, also where a subclass defines its own
 /// `__iter__` or the subject may be one of two classes. A class binding `__iter__` to another
 /// method of its body (`__iter__ = iter_cells`) runs that method, whose new lists change no
 /// cached value. An
 /// instance of that subclass runs no cached `__getitem__` there. A subclass's
-/// own `__iter__` is one of the methods iterating may run: heuristic. A mapping pattern reads a
-/// value by the subject's `get`: exact where the class takes `get` from `Mapping`, which
-/// subscripts the object, or defines its own whose annotation gives the value's class,
-/// heuristic where it may be either class, where a subclass defines its own `get`, or where the
-/// subject's own `get` builds a new list (the cached `__getitem__` stays a candidate). A `dict`
+/// own `__iter__` is one of the methods iterating may run. A mapping pattern reads a value by the
+/// subject's `get`: where the class takes `get` from `Mapping`, which subscripts the object, or
+/// defines its own whose annotation gives the value's class, also where it may be either class,
+/// where a subclass defines its own `get`, or where the subject's own `get` builds a new list
+/// (the cached `__getitem__` stays a candidate). A `dict`
 /// subclass reads the stored value by `dict.get`: its `__getitem__` does not give the value's
 /// class, while the values its base declares do, also for a lambda default taking the value, as
 /// a `dict` of known values does. The subscripts beside them, with a constant or a local index,
-/// stay exact. The items of a star capture are items of a new list, and a value of no known class
-/// gives nothing.
+/// are reported too. The items of a star capture are items of a new list, and a value of no known
+/// class gives nothing. Every report is heuristic: a parameter annotated with a class deriving
+/// from an ABC (`Sequence`, `Mapping`) and an item of a container are receivers whose class the
+/// code does not establish.
 #[test]
 fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     let p = Project::new("mut114_pattern_items");
@@ -2778,31 +2780,31 @@ fn mut114_reads_the_item_a_pattern_takes_as_python_does() {
     assert_eq!(
         reports,
         [
-            ("wildcard_star", "exact"),
-            ("subscript", "exact"),
-            ("local_index", "exact"),
-            ("mapping", "exact"),
-            ("mapping_subscript", "exact"),
+            ("wildcard_star", "heuristic"),
+            ("subscript", "heuristic"),
+            ("local_index", "heuristic"),
+            ("mapping", "heuristic"),
+            ("mapping_subscript", "heuristic"),
             ("own_get", "heuristic"),
             ("either", "heuristic"),
-            ("stored", "exact"),
-            ("indexed_pattern", "exact"),
-            ("indexed_loop", "exact"),
-            ("declared", "exact"),
-            ("declared_default.<locals>.<lambda>", "exact"),
-            ("keys_unpacked", "exact"),
+            ("stored", "heuristic"),
+            ("indexed_pattern", "heuristic"),
+            ("indexed_loop", "heuristic"),
+            ("declared", "heuristic"),
+            ("declared_default.<locals>.<lambda>", "heuristic"),
+            ("keys_unpacked", "heuristic"),
             ("texts_unpacked", "heuristic"),
             ("texts_loop", "heuristic"),
-            ("cells_pattern", "exact"),
-            ("folded", "exact"),
+            ("cells_pattern", "heuristic"),
+            ("folded", "heuristic"),
             ("spelled", "heuristic"),
-            ("kept_unpacked", "exact"),
-            ("kept_loop", "exact"),
+            ("kept_unpacked", "heuristic"),
+            ("kept_loop", "heuristic"),
             ("either_cells", "heuristic"),
-            ("cells_unpacked", "exact"),
-            ("cells_starred", "exact"),
-            ("cells_loop", "exact"),
-            ("cells_comprehension", "exact"),
+            ("cells_unpacked", "heuristic"),
+            ("cells_starred", "heuristic"),
+            ("cells_loop", "heuristic"),
+            ("cells_comprehension", "heuristic"),
             ("grid_unpacked", "heuristic"),
             ("grid_loop", "heuristic"),
         ],
@@ -3115,8 +3117,8 @@ def untyped(headers, key: str) -> None:
 /// `dict.get(self, ...)` reads gives the value its `dict` base declares, as `dict.get` does, to a
 /// direct call and to a mapping pattern, which Python reads by that `get`, also in another
 /// module: the method the class defines is not the one its `super()` call runs. The default the
-/// call passes joins the value: nothing for none or `None`, the same class exact, another class
-/// heuristic, and a parameter of no known class leaves it open. So for a local holding the value,
+/// call passes joins the value: nothing for none or `None`, the same class, another class, and
+/// a parameter of no known class leaves it open. So for a local holding the value,
 /// a `get` without a default, and an `OrderedDict` base, which keeps `dict.get`. Nothing where the
 /// class takes `get` from `UserDict` (as without the override), from `Mapping` or `ChainMap`
 /// (which run `self[key]`, which a subclass in another module may bind), where `get` hands back
@@ -3129,7 +3131,8 @@ def untyped(headers, key: str) -> None:
 /// passed by keyword to `ChainMap.get`, which takes it by name too, joins the value, and a value
 /// of two classes handed on as the default of an own `get` leaves what it returns open. A default
 /// annotated `Any`, `object` or a type variable, also one the method declares itself, which
-/// names no class, is handed on as an unannotated one.
+/// names no class, is handed on as an unannotated one. Each report is heuristic: the value a `get`
+/// hands back is an item of a container, whose class the code does not establish.
 #[test]
 fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     let p = Project::new("mut114_own_gets");
@@ -3150,25 +3153,25 @@ fn mut114_reads_what_an_own_get_hands_back_from_the_stored_values() {
     assert_eq!(
         reports,
         [
-            ("direct", "exact"),
-            ("pattern", "exact"),
-            ("given_none", "exact"),
-            ("given_same", "exact"),
-            ("given_keyword", "exact"),
+            ("direct", "heuristic"),
+            ("pattern", "heuristic"),
+            ("given_none", "heuristic"),
+            ("given_same", "heuristic"),
+            ("given_keyword", "heuristic"),
             ("given_other", "heuristic"),
-            ("spelled", "exact"),
-            ("local", "exact"),
-            ("no_default", "exact"),
-            ("ordered", "exact"),
-            ("through_base", "exact"),
+            ("spelled", "heuristic"),
+            ("local", "heuristic"),
+            ("no_default", "heuristic"),
+            ("ordered", "heuristic"),
+            ("through_base", "heuristic"),
             ("chain_keyword", "heuristic"),
-            ("any_default", "exact"),
+            ("any_default", "heuristic"),
             ("any_default_other", "heuristic"),
-            ("object_default", "exact"),
-            ("var_default", "exact"),
-            ("param_default", "exact"),
-            ("elsewhere", "exact"),
-            ("elsewhere_pattern", "exact"),
+            ("object_default", "heuristic"),
+            ("var_default", "heuristic"),
+            ("param_default", "heuristic"),
+            ("elsewhere", "heuristic"),
+            ("elsewhere_pattern", "heuristic"),
         ],
         "{diags:#?}"
     );
@@ -3227,7 +3230,8 @@ def kept_default(default: Template, draft: Draft, other: Draft, enabled: bool) -
 /// passing a later parameter (`add(src=override)`) leaves the earlier `dst` with its default, the
 /// `Draft`, whether the lambda is called directly or joined with another by a conditional
 /// expression, so the change goes to the draft's list. Where `dst`'s default is the `Template`,
-/// the change is one of the list its cached `tags` keeps.
+/// the change is one of the list its cached `tags` keeps, heuristic: no annotation states the
+/// class of a lambda's parameter.
 #[test]
 fn mut114_types_a_lambda_parameter_by_its_own_default_beside_a_keyword() {
     let p = Project::new("mut114_lambda_defaults");
@@ -3245,7 +3249,7 @@ fn mut114_types_a_lambda_parameter_by_its_own_default_beside_a_keyword() {
         .collect();
     assert_eq!(
         reports,
-        [("kept_default.<locals>.<lambda>", 40, "exact")],
+        [("kept_default.<locals>.<lambda>", 40, "heuristic")],
         "{diags:#?}"
     );
 }
@@ -3506,9 +3510,10 @@ def copied(headers: dict[str, Header]) -> None:
 /// class, for a sentinel a class body binds, for a name bound twice, which is no sentinel, for `==`,
 /// which runs the header's `__eq__`, on the branch where the test holds, where the value is the
 /// sentinel, and for a change of a copy. The call on the narrowed value runs every
-/// implementation the narrowed class has, as past a failed `isinstance` test, so the claim is
-/// exact. A test of a class heki does not know leaves the value of no known class, so its call
-/// is heuristic.
+/// implementation the narrowed class has, as past a failed `isinstance` test, but the value is an
+/// item of a container (or what a helper or `getattr` gives), whose class the code does not
+/// establish, so the claim is heuristic. A test of a class heki does not know leaves the value of
+/// no known class.
 #[test]
 fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     let p = Project::new("mut114_sentinel_gets");
@@ -3527,24 +3532,24 @@ fn mut114_rules_an_object_sentinel_out_where_an_identity_test_fails() {
     assert_eq!(
         reports,
         [
-            ("instance_tested", "exact"),
+            ("instance_tested", "heuristic"),
             ("instance_unknown", "heuristic"),
-            ("returned", "exact"),
-            ("raised", "exact"),
-            ("tested_apart", "exact"),
-            ("swapped", "exact"),
-            ("combined", "exact"),
-            ("chained", "exact"),
-            ("chained_apart", "exact"),
-            ("chained_positional", "exact"),
-            ("keyed_by_sentinel", "exact"),
-            ("mutable", "exact"),
-            ("imported", "exact"),
-            ("module_member", "exact"),
-            ("iterated", "exact"),
-            ("attribute", "exact"),
-            ("narrowed_holder", "exact"),
-            ("handed_on", "exact"),
+            ("returned", "heuristic"),
+            ("raised", "heuristic"),
+            ("tested_apart", "heuristic"),
+            ("swapped", "heuristic"),
+            ("combined", "heuristic"),
+            ("chained", "heuristic"),
+            ("chained_apart", "heuristic"),
+            ("chained_positional", "heuristic"),
+            ("keyed_by_sentinel", "heuristic"),
+            ("mutable", "heuristic"),
+            ("imported", "heuristic"),
+            ("module_member", "heuristic"),
+            ("iterated", "heuristic"),
+            ("attribute", "heuristic"),
+            ("narrowed_holder", "heuristic"),
+            ("handed_on", "heuristic"),
         ],
         "{diags:#?}"
     );
@@ -3843,20 +3848,20 @@ fn mut114_keeps_open_what_a_value_an_isinstance_test_left_open_flows_into() {
             ("iterated", 134, "heuristic"),
             ("awaited", 139, "heuristic"),
             ("entered", 145, "heuristic"),
-            ("joined_plain", 153, "exact"),
+            ("joined_plain", 153, "heuristic"),
             ("rebound_after_join", 162, "exact"),
-            ("plain_result", 167, "exact"),
-            ("plain_result", 168, "exact"),
+            ("plain_result", 167, "heuristic"),
+            ("plain_result", 168, "heuristic"),
             ("rebound_result", 175, "exact"),
-            ("handed_to_a_function", 180, "exact"),
-            ("decided", 187, "exact"),
-            ("decided_subclass", 194, "exact"),
+            ("handed_to_a_function", 180, "heuristic"),
+            ("decided", 187, "heuristic"),
+            ("decided_subclass", 194, "heuristic"),
             ("decided_on_one_branch", 202, "heuristic"),
             ("failed_test", 210, "heuristic"),
             ("tested_with_another", 217, "heuristic"),
             ("container_tested", 224, "heuristic"),
-            ("fallback", 232, "exact"),
-            ("fallback_past_a_subclass", 240, "exact"),
+            ("fallback", 232, "heuristic"),
+            ("fallback_past_a_subclass", 240, "heuristic"),
             ("fallback_past_another_class", 248, "heuristic"),
         ],
         "{diags:#?}"
@@ -4162,23 +4167,23 @@ fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open()
         ("grown", 131, "heuristic"),
         ("paired", 138, "heuristic"),
         ("chained_after", 144, "heuristic"),
-        ("pattern_one", 157, "exact"),
+        ("pattern_one", 157, "heuristic"),
         ("pattern_union_plain", 163, "exact"),
-        ("unpacked_beside", 169, "exact"),
-        ("first_plain", 174, "exact"),
-        ("deferred_plain.<locals>.<lambda>", 180, "exact"),
-        ("filtered_plain", 185, "exact"),
-        ("pair", 191, "exact"),
-        ("zipped_beside", 197, "exact"),
-        ("ordered", 203, "exact"),
-        ("looked_up", 208, "exact"),
+        ("unpacked_beside", 169, "heuristic"),
+        ("first_plain", 174, "heuristic"),
+        ("deferred_plain.<locals>.<lambda>", 180, "heuristic"),
+        ("filtered_plain", 185, "heuristic"),
+        ("pair", 191, "heuristic"),
+        ("zipped_beside", 197, "heuristic"),
+        ("ordered", 203, "heuristic"),
+        ("looked_up", 208, "heuristic"),
         ("zipped_counted", 214, "heuristic"),
-        ("seeded", 220, "exact"),
-        ("deferred_tested.<locals>.refresh", 230, "exact"),
-        ("numbered_from", 238, "exact"),
-        ("paired_names", 244, "exact"),
-        ("indexed", 250, "exact"),
-        ("labeled", 256, "exact"),
+        ("seeded", 220, "heuristic"),
+        ("deferred_tested.<locals>.refresh", 230, "heuristic"),
+        ("numbered_from", 238, "heuristic"),
+        ("paired_names", 244, "heuristic"),
+        ("indexed", 250, "heuristic"),
+        ("labeled", 256, "heuristic"),
     ];
     // Before Python 3.12 a comprehension runs in a frame of its own, called with what it
     // iterates, instead of appending to a list in the function.
@@ -4439,7 +4444,7 @@ fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() 
     p.write("caller.py", OPEN_VALUE_HANDED_CALLER);
     let expected: &[(&str, &str, u64, &str)] = &[
         ("caller.py", "elsewhere", 5, "heuristic"),
-        ("caller.py", "elsewhere_plain", 9, "exact"),
+        ("caller.py", "elsewhere_plain", 9, "heuristic"),
         ("handed.py", "summed.<locals>.<genexpr>", 66, "heuristic"),
         ("handed.py", "defaulted", 72, "heuristic"),
         ("handed.py", "shared", 78, "heuristic"),
@@ -4452,20 +4457,25 @@ fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() 
         ("handed.py", "indirect", 119, "heuristic"),
         ("handed.py", "recovered", 128, "heuristic"),
         ("handed.py", "replaced", 135, "heuristic"),
-        ("handed.py", "summed_plain.<locals>.<genexpr>", 140, "exact"),
+        (
+            "handed.py",
+            "summed_plain.<locals>.<genexpr>",
+            140,
+            "heuristic",
+        ),
         (
             "handed.py",
             "summed_tested.<locals>.<genexpr>",
             145,
-            "exact",
+            "heuristic",
         ),
-        ("handed.py", "defaulted_plain", 151, "exact"),
-        ("handed.py", "popped_plain", 156, "exact"),
-        ("handed.py", "named_plain", 161, "exact"),
-        ("handed.py", "checked", 168, "exact"),
-        ("handed.py", "indirect_plain", 172, "exact"),
-        ("handed.py", "recovered_plain", 181, "exact"),
-        ("handed.py", "replaced_plain", 188, "exact"),
+        ("handed.py", "defaulted_plain", 151, "heuristic"),
+        ("handed.py", "popped_plain", 156, "heuristic"),
+        ("handed.py", "named_plain", 161, "heuristic"),
+        ("handed.py", "checked", 168, "heuristic"),
+        ("handed.py", "indirect_plain", 172, "heuristic"),
+        ("handed.py", "recovered_plain", 181, "heuristic"),
+        ("handed.py", "replaced_plain", 188, "heuristic"),
         ("handed.py", "overridden", 206, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
@@ -6219,7 +6229,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("abstract_past_sentinel", "heuristic"),
             ("abstract_matched", "heuristic"),
             ("declared", "exact"),
-            ("abstract_failed", "exact"),
+            ("abstract_failed", "heuristic"),
             ("by_metaclass", "heuristic"),
             ("by_derived_metaclass", "heuristic"),
             ("collection", "heuristic"),
@@ -6227,7 +6237,7 @@ fn mut114_keeps_a_value_open_past_an_isinstance_test_another_class_may_pass() {
             ("inherited", "heuristic"),
             ("mixin", "exact"),
             ("own_register", "exact"),
-            ("tested_apart", "exact"),
+            ("tested_apart", "heuristic"),
             ("still_open", "heuristic"),
             ("open_then_ordinary", "heuristic"),
             ("matched_sequence", "heuristic"),
