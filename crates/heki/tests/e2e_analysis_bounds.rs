@@ -19327,3 +19327,63 @@ fn imported_modules_around_a_long_cycle_leave_its_other_facts() {
     );
     assert_eq!(large, small);
 }
+
+/// `n` test classes in one module, each with a fixture `data`, a fixture `client` requesting
+/// it, and a test requesting `client`, with a `usefixtures` mark of a `conftest.py` fixture in
+/// the module's `pytestmark`: the fixtures pytest calls for each test are looked up from the
+/// test once per class and name (`fixture closure`), so the callers of a fixture are listed in
+/// time linear in the classes.
+#[test]
+fn fixture_callers_of_many_test_classes_take_linear_time() {
+    let suite = |n: usize| {
+        let mut lines = vec![
+            "import pytest".to_owned(),
+            String::new(),
+            "pytestmark = pytest.mark.usefixtures(\"db\")".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Test{i}:"),
+                "    @pytest.fixture".to_owned(),
+                "    def data(self):".to_owned(),
+                format!("        return {i}"),
+                String::new(),
+                "    @pytest.fixture".to_owned(),
+                "    def client(self, data):".to_owned(),
+                "        return data".to_owned(),
+                String::new(),
+                "    def test_read(self, client):".to_owned(),
+                "        pass".to_owned(),
+            ]);
+        }
+        lines.join("\n") + "\n"
+    };
+    let (small, large) = timed_linear(100, 1_000, |n| {
+        let p = Project::new(&format!("bounds_fixture_callers_{n}"));
+        p.write("tests/__init__.py", "");
+        let db = "import pytest\n\n\n@pytest.fixture\ndef db():\n    return 1\n";
+        p.write("tests/conftest.py", db);
+        p.write("tests/test_classes.py", &suite(n));
+        let ((db, data), took) = common::timed(|| {
+            let (db, _) = inspect_counted(&p, "tests.conftest.db");
+            let (data, _) = inspect_counted(&p, "tests.test_classes.Test0.data");
+            (db, data)
+        });
+        let fqns = |r: &Value| -> Vec<String> {
+            (r["callers"]["entries"].as_array().unwrap().iter())
+                .map(|c| c["fqn"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        ((db["callers"]["count"].clone(), fqns(&data)), took)
+    });
+    assert_eq!(
+        small,
+        (
+            json!(100),
+            vec!["tests.test_classes.Test0.client".to_owned()]
+        )
+    );
+    assert_eq!(large, small);
+}
