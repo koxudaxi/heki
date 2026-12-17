@@ -15416,12 +15416,13 @@ fn class_body_member_sites(n: usize) -> Project {
 }
 
 /// Which classes of a family find a name a class body binds to named objects is decided once
-/// per class, name and classes ruled out: `n` call sites on instances of a class with `n`
-/// subclasses list them once, past the dispatch limit as below it.
+/// per class and name: `n` call sites on instances of a class with `n` subclasses list them
+/// once, past the dispatch limit as below it, whatever classes they rule out. Past the limit
+/// the call names no target.
 #[test]
 fn calls_of_a_name_a_class_body_binds_list_the_subclasses_once() {
     let found = check_linear(400, class_body_member_sites);
-    assert_eq!(blocking_callers(&found), ["run"]);
+    assert!(blocking_callers(&found).is_empty());
 }
 
 /// A private class whose constructor stores each of its `n` parameters, constructed with a

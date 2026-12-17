@@ -5246,6 +5246,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
+    /// The answers of [`Self::alias_binders`] so far, by class, name, and asker, cleared with the
+    /// indexes.
+    alias_binders: KeptAnswers<(String, String, Asker), AliasBinders>,
     /// The answers of [`Self::alias_family`] so far, by class, name, classes ruled out, and
     /// asker, cleared with the indexes.
     alias_families: KeptAnswers<(String, String, Excluded, Asker), AliasFamily>,
@@ -5655,6 +5658,10 @@ impl ReadLog for ProjectDecls {
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
 
+/// How many classes an instance of a class may be, and those of them finding a name bound by a
+/// class body to named objects ([`ProjectDecls::alias_binders`]).
+type AliasBinders = (usize, Arc<[String]>);
+
 /// The classes an instance of a class may be when one of them finds a name bound by a class body
 /// to named objects ([`ProjectDecls::alias_family`]): `None` when none does, `Some(None)` past
 /// [`DISPATCH_CLASS_LIMIT`] of them.
@@ -5791,6 +5798,7 @@ impl ProjectDecls {
             binds: Default::default(),
             constructed_values: Default::default(),
             overriding: Default::default(),
+            alias_binders: Default::default(),
             alias_families: Default::default(),
             first_of_both: Default::default(),
             first_definitions: Default::default(),
@@ -6035,6 +6043,7 @@ impl ProjectDecls {
         self.binds.clear();
         self.constructed_values.clear();
         self.overriding.clear();
+        self.alias_binders.clear();
         self.alias_families.clear();
         self.first_of_both.clear();
         self.private_families.clear();
@@ -12138,14 +12147,28 @@ impl ProjectDecls {
         self.alias_names.contains(attr)
     }
 
+    /// How many classes an instance of the project class `class` may be (it and the project
+    /// subclasses whose instances the code `asker` names may hold, [`Self::subclasses_of`]), and
+    /// those of them that find `attr` bound by a class body to named objects
+    /// ([`Self::class_aliases`]), the class first. The answer is kept for the life of the
+    /// indexes, as [`Self::overriding_definitions`]'s, whatever classes each call site rules out.
+    fn alias_binders(&self, class: &str, attr: &str, asker: Asker) -> AliasBinders {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned(), asker);
+        self.kept(&self.alias_binders, key, || {
+            let subclasses = self.subclasses_of(&class, asker);
+            let family = std::iter::once(&class).chain(&subclasses);
+            let binders = family.filter(|c| self.class_aliases(c, attr, asker).is_some());
+            (subclasses.len() + 1, binders.cloned().collect())
+        })
+    }
+
     /// The classes an instance of the project class `class` that is none of `excluded` may be
-    /// (it and the project subclasses whose instances the code `asker` names may hold,
-    /// [`Self::subclasses_of`]), when one of them finds `attr` bound by a class body to named
-    /// objects ([`Self::class_aliases`]): `None` when none does, `Some(None)` past
-    /// [`DISPATCH_CLASS_LIMIT`] of them. Every call of a name some class body binds asks, and the
-    /// class may have thousands of subclasses: the answer is kept for the life of the indexes,
-    /// as [`Self::overriding_definitions`]'s, so the calls with the same classes ruled out list
-    /// them once.
+    /// ([`Self::alias_binders`]), when one of them finds `attr` bound by a class body to named
+    /// objects: `None` when none does, `Some(None)` past [`DISPATCH_CLASS_LIMIT`] of them. Every
+    /// call of a name some class body binds asks, and the class may have thousands of
+    /// subclasses: they are listed once per class and name, and once more per classes ruled out
+    /// only where no more than the limit may be left.
     pub(crate) fn alias_family(
         &self,
         class: &str,
@@ -12154,6 +12177,18 @@ impl ProjectDecls {
         asker: Asker,
     ) -> AliasFamily {
         let class = self.canonical(class);
+        let (size, binders) = self.alias_binders(&class, attr, asker);
+        if !(binders.iter()).any(|c| *c == class || !self.rules_out(excluded, c)) {
+            return None;
+        }
+        // A class ruled out takes its subclasses along: at least the rest of the family is left.
+        let ruled_out = excluded.ruled_out().iter();
+        let taken: usize = ruled_out
+            .map(|x| self.alias_binders(x, attr, asker).0)
+            .sum();
+        if size.saturating_sub(taken) > DISPATCH_CLASS_LIMIT {
+            return Some(None);
+        }
         let key = (class.clone(), attr.to_owned(), excluded.clone(), asker);
         self.kept(&self.alias_families, key, || {
             let subclasses = self.subclasses_of(&class, asker);
@@ -12161,9 +12196,6 @@ impl ProjectDecls {
                 .into_iter()
                 .filter(|c| !self.rules_out(excluded, c));
             let family: Vec<String> = std::iter::once(class).chain(kept).collect();
-            if !(family.iter()).any(|c| self.class_aliases(c, attr, asker).is_some()) {
-                return None;
-            }
             Some((family.len() <= DISPATCH_CLASS_LIMIT).then(|| family.into()))
         })
     }
