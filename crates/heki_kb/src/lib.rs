@@ -2553,10 +2553,10 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
-    /// A class some case keeping a receiver's state, or picking a constructed instance's, tests
-    /// an argument for (`requests.adapters.HTTPAdapter` of `requests.Session.mount`,
-    /// `httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
-    /// keeps ([`Self::states_kept_by`]).
+    /// A class some case keeping a receiver's state tests an argument for
+    /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
+    /// `requests.Session.mount`) -> the classes whose state such an argument keeps
+    /// ([`Self::states_kept_by`]).
     #[serde(default)]
     pub kept_states: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
@@ -2638,20 +2638,17 @@ impl EffectiveEcosystemKb {
             .collect();
         let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for e in entries.values() {
-            let kept = (e.sets_receiver_state.iter().flatten())
-                .filter_map(|c| Some((e.symbol.rsplit_once('.')?.0, c)));
-            let picked = (e.cases.iter())
-                .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
-                .map(|c| (e.symbol.as_str(), c));
-            for (class, case) in kept.chain(picked) {
-                let tested =
-                    (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
-                for arg in tested {
-                    kept_states
-                        .entry(arg.clone())
-                        .or_default()
-                        .insert(class.to_owned());
-                }
+            let Some((class, _)) = e.symbol.rsplit_once('.') else {
+                continue;
+            };
+            let cases = e.sets_receiver_state.iter().flatten();
+            let tested = cases.flat_map(|c| {
+                c.instance_of
+                    .iter()
+                    .chain(c.also.iter().flat_map(|a| &a.instance_of))
+            });
+            for arg in tested {
+                (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
             }
         }
         Self {
@@ -3048,8 +3045,9 @@ impl EffectiveEcosystemKb {
     }
 
     /// The classes whose state an argument of the class `class` keeps, by a case of their rows
-    /// that tests it ([`Self::kept_states`]): code changing such an instance after the library
-    /// made it gives them a state the case does not describe.
+    /// that tests it ([`Self::kept_states`]): code replacing what such an instance's methods
+    /// look up after the library made it (an adapter's `send`) gives them a state the case does
+    /// not describe.
     pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
         (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
     }

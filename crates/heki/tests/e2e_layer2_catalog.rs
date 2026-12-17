@@ -3388,9 +3388,9 @@ async def tp_other(url):
         ]
     );
     // Stores into the library's own instances and class objects: a name its methods look up on
-    // a session, set on one instance or on the class, any name on an adapter or a transport the
-    // catalog keeps the state with, and names heki cannot read. Any value of the class may be
-    // the one changed, so each leaves every session or client heuristic.
+    // a session or on an adapter the catalog keeps the state with, set on one instance or on
+    // the class, and names heki cannot read. Any value of the class may be the one changed, so
+    // each leaves every session heuristic.
     let replaced = [
         (
             "session.request = cached",
@@ -3417,11 +3417,6 @@ async def tp_other(url):
             "async def load(url, options):\n    session = requests.Session()\n    for name, value in options.items():\n        setattr(session, name, value)\n    return session.get(url)\n",
             "requests.Session.get",
         ),
-        (
-            "transport.handle_request = cached",
-            "def cached(request):\n    return httpx.Response(200)\n\n\nasync def load(url):\n    transport = httpx.HTTPTransport(retries=3)\n    transport.handle_request = cached\n    client = httpx.Client(transport=transport)\n    return client.get(url)\n",
-            "httpx.Client.get",
-        ),
     ];
     for (i, (shape, body, target)) in replaced.iter().enumerate() {
         let source = format!("import httpx\nimport requests\n\n\n{body}");
@@ -3437,25 +3432,27 @@ async def tp_other(url):
             "{shape}"
         );
     }
-    // Data the session and the adapter's constructor keep leave the exact report.
+    // Data stored on the session and on the adapter leave the exact report.
     assert_eq!(
         check(
             "cat_client_data_stores",
             "app.py",
             r#"import requests
+from urllib3.util.retry import Retry
 
 
 async def load(url):
     session = requests.Session()
     session.verify = False
     session.headers = {"User-Agent": "app"}
-    adapter = requests.adapters.HTTPAdapter(max_retries=3)
+    adapter = requests.adapters.HTTPAdapter()
+    adapter.max_retries = Retry(total=3)
     session.mount("https://", adapter)
     return session.get(url)
 "#,
             "EFF101",
         ),
-        vec![d(10, "EFF101", "load", "requests.Session.get")]
+        vec![d(12, "EFF101", "load", "requests.Session.get")]
     );
 }
 

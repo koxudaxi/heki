@@ -1047,7 +1047,7 @@ pub struct StoresElsewhere {
     /// may, or calls a catalog method setting the state on one
     /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`), or
     /// stores into an instance or the class object of a library class a name the class's
-    /// catalogued methods look up (`session.request = f`), or any name into one of a class whose
+    /// catalogued methods look up (`session.request = f`), also into one of a class whose
     /// instance a case of another class's rows keeps the state with (`adapter.send = f`: the
     /// classes the case is for).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

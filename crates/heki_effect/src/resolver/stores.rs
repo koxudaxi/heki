@@ -4391,12 +4391,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Notes the library classes whose instances a store under `name` through `obj` may give a
     /// state their catalog rows do not describe ([`StoresElsewhere::state_set_on`]), when `obj`
-    /// is an instance or the class object of a library class: the class itself when a call of
-    /// one of its catalogued methods looks the name up ([`super::replaceable_names`]:
-    /// `session.request = f`, `requests.Session.send = f`), and, under any name, each class
-    /// whose state a case of its rows keeps for an argument of the class
-    /// (`adapter.send = f` of an adapter `requests.Session.mount` keeps the state for): the case
-    /// describes the instance as the library makes it. A name heki cannot read may be any.
+    /// is an instance or the class object of a library class and its catalogued methods look
+    /// the name up ([`super::replaceable_names`] of the class's rows: `session.request = f`,
+    /// `requests.Session.send = f`): the class itself, and each class whose state a case of its
+    /// rows keeps with an argument of the class (`adapter.send = f` of an adapter
+    /// `requests.Session.mount` keeps the state with). A store of data the methods do not run
+    /// (`adapter.max_retries = Retry(3)`, `session.verify = False`) keeps it. A name heki cannot
+    /// read may be any.
     fn library_state(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let classes: Vec<&str> = match self.types.ty(obj) {
@@ -4419,8 +4420,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
         for class in classes.into_iter().filter(|c| !project.is_project_class(c)) {
             if kb.rows_of(class).any(looks_up) {
                 out.foreign.state_set_on.insert(class.to_owned());
+                (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
             }
-            (out.foreign.state_set_on).extend(kb.states_kept_by(class).map(str::to_owned));
         }
     }
 
