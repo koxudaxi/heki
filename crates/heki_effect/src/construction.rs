@@ -1288,9 +1288,9 @@ impl Recorder {
                 prior.store(*hp, &handed_keys[i]);
             }
         }
-        // The inputs whose state the stores test that a callee was handed before this point,
-        // which may have filled them (`KeptBy::Fills`).
-        let tested = (keeps.iter()).fold(0, |mask, k| mask | guards::state_tested(&k.at.known));
+        // The inputs whose state the stores test, or hand on to a callee to test, that a callee
+        // was handed before this point, which may have filled them (`KeptBy::Fills`).
+        let tested = (keeps.iter()).fold(0, |mask, k| mask | guards::inputs_named(&k.at));
         for (keep, (_, hp)) in handed_keys.iter().zip(&state.handed) {
             if let KeptBy::Callee(callee, at) = &keep.by {
                 for input in roots_in(hp & tested).filter_map(|i| u8::try_from(i).ok()) {

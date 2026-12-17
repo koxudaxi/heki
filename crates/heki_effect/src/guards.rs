@@ -656,6 +656,18 @@ pub(crate) fn state_tested<'g>(tests: impl IntoIterator<Item = &'g InputGuard>) 
     })
 }
 
+/// The parameters (bits) whose state the tests of `at` test ([`state_tested`]), or which it hands
+/// on to a callee as themselves, whose tests of them become tests of the caller's.
+pub(crate) fn inputs_named(at: &CallTests) -> u64 {
+    let handed = (at.args.iter()).filter_map(|(_, view)| match view {
+        ArgView::Input(s) | ArgView::ChangedInput(s) if s.attr.is_none() => Some(s.param),
+        _ => None,
+    });
+    handed.fold(state_tested(&at.known), |mask, p| {
+        mask | 1u64.checked_shl(u32::from(p)).unwrap_or(0)
+    })
+}
+
 /// `given` without the tests of the state of the parameters `inputs` ([`state_tested`]), which
 /// a callee may have changed in place before them ([`crate::KeptBy::Fills`]).
 pub(crate) fn without_state_tests(given: &MayGiven, inputs: u64) -> MayGiven {

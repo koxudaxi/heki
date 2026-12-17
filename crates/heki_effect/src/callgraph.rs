@@ -2595,12 +2595,14 @@ impl Resolver<'_> {
         (!kept.always()).then_some((kind, kept))
     }
 
-    /// Whether the project function `callee` may change in place what its parameter `p` holds:
-    /// one of the call cycle being computed may.
+    /// Whether the project function `callee` may change in place what its parameter `p` holds,
+    /// or keep it where other code may (`Validator(errors)` storing `self.errors`): one of the
+    /// call cycle being computed may.
     fn fills(&self, callee: &FuncKey, p: u8) -> bool {
         (self.in_scc)(callee)
-            || (self.index.summary(callee))
-                .is_none_or(|facts| facts.changes_param(p, &ParamChange::Itself))
+            || (self.index.summary(callee)).is_none_or(|facts| {
+                facts.changes_param(p, &ParamChange::Itself) || !facts.retained_given(p).never()
+            })
     }
 
     /// Whether `cond` holds whatever the function is passed.

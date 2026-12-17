@@ -1235,7 +1235,7 @@ def dict_handed_to_readers_after_publishing_it() -> None:
     QUEUE.append(o)
 
 
-def dict_rebound_to_the_callers_by_a_helper(record: dict[str, list[int]]) -> None:
+def dict_rebound_by_a_helper_to_one_it_is_handed(record: dict[str, list[int]]) -> None:
     checkout = Checkout()
     load_published(checkout.order, record)
     QUEUE.append(checkout.order)
@@ -1253,8 +1253,8 @@ def dict_rebound_to_the_callers_by_a_helper(record: dict[str, list[int]]) -> Non
 /// changes before the change (`clear_published`), as a function storing the dictionary of its new
 /// object does, unless it stores it in a list of its own or rebinds the attribute first, itself or
 /// by a helper (`renew`) it hands the object after the store, also between helpers only reading it.
-/// A helper storing the dictionary, then rebinding the attribute to the caller's dictionary before
-/// changing it (`load_published`), is reported at its call.
+/// A helper storing the dictionary, then rebinding the attribute to a dictionary it is handed before
+/// changing it (`load_published`), changes the new value: what the call passes is not followed.
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1285,8 +1285,7 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
             entry(141),
             entry(149),
             entry(165),
-            entry(184),
-            entry(190)
+            entry(184)
         ]
     );
 }

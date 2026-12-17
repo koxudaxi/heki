@@ -8183,10 +8183,7 @@ impl<'a> Extractor<'a> {
                     .map_or(Escape::Definite, Escape::Into);
                 self.escape(*value, how);
                 self.store_part(*value, Some(*obj));
-                // Bound to a parameter's object, the attribute holds the caller's: a change in
-                // place of it constructs nothing either, as the old value stored tells.
-                let callers = matches!(self.param_alias.get(value), Some((_, None)));
-                if self.track && self.holds_parts(*obj) && !callers {
+                if self.track && self.holds_parts(*obj) {
                     self.rec.part_rebound(self.at(), *obj, attr);
                 }
                 self.attr_written(*obj, Some(attr));
