@@ -1466,6 +1466,12 @@ name = "sections"
 home = "pkg.m.sections"
 mirrors = ["pkg.m.sections_too"]
 ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "visible"
+home = "pkg.m.visible"
+mirrors = ["pkg.m.visible_too"]
+ends-at = ["pkg.m.write"]
 "#;
 
 const SHAPES: &str = r#"def write(value: object) -> None:
@@ -1585,6 +1591,22 @@ def sections_too(doc: dict) -> None:
                 write(value["names"].items())
                 for pair in value["groups"].items():
                     write(pair)
+
+
+HIDDEN = ("_", ".")
+
+
+def visible(doc: dict) -> None:
+    for name, entry in doc["entries"].items():
+        if name.startswith(HIDDEN):
+            continue
+        write(entry)
+
+
+def visible_too(doc: dict) -> None:
+    for name, entry in doc["entries"].items():
+        if not name.startswith(HIDDEN):
+            write(entry)
 "#;
 
 #[test]
@@ -1593,8 +1615,8 @@ fn filters_of_each_kind_are_compared_where_the_mirror_iterates() {
     // under a filter, a literal on the left of `==`, a test of two values (no filter), a
     // predicate the mirror hands a value heki does not know, members that are numbers or
     // booleans, a mirror handed each item by its caller (no filter compared), a test of a value
-    // where a tested key fixes the place (no filter), and values that hold places in the code a
-    // tested key runs.
+    // where a tested key fixes the place (no filter), values that hold places in the code a
+    // tested key runs, and prefixes held in a constant (no filter on either side).
     let p = Project::new("walk_filter_shapes");
     p.write("pyproject.toml", SHAPES_TABLES);
     p.write("pkg/__init__.py", "");

@@ -628,10 +628,10 @@ fn missing_filters<'t>(
     let mut at_anchor: BTreeMap<&[Step], AnchorTests<'t>> = BTreeMap::new();
     let mut sets = Sets::default();
     let mut out = Vec::new();
-    for ((tested, test), home_at) in filters {
-        let Some((anchor, below)) = anchor_of(tested) else {
-            continue;
-        };
+    // Every filter `compare` keeps has an anchor.
+    let anchored = (filters.iter())
+        .filter_map(|((tested, test), home_at)| Some((anchor_of(tested)?, tested, test, home_at)));
+    for ((anchor, below), tested, test, home_at) in anchored {
         if (1..=anchor.len()).any(|i| missed.contains(&anchor[..i])) {
             continue;
         }

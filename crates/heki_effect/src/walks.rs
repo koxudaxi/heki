@@ -342,9 +342,7 @@ impl WalkFacts {
             c.span = Span { start: 0, end: 0 };
         }
         let tests = self.returns_test.iter_mut().flatten();
-        for t in self.filters.iter_mut().chain(tests) {
-            t.span = Span { start: 0, end: 0 };
-        }
+        (self.filters.iter_mut().chain(tests)).for_each(|t| t.span = Span { start: 0, end: 0 });
         self.name = Span { start: 0, end: 0 };
         self
     }
