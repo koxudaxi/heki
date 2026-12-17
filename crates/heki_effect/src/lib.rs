@@ -3967,6 +3967,11 @@ pub struct CallSite {
     /// the effect ([`EffectSummary::witness_ways`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cleanup: bool,
+    /// No run on Windows reaches the call: a test of the platform keeps it off Windows
+    /// ([`fs_paths::PathCx::windows_blocks`]; only computed while `EFF125` runs, which does not
+    /// follow the paths such a call changes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_windows: bool,
     /// For a site of the object a call returns (where it is iterated, returned, handed to a
     /// project call, or awaited): the span of that call. `None` for a call's own site.
     #[serde(default, skip_serializing_if = "Option::is_none")]

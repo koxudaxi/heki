@@ -1785,6 +1785,11 @@ const ESCAPING_MID: &str =
 // that path open (`EFF125`).
 const PATH_PUBLISH: &str = "import os\nfrom pathlib import Path\n\n\ndef publish(target: Path, text: str) -> None:\n    staged = target.with_name(\"staged\")\n    staged.write_text(text)\n    os.replace(staged, target)\n";
 const PATH_UPPER: &str = "from pathlib import Path\n\nfrom pkg.path_publish import publish\n\n\ndef upper(path: Path) -> None:\n    with path.open() as handle:\n        publish(path, handle.read().upper())\n";
+// A helper of another module testing the platform, and a deletion behind a call of it inside a
+// `with` holding the path open (`EFF125`).
+const PATH_PLATFORM: &str =
+    "import sys\n\n\ndef posix() -> bool:\n    return sys.platform != \"win32\"\n";
+const PATH_CLEAN: &str = "import os\nfrom pathlib import Path\n\nfrom pkg.path_platform import posix\n\n\ndef clean(path: Path) -> str:\n    with path.open() as handle:\n        if posix():\n            os.remove(path)\n        return handle.read()\n";
 
 const RETRY_PARSE: &str = "import warnings\n\n\nclass Refused(Exception):\n    pass\n\n\ndef parse(names: list[str], strict: bool = True) -> list[str]:\n    for name in names:\n        warnings.warn(name)\n        if strict and not name.isidentifier():\n            raise Refused(name)\n    return names\n";
 const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef load(names: list[str]) -> list[str]:\n    try:\n        return parse(names)\n    except Refused:\n        return parse(names, strict=False)\n";
@@ -14764,12 +14769,19 @@ fn steps_eff121() -> Vec<Step> {
 /// before the retry may take the exception comes from the bases of each `class` statement
 /// another module binds the class with.
 /// `EFF125`: whether the call inside the `with` replaces the held path comes from the helper, in
-/// another module, which stops and starts replacing its parameter.
+/// another module, which stops and starts replacing its parameter, and makes the call that does
+/// only off Windows. Whether a run on Windows reaches a deletion behind a call of a helper of
+/// another module comes from what the helper returns there.
 fn steps_eff125() -> Vec<Step> {
     let copying = PATH_PUBLISH.replace(
         "os.replace(staged, target)",
         "staged.rename(target.with_name(\"copy\"))",
     );
+    let off_windows = PATH_PUBLISH.replace(
+        "    os.replace(staged, target)\n",
+        "    if os.name == \"nt\":\n        raise OSError(target)\n    _swap(staged, target)\n\n\ndef _swap(staged: Path, target: Path) -> None:\n    os.replace(staged, target)\n",
+    );
+    let everywhere = PATH_PLATFORM.replace("sys.platform != \"win32\"", "True");
     vec![
         Step::new(
             "a function calls a helper of another module that replaces the path it holds open",
@@ -14789,6 +14801,34 @@ fn steps_eff125() -> Vec<Step> {
             vec![save("pkg/path_publish.py", PATH_PUBLISH)],
         )
         .present(&[("pkg/path_upper.py", "EFF125")]),
+        Step::new(
+            "the helper calls the replacing helper only off Windows",
+            vec![save("pkg/path_publish.py", &off_windows)],
+        )
+        .absent(&[("pkg/path_upper.py", "EFF125")]),
+        Step::new(
+            "the helper replaces its parameter on Windows too",
+            vec![save("pkg/path_publish.py", PATH_PUBLISH)],
+        )
+        .present(&[("pkg/path_upper.py", "EFF125")]),
+        Step::new(
+            "a function deletes the path it holds open behind a helper of another module testing the platform",
+            vec![
+                Action::Create("pkg/path_platform.py", PATH_PLATFORM.to_owned()),
+                Action::Create("pkg/path_clean.py", PATH_CLEAN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/path_clean.py", "EFF125")]),
+        Step::new(
+            "the helper returns true on every platform",
+            vec![save("pkg/path_platform.py", &everywhere)],
+        )
+        .present(&[("pkg/path_clean.py", "EFF125")]),
+        Step::new(
+            "the helper tests the platform again",
+            vec![save("pkg/path_platform.py", PATH_PLATFORM)],
+        )
+        .absent(&[("pkg/path_clean.py", "EFF125")]),
     ]
 }
 

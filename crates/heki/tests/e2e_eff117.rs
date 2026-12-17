@@ -3266,7 +3266,8 @@ fn process_state_written_without_the_lock_is_reported_per_piece() {
 /// mapping to `os.environ`, which is the module attribute's write, a write to `sys.stdout`, a
 /// descriptor that is no constant or is unpacked, a call of `locale.setlocale` that passes no
 /// locale or `None` and so reads it) are not.
-const PROCESS_PIECES: &str = r#"import locale
+const PROCESS_PIECES: &str = r#"import contextlib
+import locale
 import os
 import sys
 import threading
@@ -3322,12 +3323,18 @@ def moved() -> None:
     chdir("/c")
 
 
+def entered() -> None:
+    with contextlib.chdir("/d"):
+        print(os.listdir("."))
+
+
 def start(log, fds, fd) -> None:
     threading.Thread(target=locked, args=(log, fds)).start()
     threading.Thread(target=unlocked, args=(log, fds, fd)).start()
     threading.Thread(target=updated).start()
     threading.Thread(target=deleted).start()
     threading.Thread(target=moved).start()
+    threading.Thread(target=entered).start()
 "#;
 
 #[test]
@@ -3359,6 +3366,11 @@ fn every_piece_of_process_state_is_its_own_shared_state() {
         ),
         row("os.chdir(\"/b\")", "the working directory"),
         in_fn("chdir(\"/c\")", "moved", "the working directory"),
+        in_fn(
+            "contextlib.chdir(\"/d\")",
+            "entered",
+            "the working directory",
+        ),
         row("sys.path.insert", "sys.path"),
         row("sys.modules.pop", "sys.modules"),
         row("warnings.filterwarnings", "the warning filters"),

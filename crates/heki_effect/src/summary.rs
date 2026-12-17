@@ -1834,6 +1834,8 @@ struct Extractor<'a> {
     takes_on_every_return: FxHashSet<(BlockId, usize)>,
     /// The tests of state on every path to each block (`EFF109`).
     state_tests: OnceCell<locks::BlockTests>,
+    /// The blocks a run on Windows may reach (`EFF125`, [`Self::windows_blocks`]).
+    windows: OnceCell<FxHashSet<BlockId>>,
     guards: LocalGuards,
     summary: EffectSummary,
     sites: Vec<CallSite>,
@@ -2492,6 +2494,7 @@ impl<'a> Extractor<'a> {
             exits_with_one: false,
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
+            windows: OnceCell::new(),
             guards: LocalGuards::default(),
             summary,
             sites: Vec::new(),
@@ -5479,17 +5482,39 @@ impl<'a> Extractor<'a> {
     /// (`EffectSummary::path_changes`, [`fs_paths::own_changes`]); the propagation adds those
     /// of its calls.
     fn path_change_facts(&mut self) {
-        let px = fs_paths::PathCx {
+        let every = |at| self.must_run.get(&at).is_some_and(|run| run.called);
+        let changes = fs_paths::own_changes(
+            &self.path_cx(),
+            &self.live,
+            self.windows_blocks(),
+            self.path,
+            every,
+        );
+        if !changes.0.is_empty() {
+            self.summary.path_changes = Some(Box::new(changes));
+        }
+    }
+
+    /// The paths of the function, as `EFF125` names them.
+    fn path_cx(&self) -> fs_paths::PathCx<'_, 'a, 'a> {
+        fs_paths::PathCx {
             tcx: self.cx,
             shape: self.shape,
             key: self.key,
             types: &self.types,
-        };
-        let every = |at| self.must_run.get(&at).is_some_and(|run| run.called);
-        let changes = fs_paths::own_changes(&px, &self.live, self.path, every);
-        if !changes.0.is_empty() {
-            self.summary.path_changes = Some(Box::new(changes));
         }
+    }
+
+    /// The blocks a run on Windows may reach ([`fs_paths::PathCx::windows_blocks`]): past the
+    /// function's budget none, so that no change and no call counts as one Windows runs.
+    fn windows_blocks(&self) -> &FxHashSet<BlockId> {
+        self.windows.get_or_init(|| {
+            let budget =
+                Budget::of_function("heki_effect::summary::Extractor::windows_blocks", self.f);
+            self.path_cx()
+                .windows_blocks(&budget)
+                .open_means(FxHashSet::default())
+        })
     }
 
     fn task_scope_facts(&mut self) {
@@ -12334,6 +12359,7 @@ impl<'a> Extractor<'a> {
                         one_of: None,
                         left_out: false,
                         cleanup: self.in_cleanup(bb, call.span),
+                        off_windows: false,
                     });
                 }
                 if self.opt_in.unawaited_handoffs {
@@ -14368,6 +14394,7 @@ impl<'a> Extractor<'a> {
             one_of: None,
             left_out: false,
             cleanup: self.in_cleanup(bb, span),
+            off_windows: self.opt_in.path_changes && !self.windows_blocks().contains(&bb),
         }
     }
 
@@ -16972,6 +16999,7 @@ fn role_site(
         one_of: None,
         left_out: false,
         cleanup: site.cleanup,
+        off_windows: false,
     }
 }
 
@@ -17708,6 +17736,7 @@ impl CallSite {
             one_of: None,
             left_out: false,
             cleanup: false,
+            off_windows: false,
         }
     }
 }

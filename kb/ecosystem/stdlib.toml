@@ -4106,6 +4106,10 @@ process_state = "cwd"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "contextlib.chdir"
+process_state = "cwd"
+
+[[entries]]
 symbol = "os.umask"
 process_state = "umask"
 opaque_to_layer3 = true
