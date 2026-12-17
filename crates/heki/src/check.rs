@@ -1724,7 +1724,10 @@ impl RunBaseline {
                 "`--accept-moves` and `--record-contract` change the baseline `{}`, which does not exist",
                 shown_text(bp)
             ))
-            .help("restore the baseline, or record a first one with `heki check --update-baseline`")
+            .help(format!(
+                "restore the baseline, or record a first one with `heki check --baseline {} --update-baseline`",
+                shown_text(bp)
+            ))
             .docs(Docs::Baselines)
             .into());
         }
@@ -2011,7 +2014,7 @@ fn report(
                 let of_named = named_contract_keys(b, &diags, &key_path, &contracts_of, args);
                 let moves = if args.accept_moves {
                     let cmp = b.compare(&own);
-                    b.moves(&cmp, &decided, &|key| !of_named.contains(key))
+                    b.moves(&cmp, &own, &decided, &|key| !of_named.contains(key))
                 } else {
                     Vec::new()
                 };

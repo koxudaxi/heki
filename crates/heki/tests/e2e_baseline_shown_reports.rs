@@ -335,6 +335,92 @@ fn accepted_moves_give_a_renamed_function_or_moved_file_its_entry_and_group() {
     );
     assert!(!stderr.contains("moved:"), "{stderr}");
     assert_eq!(p.read("base.toml"), before);
+
+    // A function with an entry takes sites only from entries of its own group: the entry of
+    // `sync`, merged into it, and not the earlier one of the removed helper.
+    p.write(
+        "base.toml",
+        &format!(
+            "version = 8\ngroups = [\n  {{ name = \"helpers\", reason = \"taken out\" }},\n  \
+             {{ name = \"legacy\", reason = \"cancelled before the store\" }},\n]\nentries = [\n{}{}{}]\n",
+            entry("shop/helpers.py", "cancel", "helpers"),
+            entry("shop/legacy/views.py", "cancel_old", "legacy"),
+            entry("shop/legacy/views.py", "sync", "legacy"),
+        ),
+    )
+    .write("shop/legacy/views.py", two);
+    let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "moved: baseline entry shop/legacy/views.py::sync MUT201 `shop.models.Order.status` -> \
+             shop/legacy/views.py::cancel_old (1 site(s))\n"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        grouped(&p),
+        ["shop/legacy/views.py cancel_old shop.models.Order.status legacy"]
+    );
+}
+
+/// The entry of the other code of a report's family supplies its key before any move does, so a
+/// move into that key takes sites only from entries of the supplier's group.
+#[test]
+fn a_family_entry_keeps_the_group_of_the_sites_moved_to_its_reports() {
+    let p = shop("baseline_moves_family", "unresolved = \"report\"\n");
+    let untyped = "\n\ndef run(order):\n    order.status = \"a\"\n\n\ndef batch(order: Order) -> None:\n    order.status = \"b\"\n";
+    let base = |batch: &str| {
+        format!(
+            "version = 8\ngroups = [\n  {{ name = \"batch\", reason = \"a nightly job\" }},\n  \
+             {{ name = \"legacy\", reason = \"cancelled before the store\" }},\n]\nentries = [\n  \
+             {{ rule_code = \"MUT201\", path = \"shop/views.py\", qualname = \"batch\", \
+             target = \"shop.models.Order.status\", heuristic = 1, contracts = [\"order-status\"], \
+             group = \"{batch}\" }},\n  \
+             {{ rule_code = \"MUT201\", path = \"shop/views.py\", qualname = \"legacy_cancel\", \
+             target = \"shop.models.Order.status\", heuristic = 1, contracts = [\"order-status\"], \
+             group = \"legacy\" }},\n  \
+             {{ rule_code = \"MUT205\", path = \"shop/views.py\", qualname = \"run\", target = \"status\", \
+             heuristic = 1, contracts = [\"order-status\"], group = \"legacy\" }},\n]\n"
+        )
+    };
+    p.write("shop/views.py", &format!("{VIEWS}{untyped}"))
+        .write("base.toml", &base("batch"));
+    assert_eq!(p.check(&[]).0, 0);
+    // `run` is typed now and does the work of `batch`: its `MUT205` entry in `legacy` holds one
+    // of its two `MUT201` reports, and the entry of `batch` in another group cannot give the other.
+    let typed = "\n\ndef run(order: Order) -> None:\n    order.status = \"a\"\n    order.status = \"b\"\n";
+    p.write("shop/views.py", &format!("{VIEWS}{typed}"));
+    let before = p.read("base.toml");
+    let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "note: baseline entry shop/views.py::run MUT201 `shop.models.Order.status` allows 1 \
+             site(s), found 2\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("moved:"), "{stderr}");
+    assert_eq!(p.read("base.toml"), before);
+    // In the same group, the site moves.
+    p.write("base.toml", &base("legacy"));
+    let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "moved: baseline entry shop/views.py::batch MUT201 `shop.models.Order.status` -> \
+             shop/views.py::run (1 site(s))\n"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        grouped(&p),
+        [
+            "shop/views.py legacy_cancel shop.models.Order.status legacy",
+            "shop/views.py run shop.models.Order.status legacy",
+        ]
+    );
 }
 
 /// A new finding that no entry gives a site to refuses the update with `--accept-moves` too, and
@@ -433,7 +519,7 @@ fn a_recorded_contract_adds_only_its_own_findings() {
             stderr.contains(
                 "error: `--accept-moves` and `--record-contract` change the baseline `base.toml`, \
                  which does not exist\n  = help: restore the baseline, or record a first one with \
-                 `heki check --update-baseline`\n"
+                 `heki check --baseline base.toml --update-baseline`\n"
             ),
             "{stderr}"
         );
