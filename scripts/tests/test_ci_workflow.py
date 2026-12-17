@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -495,3 +496,108 @@ def test_a_draft_runs_only_the_always_on_jobs(workflow: dict[str, Any]) -> None:
     assert stack_full.startswith("github.event.pull_request.draft != true && (")
     gate_env = workflow["jobs"]["gate"]["steps"][0]["env"]
     assert gate_env["STACK_FULL"] == "${{ " + stack_full + " }}"
+
+
+def test_a_draft_builds_no_docs_and_marking_it_ready_does(
+    docs_workflow: dict[str, Any],
+) -> None:
+    """A stack opened as drafts runs no Docs build until its pull requests are marked ready; the
+    stack condition then keeps the build to the bottom and the top."""
+    assert "ready_for_review" in docs_workflow[True]["pull_request"]["types"]
+    condition = flat(docs_workflow["jobs"]["build"]["if"])
+    assert condition.startswith("github.event.pull_request.draft != true && (")
+    assert (
+        "github.event.pull_request.stack.position == github.event.pull_request.stack.size"
+        in condition
+    )
+
+
+def build_steps(
+    workflow: dict[str, Any], job: str, command: str
+) -> tuple[int, list[dict]]:
+    steps = workflow["jobs"][job]["steps"]
+    at = next(i for i, step in enumerate(steps) if command in step.get("run", ""))
+    return at, steps
+
+
+def test_every_test_build_goes_through_the_opt_level_wrapper(
+    workflow: dict[str, Any],
+) -> None:
+    """The harness crates are built at opt-level 0 and nothing else changes: each build step sets
+    the mode and sources the script that builds and exports the wrapper. No step names
+    `RUSTC_WORKSPACE_WRAPPER` in its environment (sccache's tests above)."""
+    builds = [
+        ("test-build-macos", "cargo nextest archive"),
+        ("coverage-build", "coverage-tests.tar.zst"),
+        ("coverage-build", '-E "$BINARIES"'),
+        ("docs-tests", "-p heki -p heki_rules --lib"),
+    ]
+    for job, command in builds:
+        at, steps = build_steps(workflow, job, command)
+        assert "CI_TEST_OPT0" in steps[at]["env"], (job, command)
+        assert ". scripts/ci_test_wrapper.sh\n" in steps[at]["run"], (job, command)
+    # Coverage and push runs lower the integration tests only; a pull request lowers the unit
+    # tests too on macOS and nothing on Windows, where the whole workspace stays at 0.
+    for job, command in builds[1:]:
+        at, steps = build_steps(workflow, job, command)
+        assert steps[at]["env"]["CI_TEST_OPT0"] == "tests"
+    at, steps = build_steps(workflow, "test-build-macos", "cargo nextest archive")
+    env = steps[at]["env"]
+    assert env["CI_TEST_OPT0"] == (
+        "${{ github.event_name != 'pull_request' && 'tests' || runner.os == 'macOS' && 'all' || '' }}"
+    )
+    assert "runner.os == 'Windows' && '0' || '1'" in env["CARGO_PROFILE_CI_OPT_LEVEL"]
+
+
+@pytest.mark.skipif(shutil.which("rustc") is None, reason="needs rustc")
+@pytest.mark.parametrize(
+    ("mode", "arguments", "lowered"),
+    [
+        ("all", ["--test", "src/lib.rs"], True),
+        ("all", ["--test", "tests/e2e.rs"], True),
+        ("tests", ["--test", "tests/e2e.rs"], True),
+        ("tests", ["--test", "src/lib.rs"], False),
+        ("tests", ["--crate-type", "lib", "tests/e2e.rs"], False),
+        ("all", ["--crate-type", "lib", "src/lib.rs"], False),
+        ("", ["--test", "tests/e2e.rs"], False),
+        ("other", ["--test", "tests/e2e.rs"], False),
+    ],
+)
+def test_the_wrapper_lowers_only_the_harnesses_of_its_mode(
+    tmp_path: Path, mode: str, arguments: list[str], lowered: bool
+) -> None:
+    wrapper = tmp_path / "wrapper"
+    subprocess.run(
+        ["rustc", "-O", str(ROOT / "scripts/ci_test_opt0.rs"), "-o", str(wrapper)],
+        check=True,
+        capture_output=True,
+    )
+    rustc = tmp_path / "rustc"
+    rustc.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    rustc.chmod(0o755)
+    given = ["-C", "opt-level=1", "-Copt-level=1", "-C", "debuginfo=1", *arguments]
+    out = subprocess.run(
+        [str(wrapper), str(rustc), *given],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CI_TEST_OPT0": mode},
+    ).stdout.split()
+    expected = [
+        arg.replace("opt-level=1", "opt-level=0") if lowered else arg for arg in given
+    ]
+    assert out == expected
+
+
+@pytest.mark.skipif(shutil.which("rustc") is None, reason="needs rustc")
+def test_the_wrapper_script_exports_a_compiled_wrapper(tmp_path: Path) -> None:
+    out = subprocess.run(
+        ["bash", "-c", '. scripts/ci_test_wrapper.sh && printf %s "$RUSTC_WORKSPACE_WRAPPER"'],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+    ).stdout
+    assert out == f"{tmp_path}/ci_test_opt0"
+    assert os.access(out, os.X_OK)

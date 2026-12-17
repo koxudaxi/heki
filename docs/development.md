@@ -73,12 +73,18 @@ $ cargo nextest run --workspace --cargo-profile ci
   `python scripts/ci_test_shards.py durations --table macos-pull-request LOGS`. The pull request
   tables come from a pull request run, `macos-full` and `windows-full` from a push run, and
   `linux-coverage` from either.
-- A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
-  dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
-  shards: it compares the language server with `heki check` on one machine, does not depend on the
-  platform, and would take several times as long at that level. Without it, macOS runs in 2 shards
-  instead of 4. The coverage shards run it on pull requests. Pushes to main, releases, and manual
-  runs build the optimized tests and run everything on every platform.
+- The test harnesses are built at `opt-level` 0 through a rustc wrapper
+  (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
+  drives `heki` and compares its output gains nothing from optimization, and the libraries and the
+  binary keep their level. Pushes, releases, manual runs, and the Linux coverage build lower the
+  integration tests only (`CI_TEST_OPT0=tests`). A pull request on macOS also lowers the unit-test
+  harnesses (`all`) and builds the `heki` binary at 0; on Windows it builds the whole workspace at
+  0 (the dependencies stay optimized and cached). A pull request leaves `lsp_oracle` out of the
+  Windows and macOS shards: it compares the language server with `heki check` on one machine, does
+  not depend on the platform, and would take several times as long at that level. Without it,
+  macOS runs in 2 shards instead of 4. The coverage shards run it on pull requests. Pushes to main,
+  releases, and manual runs run everything on every platform. Do not share one target directory
+  between modes locally: cargo does not see the mode.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace
