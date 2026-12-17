@@ -2530,12 +2530,11 @@ impl<'a> Extractor<'a> {
     /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
     /// own class for `self`, else the project class the parameter's annotation names. A `None`
     /// default makes the annotation an implicit `Optional` (PEP 484 before 2018). Where a test on
-    /// the path to the call narrows the value, the class holds only when every class the test
-    /// leaves derives from it and has no project class on its MRO that neither is on the
-    /// class's MRO nor derives from it (`Writable(Cache)` for `Cache`). An `isinstance` test of
-    /// another class passes an instance of a class registered with an ABC, or of a class deriving
-    /// from both, which may run the methods of either: the caller's callers decide, as for a
-    /// parameter of unknown class.
+    /// the path to the call narrows the value, the class holds only where every class the test
+    /// leaves is of its family ([`resolver::ProjectDecls::within_family`]). An `isinstance` test
+    /// of another class passes an instance of a class registered with an ABC, or of a class
+    /// deriving from both, which may run the methods of either: the caller's callers decide, as
+    /// for a parameter of unknown class.
     fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
         let declared = if self.self_vars.contains(&var) {
             self.own_line()?
@@ -2550,18 +2549,9 @@ impl<'a> Extractor<'a> {
         if self.narrowed.get(self.pos.0, var).is_none() {
             return Some(declared);
         }
-        let project = self.cx.project;
-        let in_family = |c: &String| {
-            declared.mro.contains(c)
-                || !project.is_project_class(c)
-                || project.derives_from(c, declared.class())
-        };
         let left = (self.val(var)).map_or(&[][..], |v| v.closed().instance_classes());
         let kept = !left.is_empty()
-            && (left.iter()).all(|c| {
-                project.derives_from(c, declared.class())
-                    && project.lineage(c, false).mro.iter().all(in_family)
-            });
+            && (left.iter()).all(|c| self.cx.project.within_family(c, declared.class()));
         kept.then_some(declared)
     }
 
