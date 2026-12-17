@@ -3709,7 +3709,9 @@ fn a_union_member_may_run_a_method_another_class_brings_in() {
 /// from the tested class nor is derived from it: a class registered with an ABC, or a subclass
 /// of both. Where the test narrows the parameter, the class it leaves decides which class of a
 /// union the value may be, also for a helper's callers, and for `self`. A test of a class of
-/// the union the value may not be, and the branch where the test fails, keep it apart.
+/// the union the value may not be, and the branch where the test fails, keep it apart. A test
+/// of a subclass of the annotated class keeps the annotation: another subclass of the union may
+/// derive from it too.
 const NARROWED_ARGUMENTS: &str = r#"import time
 from abc import ABC
 
@@ -3846,6 +3848,33 @@ async def mixed(buffer: Buffer):
 async def in_ram(buffer: Buffer):
     if isinstance(buffer, Ram):
         write(buffer)
+
+
+class Cache:
+    def flush(self):
+        pass
+
+
+class Remote(Cache):
+    def flush(self):
+        time.sleep(1)
+
+
+class Writable(Cache):
+    pass
+
+
+class RemoteWriter(Remote, Writable):
+    pass
+
+
+def persist(target: Cache | Null):
+    target.flush()
+
+
+async def writable(cache: Cache):
+    if isinstance(cache, Writable):
+        persist(cache)  # EFF101 [heuristic]
 "#;
 
 #[test]
