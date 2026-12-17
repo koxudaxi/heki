@@ -10820,9 +10820,10 @@ impl ProjectDecls {
     /// The `classmethod`s and `staticmethod`s reading the attribute the name `name` names on its
     /// project class finds along the class's MRO ([`Self::member_methods`]), when that class's
     /// body binds no such name and its methods store none on `self` ([`ClassDecl::members`]):
-    /// it inherits the attribute. The read runs no hook ([`AttrRead::runs_hook`]: a metaclass
-    /// heki does not know), no code binds the name again along the MRO
-    /// ([`Self::lookup_rebound`]: a store on a base, a decorator storing through `cls`), and every
+    /// it inherits the attribute. No class along the MRO names a metaclass of its own, which may
+    /// hook the read on the class object ([`Self::has_custom_metaclass`]), no code binds the name
+    /// again along the MRO ([`Self::lookup_rebound`]: a store on a base, a decorator storing
+    /// through `cls`), and every
     /// MRO another `class` statement may give the class finds them alike
     /// ([`Self::finds_on_every_path`]). A method found there is left out: an instance of the
     /// class holding the copy binds it, which its code does not take for one of its own class.
@@ -10832,7 +10833,7 @@ impl ProjectDecls {
         let class = self.object_named(class, asker);
         self.read(|k| k.note(KeyKind::ClassFact, &class));
         if self.class(&class)?.members.contains(attr)
-            || self.attr_read(&class, attr).runs_hook(false)
+            || self.has_custom_metaclass(&class)
             || self.lookup_rebound(&self.mro(&class), attr, asker)
             || !self.finds_on_every_path((&class, &class), (attr, LookupOn::Class), None, asker)
         {
