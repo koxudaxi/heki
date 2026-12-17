@@ -2529,17 +2529,32 @@ impl<'a> Extractor<'a> {
 
     /// [`ArgBinding::param_class`] of the parameter `param` the argument `var` is: the method's
     /// own class for `self`, else the project class the parameter's annotation names. A `None`
-    /// default makes the annotation an implicit `Optional` (PEP 484 before 2018).
+    /// default makes the annotation an implicit `Optional` (PEP 484 before 2018). Where a test
+    /// on the path to the call narrows the value, the class it leaves the value an instance of
+    /// for certain replaces it: an `isinstance` test passes an instance of a class deriving from
+    /// both, or of a class registered with an ABC, so the value may be one of the tested class
+    /// though the annotation names a class that neither derives from it nor is derived from it.
+    /// A test leaving several classes, an unknown one, or one another class may pass leaves none.
     fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
-        if self.self_vars.contains(&var) {
-            return self.own_line();
+        let declared = if self.self_vars.contains(&var) {
+            self.own_line()?
+        } else {
+            let p = (self.f.params.get(usize::from(param)))
+                .filter(|p| !matches!(p.default, Some(ConstLiteral::None)))?;
+            let class = self.cx.module.param_class(self.cx.project, self.f, p)?;
+            (self.cx.project)
+                .is_project_class(&class)
+                .then(|| self.cx.project.lineage(&class, false))?
+        };
+        if self.narrowed.get(self.pos.0, var).is_none() {
+            return Some(declared);
         }
-        let p = (self.f.params.get(usize::from(param)))
-            .filter(|p| !matches!(p.default, Some(ConstLiteral::None)))?;
-        let class = self.cx.module.param_class(self.cx.project, self.f, p)?;
-        (self.cx.project)
-            .is_project_class(&class)
-            .then(|| self.cx.project.lineage(&class, false))
+        match (self.narrowed).certain_val_at(self.pos.0, var, self.types.get(&var))? {
+            Val::Inst(class, _) => (self.cx.project)
+                .is_project_class(class)
+                .then(|| self.cx.project.lineage(class, false)),
+            _ => None,
+        }
     }
 
     /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog

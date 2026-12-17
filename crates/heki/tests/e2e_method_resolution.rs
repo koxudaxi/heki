@@ -3705,6 +3705,154 @@ fn a_union_member_may_run_a_method_another_class_brings_in() {
     );
 }
 
+/// An `isinstance` test passes a value of a class its annotation names that neither derives
+/// from the tested class nor is derived from it: a class registered with an ABC, or a subclass
+/// of both. Where the test narrows the parameter, the class it leaves decides which class of a
+/// union the value may be, also for a helper's callers, and for `self`. A test of a class of
+/// the union the value may not be, and the branch where the test fails, keep it apart.
+const NARROWED_ARGUMENTS: &str = r#"import time
+from abc import ABC
+
+
+class Store(ABC):
+    pass
+
+
+class Disk:
+    def flush(self):
+        time.sleep(1)
+
+
+Store.register(Disk)
+
+
+class Memory(Store):
+    def flush(self):
+        pass
+
+
+def save(dest: Disk | Memory):
+    dest.flush()
+
+
+async def registered(cache: Store):
+    if isinstance(cache, Disk):
+        save(cache)  # EFF101 [heuristic]
+
+
+async def unannotated(cache):
+    if isinstance(cache, Disk):
+        save(cache)  # EFF101 [heuristic]
+
+
+async def either(cache: Store):
+    if isinstance(cache, (Disk, Memory)):
+        save(cache)  # EFF101 [heuristic]
+
+
+async def matched(cache: Store):
+    match cache:
+        case Disk():
+            save(cache)  # EFF101 [heuristic]
+
+
+async def returned(cache: Store):
+    if not isinstance(cache, Disk):
+        return
+    save(cache)  # EFF101 [heuristic]
+
+
+def route(cache: Store):
+    if isinstance(cache, Disk):
+        save(cache)
+
+
+async def routed(cache: Store):
+    route(cache)  # EFF101 [heuristic]
+
+
+async def routed_memory():
+    route(Memory())
+
+
+async def in_memory(cache: Store):
+    if isinstance(cache, Memory):
+        save(cache)
+
+
+async def otherwise(cache: Store):
+    if isinstance(cache, Disk):
+        return
+    save(cache)
+
+
+class Sink(ABC):
+    pass
+
+
+@Sink.register
+class Pipe:
+    def flush(self):
+        time.sleep(1)
+
+
+class Null(Sink):
+    def flush(self):
+        pass
+
+
+def drain(out: Pipe | Null):
+    out.flush()
+
+
+async def decorated(sink: Sink):
+    if isinstance(sink, Pipe):
+        drain(sink)  # EFF101 [heuristic]
+
+
+class Buffer:
+    async def handle(self):
+        if isinstance(self, File):
+            write(self)  # EFF101 [heuristic]
+
+
+class File:
+    def flush(self):
+        time.sleep(1)
+
+
+class FileBuffer(Buffer, File):
+    pass
+
+
+class Ram(Buffer):
+    def flush(self):
+        pass
+
+
+def write(out: File | Ram):
+    out.flush()
+
+
+async def mixed(buffer: Buffer):
+    if isinstance(buffer, File):
+        write(buffer)  # EFF101 [heuristic]
+
+
+async def in_ram(buffer: Buffer):
+    if isinstance(buffer, Ram):
+        write(buffer)
+"#;
+
+#[test]
+fn a_parameter_an_instance_test_narrows_may_be_a_class_its_annotation_does_not_name() {
+    check_marks(
+        "union_narrowed_arguments",
+        &[("pkg/narrowed.py", NARROWED_ARGUMENTS)],
+        &["EFF101"],
+    );
+}
+
 /// A class of a union whose listed targets leave out what a subclass runs (an override of a
 /// method it takes from a library) is judged class by class, up to the dispatch limit: past it
 /// another class's method runs on it too.
