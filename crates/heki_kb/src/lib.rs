@@ -2977,15 +2977,16 @@ impl EffectiveEcosystemKb {
         self.state_names.contains(name)
     }
 
-    /// The cases keeping the state of each method named `name` that sets its receiver's state
-    /// ([`EcosystemEntry::sets_receiver_state`]), whatever its class.
-    pub fn receiver_state_cases<'k>(
+    /// The class and the cases keeping the state of each method named `name` that sets its
+    /// receiver's state ([`EcosystemEntry::sets_receiver_state`]), whatever its class.
+    pub fn receiver_state_rows<'k>(
         &'k self,
         name: &'k str,
-    ) -> impl Iterator<Item = &'k [ArgCase]> {
-        (self.entries.values())
-            .filter(move |e| e.symbol.rsplit('.').next() == Some(name))
-            .filter_map(|e| e.sets_receiver_state.as_deref())
+    ) -> impl Iterator<Item = (&'k str, &'k [ArgCase])> {
+        (self.entries.values()).filter_map(move |e| {
+            let (class, method) = e.symbol.rsplit_once('.')?;
+            (method == name).then_some((class, e.sets_receiver_state.as_deref()?))
+        })
     }
 
     /// Whether a call of a function or method named `name` may be one of an entry with a

@@ -12,11 +12,12 @@
 
 use super::init_containers::Paths;
 use super::{
-    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ConstructionFacts, ConstructionSite,
-    HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys,
-    StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
-    Table, TypeCtx, UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
-    kept_in_declarations, names_in_one, of_any_class, own_class_swap, self_aliases, tables,
+    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ConstructionFacts,
+    ConstructionSite, HookSite, InitStep, KeyKind, ModuleDecls, ProjectDecls, RestoreStores,
+    RestoredBy, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere,
+    StoredName, StoresElsewhere, Table, TypeCtx, UnsetPath, aliases_of, is_any_callable,
+    is_any_module, is_summarized_function, kept_in_declarations, names_in_one, of_any_class,
+    own_class_swap, self_aliases, tables,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -1095,11 +1096,11 @@ enum HelperCallee<'f> {
     Member(VarId, &'f str),
 }
 
-/// What the module stores elsewhere, with the parameters its functions hand their first
-/// parameter to ([`StoresElsewhere::handed_params`]).
+/// What the module stores elsewhere, with the parameters its functions hand their own
+/// parameters to ([`StoresElsewhere::handed_params`]).
 fn with_handed(
     stores: Option<StoresElsewhere>,
-    handed: BTreeSet<(String, u8, String)>,
+    handed: BTreeSet<(String, u8, String, u8)>,
 ) -> Option<Box<StoresElsewhere>> {
     let mut stores = stores;
     if !handed.is_empty() {
@@ -1110,31 +1111,43 @@ fn with_handed(
     stores.map(Box::new)
 }
 
+/// What the variable `v` of the function `shape` names, with no types inferred: a module-level
+/// name, what an import in the function binds, or a member of a project module it names
+/// (`app.hooks` after `import app.hooks`).
+fn named_object(shape: &FnShape<'_>, cx: &TypeCtx<'_>, v: VarId) -> Option<Ty> {
+    match shape.inst(shape.copy_root(v)).map(|i| (&i.kind, i.span)) {
+        Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
+            Some(cx.global(name))
+        }
+        Some((InstKind::Import { .. }, span)) => cx.import_type(span),
+        Some((InstKind::AttrLoad { obj, attr, .. }, _)) => named_member(shape, cx, *obj, attr),
+        _ => None,
+    }
+}
+
+/// The member `name` of the project module the variable `module` names ([`named_object`]).
+fn named_member(shape: &FnShape<'_>, cx: &TypeCtx<'_>, module: VarId, name: &str) -> Option<Ty> {
+    match named_object(shape, cx, module) {
+        Some(Ty::Ref(m)) if cx.project.module(&m).is_some() => Some(Ty::Ref(format!("{m}.{name}"))),
+        _ => None,
+    }
+}
+
 /// The parameters of project functions each function of the module that is no method hands
-/// its first parameter to, unchanged, by position before any unpacking or by keyword
-/// ([`StoresElsewhere::handed_params`]): a class decorator gets its class first, and so does a
-/// helper it hands the class on to (`def quiet(cls): install(cls)`). The callee is a name the
-/// module, or an import in the function, binds to the project function, or to its module
-/// (`hooks.install(cls)`). No types are inferred.
-fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String, u8, String)> {
+/// its own parameters to, unchanged, by position before any unpacking or by keyword
+/// ([`StoresElsewhere::handed_params`]): a class decorator gets its class first, and a helper
+/// it hands the class on to gets it where the call puts it (`def quiet(cls): install(cls)`,
+/// `def register(mode, cls): install(cls)`). The callee is a name the module, or an import in
+/// the function, binds to the project function, or a member of its module
+/// (`hooks.install(cls)`, `app.hooks.install(cls)`). No types are inferred.
+fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String, u8, String, u8)> {
     let project = cx.project;
     let mut out = BTreeSet::new();
     let functions = (input.ir.functions.iter())
         .filter(|f| !f.is_module_body && !f.is_class_body && f.owner_class_qualname.is_none());
     for f in functions {
-        let Some(first) = f.params.first().filter(|p| !p.is_vararg && !p.is_kwarg) else {
-            continue;
-        };
         let shape = FnShape::new(f);
         let own = project.canonical(&format!("{}.{}", cx.module_name(), super::func_qualname(f)));
-        // What a variable names: a module-level name, or what an import in the function binds.
-        let named = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| (&i.kind, i.span)) {
-            Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
-                Some(cx.global(name))
-            }
-            Some((InstKind::Import { .. }, span)) => cx.import_type(span),
-            _ => None,
-        };
         for inst in insts(f) {
             // A call of a function by its name, or as a member of its module (`hooks.install`).
             let (callee, args, kwargs, star_from) = match &inst.kind {
@@ -1155,19 +1168,19 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String,
                 } => (HelperCallee::Member(*recv, method), args, kwargs, star_from),
                 _ => continue,
             };
-            let passed = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
-                .position(|v| shape.copy_root(*v) == first.var);
-            let Some(at) = passed else {
+            // The arguments that are parameters of the function, by their place in the call.
+            let passed: Vec<(usize, u8)> = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
+                .enumerate()
+                .filter_map(|(at, v)| {
+                    Some((at, super::binding::own_param(f, shape.copy_root(*v))?))
+                })
+                .collect();
+            if passed.is_empty() {
                 continue;
-            };
+            }
             let callee = match callee {
-                HelperCallee::Named(v) => named(v),
-                HelperCallee::Member(module, method) => match named(module) {
-                    Some(Ty::Ref(m)) if project.module(&m).is_some() => {
-                        Some(Ty::Ref(format!("{m}.{method}")))
-                    }
-                    _ => None,
-                },
+                HelperCallee::Named(v) => named_object(&shape, cx, v),
+                HelperCallee::Member(module, method) => named_member(&shape, cx, module, method),
             };
             let Some(Ty::Ref(callee)) = callee else {
                 continue;
@@ -1184,13 +1197,15 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String,
                 keywords: kwargs,
                 unpacked: star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none()),
             };
-            // The argument at `at` is a position before the keywords, or a keyword after them.
-            let passes = match at.checked_sub(args.len()) {
-                Some(i) => super::binding::Bound::Keyword(i),
-                None => super::binding::Bound::Position(at),
-            };
-            let bound = (0..64u8).find(|k| arguments.bound(decl, *k) == passes);
-            out.extend(bound.map(|k| (callee.clone(), k, own.clone())));
+            for (at, from) in passed {
+                // The argument at `at` is a position before the keywords, or a keyword after them.
+                let passes = match at.checked_sub(args.len()) {
+                    Some(i) => super::binding::Bound::Keyword(i),
+                    None => super::binding::Bound::Position(at),
+                };
+                let bound = (0..64u8).find(|k| arguments.bound(decl, *k) == passes);
+                out.extend(bound.map(|k| (callee.clone(), k, own.clone(), from)));
+            }
         }
     }
     out
@@ -4121,15 +4136,30 @@ impl<'c, 'f> Classifier<'c, 'f> {
             (None, [instance, rest @ ..]) if through_class => (*instance, rest),
             _ => (recv, positional),
         };
-        let class_of = |v: VarId| match self.types.ty(v) {
-            Some(Ty::Inst(o)) => Some(o.class.clone()),
-            _ => None,
+        // The class of an argument the function constructs by calling the class itself: one an
+        // annotation, a return or an attribute types may be an instance of a subclass.
+        let shape = &self.s.shape;
+        let class_of = |v: VarId| {
+            let made = match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+                Some(InstKind::Call {
+                    callee_var: Some(c),
+                    ..
+                }) => self.types.ty(*c),
+                _ => None,
+            };
+            match (self.types.ty(v), made) {
+                (Some(Ty::Inst(o)), Some(Ty::Ref(c))) if o.class == *c => Some(o.class.clone()),
+                _ => None,
+            }
         };
-        let keeps = |case: &heki_kb::ArgCase| {
+        let passed = |case: &heki_kb::ArgCase| {
             let by_name = (case.param.as_ref())
                 .and_then(|p| kwargs.iter().find(|(k, _)| k.as_ref() == Some(p)))
                 .map(|(_, v)| *v);
-            let at = by_name.or_else(|| positional.get(usize::from(case.arg?)).copied());
+            by_name.or_else(|| positional.get(usize::from(case.arg?)).copied())
+        };
+        let keeps = |case: &heki_kb::ArgCase| {
+            let at = passed(case);
             let fact = heki_kb::ArgFact {
                 class: at.and_then(class_of),
                 ..heki_kb::ArgFact::default()
@@ -4155,6 +4185,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
         );
         let members = self.types.ty(instance).map_or(&[][..], Ty::members);
         let typed = (members.iter()).map(|o| o.class.clone());
+        let untyped = own.is_none() && self.types.ty(instance).is_none();
         for class in own.into_iter().chain(typed).map(|c| project.canonical(&c)) {
             let mro = project.mro(&class);
             let row = (mro.iter())
@@ -4172,11 +4203,21 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         |c: &String| project.class(c).is_some_and(|d| d.members.contains(method));
                     (project.is_project_class(&class)
                         && !mro.iter().skip(past).any(binds)
-                        && kb.receiver_state_cases(method).any(sets))
+                        && kb.receiver_state_rows(method).any(|(_, kept)| sets(kept)))
                     .then_some(class)
                 }
             };
             out.foreign.state_set_on.extend(noted);
+        }
+        // A receiver heki cannot type, a parameter its callers may hand any value, may be an
+        // instance of each library class whose row sets the state, when the call passes what
+        // the row's cases test (a call that cannot bind them is not one of the method) and no
+        // case keeps it.
+        if untyped {
+            let rows = kb.receiver_state_rows(method);
+            let set =
+                rows.filter(|(_, kept)| kept.iter().all(|c| passed(c).is_some()) && sets(kept));
+            (out.foreign.state_set_on).extend(set.map(|(library, _)| library.to_owned()));
         }
     }
 
@@ -6191,9 +6232,9 @@ impl ProjectDecls {
                     by,
                 );
             }
-            for (callee, k, from) in &stores.handed_params {
+            for (callee, k, from, at) in &stores.handed_params {
                 let to = handovers.entry((self.canonical(callee), *k)).or_default();
-                seen_by(to.entry((self.canonical(from), 0)), by);
+                seen_by(to.entry((self.canonical(from), *at)), by);
             }
             // A module's own global counts too: an import in a function of the module binds it
             // without loading it (`from pkg.rows import ROWS` in `pkg.rows` itself), which the
@@ -6631,20 +6672,40 @@ impl ProjectDecls {
     /// (canonical) once its body has run, for a read in the code `asker` names: its module
     /// stores the name on it outside the body (`ClassDecl::rebound_attrs`), another module stores
     /// it by name or patches it ([`Self::rebound_elsewhere`]), a class decorator of it or a call
-    /// it is handed to stores the name on the parameter it gets ([`Self::hooked_class`]), or a
-    /// module stores into it under a name heki cannot read
-    /// ([`StoresElsewhere::unnamed_on_classes`]), which binds no special method
+    /// it is handed to stores the name on the parameter it gets ([`Self::hooked_class`]), a
+    /// class decorator hands it to project code heki does not follow
+    /// ([`Self::decorated_unfollowed`]) and a store through a receiver that may be a class object
+    /// binds the name ([`Self::bound_on_classes`]), or a module stores into it under a name heki
+    /// cannot read ([`StoresElsewhere::unnamed_on_classes`]), which binds no special method
     /// ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
     pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
-        let own = self
-            .class(class)
-            .is_some_and(|d| d.rebound_attrs.contains(name));
+        let decl = self.class(class);
+        let own = decl.is_some_and(|d| d.rebound_attrs.contains(name));
         let elsewhere = self.rebound_owner(class)
             && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
+        let unfollowed = decl.is_some_and(|d| self.decorated_unfollowed(d))
+            && self.bound_on_classes(name, asker);
         own || elsewhere
             || self.hooked_class(class, name, asker)
+            || unfollowed
             || (!is_special_name(name) && self.unnamed_on_class(class, asker))
+    }
+
+    /// Whether a decorator of the class `decl` hands it to project code whose stores heki does
+    /// not tie to the class ([`Self::hooked_class`] follows a module-level function the
+    /// decorator names): a call (`@offline(200)`, whose result gets the class), a method
+    /// (`@Hooks.local`, `@registry.register`), any other project object, and a decorator heki
+    /// resolves to nothing. A decorator outside the project binds on the class only what the
+    /// stores heki reads bind (R1).
+    fn decorated_unfollowed(&self, decl: &ClassDecl) -> bool {
+        let unfollowed = |d: &ClassDecorator| match self.split_module(&self.canonical(&d.head)) {
+            Some((m, qualname)) => {
+                d.called || qualname.contains('.') || !m.functions.contains_key(qualname)
+            }
+            None => d.head.is_empty(),
+        };
+        decl.unresolved_decorator || decl.decorators.iter().any(unfollowed)
     }
 
     /// The project class, canonical, a store through an instance of the class `class` stores
