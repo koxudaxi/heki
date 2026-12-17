@@ -103,7 +103,18 @@ pub struct UnmatchedEntry {
     pub contracts_at: Vec<EntryPlace>,
 }
 
+/// The keys of a contract's subject, what it guards or confines: an entry of one that names
+/// nothing leaves the contract guarding nothing there.
+const SUBJECT_KEYS: [&str; 4] = ["targets", "scopes", "importers", "producers"];
+
 impl UnmatchedEntry {
+    /// Whether a run over the whole project fails on the entry when
+    /// `lint.unmatched-contract-entries` is unset: an entry of a contract's subject, which names
+    /// nothing wholly or in part. The entries of the other keys only warn.
+    pub fn fails_by_default(&self) -> bool {
+        SUBJECT_KEYS.contains(&self.key.as_str())
+    }
+
     /// The entry in one line, as `heki check` warns about it and `heki recommend` lists it.
     pub fn message(&self) -> String {
         let shown = |places: &[EntryPlace]| {

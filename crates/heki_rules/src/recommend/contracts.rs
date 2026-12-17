@@ -485,6 +485,33 @@ impl Entry {
         }
     }
 
+    /// Leave out `unresolved` where a table of the kind in `cfg` takes the same without it: the
+    /// default, which the kind's defaults table does not change.
+    fn leave_out_default_unresolved(&mut self, cfg: &HekiConfig) {
+        let default = UnresolvedMode::named(None);
+        let is_default = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()) == default;
+        let leave_out = |mode: &mut Option<String>, defaults: Option<&Option<String>>| {
+            if is_default(mode) && defaults.is_none_or(is_default) {
+                *mode = None;
+            }
+        };
+        match self {
+            Self::Write(e) => {
+                let defaults = cfg.write_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+            }
+            Self::Read(e) => {
+                let defaults = cfg.read_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+            }
+            Self::Call(e) => {
+                let defaults = cfg.call_owners_defaults.as_ref();
+                leave_out(&mut e.unresolved, defaults.map(|d| &d.unresolved));
+            }
+            Self::Boundary(_) => {}
+        }
+    }
+
     fn reports_unresolved(&self) -> bool {
         let report = |mode: &Option<String>| UnresolvedMode::named(mode.as_deref()).is_strict();
         match self {
@@ -2240,10 +2267,11 @@ fn merge<'d>(
 }
 
 /// Give each block a name no contract of its kind in `cfg` or another block has
-/// ([`Block::names`]).
+/// ([`Block::names`]), and leave out the `unresolved` its table takes by default in `cfg`.
 fn name_blocks(blocks: &mut [Block], cfg: &HekiConfig) {
     let mut taken: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
     for block in blocks {
+        block.entry.leave_out_default_unresolved(cfg);
         let kind = block.entry.kind();
         let taken = taken
             .entry(kind)

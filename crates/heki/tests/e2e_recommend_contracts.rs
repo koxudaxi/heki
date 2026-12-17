@@ -1740,6 +1740,27 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
     );
 }
 
+/// A high ownership candidate takes `unresolved = "unique"`, the default, so its entry leaves the
+/// key out, unless a defaults table of its kind in the configuration sets another value: then
+/// the entry writes `"unique"` out, as the trial judged it.
+#[test]
+fn a_high_candidate_writes_the_default_unresolved_only_over_a_defaults_table() {
+    let p = owners("recommend_contract_unique_defaults");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"EFF201\"]\n\n\
+         [tool.heki.write-owners-defaults]\nunresolved = \"ignore\"\n",
+    );
+    let report = recommend_json(&p, &[]);
+    let entry = |kind: &str, target: &str| candidate(&report, kind, target)["entry"].clone();
+    let kind = entry("write-owners", "app.models.Order.kind");
+    assert_eq!(kind["unresolved"], json!("unique"), "{report:#}");
+    let level = entry("read-owners", "app.models.Order._level");
+    assert_eq!(level.get("unresolved"), None, "{report:#}");
+    let (_, out, _) = p.heki(&["recommend"]);
+    assert!(out.contains("unresolved = \"unique\"\n"), "{out}");
+}
+
 #[test]
 fn past_the_cap_candidates_are_not_tried() {
     let p = owners("recommend_contract_cap");

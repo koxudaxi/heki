@@ -1045,6 +1045,24 @@ missing-direct-dependency = "error"
   shrink. `heki baseline upgrade` removes it ([After upgrading heki](#after-upgrading-heki)).
 - `IMP302` still reports a distribution declared only in extras, which ty accepts.
 
+### From heki 0.33 and earlier
+
+Two contract defaults changed, so a configuration can report more than before:
+
+- A `write-owners`, `read-owners`, or `call-owners` table without `unresolved` takes `"unique"`:
+  an access on an object of unknown class of a name only the targets' project classes have is
+  reported (`MUT205`, `MUT206`, `MUT207`), and a function some code hands on as a value is
+  judged as if it had no callers ([Names other classes
+  have](contracts/ownership.md#names-other-classes-have)). `"unique"` no longer matches a target
+  that no project class has (a member of a class outside the project, a name of a module) by its
+  name: only `"report"` does. `heki baseline upgrade` records the new reports. To keep the old
+  behaviour, write `unresolved = "ignore"` in the table, or in its `<kind>-defaults` table
+  ([Defaults for the tables of a kind](contracts/advanced.md#defaults-for-the-tables-of-a-kind)).
+- In a run over the whole project, an entry of `targets`, `scopes`, `importers`, or `producers`
+  that names nothing is an error, which fails the run: rename it after the code it guards, or
+  remove it. `lint.unmatched-contract-entries = "warning"` keeps every such entry a warning
+  ([Entries that match nothing](contracts/governance.md#entries-that-match-nothing)).
+
 ## Effect snapshots (`MUT103`)
 
 For a library, a change in what a public function *does* is worth reviewing even when no rule

@@ -1,5 +1,5 @@
 //! Contract entries that match nothing in the analyzed files, end to end through the real
-//! binary: what `heki check` warns about (`lint.unmatched-contract-entries`), the names it
+//! binary: what `heki check` reports (`lint.unmatched-contract-entries`), the names it
 //! offers instead, and what counts as matching for each kind of entry.
 
 mod common;
@@ -61,7 +61,7 @@ const REPRO_ENTRIES: [&str; 3] = [
 const OLD_FORM: &str = "is written in a form that will be removed";
 
 /// The lines of `stderr` that start with `prefix`, without it and without the places of the
-/// entry and its contracts (`a_warning_names_where_the_entry_and_its_contracts_are`).
+/// entry and its contracts (`a_report_names_where_the_entry_and_its_contracts_are`).
 fn lines(stderr: &str, prefix: &str) -> Vec<String> {
     stderr
         .lines()
@@ -83,12 +83,12 @@ fn lines_as_written<'s>(stderr: &'s str, prefix: &str) -> Vec<&'s str> {
         .collect()
 }
 
-/// A warning names where the entry is written and where its contract is.
+/// A report names where the entry is written and where its contract is.
 #[test]
-fn a_warning_names_where_the_entry_and_its_contracts_are() {
+fn a_report_names_where_the_entry_and_its_contracts_are() {
     let p = repro("unmatched_places", "");
     let (_, stdout, stderr) = p.heki(&["check"]);
-    let warned = lines_as_written(&stderr, "warning: ");
+    let warned = lines_as_written(&stderr, "error: ");
     assert_eq!(
         warned[2],
         "`targets` entry `pkg.model.Field.removed_method` of call-owners `store-calls` (from pyproject.toml:14; contract at pyproject.toml:12) names no function, method, or class in the analyzed files",
@@ -96,23 +96,14 @@ fn a_warning_names_where_the_entry_and_its_contracts_are() {
     );
 }
 
-/// A run over the whole project warns about the entries that name nothing, which do not fail
-/// it; a `__dict__` key some code writes on an object of the class and a method that exists
-/// name something. `"error"` makes them errors that fail the run, and `"ignore"` drops them.
-/// The contracts whose rules do not run are not judged.
+/// A run over the whole project reports the entries that name nothing. A `__dict__` key some
+/// code writes on an object of the class and a method that exists name something. An entry of
+/// `targets`, a target renamed or removed, is an error that fails the run, and an entry of the
+/// other keys a warning. `"warning"` makes every entry a warning, `"error"` every entry an
+/// error, and `"ignore"` drops them. The contracts whose rules do not run are not judged.
 #[test]
-fn a_run_warns_about_the_entries_that_match_nothing() {
+fn a_run_reports_the_entries_that_match_nothing() {
     let p = repro("unmatched_default", "");
-    let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert_eq!(lines(&stderr, "warning: "), REPRO_ENTRIES, "{stderr}");
-    assert!(stderr.contains(": no reports."), "{stderr}");
-    assert!(!stderr.contains("errors above"), "{stderr}");
-
-    let p = repro(
-        "unmatched_error",
-        "unmatched-contract-entries = \"error\"\n",
-    );
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_eq!(lines(&stderr, "error: "), REPRO_ENTRIES, "{stderr}");
@@ -122,6 +113,50 @@ fn a_run_warns_about_the_entries_that_match_nothing() {
         stderr.contains("; the errors above fail the run."),
         "{stderr}"
     );
+
+    let p = repro(
+        "unmatched_warning",
+        "unmatched-contract-entries = \"warning\"\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(lines(&stderr, "warning: "), REPRO_ENTRIES, "{stderr}");
+    assert!(stderr.contains(": no reports."), "{stderr}");
+    assert!(!stderr.contains("errors above"), "{stderr}");
+
+    // An entry of an allowing key that names nothing only warns.
+    let p = repro("unmatched_allowing", "");
+    let config = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &config
+            .replace(
+                ", \"pkg.model.Field._gone_cache\", \"pkg.model.Field.renamed_attribute\"",
+                "",
+            )
+            .replace(", \"pkg.model.Field.removed_method\"", "")
+            .replace(
+                "allowed-writers = [\"pkg.store\"]",
+                "allowed-writers = [\"pkg.store\", \"pkg.gone\"]",
+            ),
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    let warned = lines(&stderr, "warning: ");
+    assert_eq!(warned.len(), 1, "{stderr}");
+    assert!(
+        warned[0].starts_with("`allowed-writers` entry `pkg.gone` "),
+        "{stderr}"
+    );
+
+    let p = repro(
+        "unmatched_error",
+        "unmatched-contract-entries = \"error\"\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(lines(&stderr, "error: "), REPRO_ENTRIES, "{stderr}");
 
     let p = repro(
         "unmatched_ignore",
@@ -134,7 +169,7 @@ fn a_run_warns_about_the_entries_that_match_nothing() {
     // A contract whose rules do not run is not judged.
     let p = repro("unmatched_rules_off", "");
     let (_, _, stderr) = p.heki(&["check", "--ignore", "MUT201,MUT205"]);
-    assert_eq!(lines(&stderr, "warning: "), REPRO_ENTRIES[2..], "{stderr}");
+    assert_eq!(lines(&stderr, "error: "), REPRO_ENTRIES[2..], "{stderr}");
 
     let p = repro(
         "unmatched_bad_value",
@@ -692,20 +727,25 @@ fn a_dict_of_a_namespace_gives_its_keys() {
     );
 }
 
-/// Without the key, a run over some files of the project judges nothing: an entry naming code
-/// in a file the paths leave out would look unmatched. With the key, the files given are the
-/// project. A file given alone is checked in its project, which the run analyzes whole.
+/// Without the key, a run over some files of the project judges nothing, and does not fail on
+/// the entries: an entry naming code in a file the paths leave out would look unmatched. With
+/// the key, the files given are the project. A file given alone is checked in its project,
+/// which the run analyzes whole.
 #[test]
 fn a_run_over_some_files_judges_only_with_the_key() {
     let p = repro("unmatched_some_files", "");
     p.write("pkg/stores/__init__.py", "")
         .write("pkg/stores/store.py", &p.read("pkg/store.py"));
-    let (_, _, stderr) = p.heki(&["check", "pkg/stores"]);
+    let (code, stdout, stderr) = p.heki(&["check", "pkg/stores"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(lines(&stderr, "warning: ").is_empty(), "{stderr}");
-    let (_, _, stderr) = p.heki(&["check", "."]);
-    assert_eq!(lines(&stderr, "warning: ").len(), 3, "{stderr}");
-    let (_, _, stderr) = p.heki(&["check", "pkg/store.py"]);
-    assert_eq!(lines(&stderr, "warning: ").len(), 3, "{stderr}");
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    let (code, _, stderr) = p.heki(&["check", "."]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(lines(&stderr, "error: ").len(), 3, "{stderr}");
+    let (code, _, stderr) = p.heki(&["check", "pkg/store.py"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(lines(&stderr, "error: ").len(), 3, "{stderr}");
 
     let p = repro(
         "unmatched_some_files_set",

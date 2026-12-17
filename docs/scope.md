@@ -416,28 +416,31 @@ Missed findings close as heki learns more:
   (`return self.data["options"]`), and every class the object may be runs it. A
   `cached_property` hands out
   nothing: what the instance keeps can be replaced.
-- A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
-  class ([`MUT205`](rules/unresolved-guarded-write.md)). With `"unique"` it leaves out a write of
-  a name a project class outside the targets' classes has too, and of a name no target names
-  that no class it would be new to has
+- A `write-owners` contract reports the writes heki cannot tie to a class
+  ([`MUT205`](rules/unresolved-guarded-write.md)). With `unresolved = "unique"`, the default, it
+  leaves out a write of a name a project class outside the targets' classes has too, of a target
+  no project class has, and of a name no target names that no class it would be new to has
   ([Names other classes have](contracts/ownership.md#names-other-classes-have)).
+  `"report"` reports them too, and `"ignore"` none.
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner
-  contract with `unresolved = "report"` or `"unique"` judges it as if it had no callers, and one
-  without lets its callers decide.
+  contract judges it as if it had no callers, and one with `unresolved = "ignore"` lets its
+  callers decide.
 - An effect boundary is silent where heki cannot see: a call it cannot resolve, or a write on an
   object of unknown class, in a scope's reach. With `unresolved = "report"` it reports them
   (`EFF201`).
 
 ### Objects without a known class
 
-- Reads and writes through `Any` or unannotated parameters are not tied to a class, so contracts
-  on that class do not see them. A contract with `unresolved = "report"` reports them by name:
+- Reads and writes through `Any` or unannotated parameters are not tied to a class, so the typed
+  rules of a contract on that class do not see them. An owner contract reports them by name:
   writes under [`MUT205`](rules/unresolved-guarded-write.md), reads under
   [`MUT206`](rules/unresolved-guarded-read.md), and method calls under
-  [`MUT207`](rules/unresolved-guarded-call.md). With `"unique"`, a read or call of a name a
-  project class outside the targets' classes has too is reported only where a caller passes an
-  instance of a target's class, and a write of one by `MUT201` at that caller.
+  [`MUT207`](rules/unresolved-guarded-call.md). With `unresolved = "unique"`, the default, a read
+  or call of a name a project class outside the targets' classes has too, or of a target no
+  project class has, is reported only where a caller passes an instance of a target's class, and
+  a write of one by `MUT201` at that caller. `"report"` reports each by name, and `"ignore"`
+  none.
 - A write in an unannotated helper is still found where a caller passes it an object of a known
   class. A read is not.
 - Typed: builtin classes, the builtin exception and warning classes among them

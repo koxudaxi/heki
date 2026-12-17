@@ -1541,6 +1541,13 @@ impl ContractTarget {
         keys.iter().any(|&k| !self.excludes(class, attr, k))
     }
 
+    /// Whether the target names members of project classes, so that an object of unknown class
+    /// may be an instance of its family: a name of a module's namespace, a member of a class
+    /// outside the project, or a class pattern naming no project class has none.
+    pub(crate) fn names_project_members(&self) -> bool {
+        !self.classes.is_empty()
+    }
+
     /// Whether `class` is a class of the target's family whose member `attr` the exclusions
     /// leave to it ([`Self::leaves`]): the classes an access of `attr` on an object of unknown
     /// class may be one of the target through.
@@ -4705,18 +4712,19 @@ pub(crate) enum UnresolvedMode {
     Report,
     /// `"unique"`, of an ownership contract: each is reported, but an access on an object of
     /// unknown class of a name a project class outside the targets' families has too
-    /// ([`MemberNames`]) only where a path of callers binds the object to an instance of a
+    /// ([`MemberNames`]), or of a target no project class has (a symbol outside the project, a
+    /// name of a module), only where a path of callers binds the object to an instance of a
     /// target's class.
     Unique,
 }
 
 impl UnresolvedMode {
-    /// The mode the value `value` names, a value outside [`UNRESOLVED_OWNERS`] naming none: the
-    /// reader refuses one ([`heki_env::modes`]).
+    /// The mode an ownership contract's `unresolved` value names, the first of
+    /// [`UNRESOLVED_OWNERS`] when it leaves the key out ([`modes::value`]).
     pub(crate) fn named(value: Option<&str>) -> Self {
-        match value {
-            Some("report") => Self::Report,
-            Some("unique") => Self::Unique,
+        match modes::value(value, UNRESOLVED_OWNERS) {
+            "report" => Self::Report,
+            "unique" => Self::Unique,
             _ => Self::Ignore,
         }
     }
@@ -4730,12 +4738,6 @@ impl UnresolvedMode {
 /// Whether a boundary reports what it cannot judge (`unresolved`, [`UNRESOLVED`]).
 pub(crate) fn reports_unresolved(value: Option<&str>) -> bool {
     modes::value(value, UNRESOLVED) == "report"
-}
-
-/// What an ownership contract does with the accesses heki cannot tie to a class (`unresolved`,
-/// [`UNRESOLVED_OWNERS`]).
-pub(crate) fn owner_unresolved(value: Option<&str>) -> UnresolvedMode {
-    UnresolvedMode::named(Some(modes::value(value, UNRESOLVED_OWNERS)))
 }
 
 /// Whether a contract allows the writes that construct the object they write (`fresh-objects`).
@@ -5083,7 +5085,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.write_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref());
+        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let targets = parse_targets(
             cx,
             &all_classes,
@@ -8249,7 +8251,7 @@ pub(crate) fn mut203<'c>(
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
     for (index, rule) in cx.config.read_owners.iter().enumerate() {
-        let unresolved = owner_unresolved(rule.unresolved.as_deref());
+        let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "read-owners.targets";
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.

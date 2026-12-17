@@ -262,14 +262,16 @@ baseline = "never"
 ## Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
-contract silent. `heki check` warns about each such entry, once per kind, key, and text, naming
+contract silent. `heki check` reports each such entry, once per kind, key, and text, naming
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
-[`heki recommend`](../recommend.md) lists them:
+[`heki recommend`](../recommend.md) lists them. An entry of what a contract guards or confines,
+its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
+of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning:
 
 ```console
 $ heki check
-warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
+error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
 ```
 
 - Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`, and
@@ -280,16 +282,16 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
   it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
   (at pyproject.toml:12) names no class, function, or method in the analyzed files ``.
-- A [selector table](advanced.md#selector-tables) is judged as a whole. It warns when the table
+- A [selector table](advanced.md#selector-tables) is judged as a whole. It is reported when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
   12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
   whether the decorator marks classes outside the keys before it, decorates nothing, or names
-  nothing in its project module. It also warns when an `exclude` entry removes nothing of the
+  nothing in its project module. It is also reported when an `exclude` entry removes nothing of the
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
-- A [function table](advanced.md#function-tables) is judged as a whole in the same way: it warns
-  when the table selects no function, naming the first key that leaves none, when an `exclude`
+- A [function table](advanced.md#function-tables) is judged as a whole in the same way: it is
+  reported when the table selects no function, naming the first key that leaves none, when an `exclude`
   entry removes nothing of the selection, and when `exclude` removes all of it.
-- An [attribute table](advanced.md#attribute-tables) warns when its `classes` selects no class (a
+- An [attribute table](advanced.md#attribute-tables) is reported when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
@@ -331,11 +333,11 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   files leaves out.
 - Braces are taken first. A `{...}` group without an empty alternative lists names, each judged
   on its own: `pkg.store.Base.{a,c}` is `pkg.store.Base.a` and `pkg.store.Base.c`, and the
-  warning lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
+  report lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
-  warns about `typo` when no class the table selects has a member it names. An entry of a list
-  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` warns about the
+  reports `typo` when no class the table selects has a member it names. An entry of a list
+  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` reports the
   table naming `typo`. A group
   with an empty alternative is one name with its extensions, which names something when
   one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
@@ -387,9 +389,11 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
-- The warnings do not fail the run. With `unmatched-contract-entries = "error"` they are errors,
-  which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
-  hide them.
+- An entry of `targets`, `scopes`, `importers`, or `producers` is an error when it names nothing
+  wholly or in part (a name of its `{...}` group, an `exclude` entry of its table). The warnings
+  do not fail the run. With `unmatched-contract-entries = "error"` every entry is an error, with
+  `"warning"` every entry a warning, and `"ignore"` turns them off. A suppression comment or a
+  baseline does not hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python
   files below the project root (`heki check pkg/stores`) would find unmatched the entries naming
   code in the others, and a run over some paths that cannot tell (the count of the files below

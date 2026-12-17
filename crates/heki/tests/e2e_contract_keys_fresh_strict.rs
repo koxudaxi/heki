@@ -1207,13 +1207,11 @@ def construct(node: DataModel):
     return copied
 "#;
 
-fn strict_project(name: &str, strict: bool) -> Project {
+/// A project whose `write-owners` contract sets `unresolved = mode`, or leaves the key out with
+/// `None`.
+fn strict_project(name: &str, mode: Option<&str>) -> Project {
     let p = Project::new(name);
-    let mode = if strict {
-        "unresolved = \"report\"\n"
-    } else {
-        ""
-    };
+    let mode = mode.map_or(String::new(), |m| format!("unresolved = \"{m}\"\n"));
     p.write(
         "pyproject.toml",
         &format!(
@@ -1231,10 +1229,10 @@ fn strict_project(name: &str, strict: bool) -> Project {
 fn strict_mode_reports_the_writes_heki_cannot_tie_to_a_class() {
     let u = "pkg/use.py";
     let typed = d(u, 37, "MUT201", "typed_caller", "DataModel.name");
-    // Off by default: `MUT205` reports nothing until a contract opts in.
-    let p = strict_project("strict_off", false);
+    // `"ignore"`: `MUT205` reports nothing.
+    let p = strict_project("strict_off", Some("ignore"));
     assert_eq!(found(&diagnostics(&p, &[])), vec![typed.clone()]);
-    let p = strict_project("strict_on", true);
+    let p = strict_project("strict_on", Some("report"));
     let diags = diagnostics(&p, &[]);
     assert_eq!(
         found(&diags),
@@ -1279,6 +1277,9 @@ fn strict_mode_reports_the_writes_heki_cannot_tie_to_a_class() {
     let unique: Vec<_> = (found(&diags).into_iter())
         .filter(|x| x.4 != "fields")
         .collect();
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
+    // `unique` is the default: an untyped writer of `name` is reported without the key.
+    let p = strict_project("strict_default", None);
     assert_eq!(found(&diagnostics(&p, &[])), unique);
 }
 
@@ -1342,7 +1343,7 @@ def control_named(target) -> None:
 /// class, and the allowed writers are no such write.
 #[test]
 fn strict_mode_reports_a_run_time_name_on_an_object_of_unknown_class() {
-    let p = strict_project("strict_run_time_names", true);
+    let p = strict_project("strict_run_time_names", Some("report"));
     p.write("pkg/names.py", RUN_TIME_NAMES).write(
         "pkg/store.py",
         "def save(model, name: str) -> None:\n    setattr(model, name, [])\n",
@@ -1366,8 +1367,8 @@ fn strict_mode_reports_a_run_time_name_on_an_object_of_unknown_class() {
         message_at(&diags, n, 12),
         "`store_by_key` writes an attribute named at run time (as a `__dict__` item) on an object of unknown class outside the write owners of `store`: heki cannot tell whether it writes `DataModel.fields` or `DataModel.name`"
     );
-    // Off by default.
-    let p = strict_project("strict_run_time_names_off", false);
+    // Off with `"ignore"`.
+    let p = strict_project("strict_run_time_names_off", Some("ignore"));
     p.write("pkg/names.py", RUN_TIME_NAMES);
     assert!(
         found(&diagnostics(&p, &[]))
@@ -1403,7 +1404,7 @@ class Configured(DataModel):
 /// is.
 #[test]
 fn strict_mode_leaves_a_run_time_name_to_the_initialization_running_it() {
-    let p = strict_project("strict_run_time_names_init", true);
+    let p = strict_project("strict_run_time_names_init", Some("report"));
     p.write("pkg/setup.py", INITIALIZING_HELPERS);
     let s = "pkg/setup.py";
     let found: Vec<_> = found(&diagnostics(&p, &[]))
@@ -1436,7 +1437,7 @@ def not_narrowed(default: object, name: str) -> None:
 
 #[test]
 fn strict_mode_knows_the_class_an_isinstance_test_narrows_to() {
-    let p = strict_project("strict_narrowed", true);
+    let p = strict_project("strict_narrowed", Some("report"));
     p.write("pkg/narrowed.py", NARROWED);
     let narrowed: Vec<_> = found(&diagnostics(&p, &[]))
         .into_iter()
@@ -1450,7 +1451,7 @@ fn strict_mode_knows_the_class_an_isinstance_test_narrows_to() {
 
 #[test]
 fn strict_findings_are_counted_by_the_ratchet_baseline() {
-    let p = strict_project("strict_baseline", true);
+    let p = strict_project("strict_baseline", Some("report"));
     let args = ["--baseline", "heki-baseline.toml"];
     let mut update = args.to_vec();
     update.push("--update-baseline");
@@ -2880,6 +2881,100 @@ fn unique_reports_only_the_names_no_class_outside_the_targets_has() {
             d(u, 33, "MUT205", "rename", "*"),
         ]
     );
+}
+
+const OUTSIDE_DB: &str = r#"import argparse
+import logging
+import sqlite3
+
+
+def save(conn: sqlite3.Connection) -> None:
+    conn.commit()
+
+
+def configure(ns: argparse.Namespace, log: logging.Logger) -> object:
+    ns.verbose = True
+    return log.manager
+"#;
+
+const OUTSIDE_JOBS: &str = r#"def finish(session) -> None:
+    session.commit()
+
+
+def finish_all(sessions) -> None:
+    for s in sessions:
+        s.commit()
+
+
+def flag(ns) -> None:
+    ns.verbose = True
+
+
+def peek(log) -> object:
+    return log.manager
+
+
+def stash(x) -> None:
+    x.save()
+"#;
+
+/// A project whose contracts name members of classes outside the project and a function, with
+/// `unresolved = mode` (or the key left out with `None`).
+fn outside_project(name: &str, mode: Option<&str>) -> Project {
+    let mode = mode.map_or(String::new(), |m| format!("unresolved = \"{m}\"\n"));
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207"]
+
+[[tool.heki.write-owners]]
+name = "verbosity"
+targets = ["argparse.Namespace.verbose"]
+allowed-writers = ["pkg.db"]
+{mode}
+[[tool.heki.read-owners]]
+name = "loggers"
+targets = ["logging.Logger.manager"]
+allowed-readers = ["pkg.db"]
+{mode}
+[[tool.heki.call-owners]]
+name = "commits"
+targets = ["sqlite3.Connection.commit", "pkg.db.save"]
+allowed-callers = ["pkg.db"]
+{mode}"#
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/db.py", OUTSIDE_DB)
+    .write("pkg/jobs.py", OUTSIDE_JOBS);
+    p
+}
+
+/// A target no project class has, a member of a class outside the project or a function,
+/// matches nothing on an object of unknown class under `"unique"`, the default: that no project
+/// class has the name says nothing of the classes of other libraries (an untyped
+/// `session.commit()` may be any database session's). `"report"` matches it by name.
+#[test]
+fn unique_leaves_out_the_names_of_targets_no_project_class_has() {
+    let j = "pkg/jobs.py";
+    let report = vec![
+        d(j, 2, "MUT207", "finish", "commit"),
+        d(j, 7, "MUT207", "finish_all", "commit"),
+        d(j, 11, "MUT205", "flag", "verbose"),
+        d(j, 15, "MUT206", "peek", "manager"),
+        d(j, 19, "MUT207", "stash", "save"),
+    ];
+    let p = outside_project("outside_report", Some("report"));
+    assert_eq!(found(&diagnostics(&p, &[])), report);
+    let p = outside_project("outside_unique", Some("unique"));
+    assert_eq!(found(&diagnostics(&p, &[])), []);
+    let p = outside_project("outside_default", None);
+    assert_eq!(found(&diagnostics(&p, &[])), []);
 }
 
 #[test]
