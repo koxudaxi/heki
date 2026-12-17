@@ -467,6 +467,41 @@ effects
 
 `heki check` does not compute the effect, and `heki snapshot` leaves it out, so `MUT103` does not report a function that starts to log. A library function can be given the effect with `[[tool.heki.ecosystem]]` and `effects = ["output"]` ([Configuration](configuration.md)).
 
+## 🚀 Processes and threads a function starts
+
+A function that starts a child process or a thread leaves something running beside it. The start is a fact of the function and of every function calling it, as an effect is:
+
+```python
+# app/runner.py
+import subprocess
+import sys
+import threading
+
+
+def start(module: str) -> tuple[subprocess.Popen[str], list[str]]:
+    process = subprocess.Popen([sys.executable, "-m", module], stdout=subprocess.PIPE, text=True)
+    lines: list[str] = []
+    threading.Thread(target=lambda: lines.extend(process.stdout), daemon=True).start()
+    return process, lines
+```
+
+```text
+$ heki inspect app.runner.start
+start  (app.runner)
+  app/runner.py:6-10  function
+  impure: starts_processes, starts_threads
+...
+starts
+  process (called), directly, argv [sys.executable, "-m", module], returned as result[0]
+    app/runner.py:7     subprocess.Popen
+  thread (called), directly, target lambda: lines.extend(process.stdout), not ended
+    app/runner.py:9     Thread.start
+```
+
+Each start names the library call, what the call hands the party (`argv`, `env`, `cwd`, or the `target` a thread runs) and what the function making the call does with the object ending the party: the `wait`, `communicate`, `join` or `shutdown` calls on it, the end of a `with` over it, a return (`result`, or `result[0]` for the first item of a returned tuple), or an attribute keeping it. A caller of `start` lists the same starts with the calls down to them. The verdict is `impure` with the reason `starts_processes` or `starts_threads`.
+
+The catalog's `[[starts]]` rows list the calls that start one: `subprocess.Popen` and the calls that run a process and wait for it (`subprocess.run`, `os.system`, ...), `asyncio.create_subprocess_exec`, `os.fork`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `multiprocessing.Process.start`, `multiprocessing.Pool`, `threading.Thread.start`, `threading.Timer.start`, and the `submit` and `map` of the executors. No rule reports a start, and `effect-boundaries` has no `forbid` token for it. `heki check` does not compute the starts, and `heki snapshot` leaves them out.
+
 ## 👉 Next steps
 
 - [Configuration: effect-boundaries](contracts/effects.md#effect-boundaries) lists every key and `forbid` token.

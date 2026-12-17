@@ -4861,6 +4861,426 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
     assert!(!out.contains("imports"), "{out}");
 }
 
+const STARTS: &str = r#"import asyncio
+import multiprocessing
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import Executor, ThreadPoolExecutor
+from pathlib import Path
+
+
+def start(module: str, *paths: Path) -> tuple[subprocess.Popen[str], list[str]]:
+    process = subprocess.Popen(
+        [sys.executable, "-m", module, *map(str, paths)], stdout=subprocess.PIPE, text=True
+    )
+    lines: list[str] = []
+    threading.Thread(target=lambda: lines.extend(process.stdout), daemon=True).start()
+    return process, lines
+
+
+def watch(tmp: Path) -> subprocess.Popen[str]:
+    process, _ = start("pkg.watcher", tmp)
+    return process
+
+
+def run_in(cmd: list[str], where: Path, env: dict[str, str]) -> int:
+    return subprocess.run(cmd, cwd=where, env=env).returncode
+
+
+def waited(cmd: str) -> None:
+    with subprocess.Popen(cmd, shell=True) as process:
+        process.communicate()
+
+
+def joined(work) -> None:
+    worker = threading.Thread(target=work)
+    worker.start()
+    worker.join()
+
+
+class Server:
+    def __init__(self, cmd: list[str]) -> None:
+        self._process = subprocess.Popen(cmd)
+
+
+def timer(work) -> None:
+    threading.Timer(1.0, work).start()
+
+
+def child(work) -> None:
+    worker = multiprocessing.Process(target=work)
+    worker.start()
+    worker.join()
+
+
+def pool() -> None:
+    with multiprocessing.Pool(2) as workers:
+        workers.map(str, [1])
+
+
+def submits(executor: ThreadPoolExecutor, work) -> None:
+    executor.submit(work)
+
+
+def either(executor: Executor, work) -> None:
+    executor.submit(work)
+
+
+def forks() -> int:
+    return os.fork()
+
+
+def shell(cmd: str) -> int:
+    return os.system(cmd)
+
+
+async def spawns(program: str) -> int:
+    process = await asyncio.create_subprocess_exec(program)
+    return await process.wait()
+
+
+def adds(a, b):
+    return a + b
+
+
+def launch(cmd: list[str]) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(cmd)
+
+
+def make(work) -> threading.Thread:
+    return threading.Thread(target=work)
+
+
+def made(work) -> None:
+    make(work).start()
+
+
+def given(worker: threading.Thread) -> None:
+    worker.start()
+
+
+class Poller:
+    def __init__(self, work) -> None:
+        self._worker = threading.Thread(target=work)
+
+    def begin(self) -> None:
+        self._worker.start()
+
+
+SERVER = None
+
+
+def serve(cmd: list[str]) -> None:
+    global SERVER
+    SERVER = subprocess.Popen(cmd)
+
+
+def spawn_later(cmd: str):
+    return asyncio.create_subprocess_shell(cmd)
+
+
+def long_command() -> int:
+    return subprocess.call(["python", "-m", "service.tools.rebuild_every_index", "--include-archived-records"])
+"#;
+
+/// The starts of `symbol`'s report, each as `(party, call, direct)`.
+fn starts_of(r: &Value) -> Vec<(String, String, bool)> {
+    (r["starts"].as_array().unwrap().iter())
+        .map(|t| {
+            let text = |k: &str| t[k].as_str().unwrap().to_owned();
+            (text("party"), text("call"), t["direct"].as_bool().unwrap())
+        })
+        .collect()
+}
+
+/// A process or a thread a function starts makes it impure, itself or through a callee: each
+/// start names what the call hands the party and what the function making the call does with
+/// the object ending it. `heki check` computes none of it.
+#[test]
+fn a_started_process_or_thread_makes_the_function_impure() {
+    let p = Project::new("inspect_party_starts");
+    p.write("m.py", STARTS);
+    let r = report(&p, "m.start");
+    assert_eq!(r["purity"]["verdict"], "impure", "{r:#}");
+    assert_eq!(
+        r["purity"]["because"],
+        json!(["starts_processes", "starts_threads"]),
+        "{r:#}"
+    );
+    assert!(r["effects"].as_array().unwrap().is_empty(), "{r:#}");
+    let starts = &r["starts"];
+    assert_eq!(
+        starts[0],
+        json!({
+            "party": "process",
+            "call": "subprocess.Popen",
+            "direct": true,
+            "runs": "called",
+            "chain": [{"path": "m.py", "line": 12, "calls": "subprocess.Popen", "candidates": 1}],
+            "argv": {"text": "[sys.executable, \"-m\", module, *map(str, paths)]", "params": []},
+            "env": null,
+            "cwd": null,
+            "target": null,
+            "waits": false,
+            "handle": {"function": "m.start", "ended_by": [], "returned_as": "result[0]", "kept_in": []},
+        }),
+        "{r:#}"
+    );
+    assert_eq!(
+        starts[1],
+        json!({
+            "party": "thread",
+            "call": "threading.Thread.start",
+            "direct": true,
+            "runs": "called",
+            "chain": [{"path": "m.py", "line": 16, "calls": "threading.Thread.start", "candidates": 1}],
+            "argv": null,
+            "env": null,
+            "cwd": null,
+            "target": {"text": "lambda: lines.extend(process.stdout)", "params": []},
+            "waits": false,
+            "handle": {"function": "m.start", "ended_by": [], "returned_as": null, "kept_in": []},
+        }),
+        "{r:#}"
+    );
+    // A caller starts them through the helper, which returns the process.
+    let r = report(&p, "m.watch");
+    assert_eq!(
+        r["purity"]["because"],
+        json!(["starts_processes", "starts_threads"]),
+        "{r:#}"
+    );
+    assert_eq!(
+        starts_of(&r),
+        [
+            ("process".to_owned(), "subprocess.Popen".to_owned(), false),
+            (
+                "thread".to_owned(),
+                "threading.Thread.start".to_owned(),
+                false
+            ),
+        ],
+        "{r:#}"
+    );
+    assert_eq!(
+        hops(&r["starts"][0]["chain"]),
+        [
+            (21, "m.start".to_owned()),
+            (12, "subprocess.Popen".to_owned())
+        ]
+    );
+    assert_eq!(
+        r["starts"][0]["handle"]["returned_as"], "result[0]",
+        "{r:#}"
+    );
+    // A call waiting for its process hands it the parameters.
+    let r = report(&p, "m.run_in");
+    assert_eq!(
+        r["purity"]["because"],
+        json!(["effects", "starts_processes"]),
+        "{r:#}"
+    );
+    let t = &r["starts"][0];
+    assert_eq!(
+        (&t["argv"], &t["cwd"], &t["env"], &t["waits"], &t["handle"]),
+        (
+            &json!({"text": "cmd", "params": ["cmd"]}),
+            &json!({"text": "where", "params": ["where"]}),
+            &json!({"text": "env", "params": ["env"]}),
+            &json!(true),
+            &Value::Null,
+        ),
+        "{r:#}"
+    );
+    // What ends the party, or keeps the object ending it.
+    for (symbol, party, call, ended_by, kept_in) in [
+        (
+            "m.waited",
+            "process",
+            "subprocess.Popen",
+            json!([["with", 30]]),
+            json!([]),
+        ),
+        (
+            "m.joined",
+            "thread",
+            "threading.Thread.start",
+            json!([["join", 37]]),
+            json!([]),
+        ),
+        (
+            "m.Server.__init__",
+            "process",
+            "subprocess.Popen",
+            json!([]),
+            json!(["self._process"]),
+        ),
+        (
+            "m.timer",
+            "thread",
+            "threading.Timer.start",
+            json!([]),
+            json!([]),
+        ),
+        (
+            "m.child",
+            "process",
+            "multiprocessing.Process.start",
+            json!([["join", 52]]),
+            json!([]),
+        ),
+        (
+            "m.pool",
+            "process",
+            "multiprocessing.Pool",
+            json!([["with", 56]]),
+            json!([]),
+        ),
+        (
+            "m.submits",
+            "thread",
+            "concurrent.futures.ThreadPoolExecutor.submit",
+            json!([]),
+            json!([]),
+        ),
+        (
+            "m.spawns",
+            "process",
+            "asyncio.create_subprocess_exec",
+            json!([["wait", 78]]),
+            json!([]),
+        ),
+    ] {
+        let r = report(&p, symbol);
+        assert_eq!(r["purity"]["verdict"], "impure", "{symbol}: {r:#}");
+        assert_eq!(
+            starts_of(&r),
+            [(party.to_owned(), call.to_owned(), true)],
+            "{symbol}: {r:#}"
+        );
+        let handle = &r["starts"][0]["handle"];
+        let ends: Vec<Value> = (handle["ended_by"].as_array().unwrap().iter())
+            .map(|e| json!([e["by"], e["line"]]))
+            .collect();
+        assert_eq!(Value::from(ends), ended_by, "{symbol}: {r:#}");
+        assert_eq!(handle["kept_in"], kept_in, "{symbol}: {r:#}");
+    }
+    let r = report(&p, "m.child");
+    assert_eq!(
+        r["starts"][0]["target"],
+        json!({"text": "work", "params": ["work"]}),
+        "{r:#}"
+    );
+    // A pool that may run threads or processes may start either.
+    let r = report(&p, "m.either");
+    assert_eq!(
+        r["purity"]["because"],
+        json!(["starts_processes", "starts_threads"]),
+        "{r:#}"
+    );
+    assert_eq!(r["starts"][0]["party"], "thread_or_process", "{r:#}");
+    // A process id is no object heki follows, and `os.system` waits for its shell.
+    for (symbol, waits) in [("m.forks", false), ("m.shell", true)] {
+        let r = report(&p, symbol);
+        let t = &r["starts"][0];
+        assert_eq!(
+            (&t["waits"], &t["handle"]),
+            (&json!(waits), &Value::Null),
+            "{symbol}: {r:#}"
+        );
+    }
+    // A coroutine not awaited here starts nothing yet.
+    for symbol in ["m.adds", "m.spawn_later"] {
+        let r = report(&p, symbol);
+        assert_eq!(r["purity"]["verdict"], "pure", "{symbol}: {r:#}");
+        assert!(
+            r["starts"].as_array().unwrap().is_empty(),
+            "{symbol}: {r:#}"
+        );
+    }
+    // The object returned whole, kept in an attribute it is loaded from, or in a global. A
+    // thread made by a project factory, or handed in, runs what heki does not see here.
+    for (symbol, returned_as, kept_in, target) in [
+        ("m.launch", json!("result"), json!([]), Value::Null),
+        ("m.made", Value::Null, json!([]), Value::Null),
+        ("m.given", Value::Null, json!([]), Value::Null),
+        (
+            "m.Poller.begin",
+            Value::Null,
+            json!(["self._worker"]),
+            Value::Null,
+        ),
+        ("m.serve", Value::Null, json!(["SERVER"]), Value::Null),
+    ] {
+        let r = report(&p, symbol);
+        let t = &r["starts"][0];
+        assert_eq!(
+            (
+                &t["handle"]["returned_as"],
+                &t["handle"]["kept_in"],
+                &t["target"]
+            ),
+            (&returned_as, &kept_in, &target),
+            "{symbol}: {r:#}"
+        );
+    }
+    // A long value is cut.
+    let r = report(&p, "m.long_command");
+    assert_eq!(
+        r["starts"][0]["argv"]["text"],
+        "[\"python\", \"-m\", \"service.tools.rebuild_every_index\", \"--include-archived-rec...",
+        "{r:#}"
+    );
+    // The text form: one line per start, with the chain under it.
+    let (code, out, err) = p.heki(&["inspect", "m.watch"]);
+    assert_eq!(code, 0, "{err}");
+    let section: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("starts"))
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(
+        section,
+        [
+            "starts",
+            "  process (called), 2 calls down, argv [sys.executable, \"-m\", module, *map(str, paths)], returned as result[0] in start",
+            "    m.py:21             m.start",
+            "    m.py:12             subprocess.Popen",
+            "  thread (called), 2 calls down, target lambda: lines.extend(process.stdout), not ended in start",
+            "    m.py:21             m.start",
+            "    m.py:16             Thread.start",
+        ],
+        "{out}"
+    );
+    for (symbol, line) in [
+        (
+            "m.joined",
+            "  thread (called), directly, target work, ended by join at m.py:37",
+        ),
+        (
+            "m.run_in",
+            "  process (called), directly, argv cmd, env env, cwd where, waits for it",
+        ),
+        (
+            "m.Server.__init__",
+            "  process (called), directly, argv cmd, kept in self._process",
+        ),
+    ] {
+        let (code, out, err) = p.heki(&["inspect", symbol]);
+        assert_eq!(code, 0, "{err}");
+        let starts: Vec<&str> = (out.lines())
+            .skip_while(|l| !l.starts_with("starts"))
+            .skip(1)
+            .take(1)
+            .collect();
+        assert_eq!(starts, [line], "{symbol}: {out}");
+    }
+    // heki check reports none of it.
+    let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
+    assert_eq!(code, 0, "{out}\n{err}");
+}
+
 /// The slots of a holder class: what the project's changes in place add
 /// to the containers its instances' attributes hold, listed on each of its methods, also where
 /// an annotation names the items as `Any`. `self` added in a method is that method's class.

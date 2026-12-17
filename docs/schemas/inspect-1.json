@@ -581,6 +581,32 @@
       ],
       "type": "object"
     },
+    "EndInfo": {
+      "additionalProperties": false,
+      "description": "A call ending a party, or the `with` statement whose end does.",
+      "properties": {
+        "by": {
+          "description": "The method, or `with`.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The file, relative to the project root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
     "Entry": {
       "anyOf": [
         {
@@ -926,6 +952,44 @@
       ],
       "type": "object"
     },
+    "HandleInfo": {
+      "additionalProperties": false,
+      "description": "What a function does with the object whose methods end a party it starts: a `Popen`, a\nthread object, a pool.",
+      "properties": {
+        "ended_by": {
+          "description": "The calls there ending the party (`wait`, `communicate`, `join`, `shutdown`), and the\nend of a `with` statement over the object (`with`).",
+          "items": {
+            "$ref": "#/$defs/EndInfo"
+          },
+          "type": "array"
+        },
+        "function": {
+          "description": "The function making the call, which holds the object.",
+          "type": "string"
+        },
+        "kept_in": {
+          "description": "The attributes (`self._process`) and module globals holding the object.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "returned_as": {
+          "description": "How the function returns the object: `result`, or `result[i]` for item `i` of the tuple\nit returns.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "function",
+        "ended_by",
+        "returned_as",
+        "kept_in"
+      ],
+      "type": "object"
+    },
     "Hop": {
       "additionalProperties": false,
       "description": "One hop of a call chain: the call at `path:line` of the hop before it (the function itself\nfor the first) calls `calls`, one of `candidates` the call may run.",
@@ -1089,7 +1153,7 @@
           "type": "array"
         },
         "effects": {
-          "description": "The effects the function has, directly or through the functions it calls.",
+          "description": "The effects the function has, directly or through the functions it calls. The starts\nof processes and threads are listed under `starts`.",
           "items": {
             "$ref": "#/$defs/EffectInfo"
           },
@@ -1184,6 +1248,13 @@
           },
           "type": "array"
         },
+        "starts": {
+          "description": "The processes and threads the function starts, directly or through the functions it\ncalls.",
+          "items": {
+            "$ref": "#/$defs/StartInfo"
+          },
+          "type": "array"
+        },
         "version": {
           "description": "The version of this object: 1.",
           "format": "uint32",
@@ -1202,6 +1273,7 @@
         "function",
         "purity",
         "effects",
+        "starts",
         "changes",
         "retains",
         "only_reads",
@@ -1453,7 +1525,7 @@
           "type": "array"
         },
         "because": {
-          "description": "Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.",
+          "description": "Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `starts_processes`, `starts_threads`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.",
           "items": {
             "type": "string"
           },
@@ -2221,6 +2293,141 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "StartInfo": {
+      "additionalProperties": false,
+      "description": "A process or a thread the function starts (`heki_effect::starts`).",
+      "properties": {
+        "argv": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command line the call hands a process: the program and its arguments, or the\ncommand a shell runs."
+        },
+        "call": {
+          "description": "The library call starting it (`subprocess.Popen`, `threading.Thread.start`).",
+          "type": "string"
+        },
+        "chain": {
+          "description": "The calls from the function to the start.",
+          "items": {
+            "$ref": "#/$defs/Hop"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The working directory the call hands a process."
+        },
+        "direct": {
+          "description": "Whether the function makes the call itself, not only through a callee.",
+          "type": "boolean"
+        },
+        "env": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The environment variables the call hands a process."
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandleInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the function making the call does with the object ending the party. None when the\ncall waits, or gives no object heki follows (the process id of `os.fork`)."
+        },
+        "party": {
+          "description": "`process` (a child process, or a program run in place of this one), `thread`, or\n`thread_or_process` (a worker of a pool that may be either).",
+          "enum": [
+            "process",
+            "thread",
+            "thread_or_process"
+          ],
+          "type": "string"
+        },
+        "runs": {
+          "description": "When the body making the call runs: `called`, `awaited`, `iterated`, or\n`result_iterated`.",
+          "enum": [
+            "called",
+            "awaited",
+            "iterated",
+            "result_iterated"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The callable the party runs."
+        },
+        "waits": {
+          "description": "Whether the call waits for the party to end.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "party",
+        "call",
+        "direct",
+        "runs",
+        "chain",
+        "argv",
+        "env",
+        "cwd",
+        "target",
+        "waits",
+        "handle"
+      ],
+      "type": "object"
+    },
+    "StartValue": {
+      "additionalProperties": false,
+      "description": "A value a call hands the party it starts, as the call passes it.",
+      "properties": {
+        "params": {
+          "description": "The parameters of the function making the call the value may be.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "The variable's name, or the expression's text, at most 80 characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "params"
       ],
       "type": "object"
     },

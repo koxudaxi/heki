@@ -42,6 +42,7 @@ use crate::resolver::{
     is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
+use crate::starts;
 use crate::task_scopes;
 use crate::types::{Args, Elem, Excluded, Getter, Held, HeldKeywords, Ty};
 use crate::witness;
@@ -841,6 +842,7 @@ fn absorb_class_body(
     join_imported(into, body.imported.as_deref());
     add_state_changes(into, body.shared_state.as_deref());
     into.capacity_waits.extend(body.capacity_waits);
+    into.party_starts.extend(body.party_starts);
     let mut locks = body.locks;
     for acq in locks.iter_mut().flat_map(|l| l.acquires.values_mut()) {
         acq.on_every_return &= ran.returned;
@@ -994,6 +996,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         let guarded = into.guarded.get_or_insert_with(Box::default);
         guarded.thread_starts.extend(starts.iter().cloned());
     }
+    // The parties either definition starts.
+    into.party_starts.extend(other.party_starts.iter().cloned());
     into.environment_types |= other.environment_types;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
@@ -2022,6 +2026,13 @@ struct Extractor<'a> {
     /// Whether the function is a lambda passed to a parameter whose functions a scope of an
     /// effect boundary selects ([`Extracted::forwards_to`]).
     forwarding: bool,
+    /// The calls starting a party, with the object ending each, before the uses of those
+    /// objects are read ([`EffectSummary::party_starts`], with [`OptInFacts::starts`]).
+    pending_starts: Vec<starts::Pending<'a>>,
+    /// The thread and process objects the function's calls make, each with the callable it
+    /// runs once started (`threading.Thread(target=f)`, `[[calls_unawaited]]`), with
+    /// [`OptInFacts::starts`].
+    party_targets: FxHashMap<VarId, VarId>,
 }
 
 /// A literal lookup also needs to establish that the receiver is a dictionary.
@@ -2536,6 +2547,8 @@ impl<'a> Extractor<'a> {
             unawaited: Vec::new(),
             passed_values: Vec::new(),
             forwarding: false,
+            pending_starts: Vec::new(),
+            party_targets: FxHashMap::default(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects());
@@ -4934,6 +4947,10 @@ impl<'a> Extractor<'a> {
         }
         if self.opt_in.raise_effects {
             self.class_returns();
+        }
+        if !self.pending_starts.is_empty() {
+            let pending = std::mem::take(&mut self.pending_starts);
+            self.summary.party_starts = starts::with_handle_uses(self.shape, pending);
         }
         let fresh_return = if self.opt_in.fresh_returns {
             self.fresh_return()
@@ -15017,6 +15034,88 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// Keep the start of a party by the call of `row`'s library function at `span`
+    /// ([`starts::PartyStart`]), with what it hands the party. The object ending the party is
+    /// the call's result or its receiver, as the row says: the result only when the instruction
+    /// at [`Self::pos`] makes the call (`own`).
+    fn party_start(
+        &mut self,
+        row: &'a heki_kb::Starts,
+        symbol: &str,
+        passed: Passed<'_>,
+        span: Span,
+        own: bool,
+    ) {
+        let value = |slot: &Option<heki_kb::ArgSlot>| {
+            let slot = slot.as_ref()?;
+            let v = passed.var((slot.arg, slot.param.as_deref()))?;
+            Some(self.party_value(v))
+        };
+        let handle = match row.handle {
+            Some(heki_kb::PartyHandle::Result) if own => {
+                let (bb, index) = self.pos;
+                self.f.block(bb).insts.get(index).and_then(|i| i.kind.dst())
+            }
+            Some(heki_kb::PartyHandle::Receiver) => passed.recv,
+            _ => None,
+        };
+        // A thread or process object runs the callable its construction is handed.
+        let target = value(&row.target).or_else(|| {
+            let made = self.construction_target(passed.recv?)?;
+            Some(self.party_value(made))
+        });
+        let start = starts::PartyStart {
+            span,
+            symbol: symbol.to_owned(),
+            party: row.party,
+            argv: value(&row.argv),
+            env: value(&row.env),
+            cwd: value(&row.cwd),
+            target,
+            waits: row.waits,
+            handle: None,
+        };
+        self.pending_starts.push(starts::Pending {
+            start,
+            handle,
+            ends: &row.ends,
+        });
+    }
+
+    /// The callable the construction of the object `recv` holds is handed, when a library call
+    /// making one thread or process object made it (`threading.Thread(target=f)`,
+    /// `[[calls_unawaited]]`).
+    fn construction_target(&self, recv: VarId) -> Option<VarId> {
+        self.party_targets.get(&self.shape.copy_root(recv)).copied()
+    }
+
+    /// Keep the callable the call of `symbol` the instruction at [`Self::pos`] makes hands the
+    /// thread or process object it returns ([`Self::party_targets`]).
+    fn party_target(&mut self, symbol: &str, passed: Passed<'_>) {
+        let row = self.cx.kb.calls_unawaited.get(symbol);
+        let Some(row) = row.filter(|row| row.runs_on.is_some()) else {
+            return;
+        };
+        let (bb, index) = self.pos;
+        let made = self.f.block(bb).insts.get(index).and_then(|i| i.kind.dst());
+        let handed = passed.var((row.arg, row.param.as_deref()));
+        if let (Some(made), Some(handed)) = (made, handed) {
+            self.party_targets.insert(made, handed);
+        }
+    }
+
+    /// A value a call hands a party, by the name the source gives it or the expression
+    /// computing it.
+    fn party_value(&self, v: VarId) -> starts::PartyValue {
+        let root = self.shape.copy_root(v);
+        let name = (self.f.source_var_name(v)).or_else(|| self.f.source_var_name(root));
+        starts::PartyValue {
+            name: name.map(str::to_owned),
+            span: self.shape.inst(root).map(|i| i.span),
+            params: self.may_params.get(&v).copied().unwrap_or(0),
+        }
+    }
+
     /// The call of the library's `symbol` at `span`; `own` when the instruction at [`Self::pos`]
     /// makes it, whose targets are then complete when the instruction's are
     /// ([`Self::targets_complete`]).
@@ -15104,9 +15203,22 @@ impl<'a> Extractor<'a> {
         if self.opt_in.raises && symbol == "sys.exit" && self.is_one(passed.args.first()) {
             self.exits_with_one = true;
         }
-        let Some(entry) = self.cx.catalog(&symbol) else {
+        // A call starting a party needs no entry: its row is read only while a reader of starts
+        // runs, and an entry it lacks is one with no other fact.
+        let starts = (self.opt_in.starts)
+            .then(|| self.cx.kb.starts(&symbol))
+            .flatten()
+            .filter(|row| is_awaited || !row.when_awaited);
+        let unlisted = heki_kb::EcosystemEntry::default();
+        if self.opt_in.starts && own {
+            self.party_target(&symbol, passed);
+        }
+        let Some(entry) = self.cx.catalog(&symbol).or(starts.map(|_| &unlisted)) else {
             return;
         };
+        if let Some(row) = starts {
+            self.party_start(row, &symbol, passed, span, own);
+        }
         // An excluded entry (logging) is never reported: of its effects it keeps only the write
         // to the output, and only while a reader of that runs (`heki inspect`).
         let output = self.opt_in.output && entry.effects.contains(&ExecEffectKind::Output);
@@ -15129,10 +15241,12 @@ impl<'a> Extractor<'a> {
                 self.guards
                     .finished_at(&self.guard_inputs(), bb, self.pos.1, r)
             });
+        let started = starts.map_or(&[][..], heki_kb::Starts::effects);
         let mut effects: std::collections::BTreeSet<ExecEffectKind> = entry
             .effects_in(case)
             .iter()
             .copied()
+            .chain(started.iter().copied())
             .filter(|e| !((is_awaited || finished) && BLOCKING_EFFECTS.contains(e)))
             .filter(|e| !runner.hides(*e))
             .filter(|e| {

@@ -121,9 +121,9 @@ fn attr_path(p: &AttrKeyPath) -> String {
 }
 
 /// What the snapshot records of `f`, both when it is written and when `MUT103` compares: the
-/// writes to the output are left out, which only the summaries of `heki inspect` and the
-/// language server keep (`OptInFacts::output`), so that the server reports what `heki check`
-/// reports.
+/// writes to the output and the starts of processes and threads are left out, which only the
+/// summaries of `heki inspect` and the language server keep (`OptInFacts::output`,
+/// `OptInFacts::starts`), so that the server reports what `heki check` reports.
 fn entry(summary: &EffectSummary, f: &IrFunction) -> SnapshotEntry {
     let mut e = SnapshotEntry {
         mutates_params: param_names(summary.mutates_params, f),
@@ -133,7 +133,7 @@ fn entry(summary: &EffectSummary, f: &IrFunction) -> SnapshotEntry {
             .direct_exec_effects
             .iter()
             .chain(&summary.transitive_exec_effects)
-            .filter(|k| **k != ExecEffectKind::Output)
+            .filter(|k| **k != ExecEffectKind::Output && !k.is_start())
             .map(|k| effect_name(*k).to_owned())
             .collect(),
     };
