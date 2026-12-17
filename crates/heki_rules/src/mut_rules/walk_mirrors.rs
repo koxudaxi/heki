@@ -428,15 +428,25 @@ pub fn compare(
     })
 }
 
+/// The tests a mirror makes where it reads the keys or items of one anchor, each with its
+/// members, and where it reads them first: `None` where it reads none.
+type MirrorTests<'t> = Option<(
+    Option<&'t WalkSite>,
+    BTreeSet<&'t FilterTest>,
+    Vec<(&'t FilterTest, &'t WalkSite, Option<Vec<LiteralValue>>)>,
+)>;
+
 /// The filters of `filters` the mirror does not apply where it reads the keys or items they
-/// decide on, none at or below a place it misses.
-fn missing_filters(
+/// decide on, none at or below a place it misses. The mirror's tests at an anchor are found
+/// once for all the home's tests there.
+fn missing_filters<'t>(
     filters: &BTreeMap<(Vec<Step>, FilterTest), WalkSite>,
     missing: &[MissingPlace],
-    tree: &Reached<'_>,
+    tree: &Reached<'t>,
     members: &dyn Fn(&FilterTest) -> Option<Vec<LiteralValue>>,
 ) -> Vec<MissingFilter> {
     let missed: BTreeSet<&[Step]> = missing.iter().map(|m| m.place.as_slice()).collect();
+    let mut at_anchor: BTreeMap<(&[Step], &[Step]), MirrorTests<'t>> = BTreeMap::new();
     let mut out = Vec::new();
     for ((tested, test), home_at) in filters {
         let Some((anchor, below)) = anchor_of(tested) else {
@@ -445,24 +455,34 @@ fn missing_filters(
         if (1..=anchor.len()).any(|i| missed.contains(&anchor[..i])) {
             continue;
         }
-        let nodes = tree.along(anchor);
-        if !nodes.iter().any(|&n| tree.nodes[n].read) {
+        let found = at_anchor.entry((anchor, below)).or_insert_with(|| {
+            let nodes = tree.along(anchor);
+            let read = nodes.iter().any(|&n| tree.nodes[n].read);
+            read.then(|| {
+                let first = nodes.iter().filter_map(|&n| tree.nodes[n].site).min();
+                let tests: Vec<_> = (nodes.iter())
+                    .flat_map(|&n| &tree.nodes[n].tests)
+                    .filter(|(at, ..)| *at == below)
+                    .map(|(_, t, site)| (*t, *site, members(t)))
+                    .collect();
+                (first, tests.iter().map(|(t, ..)| *t).collect(), tests)
+            })
+        });
+        let Some((mirror_at, same, tests)) = &*found else {
             continue;
-        }
-        let mirror_at = nodes.iter().filter_map(|&n| tree.nodes[n].site).min();
-        let tests: Vec<(&FilterTest, &WalkSite)> = (nodes.iter())
-            .flat_map(|&n| &tree.nodes[n].tests)
-            .filter(|(at, ..)| *at == below)
-            .map(|(_, t, site)| (*t, *site))
-            .collect();
-        if tests.iter().any(|(t, _)| same_test(test, t, members)) {
+        };
+        let home = members(test);
+        let made = |(t, _, m): &(&FilterTest, &WalkSite, Option<Vec<LiteralValue>>)| {
+            same_test((test, home.as_deref()), (t, m.as_deref()))
+        };
+        if same.contains(test) || tests.iter().any(made) {
             continue;
         }
         // The mirror's test of membership lacking the fewest of the home's members.
-        let fewer = members(test).and_then(|home| {
+        let fewer = home.and_then(|home| {
             (tests.iter())
-                .filter_map(|(t, site)| {
-                    let mirror = members(t)?;
+                .filter_map(|(_, site, mirror)| {
+                    let mirror = mirror.as_ref()?;
                     let lacking: Vec<LiteralValue> = (home.iter())
                         .filter(|m| !mirror.contains(m))
                         .cloned()
@@ -482,13 +502,13 @@ fn missing_filters(
     out
 }
 
-/// Whether the mirror's test `mirror` makes the home's test `home`: the same literals at least
-/// (a prefix, a suffix, a member), a predicate called with the same constants, or the same
-/// constant set. A set whose members heki does not know makes any other test of membership.
+/// Whether the mirror's test `mirror` makes the home's test `home`, each with its members: the
+/// same literals at least (a prefix, a suffix, a member), a predicate called with the same
+/// constants, or the same constant set. A set whose members heki does not know makes any other
+/// test of membership.
 fn same_test(
-    home: &FilterTest,
-    mirror: &FilterTest,
-    members: &dyn Fn(&FilterTest) -> Option<Vec<LiteralValue>>,
+    (home, home_members): (&FilterTest, Option<&[LiteralValue]>),
+    (mirror, mirror_members): (&FilterTest, Option<&[LiteralValue]>),
 ) -> bool {
     match (home, mirror) {
         (FilterTest::Prefix(h), FilterTest::Prefix(m))
@@ -503,11 +523,10 @@ fn same_test(
                 constants: mc,
             },
         ) => h == m && constants_match(hc, mc),
-        (FilterTest::InConstant(h), FilterTest::InConstant(m)) if h == m => true,
         (
             FilterTest::OneOf(_) | FilterTest::InConstant(_),
             FilterTest::OneOf(_) | FilterTest::InConstant(_),
-        ) => match (members(home), members(mirror)) {
+        ) => match (home_members, mirror_members) {
             (Some(h), Some(m)) => h.iter().all(|t| m.contains(t)),
             _ => true,
         },

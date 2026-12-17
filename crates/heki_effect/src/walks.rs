@@ -1439,10 +1439,11 @@ fn key_step(v: &Sym) -> Step {
     }
 }
 
-/// Whether a string a walk tests membership of names a key (`"paths" in doc`, `"/pets" in
-/// paths`), not a reference or a module (`"#/components"`, `".models"`).
+/// Whether a string a walk tests membership of names a key (`"paths" in doc`), not a reference
+/// or a path (`"#/components"`, `"/pets"`): `"/v1/" in path` and `"/api" in server["url"]` test a
+/// part of a string as often as `"/pets" in paths` tests a key.
 fn looks_like_key(k: &str) -> bool {
-    k.chars().any(char::is_alphanumeric) && !k.starts_with(['#', '.'])
+    k.chars().any(char::is_alphanumeric) && !k.starts_with(['#', '/', '.'])
 }
 
 // ------------------------------------------------------------------------------- values

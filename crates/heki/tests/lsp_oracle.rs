@@ -17972,7 +17972,8 @@ const WF_STATS: &str = "_METHODS = (\"get\", \"put\", \"query\")\n\n\ndef schema
 /// `MUT209` (`walk-mirrors`) filters: the home skips the methods a constant of a third module
 /// does not list, the mirror those its own tuple does not. The constant gains a member the tuple
 /// lacks, and loses it again: an edit of the module the constant is in moves the report in the
-/// mirror's.
+/// mirror's. Between, the home's test changes its text and keeps its place: the report in the
+/// mirror's module quotes the new text.
 fn steps_walk_filters() -> Vec<Step> {
     vec![
         Step::new(
@@ -17988,6 +17989,11 @@ fn steps_walk_filters() -> Vec<Step> {
         Step::new(
             "the home's constant gains a member the mirror's tuple lacks",
             vec![save("pkg/wf_spec.py", WF_SPEC_PATCH)],
+        )
+        .present(&[("pkg/wf_stats.py", "MUT209")]),
+        Step::new(
+            "the home's test is written with another name of the same length",
+            vec![save("pkg/wf_gen.py", &WF_GEN.replace("method", "action"))],
         )
         .present(&[("pkg/wf_stats.py", "MUT209")]),
         Step::new(

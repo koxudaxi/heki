@@ -1301,7 +1301,13 @@ name = "t"
 [[tool.heki.walk-mirrors]]
 name = "pets"
 home = "pkg.m.pets"
-mirrors = ["pkg.m.contains", "pkg.m.contains_through_helper"]
+mirrors = ["pkg.m.contains_through_helper"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "public"
+home = "pkg.m.public"
+mirrors = ["pkg.m.public_too"]
 ends-at = ["pkg.m.write"]
 
 [[tool.heki.walk-mirrors]]
@@ -1347,12 +1353,22 @@ def has(container: dict, key: str) -> bool:
     return key in container
 
 
-def contains(doc: dict) -> bool:
-    return "/pets" in doc["paths"]
-
-
 def contains_through_helper(doc: dict) -> bool:
     return has(doc["paths"], key="/pets")
+
+
+def public(doc: dict) -> None:
+    for path, item in doc["paths"].items():
+        if "/internal/" in path:
+            continue
+        write(item)
+
+
+def public_too(doc: dict) -> None:
+    for path, item in doc["paths"].items():
+        if path.find("/internal/") != -1:
+            continue
+        write(item)
 
 
 def captured(doc: dict) -> list:

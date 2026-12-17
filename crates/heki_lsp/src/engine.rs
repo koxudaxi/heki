@@ -181,6 +181,9 @@ enum ShownAt {
     Import(String),
     /// A write of shared state made holding a lock (the writes `EFF117` names), by the state.
     LockedWrite(String),
+    /// A test a walk makes of the keys or items of a document, by its text, which `MUT209`
+    /// quotes in the reports of the mirrors that do not make it.
+    WalkTest(String),
     /// Any other place of the file's facts: the reports of other files show its line (where
     /// `EFF112`'s set takes its order), which a comment turned into blank lines moves without
     /// moving a byte.
@@ -268,6 +271,17 @@ fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace>
                 (t.span, at)
             }),
     );
+    let tests = (file.local_functions.values())
+        .filter_map(|s| s.walks.as_deref())
+        .flat_map(|w| w.filters.iter().chain(w.returns_test.iter().flatten()))
+        .map(|t| {
+            let text = source.get(t.span.start as usize..t.span.end as usize);
+            (
+                t.span,
+                ShownAt::WalkTest(text.unwrap_or_default().to_owned()),
+            )
+        });
+    changes.extend(tests);
     changes.sort();
     let calls = file
         .call_sites
