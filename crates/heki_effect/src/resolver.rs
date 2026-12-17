@@ -8932,11 +8932,12 @@ impl ProjectDecls {
     /// Whether storing or deleting `attr` on a value of the project class `class` raises instead
     /// of writing, on the class and on each project subclass the code `asker` names. A class
     /// along its MRO declares `attr` as a field of a `NamedTuple` or of a frozen stdlib
-    /// dataclass, which refuse it, or its pydantic configuration is frozen and `attr` is no
-    /// private name (a frozen model stores `_cache`). The configuration is read at each store,
-    /// so no class along the MRO may bind `model_config` after its body. No project class along
-    /// the MRO binds `attr` to code (a property, a `cached_property`, any call,
-    /// `ClassDecl::code_attrs`) or binds `__setattr__` or `__delattr__`, in its body or after
+    /// dataclass, which refuse it, or its pydantic configuration is frozen and a class along
+    /// the MRO annotates `attr`, which is no private name (a frozen model stores `_cache`). The
+    /// configuration is read at each store, so no class along the MRO may bind `model_config`
+    /// after its body. No project class along the MRO binds `attr` to code without annotating
+    /// it (a property, a `cached_property`, `ClassDecl::code_attrs`, where an annotated field's
+    /// specifier call is no code) or binds `__setattr__` or `__delattr__`, in its body or after
     /// it, and none has another `class` statement that may make it instead (`if TYPE_CHECKING:`
     /// around a frozen one, `ClassDecl::other_bases`). `object.__setattr__` gets past the
     /// class's own refusal, so this is the answer for a plain store, `setattr` and `delattr`
@@ -8958,8 +8959,13 @@ impl ProjectDecls {
                     ) && own.fields.iter().any(|f| &*f.name == attr)
                 })
             });
+            let annotated = |c: &String| {
+                self.class(c)
+                    .is_some_and(|d| d.attr_types.contains_key(attr))
+            };
             let frozen_model = || {
                 !attr.starts_with('_')
+                    && mro.iter().any(annotated)
                     && mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()))
                     && self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
                         == MergedSetting::Set(Some("True"))
@@ -8971,7 +8977,7 @@ impl ProjectDecls {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|d| {
                     d.properties.contains(attr)
-                        || d.code_attrs.contains(attr)
+                        || d.code_attrs.contains(attr) && !d.attr_types.contains_key(attr)
                         || !d.other_bases.is_empty()
                         || self.bound_on_class(c, attr, asker)
                         || (ATTR_HOOKS.iter())

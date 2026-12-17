@@ -2592,6 +2592,7 @@ targets = [
     "Frozen.value",
     "Frozen.items",
     "Settings.debug",
+    "Settings.limit",
     "Settings._cache",
     "Base.debug",
     "Thawed.value",
@@ -2607,7 +2608,7 @@ const REFUSING: &str = r#"import dataclasses
 import functools
 from typing import TYPE_CHECKING, NamedTuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Amount(NamedTuple):
@@ -2623,6 +2624,7 @@ class Frozen:
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
     debug: bool = False
+    limit: int = Field(default=0)
     _cache: int = 0
 
     @functools.cached_property
@@ -2704,6 +2706,10 @@ def stores_on_a_frozen_model(s: Settings) -> None:
     s.debug = True
 
 
+def stores_a_frozen_model_field_with_a_specifier(s: Settings) -> None:
+    s.limit = 1
+
+
 def stores_on_a_frozen_model_or_none(s: Settings | None) -> None:
     s.debug = True
 
@@ -2757,8 +2763,8 @@ def stores_on_a_model_unfrozen_after_its_body(t: Thawable) -> None:
 "#;
 
 /// A store or deletion the class refuses raises and writes nothing: a field of a `NamedTuple`
-/// or of a frozen dataclass (also through `setattr` and `delattr`), a public name of a frozen
-/// pydantic model. A change in place of a container a frozen field holds (also by `+=`, which
+/// or of a frozen dataclass (also through `setattr` and `delattr`), a public field of a frozen
+/// pydantic model, also one given by `Field(...)`. A change in place of a container a frozen field holds (also by `+=`, which
 /// changes the list before the store raises), a store past the class's `__setattr__`, a private
 /// name and a `cached_property` of a model, a store on a class a subclass unfreezes or gives a
 /// `__setattr__`, on a class frozen only for type checkers, and on a model whose configuration
