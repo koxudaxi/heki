@@ -4324,7 +4324,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
             copy,
-            handed: self.may_be_handed(value),
+            var: value,
         };
         self.store_through(out, obj, attr, stored, global, guarded);
     }
@@ -4376,6 +4376,25 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     ..
                 })
             )
+        })
+    }
+
+    /// Whether a call of the attribute a store binds to `value` may run it: an object heki
+    /// names, a function or a class among them, a partial or getter object, or a `Callable`; or a
+    /// value of a type heki does not know or of any class that may be a parameter, which a caller
+    /// or the default may make any function (`def install(obj, callback=quiet): obj.save =
+    /// callback`).
+    fn may_be_callable(&self, value: &StoredValue<'_>) -> bool {
+        value.ty.is_some_and(|t| match t {
+            Some(t) => {
+                matches!(
+                    t.through_open(),
+                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
+                ) || (t.members().iter()).any(|o| is_any_callable(&o.class))
+                    || ((t.members().iter()).any(|o| of_any_class(&o.class))
+                        && self.may_be_handed(value.var))
+            }
+            None => self.may_be_handed(value.var),
         })
     }
 
@@ -4436,7 +4455,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if value.may_be_callable() && !is_special_name(attr) && self.of_no_class(obj) {
+            if !is_special_name(attr) && self.of_no_class(obj) && self.may_be_callable(&value) {
                 out.foreign.untyped_callables.insert(attr.to_owned());
             }
             if let Some(global) = self.global_receiver(obj) {
@@ -4861,28 +4880,10 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
-    /// The value may be a parameter of the storing function ([`Classifier::may_be_handed`]).
-    handed: bool,
+    /// The value stored.
+    var: VarId,
 }
 
-impl StoredValue<'_> {
-    /// Whether a call of the attribute may run the value: an object heki names, a function or
-    /// a class among them, a partial or getter object, or a `Callable`; or a parameter of a type
-    /// heki does not know or of any class, which a caller or the default may make any function
-    /// (`def install(obj, callback=quiet): obj.save = callback`).
-    fn may_be_callable(&self) -> bool {
-        self.ty.is_some_and(|t| match t {
-            Some(t) => {
-                matches!(
-                    t.through_open(),
-                    Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-                ) || (t.members().iter())
-                    .any(|o| is_any_callable(&o.class) || (self.handed && of_any_class(&o.class)))
-            }
-            None => self.handed,
-        })
-    }
-}
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
 /// binds is looked up in the list. Literal `__all__` lists of real packages hold up to about 900.

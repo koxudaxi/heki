@@ -10569,22 +10569,25 @@ impl ProjectDecls {
     }
 
     /// Whether calling the class `class` may return an existing instance, or one of another
-    /// class, instead of a new one of it: a project class along one of the MROs another `class`
-    /// statement may give it ([`Self::mros_on_paths`]) binds `__new__`, in its body or after it
-    /// ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a class decorator's or an
-    /// `__init_subclass__`'s store on the class it is handed), or it is an enumeration
-    /// (`Color("red")` returns a member). For a call in the code `asker` names.
+    /// class, instead of a new one of it ([`Self::reuses_instances_along`] its MRO). For a call in
+    /// the code `asker` names.
     pub fn may_reuse_instances(&self, class: &str, asker: Asker) -> bool {
-        let mros = self.mros_on_paths(class, Chase::Reexports);
-        mros.all().iter().any(|mro| {
-            mro.iter().any(|c| {
-                self.read(|k| k.note(KeyKind::ClassFact, c));
-                ENUMS.contains(&c.as_str())
-                    || self.own_method(c, "__new__").is_some()
-                    || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
-            }) || self.bound_after_body(mro, "__new__", asker)
-                || self.lookup_rebound(mro, "__new__", asker)
-        })
+        self.reuses_instances_along(&self.mro(class), asker)
+    }
+
+    /// Whether calling a class of the MRO `mro` may return an existing instance, or one of
+    /// another class, instead of a new one of it: a project class along `mro` binds `__new__`,
+    /// in its body or after it ([`Self::lookup_rebound`]; [`Self::bound_after_body`], also a
+    /// class decorator's or an `__init_subclass__`'s store on the class it is handed), or it is
+    /// an enumeration (`Color("red")` returns a member).
+    fn reuses_instances_along(&self, mro: &[String], asker: Asker) -> bool {
+        mro.iter().any(|c| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            ENUMS.contains(&c.as_str())
+                || self.own_method(c, "__new__").is_some()
+                || (self.class(c)).is_some_and(|decl| decl.members.contains("__new__"))
+        }) || self.bound_after_body(mro, "__new__", asker)
+            || self.lookup_rebound(mro, "__new__", asker)
     }
 
     /// The type of the value of a member of the project enumeration `class` (`value`,
@@ -13016,10 +13019,10 @@ impl ProjectDecls {
     /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
     /// `def` on some paths a `def` of a later class. The class takes `__init__` alike on every MRO
     /// another `class` statement may give it ([`Self::method_alike_on_paths`]), its metaclass
-    /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it
-    /// ([`Self::may_reuse_instances`]): `type.__call__` runs `__init__` only on an instance of
-    /// the class that `__new__` returns, which a project `__new__` may make of another class.
-    /// For a call in the code `asker` names.
+    /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it on each
+    /// of those MROs ([`Self::reuses_instances_along`]): `type.__call__` runs `__init__` only on
+    /// an instance of the class that `__new__` returns, which a project `__new__` may make of
+    /// another class. For a call in the code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -13029,7 +13032,8 @@ impl ProjectDecls {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
-                && !self.may_reuse_instances(class, asker)
+                && !(self.mros_on_paths(class, Chase::Reexports).all().iter())
+                    .any(|mro| self.reuses_instances_along(mro, asker))
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
