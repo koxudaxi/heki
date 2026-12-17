@@ -2291,10 +2291,9 @@ async def alias_found_past_a_plain_base():
 
 /// A function or another named object stored under a name through a receiver of no class may be
 /// bound on any class or instance: the lookup of that name runs it or the method. Through a
-/// class decorator's parameter it is bound on the classes the decorator is applied to, also
-/// through a helper the decorator hands the class to. Through a helper no call hands a class it
-/// is bound on any. Another name, and a value of no named object, leave the method the one that
-/// runs.
+/// class decorator's parameter it is bound on the classes the decorator is applied to and a
+/// call hands it by name. Through a helper no call hands a class it is bound on any. Another
+/// name, and a value of no named object, leave the method the one that runs.
 const UNTYPED_STORES: &str = r#"import time
 
 
@@ -2312,13 +2311,14 @@ def add_put(cls):
     return cls
 
 
-def forwarded(cls):
-    return add_get(cls)
-
-
 def install(obj):
     obj.save = quiet
     obj.close = 0
+
+
+def reset_all(items):
+    for item in items:
+        item.reset = quiet
 
 
 class Remote:
@@ -2334,6 +2334,9 @@ class Remote:
     def close(self):
         time.sleep(1)
 
+    def reset(self):
+        time.sleep(1)
+
 
 @add_get
 class Offline(Remote):
@@ -2345,9 +2348,11 @@ class Cached(Remote):
     pass
 
 
-@forwarded
-class Forwarded(Remote):
+class Handed(Remote):
     pass
+
+
+add_get(Handed)
 
 
 async def decorated():
@@ -2366,8 +2371,8 @@ async def another_class():
     Cached().get()  # EFF101
 
 
-async def through_a_helper():
-    Forwarded().get()  # EFF101 [heuristic]
+async def handed_by_name():
+    Handed().get()  # EFF101 [heuristic]
 
 
 async def stored_by_a_helper(remote: Remote):
@@ -2376,6 +2381,10 @@ async def stored_by_a_helper(remote: Remote):
 
 async def stored_no_named_object(remote: Remote):
     remote.close()  # EFF101
+
+
+async def stored_on_items(remote: Remote):
+    remote.reset()  # EFF101 [heuristic]
 
 
 def write_record(self):
@@ -2403,7 +2412,7 @@ def add_get(cls):
     return cls
 
 
-def make(kind):
+def make(name, kind):
     return add_get(kind)
 
 
@@ -2427,6 +2436,435 @@ async def decorated():
 
 async def another_class():
     Cached().get()  # EFF101 [heuristic]
+"#;
+
+/// [`UNTYPED_STORES`]'s decorator handed a parameter by a helper, a decorator too: what that
+/// parameter holds is not followed, so it may store on any class.
+const UNTYPED_STORES_HANDED_ON: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def forwarded(cls):
+    return add_get(cls)
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+@forwarded
+class Forwarded(Remote):
+    pass
+
+
+class Cached(Remote):
+    pass
+
+
+async def decorated():
+    Offline().get()  # EFF101 [heuristic]
+
+
+async def through_a_helper():
+    Forwarded().get()  # EFF101 [heuristic]
+
+
+async def another_class():
+    Cached().get()  # EFF101 [heuristic]
+"#;
+
+/// [`UNTYPED_STORES`]'s decorator read otherwise than as the callee of a call (handed to `map`),
+/// or called with unpacked arguments: either may store on any class.
+const UNTYPED_STORES_ESCAPED: &str = r#"import time
+
+
+def quiet(self):
+    return 0
+
+
+def add_get(cls):
+    cls.get = quiet
+    return cls
+
+
+def add_put(cls):
+    cls.put = quiet
+    return cls
+
+
+class Remote:
+    def get(self):
+        time.sleep(1)
+
+    def put(self):
+        time.sleep(1)
+
+
+@add_get
+class Offline(Remote):
+    pass
+
+
+@add_put
+class Cached(Remote):
+    pass
+
+
+patched = list(map(add_get, [Offline]))
+
+
+def put_all(kinds):
+    add_put(*kinds)
+
+
+async def escaped():
+    Cached().get()  # EFF101 [heuristic]
+
+
+async def unpacked():
+    Offline().put()  # EFF101 [heuristic]
+"#;
+
+/// A function storing through its parameter, a class decorator of `Local`, handed another class
+/// in ways a call by its name does not show: a call in a function with no store of its own, an
+/// alias, a callback, a static method, a default, an unpacking, an instance, `partial`, `map`,
+/// a decorator factory, a conditional decorator and a decorator of the function itself. Each
+/// may store on `Remote` or a subclass.
+/// The function only `Local`'s decorator uses binds on `Local` alone.
+const UNTYPED_STORES_OTHER_CALLS: &str = r#"import os
+import time
+from functools import partial
+
+
+def quiet(self=None):
+    return 0
+
+
+def by_keyword(target):
+    target.keyword = quiet
+    return target
+
+
+def by_alias(target):
+    target.alias = quiet
+    return target
+
+
+def by_callback(target):
+    target.callback = quiet
+    return target
+
+
+def by_static(target):
+    target.static = quiet
+    return target
+
+
+def by_default(target):
+    target.default = quiet
+    return target
+
+
+def by_star(target):
+    target.star = quiet
+    return target
+
+
+def on_instance(target):
+    target.instance = quiet
+    return target
+
+
+def by_partial(target):
+    target.partial = quiet
+    return target
+
+
+def by_map(target):
+    target.mapped = quiet
+    return target
+
+
+def by_kwargs(target):
+    target.kwargs = quiet
+    return target
+
+
+def from_factory(target):
+    target.made = quiet
+    return target
+
+
+def conditional(target):
+    target.maybe = quiet
+    return target
+
+
+def decorator_only(target):
+    target.decorated = quiet
+    return target
+
+
+HOOKS = []
+
+
+def hook(fn):
+    HOOKS.append(fn)
+    return fn
+
+
+@hook
+def registered(target):
+    target.registered = quiet
+    return target
+
+
+def factory():
+    return from_factory
+
+
+class Remote:
+    def keyword(self):
+        time.sleep(1)
+
+    def alias(self):
+        time.sleep(1)
+
+    def callback(self):
+        time.sleep(1)
+
+    def static(self):
+        time.sleep(1)
+
+    def default(self):
+        time.sleep(1)
+
+    def star(self):
+        time.sleep(1)
+
+    def instance(self):
+        time.sleep(1)
+
+    def partial(self):
+        time.sleep(1)
+
+    def mapped(self):
+        time.sleep(1)
+
+    def kwargs(self):
+        time.sleep(1)
+
+    def made(self):
+        time.sleep(1)
+
+    def maybe(self):
+        time.sleep(1)
+
+    def decorated(self):
+        time.sleep(1)
+
+    def registered(self):
+        time.sleep(1)
+
+
+@by_keyword
+@by_alias
+@by_callback
+@by_static
+@by_default
+@by_star
+@on_instance
+@by_partial
+@by_map
+@by_kwargs
+@from_factory
+@conditional
+@decorator_only
+@registered
+class Local:
+    pass
+
+
+def setup_keyword():
+    by_keyword(target=Remote)
+
+
+def setup_alias():
+    patch = by_alias
+    patch(Remote)
+
+
+def setup_callback(patch):
+    patch(Remote)
+
+
+class Config:
+    patch = staticmethod(by_static)
+
+
+def setup_default(target=Remote):
+    by_default(target)
+
+
+def setup_star(*args):
+    by_star(*args)
+
+
+setup_keyword()
+setup_alias()
+setup_callback(by_callback)
+Config.patch(Remote)
+setup_default()
+setup_star(Remote)
+remote = Remote()
+on_instance(remote)
+patch_remote = partial(by_partial, Remote)
+patch_remote()
+patched = list(map(by_map, [Remote]))
+by_kwargs(**{"target": Remote})
+for each in HOOKS:
+    each(Remote)
+
+
+@factory()
+class Made(Remote):
+    pass
+
+
+@(conditional if os.getenv("OFFLINE", "1") == "1" else (lambda cls: cls))
+class Maybe(Remote):
+    pass
+
+
+async def keyword():
+    Remote().keyword()  # EFF101 [heuristic]
+
+
+async def alias():
+    Remote().alias()  # EFF101 [heuristic]
+
+
+async def callback():
+    Remote().callback()  # EFF101 [heuristic]
+
+
+async def static():
+    Remote().static()  # EFF101 [heuristic]
+
+
+async def default():
+    Remote().default()  # EFF101 [heuristic]
+
+
+async def star():
+    Remote().star()  # EFF101 [heuristic]
+
+
+async def instance():
+    remote.instance()  # EFF101 [heuristic]
+
+
+async def partial_call():
+    Remote().partial()  # EFF101 [heuristic]
+
+
+async def mapped():
+    Remote().mapped()  # EFF101 [heuristic]
+
+
+async def kwargs():
+    Remote().kwargs()  # EFF101 [heuristic]
+
+
+async def made():
+    Made().made()  # EFF101 [heuristic]
+
+
+async def maybe():
+    Maybe().maybe()  # EFF101 [heuristic]
+
+
+async def registered_hook():
+    Remote().registered()  # EFF101 [heuristic]
+
+
+async def decorated():
+    Remote().decorated()  # EFF101
+"#;
+
+/// [`UNTYPED_STORES_OTHER_CALLS`] across modules: the decorator a member of its module, handed
+/// to `map` as one in another module (also by its dotted path), may store on any class. One only applied as a decorator
+/// binds on its class alone.
+const UNTYPED_STORES_HOOKS: &str = r#"def quiet(self=None):
+    return 0
+
+
+def by_map(target):
+    target.mapped = quiet
+    return target
+
+
+def by_path(target):
+    target.by_path = quiet
+    return target
+
+
+def decorator_only(target):
+    target.decorated = quiet
+    return target
+"#;
+const UNTYPED_STORES_HOOKED: &str = r#"import time
+
+import pkg.hooks
+from pkg import hooks
+
+
+class Remote:
+    def mapped(self):
+        time.sleep(1)
+
+    def by_path(self):
+        time.sleep(1)
+
+    def decorated(self):
+        time.sleep(1)
+
+
+@hooks.by_map
+@hooks.by_path
+@hooks.decorator_only
+class Local:
+    pass
+
+
+patched = list(map(hooks.by_map, [Remote]))
+patched_by_path = list(map(pkg.hooks.by_path, [Remote]))
+
+
+async def mapped():
+    Remote().mapped()  # EFF101 [heuristic]
+
+
+async def by_path():
+    Remote().by_path()  # EFF101 [heuristic]
+
+
+async def decorated():
+    Remote().decorated()  # EFF101
 "#;
 
 /// A metaclass's `__call__` may hand back an instance without running `__init__` (a singleton's
@@ -2784,6 +3222,29 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
         "lookup_untyped_stores_handed_any",
         &[("pkg/stores.py", UNTYPED_STORES_HANDED_ANY)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_handed_on",
+        &[("pkg/stores.py", UNTYPED_STORES_HANDED_ON)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_escaped",
+        &[("pkg/stores.py", UNTYPED_STORES_ESCAPED)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_other_calls",
+        &[("pkg/stores.py", UNTYPED_STORES_OTHER_CALLS)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_untyped_stores_hooks",
+        &[
+            ("pkg/hooks.py", UNTYPED_STORES_HOOKS),
+            ("pkg/app.py", UNTYPED_STORES_HOOKED),
+        ],
         &["EFF101"],
     );
     check_marks(

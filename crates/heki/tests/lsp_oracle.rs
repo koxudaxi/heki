@@ -5262,6 +5262,7 @@ const CB_INSTALL: &str =
     "def quiet(self):\n    return None\n\n\ndef install(obj):\n    obj.flush = quiet\n";
 const CB_DECORATED: &str =
     "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n";
+const CB_DECORATED_MAPPED: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\npatched = list(map(install, [Other]))\n";
 const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@install\nclass Other:\n    pass\n\n\ndef apply(kind):\n    return install(kind)\n";
 
 /// A name the body of a subclass in another module binds hides the base's method of the name
@@ -5274,7 +5275,8 @@ const CB_DECORATED_HANDING: &str = "from pkg.cb_install import install\n\n\n@ins
 /// (`ProjectDecls::super_targets_complete`). A function another module stores under the name
 /// through a receiver of no class may be bound on any instance
 /// (`ProjectDecls::callable_stored_untyped`): the call keeps the method as a candidate only,
-/// unless the only project use of the function is a class decorator of another class.
+/// unless the only project use of the function is a class decorator of another class (not one
+/// handing it to `map` too).
 fn steps_class_body_bindings() -> Vec<Step> {
     vec![
         Step::new(
@@ -5355,6 +5357,17 @@ fn steps_class_body_bindings() -> Vec<Step> {
                 "pkg/cb_decorated.py",
                 CB_DECORATED.to_owned(),
             )],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
+        Step::new(
+            "the function is handed to map",
+            vec![save("pkg/cb_decorated.py", CB_DECORATED_MAPPED)],
+        )
+        .present(&[("pkg/cb_use.py", "EFF101 [heuristic]")])
+        .absent(&[("pkg/cb_use.py", "EFF101")]),
+        Step::new(
+            "the class decorator is the only use again",
+            vec![save("pkg/cb_decorated.py", CB_DECORATED)],
         )
         .present(&[("pkg/cb_use.py", "EFF101"), ("pkg/cb_wrap.py", "EFF101")]),
         Step::new(

@@ -814,7 +814,6 @@ struct Foreign {
     untyped: BTreeSet<String>,
     untyped_callables: BTreeSet<String>,
     param_callables: BTreeSet<(String, u8, String)>,
-    handed_unknown: BTreeSet<(String, u8)>,
     through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
@@ -902,7 +901,8 @@ impl Foreign {
             untyped_attrs: self.untyped,
             untyped_callables: self.untyped_callables,
             param_callables: self.param_callables,
-            handed_unknown: self.handed_unknown,
+            handed_unknown: BTreeSet::new(),
+            escaped: BTreeSet::new(),
             through_globals: self.through_globals,
             untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
@@ -933,7 +933,6 @@ impl Foreign {
             && out.hook_sites.is_empty()
             && out.handed_classes.is_empty()
             && out.param_callables.is_empty()
-            && out.handed_unknown.is_empty()
             && out.state_set_on.is_empty());
         any.then_some(out)
     }
@@ -1101,46 +1100,138 @@ enum HelperCallee<'f> {
     Member(VarId, &'f str),
 }
 
-/// What the module stores elsewhere, with the parameters its functions hand their first
-/// parameter to ([`StoresElsewhere::handed_params`]).
-fn with_handed(
-    stores: Option<StoresElsewhere>,
-    handed: BTreeSet<(String, u8, String)>,
-) -> Option<Box<StoresElsewhere>> {
+/// What the module stores elsewhere, with what its calls hand the parameters of project
+/// functions ([`handed_params`]).
+fn with_handed(stores: Option<StoresElsewhere>, handed: Handed) -> Option<Box<StoresElsewhere>> {
     let mut stores = stores;
-    if !handed.is_empty() {
-        stores
-            .get_or_insert_with(StoresElsewhere::default)
-            .handed_params = handed;
+    let none = handed.params.is_empty()
+        && handed.unknown.is_empty()
+        && handed.classes.is_empty()
+        && handed.escaped.is_empty();
+    if !none {
+        let stores = stores.get_or_insert_with(StoresElsewhere::default);
+        stores.handed_params = handed.params;
+        stores.handed_unknown = handed.unknown;
+        stores.handed_classes.extend(handed.classes);
+        stores.escaped = handed.escaped;
     }
     stores.map(Box::new)
 }
 
-/// The parameters of project functions each function of the module that is no method hands
-/// its first parameter to, unchanged, by position before any unpacking or by keyword
-/// ([`StoresElsewhere::handed_params`]): a class decorator gets its class first, and so does a
-/// helper it hands the class on to (`def quiet(cls): install(cls)`). The callee is a name the
-/// module, or an import in the function, binds to the project function, or to its module
-/// (`hooks.install(cls)`). No types are inferred.
-fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String, u8, String)> {
+/// What the module's calls hand the parameters of project functions, without inferring types
+/// ([`handed_params`]).
+#[derive(Default)]
+struct Handed {
+    /// [`StoresElsewhere::handed_params`].
+    params: BTreeSet<(String, u8, String)>,
+    /// [`StoresElsewhere::handed_unknown`].
+    unknown: BTreeSet<(String, u8)>,
+    /// The project classes a call hands by name to a parameter a function stores an attribute
+    /// of ([`StoresElsewhere::handed_classes`]).
+    classes: BTreeSet<(String, u8, String)>,
+    /// [`StoresElsewhere::escaped`].
+    escaped: BTreeSet<String>,
+}
+
+/// What the calls of the module hand the parameters of project functions, by position before
+/// any unpacking or by keyword. The first parameter of a function that is no method, handed on
+/// unchanged ([`StoresElsewhere::handed_params`]): a class decorator gets its class first, and so
+/// does a helper it hands the class on to (`def quiet(cls): install(cls)`). And, to a parameter
+/// whose attribute the callee stores ([`super::FunctionDecl::stores_on_params`]), a project
+/// class by its name, or anything else ([`StoresElsewhere::handed_unknown`]). The callee is a
+/// name the module, or an import in the function, binds to the project function, or a member of
+/// a module it names (`hooks.install(cls)`). A function storing through its parameters that is
+/// itself decorated, or read otherwise than as a callee, is noted ([`StoresElsewhere::escaped`]).
+/// No types are inferred.
+fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
     let project = cx.project;
-    let mut out = BTreeSet::new();
-    let functions = (input.ir.functions.iter())
-        .filter(|f| !f.is_module_body && !f.is_class_body && f.owner_class_qualname.is_none());
-    for f in functions {
-        let Some(first) = f.params.first().filter(|p| !p.is_vararg && !p.is_kwarg) else {
-            continue;
-        };
+    let mut out = Handed::default();
+    // The function `fqn` names, canonical, when it is no method and stores through a parameter.
+    let storing_fqn = |fqn: &str| {
+        let fqn = project.canonical(fqn);
+        (project.split_module(&fqn))
+            .and_then(|(module, qualname)| module.functions.get(qualname))
+            .is_some_and(|d| !d.is_method && d.stores_on_params != 0)
+            .then_some(fqn)
+    };
+    for f in &input.ir.functions {
+        let plain = !f.is_module_body && !f.is_class_body && f.owner_class_qualname.is_none();
+        let first = (f.params.first())
+            .filter(|p| plain && !p.is_vararg && !p.is_kwarg)
+            .map(|p| p.var);
         let shape = FnShape::new(f);
         let own = project.canonical(&format!("{}.{}", cx.module_name(), super::func_qualname(f)));
         // What a variable names: a module-level name, or what an import in the function binds.
-        let named = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| (&i.kind, i.span)) {
-            Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
-                Some(cx.global(name))
+        // In the module body a name the body binds (a `def`, a class) is a variable of its own.
+        // A name the module's code reads as a builtin names no project object. A member of a
+        // module it names is named by its path (`hooks.install`).
+        let defined = |name: &str| !cx.module.reads_builtin(name);
+        let by_name = |root: VarId| {
+            let name = match shape.inst(root).map(|i| (&i.kind, i.span)) {
+                Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
+                    name.as_str()
+                }
+                Some((InstKind::Import { .. }, span)) => return cx.import_type(span),
+                _ if f.is_module_body => f.var_name(root)?,
+                _ => return None,
+            };
+            defined(name).then(|| cx.global(name))
+        };
+        let named = |v: VarId| {
+            let mut root = shape.copy_root(v);
+            let mut path = Vec::new();
+            while let Some(InstKind::AttrLoad { obj, attr, .. }) = shape.inst(root).map(|i| &i.kind)
+            {
+                path.push(attr);
+                root = shape.copy_root(*obj);
             }
-            Some((InstKind::Import { .. }, span)) => cx.import_type(span),
+            (path.iter().rev()).fold(by_name(root), |ty, attr| match ty {
+                Some(Ty::Ref(m)) if project.module(&m).is_some() => {
+                    Some(Ty::Ref(format!("{m}.{attr}")))
+                }
+                _ => None,
+            })
+        };
+        // A function storing through its parameters read otherwise than as the callee of a call
+        // (handed to `map` or `partial`, aliased into a class body, returned by a factory) may be
+        // called with anything.
+        let storing = |v: VarId| match named(v) {
+            Some(Ty::Ref(fqn)) => storing_fqn(&fqn),
             _ => None,
         };
+        // The binding of a name to a value of its own name (a `def` in the module body, a join
+        // of two definitions of the name) reads nothing: another name is a copy of it, which a
+        // join of values is too (`install if offline else wrap`).
+        let other_name = |name: Option<&str>, v: VarId| f.var_name(v) != name;
+        for inst in insts(f) {
+            let mut operands = inst.kind.operands();
+            match &inst.kind {
+                InstKind::Call {
+                    callee_var: Some(callee),
+                    ..
+                } => operands.retain(|v| v != callee),
+                InstKind::StoreGlobal { name, value } if !other_name(Some(name), *value) => {
+                    operands.clear();
+                }
+                _ => {}
+            }
+            out.escaped.extend(operands.into_iter().filter_map(storing));
+        }
+        let joined = (f.blocks.iter()).flat_map(|b| &b.phis).flat_map(|phi| {
+            (phi.incoming.iter())
+                .filter(|(_, v)| other_name(f.var_name(phi.dst), *v))
+                .map(|(_, v)| *v)
+        });
+        out.escaped.extend(joined.filter_map(storing));
+        // A decorator of the function itself gets it and may call it with anything.
+        if plain && !f.decorators.is_empty() {
+            out.escaped.extend(storing_fqn(&own));
+        }
+        let returned = (f.blocks.iter()).filter_map(|b| match &b.terminator {
+            heki_ir::Terminator::Return(v) | heki_ir::Terminator::Raise(v) => *v,
+            _ => None,
+        });
+        out.escaped.extend(returned.filter_map(storing));
         for inst in insts(f) {
             // A call of a function by its name, or as a member of its module (`hooks.install`).
             let (callee, args, kwargs, star_from) = match &inst.kind {
@@ -1160,11 +1251,6 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String,
                     ..
                 } => (HelperCallee::Member(*recv, method), args, kwargs, star_from),
                 _ => continue,
-            };
-            let passed = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
-                .position(|v| shape.copy_root(*v) == first.var);
-            let Some(at) = passed else {
-                continue;
             };
             let callee = match callee {
                 HelperCallee::Named(v) => named(v),
@@ -1190,13 +1276,39 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String,
                 keywords: kwargs,
                 unpacked: star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none()),
             };
-            // The argument at `at` is a position before the keywords, or a keyword after them.
-            let passes = match at.checked_sub(args.len()) {
-                Some(i) => super::binding::Bound::Keyword(i),
-                None => super::binding::Bound::Position(at),
-            };
-            let bound = (0..64u8).find(|k| arguments.bound(decl, *k) == passes);
-            out.extend(bound.map(|k| (callee.clone(), k, own.clone())));
+            let passed: Vec<VarId> = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
+                .copied()
+                .collect();
+            let handed_first =
+                first.and_then(|first| (passed.iter()).position(|v| shape.copy_root(*v) == first));
+            if let Some(at) = handed_first {
+                // The argument at `at` is a position before the keywords, or a keyword after them.
+                let passes = match at.checked_sub(args.len()) {
+                    Some(i) => super::binding::Bound::Keyword(i),
+                    None => super::binding::Bound::Position(at),
+                };
+                let bound = (0..64u8).find(|k| arguments.bound(decl, *k) == passes);
+                out.params
+                    .extend(bound.map(|k| (callee.clone(), k, own.clone())));
+            }
+            let stored = (0..64u8).filter(|k| decl.stores_on_params & (1u64 << k) != 0);
+            for k in stored {
+                // A default, or what an unpacking binds, is no class by its name.
+                let value = match arguments.bound(decl, k) {
+                    super::binding::Bound::Position(p) => passed.get(p),
+                    super::binding::Bound::Keyword(i) => passed.get(args.len() + i),
+                    _ => None,
+                };
+                match value.and_then(|v| named(*v)) {
+                    Some(Ty::Ref(class)) if project.is_project_class(&class) => {
+                        let class = project.canonical(&class);
+                        out.classes.insert((callee.clone(), k, class));
+                    }
+                    _ => {
+                        out.unknown.insert((callee.clone(), k));
+                    }
+                }
+            }
         }
     }
     out
@@ -3990,8 +4102,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Notes the project classes the call hands as class objects to the parameters of a
     /// project function it may call ([`StoresElsewhere::handed_classes`]): by position before
-    /// any unpacking, or by keyword. A parameter of a function that is no method the call hands
-    /// another value that may be a class object is noted too ([`StoresElsewhere::handed_unknown`]).
+    /// any unpacking, or by keyword.
     fn hand_classes(
         &self,
         out: &mut Sink<'_>,
@@ -4001,20 +4112,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         star_from: Option<u8>,
     ) {
         let project = self.cx.project;
-        let passed: Vec<VarId> = args
-            .iter()
-            .chain(kwargs.iter().map(|(_, v)| v))
-            .copied()
-            .collect();
-        let handed: Vec<(usize, Vec<String>)> = (passed.iter().enumerate())
+        let handed: Vec<(usize, Vec<String>)> = (args.iter().chain(kwargs.iter().map(|(_, v)| v)))
+            .enumerate()
             .filter(|(_, v)| self.known_class_objects(**v))
             .map(|(i, v)| (i, self.class_objects(*v)))
             .collect();
-        let unknown: Vec<usize> = (passed.iter().enumerate())
-            .filter(|(_, v)| self.hands_unknown(**v))
-            .map(|(i, _)| i)
-            .collect();
-        if handed.is_empty() && unknown.is_empty() {
+        if handed.is_empty() {
             return;
         }
         let callees = match self.types.ty(callee) {
@@ -4047,22 +4150,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     (out.foreign.handed_classes)
                         .extend(classes.iter().map(|c| (fqn.clone(), k, c.clone())));
                 }
-                if !decl.is_method && unknown.contains(&at) {
-                    out.foreign.handed_unknown.insert((fqn.clone(), k));
-                }
             }
         }
-    }
-
-    /// Whether `v`, an argument of a call, may be a class object heki names no project class
-    /// for: a value [`Self::may_be_class`] that is not one of known project classes, nor the
-    /// first parameter a function that is no method hands on unchanged, whose own handovers
-    /// decide ([`StoresElsewhere::handed_params`]).
-    fn hands_unknown(&self, v: VarId) -> bool {
-        let f = self.s.f;
-        let own_first = f.owner_class_qualname.is_none()
-            && (f.params.first()).is_some_and(|p| self.s.shape.copy_root(v) == p.var);
-        !own_first && !self.known_class_objects(v) && self.may_be_class(v)
     }
 
     /// The project class, canonical, that the module `module` holds under `name`: what calling
@@ -5954,6 +6043,8 @@ type HandedClasses = FxHashMap<(String, u8), FxHashMap<String, Asker>>;
 struct ParamStores {
     names: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
     unknown: FxHashSet<(String, u8)>,
+    /// [`StoresElsewhere::escaped`].
+    escaped: FxHashSet<String>,
 }
 
 /// The classes the parameter `key` gets: those handed to it and to every parameter handed on to
@@ -6255,6 +6346,7 @@ impl ProjectDecls {
             for (fqn, k) in &stores.handed_unknown {
                 through_params.unknown.insert((self.canonical(fqn), *k));
             }
+            (through_params.escaped).extend(stores.escaped.iter().map(|f| self.canonical(f)));
             // A module's own global counts too: an import in a function of the module binds it
             // without loading it (`from pkg.rows import ROWS` in `pkg.rows` itself), which the
             // module's own tables do not see ([`heki_ir::ModuleConstants::tables`]).
@@ -6382,31 +6474,23 @@ impl ProjectDecls {
                 }
             }
         }
-        // A named object stored through a parameter binds on those classes alone where the
-        // project's calls hand the parameter nothing else, along any chain of handovers: a
-        // parameter handed on that no call hands a class may be handed anything.
+        // A named object stored through a parameter binds on those classes alone where every
+        // project use of the function is a call handing the parameter a class by its name, or a
+        // class decorator: no call hands it anything else or leaves it its default, no function
+        // hands it a parameter of its own, and no code reads the function otherwise. The calls
+        // noted are those of a parameter the function's own statements store on
+        // (`FunctionDecl::stores_on_params`): a store of another form leaves them unknown.
         for (key, names) in &through_params.names {
             let classes = handed_to(&any, &budget, key, (&got, handovers), None);
-            let handed_unknown = || {
-                let reached = reach(
-                    &budget,
-                    [key],
-                    |k, next| {
-                        let handing = handovers.get(k).into_iter().flatten();
-                        next.extend(handing.map(|(from, _)| from));
-                    },
-                    |k| {
-                        let open = through_params.unknown.contains(k)
-                            || handed_to(&any, &budget, k, (&got, handovers), None).is_empty();
-                        match open {
-                            true => Visit::Stop(()),
-                            false => Visit::Expand,
-                        }
-                    },
-                );
-                reached != Answer::Known(None)
-            };
-            if !classes.is_empty() && !handed_unknown() {
+            let calls_noted = (self.split_module(&key.0))
+                .and_then(|(module, qualname)| module.functions.get(qualname))
+                .is_some_and(|d| d.stores_on_params & (1u64 << key.1) != 0);
+            let open = classes.is_empty()
+                || !calls_noted
+                || through_params.unknown.contains(key)
+                || through_params.escaped.contains(&key.0)
+                || handovers.contains_key(key);
+            if !open {
                 continue;
             }
             for (name, stored_by) in names {
@@ -6639,9 +6723,9 @@ impl ProjectDecls {
     /// Whether a module whose stores the code `asker` names sees stores a named object (a
     /// function, a class) under `attr` through a receiver of no class
     /// ([`StoresElsewhere::untyped_callables`]): any class or instance may then hold it. Through
-    /// a parameter of a function, only where no project call hands the parameter a class or a
-    /// call hands it a value of no project class ([`StoresElsewhere::param_callables`]):
-    /// otherwise the store binds on the classes handed to it ([`Self::hooked_class`]).
+    /// a parameter of a function, only where the project's class decorators and calls handing it
+    /// a class by name are not all its uses ([`StoresElsewhere::param_callables`]): otherwise
+    /// the store binds on the classes handed to it ([`Self::hooked_class`]).
     pub(super) fn callable_stored_untyped(&self, attr: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_callable_key(attr)));
         (self.elsewhere.untyped_callables.get(attr)).is_some_and(|by| sees(*by, asker))
