@@ -523,6 +523,22 @@ def add_validated(parent: Node, child: Node, errors: list[str]) -> None:
     if errors:
         KEPT.append(child)
     child.parent = parent
+
+
+def add_flagged(parent: Node, child: Node, *, errors: list[str]) -> None:
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+
+
+def checked_relay(parent: Node, child: Node, errors: list[str]) -> None:
+    validate(child, errors)
+    add_flagged(parent, child, errors=errors)
+
+
+def relay_checking_after(parent: Node, child: Node, errors: list[str]) -> None:
+    add_flagged(parent, child, errors=errors)
+    validate(child, errors)
 "#;
 
 /// The functions handing those helpers a node they make: those whose names end in `_kept` are
@@ -536,7 +552,9 @@ const WRITING_PASSES: &str = r#"from pkg.model import (
     add_counted,
     add_registered,
     add_validated,
+    checked_relay,
     relay,
+    relay_checking_after,
 )
 
 
@@ -623,6 +641,18 @@ def errors_kept_by_a_validator_before_the_test_kept(parent: Node) -> Node:
     child = Node()
     add_validated(parent, child, [])
     return child
+
+
+def errors_filled_before_a_relayed_call_kept(parent: Node) -> Node:
+    child = Node()
+    checked_relay(parent, child, [])
+    return child
+
+
+def errors_filled_after_a_relayed_call(parent: Node) -> Node:
+    child = Node()
+    relay_checking_after(parent, child, [])
+    return child
 "#;
 
 /// A helper storing its parameter only where a flag is true and writing it after the store: a
@@ -630,8 +660,9 @@ def errors_kept_by_a_validator_before_the_test_kept(parent: Node) -> Node:
 /// over a node nothing kept before the write, under an effect boundary and under a
 /// `write-owners` contract judging the private helper's write at its calls. An empty list a call
 /// of the helper fills, or keeps where other code may fill it, before the write decides nothing,
-/// also for a test a helper it calls makes; one filled only after the write, or handed before the
-/// test to a call only reading it, still decides the test.
+/// also for a test a helper it calls makes, or one a helper the relay calls after the fill makes;
+/// one filled only after the write or the relayed call, or handed before the test to a call only
+/// reading it, still decides the test.
 #[test]
 fn a_write_after_a_store_a_call_turns_off_constructs_what_the_call_hands_over() {
     let p = Project::new("guarded_keeps_writing_helpers");

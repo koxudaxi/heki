@@ -30,7 +30,6 @@
 //! a value with no elements, where those paths raise or never reach their `return`
 //! (`elements_of` of [`ReturnsNew::New`]).
 
-use crate::guards;
 use crate::readonly::ContainerKind;
 use crate::{
     CallTests, FuncKey, InputGuard, Keep, KeptBy, MayGiven, NewArg, NewCond, NewFrom, NewKind,
@@ -1288,12 +1287,14 @@ impl Recorder {
                 prior.store(*hp, &handed_keys[i]);
             }
         }
-        // The inputs whose state the stores test, or hand on to a callee to test, that a callee
-        // was handed before this point, which may have filled them (`KeptBy::Fills`).
-        let tested = (keeps.iter()).fold(0, |mask, k| mask | guards::inputs_named(&k.at));
+        // The inputs a callee was handed before this point, which it may have filled
+        // (`KeptBy::Fills`): a test of one, here or in a callee handed it on, may find it
+        // filled. Not for a return: what a call does with the result runs later.
         for (keep, (_, hp)) in handed_keys.iter().zip(&state.handed) {
-            if let KeptBy::Callee(callee, at) = &keep.by {
-                for input in roots_in(hp & tested).filter_map(|i| u8::try_from(i).ok()) {
+            if let KeptBy::Callee(callee, at) = &keep.by
+                && !of_return
+            {
+                for input in roots_in(*hp).filter_map(|i| u8::try_from(i).ok()) {
                     keeps.push(Keep {
                         by: KeptBy::Fills(callee.clone(), *at, input),
                         at: CallTests::default(),

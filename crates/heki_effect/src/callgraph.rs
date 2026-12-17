@@ -2529,14 +2529,7 @@ impl Resolver<'_> {
     fn holds(&self, cond: &NewCond, own: bool) -> Option<(NewKind, MayGiven)> {
         let mut kind = NewKind::Own;
         let mut kept = MayGiven::default();
-        // The inputs a callee handed them before the write changes in place: a test of their
-        // state is not one of what the caller passes.
-        let filled = (cond.keeps().iter()).fold(0u64, |mask, keep| match &keep.by {
-            KeptBy::Fills(callee, at, input) if self.fills(callee, *at) => {
-                mask | 1u64.checked_shl(u32::from(*input)).unwrap_or(0)
-            }
-            _ => mask,
-        });
+        let filled = self.filled(cond);
         for from in cond.returns() {
             let k = &from.callee;
             if (self.in_scc)(k) {
@@ -2595,6 +2588,17 @@ impl Resolver<'_> {
         (!kept.always()).then_some((kind, kept))
     }
 
+    /// The inputs a callee handed them before the point `cond` answers for changes in place
+    /// ([`KeptBy::Fills`]): a test of their state there is not one of what the caller passes.
+    fn filled(&self, cond: &NewCond) -> u64 {
+        (cond.keeps().iter()).fold(0u64, |mask, keep| match &keep.by {
+            KeptBy::Fills(callee, at, input) if self.fills(callee, *at) => {
+                mask | 1u64.checked_shl(u32::from(*input)).unwrap_or(0)
+            }
+            _ => mask,
+        })
+    }
+
     /// Whether the project function `callee` may change in place what its parameter `p` holds,
     /// or keep it where other code may (`Validator(errors)` storing `self.errors`): one of the
     /// call cycle being computed may.
@@ -2631,8 +2635,9 @@ impl Resolver<'_> {
     }
 
     /// The parameters already retained at a write or a forwarding call. Resolve a
-    /// handover against the callee first, keeping the tests that the next call can decide.
-    fn prior(&self, cond: &NewCond, call: Option<(&CallSite, &BoundCallee)>) -> Prior {
+    /// handover against the callee first, keeping the tests that the next call can decide,
+    /// but those of the state of the inputs `filled` ([`Self::filled`]).
+    fn prior(&self, cond: &NewCond, call: Option<(&CallSite, &BoundCallee)>, filled: u64) -> Prior {
         let Some(prior) = cond.prior() else {
             return Prior::default();
         };
@@ -2652,6 +2657,7 @@ impl Resolver<'_> {
                 }
                 None => given,
             };
+            let given = guards::without_state_tests(&given, filled);
             for tests in given.alternatives() {
                 if tests.is_empty() {
                     out.stored |= params;
@@ -2689,7 +2695,10 @@ impl Resolver<'_> {
         else {
             return answer;
         };
-        let prior = self.prior(before, Some((site, bc)));
+        // An input of the caller filled before the call: the callee's tests of it there, in
+        // the caller's terms, decide nothing.
+        let filled = self.filled(cond);
+        let prior = self.prior(before, Some((site, bc)), filled);
         // A relay can pass one parameter twice. A guarded store through either
         // argument then follows that parameter itself until a caller decides the guard.
         let aliases =
@@ -2698,7 +2707,7 @@ impl Resolver<'_> {
             return Construction::No;
         }
         if forward && let Construction::Param { cond: next, .. } = &mut answer {
-            let mut stores = self.prior(cond, None);
+            let mut stores = self.prior(cond, None, filled);
             stores.stored |= bound_params(prior.stored, bc);
             for (params, keep) in prior.tested {
                 stores.store(bound_params(params, bc), &keep);
@@ -2745,7 +2754,7 @@ impl Resolver<'_> {
                 let Some((_, kept)) = self.holds(cond, *own) else {
                     return Some(Construction::No);
                 };
-                let mut prior = self.prior(cond, None);
+                let mut prior = self.prior(cond, None, self.filled(cond));
                 let bit = 1u64.checked_shl(u32::from(*param)).unwrap_or(0);
                 for tests in kept.alternatives() {
                     let keep = Keep {

@@ -650,21 +650,9 @@ fn tests_state(g: &InputGuard) -> bool {
 
 /// The bits (bit `i`: parameter `i`) of the parameters whose state the tests `tests` test
 /// ([`tests_state`]).
-pub(crate) fn state_tested<'g>(tests: impl IntoIterator<Item = &'g InputGuard>) -> u64 {
+fn state_tested<'g>(tests: impl IntoIterator<Item = &'g InputGuard>) -> u64 {
     (tests.into_iter().filter(|g| tests_state(g))).fold(0, |mask, g| {
         mask | 1u64.checked_shl(u32::from(g.subject.param)).unwrap_or(0)
-    })
-}
-
-/// The parameters (bits) whose state the tests of `at` test ([`state_tested`]), or which it hands
-/// on to a callee as themselves, whose tests of them become tests of the caller's.
-pub(crate) fn inputs_named(at: &CallTests) -> u64 {
-    let handed = (at.args.iter()).filter_map(|(_, view)| match view {
-        ArgView::Input(s) | ArgView::ChangedInput(s) if s.attr.is_none() => Some(s.param),
-        _ => None,
-    });
-    handed.fold(state_tested(&at.known), |mask, p| {
-        mask | 1u64.checked_shl(u32::from(p)).unwrap_or(0)
     })
 }
 
