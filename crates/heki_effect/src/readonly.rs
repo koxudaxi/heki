@@ -593,6 +593,12 @@ pub fn container_mutator(method: &str) -> bool {
         || matches!(method, "__setitem__" | "__delitem__")
 }
 
+/// Whether the changing method `method` only reorders the entries of a dict (`OrderedDict.move_to_end`):
+/// the keys and the objects they hold stay, so what is known of an entry holds after it.
+pub fn reorders_entries(method: &str) -> bool {
+    method == "move_to_end"
+}
+
 /// The receiver the instruction `kind` may change in place as a builtin list, dict, or set of
 /// unknown kind: a call of a changing method of some kind ([`container_mutator`]) with arguments
 /// it takes. These methods take their arguments by position, at most [`most_positional`] of

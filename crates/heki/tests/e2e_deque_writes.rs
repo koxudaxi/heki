@@ -76,3 +76,30 @@ fn deque_and_ordered_dict_changing_methods_are_writes() {
         ]
     );
 }
+
+const ENTRIES: &str = r#"from collections import OrderedDict
+
+
+def build(headers):
+    opts = OrderedDict()
+    opts["headers"] = headers or {}
+    opts["url"] = "/"
+    opts.move_to_end("headers")
+    opts["headers"]["Accept"] = "application/json"
+    return opts
+"#;
+
+/// Reordering the entries of an `OrderedDict` keeps what is known of each entry.
+#[test]
+fn move_to_end_keeps_the_entries_known() {
+    let p = Project::new("deque_writes_entries");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT112\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/m.py", ENTRIES);
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    assert!(stdout.contains("m.py:9:5: MUT112"), "{stdout}");
+}
