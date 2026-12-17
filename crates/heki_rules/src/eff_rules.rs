@@ -307,11 +307,7 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
                 d.finding = claimed_finding(r, tier);
-                // An exact claim that the call runs one of several names the call of each.
-                d.claim_sinks = (r.must.as_ref())
-                    .filter(|must| tier == Certainty::Exact && !must.witnesses.is_empty())
-                    .map(|must| must.sinks().into_iter().map(str::to_owned).collect())
-                    .unwrap_or_default();
+                d.claim_sinks = claimed_sinks(r, tier);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
@@ -328,6 +324,16 @@ fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> Option<String> {
     let direct = r.must.as_ref().is_some_and(|must| must.chain.len() == 1);
     (tier == Certainty::Heuristic || direct)
         .then(|| blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..]))
+}
+
+/// The calls an exact claim that the call runs one of several names, the call each target
+/// ends in ([`Diagnostic::claim_sinks`]); none for another report.
+fn claimed_sinks(r: &BoundaryReport, tier: Certainty) -> Vec<String> {
+    let one_of = r.must.as_ref().filter(|must| !must.witnesses.is_empty());
+    let sinks = one_of
+        .filter(|_| tier == Certainty::Exact)
+        .map(SiteMust::sinks);
+    sinks.into_iter().flatten().map(str::to_owned).collect()
 }
 
 /// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect, each call of

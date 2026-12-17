@@ -9089,7 +9089,8 @@ fn hundreds_of_classes_storing_one_attribute_name_read_the_stores_once() {
         let found = diags.iter().filter(|d| d["rule_code"] == "EFF101").count();
         (found, took)
     });
-    assert_eq!((small_found, found), (N / 10, N));
+    // The reports of the classes share their blocking call: the output folds them into one.
+    assert_eq!((small_found, found), (1, 1));
 }
 
 /// `EFF112` selected on top of the default rules.
