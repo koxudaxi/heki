@@ -1281,7 +1281,14 @@ pub(crate) fn unmatched_entries(
                             unmatched_functions(cx, &names, key.shape, key.context, table)?
                         }
                         Some(TableOf::Attribute(entry, table)) => {
-                            unmatched_attributes(cx, &mut names, key.context, (entry, table))?
+                            let siblings = attribute_siblings(&key, cx, (position, table));
+                            unmatched_attributes(
+                                cx,
+                                &mut names,
+                                key.context,
+                                (entry, table),
+                                &siblings,
+                            )?
                         }
                         Some(TableOf::Methods(text, table)) => {
                             unmatched_methods(cx, &names, key.context, (text, table))?
@@ -1492,6 +1499,105 @@ fn unmatched_classes(
         .collect())
 }
 
+/// The other attribute tables of `key` that one list of `attributes` was written out as together
+/// with the table at `position`: the same place in the configuration, the same classes and the
+/// same `exclude` entries.
+fn attribute_siblings<'c>(
+    key: &Key<'c>,
+    cx: &CheckContext<'_>,
+    (position, own): (usize, &AttributeTable),
+) -> Vec<(&'c AttributeEntry, &'c AttributeTable)> {
+    let sources = &cx.config.sources;
+    let place = |at: usize| {
+        let (kind, name) = (key.kind(), key.key());
+        sources
+            .entry_at(kind, key.index, name, at)
+            .map(|(_, d)| &d.place)
+    };
+    let own_place = place(position);
+    let same = |t: &AttributeTable| {
+        t.classes.as_ref().map(ClassEntry::text) == own.classes.as_ref().map(ClassEntry::text)
+            && (t.exclude.iter().map(AttributeEntry::text))
+                .eq(own.exclude.iter().map(AttributeEntry::text))
+    };
+    (key.entries.iter().into_iter().enumerate())
+        .filter(|&(at, _)| at != position && own_place.is_some() && place(at) == own_place)
+        .filter_map(|(_, (_, table))| {
+            if let Some(TableOf::Attribute(entry, table)) = table
+                && same(table)
+            {
+                Some((entry, table))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// One write of an attribute table's selection: its target, class, attribute and the key the
+/// target tells apart.
+type Write<'t, 'a> = (&'t ContractTarget, &'t str, &'a str, Option<&'t str>);
+
+/// What the targets of an attribute table select.
+enum Collected<'t, 'a> {
+    /// It selects nothing, for this reason.
+    Early(String),
+    /// A class names attributes at run time: nothing is judged.
+    RunTime,
+    Writes(Vec<Write<'t, 'a>>),
+}
+
+/// The writes of `targets`, one for each key a target tells apart, so an `exclude` entry is
+/// matched with the key it or the table names.
+fn attribute_writes<'t, 'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
+    (targets, classes_text, attributes): (&'t [ContractTarget], &str, &str),
+    with_dict_reads: bool,
+) -> Collected<'t, 'a> {
+    let mut writes: Vec<Write<'t, 'a>> = Vec::new();
+    let mut named_at_run_time = false;
+    for target in targets {
+        if target.classes.is_empty() {
+            return Collected::Early(format!(
+                "selects no class: `classes = {classes_text}` names none"
+            ));
+        }
+        let mut family: Vec<&String> = target.classes.iter().collect();
+        family.sort();
+        let mut selected: Vec<(&String, &'a str)> = Vec::new();
+        let mut unnamed = false;
+        for class in family {
+            let has = names.names_of(cx, class, with_dict_reads).clone();
+            selected.extend(
+                (has.into_iter())
+                    .filter(|n| target.matches_attr(n))
+                    .map(|n| (class, n)),
+            );
+            unnamed |= names.has_unnamed(cx, class);
+        }
+        if unnamed && !names.strict {
+            named_at_run_time = true;
+            continue;
+        }
+        if selected.is_empty() {
+            let count = target.classes.len();
+            let classes = if count == 1 { "class" } else { "classes" };
+            return Collected::Early(format!(
+                "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
+            ));
+        }
+        let keys = target.keys_told_apart();
+        for &(c, n) in &selected {
+            writes.extend(keys.iter().map(|&k| (target, c.as_str(), n, k)));
+        }
+    }
+    if named_at_run_time {
+        return Collected::RunTime;
+    }
+    Collected::Writes(writes)
+}
+
 /// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
 /// its `classes` entry selects no class, or (for a table there) one of its `exclude` entries
 /// removes nothing, or no class it selects has a member its `attributes` glob names; or one of
@@ -1504,6 +1610,7 @@ fn unmatched_attributes<'a>(
     names: &mut ProjectNames<'a>,
     context: &'static str,
     (entry, table): (&AttributeEntry, &AttributeTable),
+    siblings: &[(&AttributeEntry, &AttributeTable)],
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let found = |why: Unselected| {
         let names_no = "attribute, method, or `__dict__` key".to_owned();
@@ -1536,48 +1643,16 @@ fn unmatched_attributes<'a>(
         .text();
     let attributes = table.attributes_glob().unwrap_or_default();
     let with_dict_reads = guards_reads(context);
-    // The writes of the selection, one for each key a target tells apart, so an `exclude` entry
-    // is matched with the key it or the table names.
-    let mut writes: Vec<(&ContractTarget, &str, &str, Option<&str>)> = Vec::new();
-    let mut named_at_run_time = false;
-    for target in &targets {
-        if target.classes.is_empty() {
-            return Ok(found(Unselected::nothing(format!(
-                "selects no class: `classes = {classes_text}` names none"
-            ))));
-        }
-        let mut family: Vec<&String> = target.classes.iter().collect();
-        family.sort();
-        let mut selected: Vec<(&String, &str)> = Vec::new();
-        let mut unnamed = false;
-        for class in family {
-            let has = names.names_of(cx, class, with_dict_reads).clone();
-            selected.extend(
-                (has.into_iter())
-                    .filter(|n| target.matches_attr(n))
-                    .map(|n| (class, n)),
-            );
-            unnamed |= names.has_unnamed(cx, class);
-        }
-        if unnamed && !names.strict {
-            named_at_run_time = true;
-            continue;
-        }
-        if selected.is_empty() {
-            let count = target.classes.len();
-            let classes = if count == 1 { "class" } else { "classes" };
-            return Ok(found(Unselected::nothing(format!(
-                "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
-            ))));
-        }
-        let keys = target.keys_told_apart();
-        for &(c, n) in &selected {
-            writes.extend(keys.iter().map(|&k| (target, c.as_str(), n, k)));
-        }
-    }
-    if named_at_run_time {
-        return Ok(Vec::new());
-    }
+    let writes = match attribute_writes(
+        cx,
+        names,
+        (&targets, classes_text, attributes),
+        with_dict_reads,
+    ) {
+        Collected::Early(why) => return Ok(found(Unselected::nothing(why))),
+        Collected::RunTime => return Ok(Vec::new()),
+        Collected::Writes(writes) => writes,
+    };
     // What the table selects after all its `exclude` entries.
     let selects = (writes.iter()).any(|&(t, c, n, k)| t.matches_entry(c, n, k));
     let lacking = lacking_alternatives(table.attributes_glob(), &writes);
@@ -1594,12 +1669,45 @@ fn unmatched_attributes<'a>(
             selects,
         }));
     }
-    // Each target holds the table's `exclude` entries, in order.
-    let removes_nothing =
-        |j: usize| !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
-    if let Some((_, written)) =
-        (table.exclude.iter().enumerate()).find(|(j, _)| removes_nothing(*j))
-    {
+    // Each target holds the table's `exclude` entries, in order. An `attributes` list is written
+    // out as one table per entry, so an `exclude` entry is judged over the writes of all of them.
+    let mut others = Vec::new();
+    for sibling in siblings {
+        let sibling_targets = parse_targets(
+            cx,
+            &names.classes,
+            std::slice::from_ref(sibling.0),
+            section,
+            context,
+        )?;
+        others.push((
+            sibling_targets,
+            sibling.1.attributes_glob().unwrap_or_default(),
+        ));
+    }
+    let mut removed = vec![false; table.exclude.len()];
+    let mut mark = |writes: &[Write<'_, '_>]| {
+        for (j, removed) in removed.iter_mut().enumerate() {
+            *removed |= writes
+                .iter()
+                .any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
+        }
+    };
+    mark(&writes);
+    for (sibling_targets, glob) in &others {
+        // Siblings name the same classes, so none of them names attributes at run time (the
+        // table itself returned above when its classes do).
+        let collected = attribute_writes(
+            cx,
+            names,
+            (sibling_targets, classes_text, glob),
+            with_dict_reads,
+        );
+        if let Collected::Writes(writes) = collected {
+            mark(&writes);
+        }
+    }
+    if let Some((_, written)) = (table.exclude.iter().enumerate()).find(|&(j, _)| !removed[j]) {
         return Ok(found(Unselected::excluding_nothing(
             written.text(),
             selects,
