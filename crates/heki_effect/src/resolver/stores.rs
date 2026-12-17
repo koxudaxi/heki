@@ -3424,6 +3424,8 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
+    /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
+    handed: RefCell<FxHashMap<VarId, bool>>,
 }
 
 impl<'c, 'f> Classifier<'c, 'f> {
@@ -3444,6 +3446,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
+            handed: RefCell::default(),
         }
     }
 
@@ -4400,10 +4403,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Whether `value` may be a parameter of the function, what a caller passes or its default:
     /// one reaches it through copies and branches (`callback or quiet`). Past the budget it may
-    /// be.
+    /// be. Each value is walked once, so many stores of it spend no more of the budget.
     fn may_be_handed(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
-        self.reached_by(value, |v| matches!(shape.def(v), Def::Param))
+        *(self.handed.borrow_mut().entry(value))
+            .or_insert_with(|| self.reached_by(value, |v| matches!(shape.def(v), Def::Param)))
     }
 
     /// Whether a value `source` picks reaches `value` through copies and branches. Past the

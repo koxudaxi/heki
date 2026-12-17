@@ -2179,6 +2179,28 @@ fn a_class_with_more_mros_than_heki_lists_stands_for_the_rest_by_an_unknown_base
     check_marks("mro_branches_many", &[("pkg/many.py", &text)], &["EFF101"]);
 }
 
+/// Many stores of one value through receivers of no class (generated widget setup, the value
+/// joined over many branches) learn once whether it may be a parameter: a later store keeps its
+/// type, and the method called through it its exact claim.
+#[test]
+fn many_stores_of_one_value_through_receivers_of_no_class_keep_a_later_store_typed() {
+    let mut text = String::from(
+        "import time\n\n\nclass Client:\n    def send(self):\n        time.sleep(1)\n\n\nclass Dashboard:\n    def __init__(self, ui, theme, styles):\n        style = styles.default\n",
+    );
+    for i in 0..100 {
+        text.push_str(&format!(
+            "        if theme == {i}:\n            style = styles.theme_{i}\n"
+        ));
+    }
+    for i in 0..150 {
+        text.push_str(&format!("        ui.label_{i}.style = style\n"));
+    }
+    text.push_str(
+        "        self.client = Client()\n\n    def get_client(self):\n        return self.client\n\n    async def refresh(self):\n        self.get_client().send()  # EFF101\n",
+    );
+    check_marks("untyped_stores_many", &[("pkg/ui.py", &text)], &["EFF101"]);
+}
+
 /// A base outside the project before a project class may define the name the lookup asks for:
 /// `dict.get` runs on a `Store(dict, Base)`, and so it does through `super()`. A builtin type
 /// whose stubs lack the name (also a standard-library class), a private name of a builtin, and a
