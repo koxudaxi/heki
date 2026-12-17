@@ -551,13 +551,13 @@ impl Local<'_, '_, '_> {
                 if !items.iter().flatten().any(Sym::carries_place) {
                     return;
                 }
-                match kind {
-                    BuiltinKind::Tuple => self.hold(*dst, vec![Sym::Tup(items)]),
-                    BuiltinKind::List | BuiltinKind::Set => {
-                        self.hold(*dst, vec![Sym::Iter(items.concat())]);
-                    }
-                    _ => {}
-                }
+                // A list or a set display holds its items in any order (a comprehension's
+                // accumulator, of any kind, starts without items).
+                let value = match kind {
+                    BuiltinKind::Tuple => Sym::Tup(items),
+                    _ => Sym::Iter(items.concat()),
+                };
+                self.hold(*dst, vec![value]);
             }
             InstKind::BinOp {
                 dst,
