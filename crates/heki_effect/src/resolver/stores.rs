@@ -4320,10 +4320,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
     fn named(&self, out: &mut Sink<'_>, obj: VarId, attr: &str, value: VarId, guarded: Guard) {
         let global = self.global_value(attr, value, self.unfixed.dynamic);
         let copy = self.copies_own(obj, attr, value);
+        let shape = &self.s.shape;
         let stored = StoredValue {
             ty: if copy { None } else { self.types.stored(value) },
             may_be_none: self.may_be_none(value),
             copy,
+            handed: matches!(shape.def(shape.copy_root(value)), Def::Param),
         };
         self.store_through(out, obj, attr, stored, global, guarded);
     }
@@ -4415,7 +4417,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             // A special method stored through a parameter binds on the classes handed to it
             // ([`ProjectDecls::hooked_class`]); on an instance it binds nothing a lookup finds.
-            if value.names_object() && !is_special_name(attr) && self.of_no_class(obj) {
+            if value.may_be_callable() && !is_special_name(attr) && self.of_no_class(obj) {
                 out.foreign.untyped_callables.insert(attr.to_owned());
             }
             if let Some(global) = self.global_receiver(obj) {
@@ -4427,6 +4429,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             ty: value,
             may_be_none,
             copy,
+            ..
         } = value;
         // A store of `None` itself binds no type, and neither does a copy (`copy`).
         let may_be_none = may_be_none || (value.is_none() && !copy);
@@ -4839,18 +4842,25 @@ struct StoredValue<'t> {
     /// The value is the attribute's own on another instance ([`Classifier::copies_own`]),
     /// and `ty` is `None`.
     copy: bool,
+    /// The value is a parameter of the storing function, through copies: what its callers
+    /// pass or its default.
+    handed: bool,
 }
 
 impl StoredValue<'_> {
-    /// Whether the value is an object heki names, a function or a class among them, or a
-    /// partial or getter object: one a call of the attribute runs.
-    fn names_object(&self) -> bool {
-        self.ty.flatten().is_some_and(|t| {
-            matches!(
+    /// Whether a call of the attribute may run the value: an object heki names, a function or
+    /// a class among them, or a partial or getter object, or a parameter of a type heki does
+    /// not know, which a caller or the default may make any function
+    /// (`def install(obj, callback=quiet): obj.save = callback`).
+    fn may_be_callable(&self) -> bool {
+        match self.ty {
+            Some(Some(t)) => matches!(
                 t.through_open(),
                 Ty::Ref(_) | Ty::Class(_) | Ty::OneOf(_) | Ty::Partial(..) | Ty::Getter(_)
-            )
-        })
+            ),
+            Some(None) => self.handed,
+            None => false,
+        }
     }
 }
 

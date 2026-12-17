@@ -13012,8 +13012,11 @@ impl ProjectDecls {
     /// `__init__` meets no binding heki does not name and no `def` only type checkers see (a
     /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
     /// `def` on some paths a `def` of a later class. The class takes `__init__` alike on every MRO
-    /// another `class` statement may give it ([`Self::method_alike_on_paths`]), and its metaclass
-    /// calls it ([`Self::metaclass_runs_init`]). For a call in the code `asker` names.
+    /// another `class` statement may give it ([`Self::method_alike_on_paths`]), its metaclass
+    /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it
+    /// ([`Self::may_reuse_instances`]): `type.__call__` runs `__init__` only on an instance of
+    /// the class that `__new__` returns, which a project `__new__` may make of another class.
+    /// For a call in the code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -13023,6 +13026,7 @@ impl ProjectDecls {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
+                && !self.may_reuse_instances(class, asker)
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {

@@ -2291,8 +2291,9 @@ async def alias_found_past_a_plain_base():
 
 /// A function or another named object stored under a name through a receiver of no class (a
 /// class decorator's parameter, a helper's) may be bound on any class or instance: the lookup
-/// of that name runs it or the method. Another name, and a value of no named object, leave the
-/// method the one that runs.
+/// of that name runs it or the method. So may a parameter of the helper, which its default or a
+/// caller may make a function. Another name, and a value of no named object (a constant, a
+/// parameter of a class that is none), leave the method the one that runs.
 const UNTYPED_STORES: &str = r#"import time
 
 
@@ -2315,6 +2316,18 @@ def install(obj):
     obj.close = 0
 
 
+def install_default(obj, callback=quiet):
+    obj.flush = callback
+
+
+def install_passed(obj, callback):
+    obj.reset = callback
+
+
+def install_count(obj, count: int):
+    obj.tick = count
+
+
 class Remote:
     def get(self):
         time.sleep(1)
@@ -2326,6 +2339,15 @@ class Remote:
         time.sleep(1)
 
     def close(self):
+        time.sleep(1)
+
+    def flush(self):
+        time.sleep(1)
+
+    def reset(self):
+        time.sleep(1)
+
+    def tick(self):
         time.sleep(1)
 
 
@@ -2361,6 +2383,20 @@ async def stored_by_a_helper(remote: Remote):
 
 async def stored_no_named_object(remote: Remote):
     remote.close()  # EFF101
+
+
+async def stored_from_a_default(remote: Remote):
+    install_default(remote)
+    remote.flush()  # EFF101 [heuristic]
+
+
+async def stored_from_an_argument(remote: Remote):
+    install_passed(remote, quiet)
+    remote.reset()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_of_no_named_object(remote: Remote):
+    remote.tick()  # EFF101
 
 
 def write_record(self):
@@ -2557,6 +2593,56 @@ async def abstract_metaclass_calling_the_next_call():
     Plugin()  # EFF101
 "#;
 
+/// `type.__call__` runs `__init__` only on an instance of the class that `__new__` returns: a
+/// project `__new__`, also one a base defines, may return an object of another class. A class
+/// taking `__new__` from `object` or a library base runs its `__init__`.
+const NEW_METHODS: &str = r#"import time
+
+
+class LocalClient:
+    pass
+
+
+class Client:
+    def __new__(cls, offline=False):
+        if offline:
+            return LocalClient()
+        return super().__new__(cls)
+
+    def __init__(self, offline=False):
+        time.sleep(1)
+
+
+class Remote(Client):
+    pass
+
+
+class Session:
+    def __init__(self):
+        time.sleep(1)
+
+
+class Failure(Exception):
+    def __init__(self):
+        time.sleep(1)
+
+
+async def another_class():
+    return Client(offline=True)  # EFF101 [heuristic]
+
+
+async def new_of_a_base():
+    return Remote()  # EFF101 [heuristic]
+
+
+async def object_new():
+    return Session()  # EFF101
+
+
+async def new_of_a_library_base():
+    return Failure()  # EFF101
+"#;
+
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
 /// whose module binds `value` and `fetch` past its body: the getters of `Remote` do not run on
 /// that statement's instances. A name bound on another class leaves them the ones that run.
@@ -2730,6 +2816,11 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
     check_marks(
         "lookup_metaclasses",
         &[("pkg/meta.py", METACLASSES)],
+        &["EFF101"],
+    );
+    check_marks(
+        "lookup_new_methods",
+        &[("pkg/new.py", NEW_METHODS)],
         &["EFF101"],
     );
     check_marks(
