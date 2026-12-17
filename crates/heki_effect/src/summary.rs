@@ -4392,11 +4392,11 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether the call of `symbol` storing or deleting the attribute `name` on `obj`'s object
-    /// raises: `setattr` or `delattr` where a plain store would ([`Self::store_raises`]), not
+    /// raises: `setattr` or `delattr` where a plain store would ([`Self::refuses_store`]), not
     /// `object.__setattr__`, which gets past the class's own refusal.
     fn refused(&self, symbol: &str, obj: VarId, name: &AttrName<'_>) -> bool {
         matches!(symbol, "builtins.setattr" | "builtins.delattr")
-            && matches!(name, AttrName::Named(attr) if self.store_raises(obj, attr))
+            && matches!(name, AttrName::Named(attr) if self.refuses_store(obj, attr))
     }
 
     /// A store (`removes`: a deletion) of the attribute `name` names on `owner`'s object through
@@ -10131,7 +10131,7 @@ impl<'a> Extractor<'a> {
     }
 
     fn write_attr(&mut self, obj: VarId, attr: &str, kind: WriteKind, span: Span) {
-        if self.store_raises(obj, attr) {
+        if self.refuses_store(obj, attr) {
             return;
         }
         let owner = self.owner_of(obj);
@@ -10140,7 +10140,7 @@ impl<'a> Extractor<'a> {
 
     /// Whether storing or deleting `attr` on `var`'s object raises on every class it may be
     /// (`None`, [`ProjectDecls::store_raises`]): the store writes nothing.
-    fn store_raises(&self, var: VarId, attr: &str) -> bool {
+    fn refuses_store(&self, var: VarId, attr: &str) -> bool {
         let classes: &[String] = match self.val(var) {
             Some(Val::Inst(c, _)) => std::slice::from_ref(c),
             Some(Val::Union(cs)) => cs,
@@ -10155,11 +10155,11 @@ impl<'a> Extractor<'a> {
     /// Whether the augmented assignment `lhs op= ...` (defining `dst`) changes the container
     /// `lhs` holds in place: a built-in container whose class does so for `op`, bound to a name
     /// (a store of the result to an attribute or item is a write of its own), or stored to an
-    /// attribute the class refuses, whose store raises after the change ([`Self::store_raises`]).
+    /// attribute the class refuses, whose store raises after the change ([`Self::refuses_store`]).
     fn changes_in_place(&self, dst: VarId, lhs: VarId, op: BinOpKind) -> bool {
         let stored = self.uses.get(&dst).into_iter().flatten().any(|u| {
             matches!(u, InstKind::SubscriptStore { value, .. } if *value == dst)
-                || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.store_raises(*obj, attr))
+                || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.refuses_store(*obj, attr))
         });
         !stored && self.has_in_place_operator(lhs, op)
     }
