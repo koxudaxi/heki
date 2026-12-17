@@ -299,7 +299,7 @@ fn a_scope_that_names_nothing_is_reported() {
         notes,
         [
             "warning: `scopes` entry `repo` of `lint.inline-suppressions.allow` (from pyproject.toml:10) names no function or method in the analyzed files",
-            "warning: `scopes` entry `{ modules = [\"pkg.gone\"] }` of `lint.inline-suppressions.allow` (from pyproject.toml:10) names no module in the analyzed files",
+            "warning: `scopes` entry `{ modules = [\"pkg.gone\"] }` of `lint.inline-suppressions.allow` (from pyproject.toml:10) selects no function: `modules = pkg.gone` names none",
         ],
         "{out}"
     );
