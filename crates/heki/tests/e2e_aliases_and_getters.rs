@@ -920,6 +920,77 @@ fn a_getter_of_an_object_the_function_makes_changes_it_while_it_is_new() {
     );
 }
 
+const ATTRIBUTE_GETTERS: &str = r#"class Registry:
+    def __init__(self):
+        self.entries = []
+
+    def items(self):
+        return self.entries
+
+
+def entries_of(r: Registry):
+    return r.entries
+"#;
+
+const NEW_REGISTRY_USES: &str = r#"from pkg.model import Registry, entries_of
+
+KEPT = []
+
+
+def grow():
+    r = Registry()
+    entries_of(r).append(1)
+
+
+def grow_param(r: Registry):
+    entries_of(r).append(1)
+
+
+def grow_inline():
+    entries_of(Registry()).append(1)
+
+
+def grow_by_method():
+    r = Registry()
+    r.items().append(1)
+
+
+def grow_directly():
+    r = Registry()
+    r.entries.append(1)
+
+
+def grow_kept_first():
+    r = Registry()
+    KEPT.append(r)
+    entries_of(r).append(1)
+
+
+def grow_by_method_param(r: Registry):
+    r.items().append(1)
+"#;
+
+/// A function returning an attribute of its parameter (`entries_of(r)`), called on an object the
+/// function makes, by a name or in the argument, hands out what the new object holds: changing
+/// it constructs the object (`fresh-objects = "allow"`), as the direct change and a getter method
+/// do. On an object the function is handed, or one it kept before the change, it is reported.
+#[test]
+fn a_function_returning_an_attribute_of_a_new_object_changes_it_while_it_is_new() {
+    let p = Project::new("getters_attribute_new_object");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n[[tool.heki.write-owners]]\nname = \"reg\"\ntargets = [\"pkg.model.Registry.entries\"]\nallowed-writers = [\"pkg.model\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", ATTRIBUTE_GETTERS)
+    .write("pkg/use.py", NEW_REGISTRY_USES);
+    let entries = |line: u64| d("pkg/use.py", line, "MUT201", "pkg.model.Registry.entries");
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![entries(12), entries(32), entries(36)]
+    );
+}
+
 const RECEIVED_GETTERS: &str = r#"from collections.abc import Sequence
 
 

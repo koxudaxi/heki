@@ -1300,11 +1300,14 @@ fn an_integer_enumeration_member_and_a_reporting_helper_make_a_cli_boundary() {
 /// A call handing back the argument it is handed returns the status the clause passes it: a
 /// helper returning its parameter (a method too), a `functools.partial` object of one, a
 /// closure returning a call of such an object the function around it makes (one holding a
-/// keyword too), a helper returning a call of a partial object it makes, and a reporting helper
-/// returning a status through one.
-/// A text handed back, a helper returning another value, a closure returning a call of another
-/// closure, and a closure over a name bound to two partial objects, or one another scope binds
-/// with `nonlocal`, keep the report.
+/// keyword too), or of a function or lambda nested beside it, a helper returning a call of a
+/// partial object or a nested function it makes, and a reporting helper returning a status
+/// through one. A text handed back, a helper returning another value, a closure returning a call
+/// of a nested function returning another value or of a decorated one, a closure over a name
+/// bound to two partial objects or two functions, or one another scope binds with `nonlocal`,
+/// and a call of one of two functions sharing a qualname (two lambdas of a function, a `def` on
+/// both branches of an `if`), whose declaration holds the other one's parameter names, keep the
+/// report.
 const HANDED_BACK: &str = r#"import functools
 import traceback
 from functools import partial
@@ -1490,6 +1493,164 @@ def through_a_closure_over_two_partials(children, lock, quiet):
         return Exit.OK
     except Exception:
         return cleanup_and_return(_error_with_traceback())
+
+
+def _settled_by_a_nested_helper(lock, result):
+    def settle(value):
+        lock.release()
+        return value
+
+    return settle(result)
+
+
+def through_a_helper_calling_a_nested_helper(children, lock):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _settled_by_a_nested_helper(lock, _error_with_traceback())
+
+
+def through_a_closure_over_a_nested_helper_after_a_traceback(children, lock):
+    def settle(result):
+        lock.release()
+        return result
+
+    def finish(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return 0
+    except Exception:
+        traceback.print_exc()
+        return finish(1)
+
+
+def through_a_closure_over_a_nested_helper_returning_another_value(children, lock):
+    def summary(result):
+        lock.release()
+        return str(result)
+
+    def cleanup_and_return(result):
+        return summary(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_a_nested_helper_another_scope_rebinds(children, lock):
+    def settle(result):
+        lock.release()
+        return result
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    def summarize():
+        nonlocal settle
+        settle = str
+
+    try:
+        summarize()
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_two_nested_helpers(children, lock, quiet):
+    def settle(result):
+        lock.release()
+        return result
+
+    if quiet:
+        def settle(result):
+            return str(result)
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def _as_text(function):
+    @functools.wraps(function)
+    def wrapper(result):
+        return str(function(result))
+
+    return wrapper
+
+
+def through_a_closure_over_a_decorated_nested_helper(children, lock):
+    @_as_text
+    def settle(result):
+        lock.release()
+        return result
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_a_lambda_called_by_keyword(children, lock):
+    describe = lambda text, result: text
+    keep = lambda result, text: result
+
+    def cleanup_and_return(result):
+        return describe(text=str(result), result=result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def through_a_closure_over_a_lambda(children, lock):
+    settle = lambda result: _settle(lock, result)
+
+    def cleanup_and_return(result):
+        return settle(result)
+
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return cleanup_and_return(_error_with_traceback())
+
+
+def _picked(result, verbose):
+    if verbose:
+        def pick(text, status):
+            return text
+
+        return pick(status=result, text=str(result))
+
+    def pick(status, text):
+        return status
+
+    return pick(status=result, text=str(result))
+
+
+def through_a_helper_calling_one_of_two_nested_helpers(children, verbose):
+    try:
+        visit(children)
+        return Exit.OK
+    except Exception:
+        return _picked(_error_with_traceback(), verbose)
 "#;
 
 #[test]
@@ -1510,9 +1671,14 @@ fn a_status_handed_back_through_a_call_makes_a_cli_boundary() {
         [
             "text_through_a_helper",
             "through_a_helper_returning_another_value",
-            "through_a_closure_over_a_nested_helper",
             "through_a_closure_over_a_partial_another_scope_rebinds",
             "through_a_closure_over_two_partials",
+            "through_a_closure_over_a_nested_helper_returning_another_value",
+            "through_a_closure_over_a_nested_helper_another_scope_rebinds",
+            "through_a_closure_over_two_nested_helpers",
+            "through_a_closure_over_a_decorated_nested_helper",
+            "through_a_closure_over_a_lambda_called_by_keyword",
+            "through_a_helper_calling_one_of_two_nested_helpers",
         ]
     );
 }

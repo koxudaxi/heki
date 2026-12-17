@@ -15872,7 +15872,7 @@ fn handed_back<'i>(
         let mut param = |var: VarId| param_of(handed_back_from(var));
         let call = def.and_then(|kind| {
             ForwardingCall::of(kind, &defs, decls, &mut param).or_else(|| {
-                ForwardingCall::through_partial(kind, f, cells, &defs, decls, &mut param)
+                ForwardingCall::through_closure(kind, f, cells, &defs, decls, &mut param)
             })
         });
         if let Some(call) = call {
