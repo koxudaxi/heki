@@ -333,8 +333,9 @@ A change that only moves recorded sites, such as a renamed function or a module 
 package, fails like a new finding in the new place. A maintainer who has reviewed the change
 records it with `heki check --update-baseline --accept-moves`. An entry that now matches fewer
 sites gives them to new findings of the same rule and target, one site for one. The entry's group
-and reason go with the sites, and a `moved:` line names each pair. A new finding that no entry
-can give a site to still refuses the update. A pair does not prove that a site is the same code:
+and reason go with the sites, and a `moved:` line names each pair. A finding takes sites from the
+entries of one group only: that of the entry that already holds its function, if one does. A new
+finding that no entry can give a site to still refuses the update. A pair does not prove that a site is the same code:
 it keeps the count of each rule and target from growing, and the `moved:` lines are what to
 review.
 
