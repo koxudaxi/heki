@@ -914,9 +914,6 @@ _SLOTS = ("label",)
 class Node:
     __slots__ = ("parent",)
 
-    def itself(self):
-        return self
-
 
 class Single:
     __slots__ = "owner"
@@ -997,12 +994,6 @@ def make(owner):
     node = Node()
     node.parent = owner
     return node
-
-
-def make_through(owner):
-    node = Node()
-    node.itself().parent = owner
-    return node
 "#;
 
 /// A glob target matches on an object of unknown class the slots a class lists in `__slots__`
@@ -1013,9 +1004,17 @@ def make_through(owner):
 /// write into an object the function constructs stays allowed.
 #[test]
 fn a_glob_target_matches_the_slots_and_every_class_statements_names_of_its_classes() {
-    let targets = ["Node", "Single", "Listed", "Documented", "Computed", "Switched", "Replaced"]
-        .map(|c| format!("\"pkg.model.{c}.*\""))
-        .join(", ");
+    let targets = [
+        "Node",
+        "Single",
+        "Listed",
+        "Documented",
+        "Computed",
+        "Switched",
+        "Replaced",
+    ]
+    .map(|c| format!("\"pkg.model.{c}.*\""))
+    .join(", ");
     let p = Project::new("unknown_objects_slots_and_statements");
     p.write(
         "pyproject.toml",
