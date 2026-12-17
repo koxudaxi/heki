@@ -3913,7 +3913,7 @@ fn calls_down(states: &[Above<'_>], mut j: usize) -> Vec<CallHop> {
 
 /// The walk of [`runs_inside_allowed`] from `func` along the paths through its callers `first`:
 /// `None` inside allowed contexts. Outside them, with `names`, it walks every path and keeps the
-/// callers of `func` whose paths start outside ([`Entering`]); without, it stops at the first.
+/// callers of `func` whose paths start outside ([`Entering`]). Without, it stops at the first.
 fn walk_callers(
     cx: &CheckContext<'_>,
     sites: &SitesByCaller<'_>,
@@ -8811,8 +8811,7 @@ pub(crate) fn delegated_reports<'k>(
         };
     // What a caller's call sites hand over or keep is decided once per caller, whichever of its
     // sites the walk reaches (a function calling its generator expressions at many sites).
-    let mut reporting: FxHashMap<(&FuncKey, (u64, u64), bool), Option<Entering>> =
-        FxHashMap::default();
+    let mut reporting: FxHashMap<_, Option<Entering>> = FxHashMap::default();
     let mut out = Vec::new();
     let mut i = 0;
     while i < states.len() {
