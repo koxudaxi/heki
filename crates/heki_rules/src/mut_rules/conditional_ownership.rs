@@ -30,6 +30,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
 use heki_effect::ownership::{self, Holder, Place, Source};
+use heki_effect::readonly;
 use heki_effect::{
     BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, GuardTest, InputGuard,
     SiteRole, TypeCtx, Val, container_mutator, param_change_at, self_aliases,
@@ -272,6 +273,32 @@ struct UnitCheck<'a> {
     sites: SitesBySpan<'a>,
     /// Per closure, the enclosing function's values of the variables it captures.
     seeds: FxHashMap<FunctionId, FxHashMap<String, Own>>,
+    /// The items of module globals that may hold an object something else holds too, found
+    /// once, when a removal of an item first asks ([`Self::shared_items`]).
+    shared_items: OnceCell<SharedItems<'a>>,
+}
+
+/// The items of the module's globals whose object may have another holder than the item
+/// ([`FnCheck::share_items`]): every item of the globals in `every`, and the items in `keys`.
+#[derive(Default)]
+struct SharedItems<'a> {
+    every: FxHashSet<&'a str>,
+    keys: FxHashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> SharedItems<'a> {
+    /// Records that the item of `global` at `key` (`None`: a key heki cannot read, which may be
+    /// any) may hold an object something else holds too.
+    fn share(&mut self, global: &'a str, key: Option<&'a str>) {
+        match key {
+            Some(k) => self.keys.insert((global, k)),
+            None => self.every.insert(global),
+        };
+    }
+
+    fn holds(&self, global: &str, key: &str) -> bool {
+        self.every.contains(global) || self.keys.contains(&(global, key))
+    }
 }
 
 impl<'a> UnitCheck<'a> {
@@ -287,7 +314,20 @@ impl<'a> UnitCheck<'a> {
             tcx: unit.type_ctx(cx),
             sites: cx.sites_by_span(unit),
             seeds: FxHashMap::default(),
+            shared_items: OnceCell::new(),
         }
+    }
+
+    /// The items of the module's globals whose object may have another holder than the item,
+    /// from what every function of the module does with the globals ([`FnCheck::share_items`]).
+    fn shared_items(&self) -> &SharedItems<'a> {
+        self.shared_items.get_or_init(|| {
+            let mut out = SharedItems::default();
+            for f in (self.unit.input.ir.functions.iter()).filter(|f| !f.is_class_body) {
+                FnCheck::new(self, f).share_items(&mut out);
+            }
+            out
+        })
     }
 
     fn run(mut self, out: &mut Vec<Diagnostic>) {
@@ -1312,12 +1352,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             }
             _ => None,
         };
-        let mut out = Removals::default();
+        let mut out = Removals {
+            stores: self.value_stores(),
+            ..Removals::default()
+        };
         for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
             for (j, inst) in block.insts.iter().enumerate() {
-                for (v, _) in ownership::stores(&inst.kind) {
-                    out.stores.entry(v).or_default().push((block.id, j));
-                }
                 let removed = match &inst.kind {
                     InstKind::SubscriptDelete {
                         obj,
@@ -1356,6 +1396,175 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         out
     }
 
+    /// Per value the function stores somewhere ([`ownership::stores`]), where it stores it.
+    fn value_stores(&self) -> FxHashMap<VarId, Vec<(BlockId, usize)>> {
+        let mut out: FxHashMap<VarId, Vec<(BlockId, usize)>> = FxHashMap::default();
+        for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
+            for (j, inst) in block.insts.iter().enumerate() {
+                for (v, _) in ownership::stores(&inst.kind) {
+                    out.entry(v).or_default().push((block.id, j));
+                }
+            }
+        }
+        out
+    }
+
+    /// Records in `out` the items of module globals whose object the function may leave held
+    /// by something else as well, so that a removal of the item does not free it
+    /// ([`SharedItems`]). The global's dict is a value a load of the global gives, or one the
+    /// function stores as the global, through copies. An item may hold an object that has
+    /// another holder where the function
+    ///
+    /// - stores in it (`G["k"] = v`, `G.setdefault("k", v)`, an entry of a display it stores as
+    ///   `G`) an object it did not make (through copies and casts), one it also stores somewhere
+    ///   else, or one made before a loop that stores it on each turn (under several keys),
+    /// - stores as `G` an object it did not make, other than a copy of `G`'s own dict, whose
+    ///   items are another dict's as well (`G = dict(DEFAULTS)`),
+    /// - reads the item (`G["k"]`, `G.get("k")`, not a `pop`, which takes it out) and stores what
+    ///   it read somewhere,
+    /// - copies the dict's items into another object (`dict(G)`, `G.copy()`, `{**G}`,
+    ///   `G | other`, `other.update(G)`) other than the new dict of `G` itself,
+    /// - adds items it does not store one by one (`G.update(m)`, `G |= m`), calls another
+    ///   method of the dict whose result or change is not one of a builtin's item reads,
+    ///   removals, and tests (`G.values()`), or hands the dict to a project function.
+    ///
+    /// Storing the dict itself somewhere adds no holder of its items: a removal from it removes
+    /// the item there too. A key heki cannot read may be any key.
+    fn share_items(&self, out: &mut SharedItems<'a>) {
+        let live_insts = || {
+            (self.f.blocks.iter())
+                .filter(|b| self.live.block(b.id))
+                .flat_map(|b| (b.insts.iter().enumerate()).map(move |(j, i)| ((b.id, j), i)))
+        };
+        let rebound: FxHashMap<VarId, &'a str> = live_insts()
+            .filter_map(|(_, i)| match &i.kind {
+                InstKind::StoreGlobal { name, value } => {
+                    Some((self.shape.copy_root(*value), name.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        let dict_of = |v: VarId| {
+            let root = self.shape.copy_root(v);
+            match self.defs.get(&root).map(|i| &i.kind) {
+                Some(InstKind::LoadGlobal { name, .. }) => Some(name.as_str()),
+                _ => rebound.get(&root).copied(),
+            }
+        };
+        let stores = self.value_stores();
+        let stored = |v: VarId| -> usize {
+            (self.may_be(v).iter())
+                .filter_map(|w| stores.get(w))
+                .map(Vec::len)
+                .sum()
+        };
+        // An object the function makes and stores in the item alone, once.
+        let alone = |v: VarId, at: BlockId| {
+            let origin = self.origin(v);
+            let made_in = self.shape.defining(origin).map(|(b, _)| b);
+            self.made_here(origin)
+                && stored(origin) == 1
+                && (self.shape.innermost(at))
+                    .is_none_or(|lp| made_in.is_some_and(|b| self.shape.in_body(lp, b)))
+        };
+        for ((block, _), inst) in live_insts() {
+            for (v, place) in ownership::stores(&inst.kind) {
+                if let Place::Object(o) = place
+                    && let Some(g) = dict_of(o)
+                    && !alone(v, block)
+                {
+                    let key = match &inst.kind {
+                        InstKind::SubscriptStore { key_const, .. } => key_const.as_deref(),
+                        InstKind::MethodCall { args, .. } => {
+                            (args.first()).and_then(|k| self.shape.str_const(*k))
+                        }
+                        _ => None,
+                    };
+                    out.share(g, key);
+                }
+            }
+            if let InstKind::StoreGlobal { name, value } = &inst.kind {
+                let own_copy = |ops: &[VarId]| ops.iter().all(|o| dict_of(*o) == Some(name));
+                match self.defs.get(&self.origin(*value)).map(|i| self.source(i)) {
+                    Some(Source::New) => {}
+                    Some(Source::Copy(ops)) if own_copy(ops) => {}
+                    _ => out.share(name, None),
+                }
+            }
+            // A copy of the dict holds its items, unless it is the global's new dict.
+            if let Source::Copy(ops) = self.source(inst)
+                && let Some(g) = ops.iter().find_map(|o| dict_of(*o))
+                && (inst.kind.dst()).is_none_or(|d| rebound.get(&self.shape.copy_root(d)) != Some(&g))
+            {
+                out.share(g, None);
+            }
+            let (read, key, g) = match &inst.kind {
+                InstKind::SubscriptLoad {
+                    dst, obj, key_const, ..
+                } => (Some(*dst), key_const.as_deref(), dict_of(*obj)),
+                InstKind::MethodCall {
+                    dst,
+                    recv,
+                    method,
+                    args,
+                    ..
+                } => {
+                    let key = (args.first()).and_then(|k| self.shape.str_const(*k));
+                    let reads = matches!(method.as_str(), "get" | "setdefault" | "__getitem__");
+                    // A removal, a test, a new object, or the keys.
+                    let plain = REMOVING_METHODS.contains(&method.as_str())
+                        || method == "keys"
+                        || readonly::result_detached_from_container(method)
+                            && !container_mutator(method);
+                    match dict_of(*recv) {
+                        Some(g) if !reads && !plain => (None, None, Some(g)),
+                        g => (Some(*dst).filter(|_| reads), key, g.filter(|_| reads)),
+                    }
+                }
+                InstKind::BinOp { lhs, rhs, .. } => (None, None, dict_of(*lhs).or(dict_of(*rhs))),
+                _ => (None, None, None),
+            };
+            match (g, read) {
+                (Some(g), Some(read)) if stored(read) > 0 => out.share(g, key),
+                (Some(g), None) => out.share(g, None),
+                _ => {}
+            }
+            // A project function handed the dict may fill it or keep its items, and a builtin
+            // container method other than one storing its argument itself takes in its items
+            // (`other.update(G)`).
+            if let Some(call) = CallInst::of(&inst.kind) {
+                let project = (self.sites_at(inst.span).iter())
+                    .any(|s| !s.project_callees().is_empty());
+                let merges = call.recv.is_some_and(|(_, m)| {
+                    container_mutator(m) && !ownership::STORING_METHODS.contains(&m)
+                });
+                let handed = (call.args.iter())
+                    .chain(call.kwargs.iter().map(|(_, v)| v))
+                    .filter_map(|v| dict_of(*v));
+                for g in handed.filter(|_| project || merges) {
+                    out.share(g, None);
+                }
+            }
+        }
+    }
+
+    /// The value `v` holds the object of, back through copies, casts, and in-place operators
+    /// ([`Source::Same`]). A chain the budget cannot finish ends at a value of no such object.
+    fn origin(&self, v: VarId) -> VarId {
+        let budget = Budget::of_function("conditional_ownership::FnCheck::origin", self.f);
+        let mut at = self.shape.copy_root(v);
+        let next = |w: VarId, next: &mut Vec<VarId>| {
+            if let Some(Source::Same(s)) = self.defs.get(&w).map(|i| self.source(i)) {
+                next.push(self.shape.copy_root(s));
+            }
+        };
+        let _ = reach(&budget, [at], next, |w| {
+            at = w;
+            Step::<()>::Expand
+        });
+        at
+    }
+
     /// Where the function removes, after the project call defining `root` (through copies), the
     /// item of a global of this module that every callee of the call keeps the state it returns
     /// in ([`ownership::LocalOrigins::held_in`]), among the `removals`
@@ -1383,6 +1592,9 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let Some(Some(slot)) = slots.reduce(|a, b| a.filter(|_| a == b)) else {
             return Vec::new();
         };
+        if self.u.shared_items().holds(&slot.global, &slot.key) {
+            return Vec::new();
+        }
         let call_at = (b, i as usize);
         let may_be = self.may_be(root);
         let stores: Vec<&(BlockId, usize)> = (may_be.iter())
@@ -1403,18 +1615,22 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         .collect()
     }
 
-    /// The values that may hold the object `root` holds: `root` and the copies and phis it flows
-    /// into (`kept = items if archive else None`).
+    /// The values that may hold the object `root` holds: `root` and the copies, phis, casts, and
+    /// in-place operators it flows into (`kept = items if archive else None`, `cast(list,
+    /// items)`, [`Source::Same`]).
     fn may_be(&self, root: VarId) -> FxHashSet<VarId> {
         let mut out = FxHashSet::default();
         let budget = Budget::of_function("conditional_ownership::FnCheck::may_be", self.f);
         let next = |v: VarId, next: &mut Vec<VarId>| {
             next.extend(self.shape.readers(v).iter().filter_map(|u| match *u {
                 Use::Phi(b, i) => Some(self.f.block(b).phis[i as usize].dst),
-                Use::Inst(b, i) => match self.f.block(b).insts[i as usize].kind {
-                    InstKind::Copy { dst, .. } => Some(dst),
-                    _ => None,
-                },
+                Use::Inst(b, i) => {
+                    let inst = &self.f.block(b).insts[i as usize];
+                    match self.source(inst) {
+                        Source::Same(s) if s == v => inst.kind.dst(),
+                        _ => None,
+                    }
+                }
                 Use::Terminator(_) => None,
             }));
         };
