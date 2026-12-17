@@ -8,6 +8,17 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.32.1] - 2026-12-17
+
+### Changed
+
+- On the corpus of 378 projects, the default output of 0.32.1 holds the same 528 reports as 0.32.0. With every rule, the exact reports stay at 2,632 and the heuristic reports go from 15,699 to 15,698: one `EFF103` report is removed, which was false. It was a call in a loop under a `backend == "disk"` test, through an attribute that holds a Redis client only when the constructor took the other branch.
+- On a large project with many contracts, `heki check` no longer gives the four heuristic `EFF105` reports that 0.32.0 added, and gives the same reports as 0.31.0.
+
+### Fixed
+
+- A method call on an attribute that holds an instance of one of several classes runs the method of a class that every store binds there only under a test of another attribute of the same object, one only the constructor binds once, only where the call's own block establishes that test, as 0.31.0 read such a call. `self._file` holding the caller's file, or a file opened only under `isinstance(self._input, PathLike)` with `_input` bound in `__init__` alone, no longer gives a heuristic `EFF105` for `self.open()` on the branch of `await to_thread(self.open) if isinstance(self._input, PathLike) else self.open()` that runs on the loop, nor for reading or closing the file elsewhere. A store under no such test, through another receiver or from another module, a namespace write, and a declared type that may hold the class keep the report (#2212).
+
 ## [0.32.0] - 2026-12-16
 
 ### Changed
