@@ -280,7 +280,8 @@ fn a_comprehension_in_its_own_function_is_followed_the_same() {
     let diags = diagnostics(&p, &["--target-version", "py311"]);
     assert_eq!(found(&diags), marked());
     assert!(
-        message_at(&diags, "pkg/reported.py", 48).contains("is used as a pathname in this comprehension"),
+        message_at(&diags, "pkg/reported.py", 48)
+            .contains("is used as a pathname in this comprehension"),
         "{diags:?}"
     );
 }
@@ -296,34 +297,26 @@ fn a_report_names_the_command_where_it_runs_and_the_use() {
          quotes, its bytes as octal escapes (`\"tests/caf\\303\\251.py\"`), so the line does not \
          name the file"
     );
-    assert!(
-        message_at(&diags, "pkg/reported.py", 10).starts_with(
-            "a line of `git diff --name-only` output (run by `_git`, called at line 9) is used as \
+    assert!(message_at(&diags, "pkg/reported.py", 10).starts_with(
+        "a line of `git diff --name-only` output (run by `_git`, called at line 9) is used as \
              a path here:"
-        )
-    );
-    assert!(
-        message_at(&diags, "pkg/reported.py", 31).starts_with(
-            "a line of `git ls-files` output (run by `_git`, called at line 31) is kept here as a \
+    ));
+    assert!(message_at(&diags, "pkg/reported.py", 31).starts_with(
+        "a line of `git ls-files` output (run by `_git`, called at line 31) is kept here as a \
              set member or a dict key:"
-        )
-    );
-    assert!(
-        message_at(&diags, "pkg/reported.py", 43).contains(
-            "`git diff --name-only` output (run by `_run`, called at line 42) is matched here as a \
+    ));
+    assert!(message_at(&diags, "pkg/reported.py", 43).contains(
+        "`git diff --name-only` output (run by `_run`, called at line 42) is matched here as a \
              pathname:"
-        )
-    );
+    ));
     assert!(
         message_at(&diags, "pkg/reported.py", 48)
             .contains("is passed to `_read`, which uses it as a pathname:")
     );
-    assert!(
-        message_at(&diags, "pkg/reported.py", 72).contains(
-            "`git ls-files` output (run by `_git`, called at line 71) is looked up here among \
+    assert!(message_at(&diags, "pkg/reported.py", 72).contains(
+        "`git ls-files` output (run by `_git`, called at line 71) is looked up here among \
              pathnames:"
-        )
-    );
+    ));
     let report = data105(&diags)
         .into_iter()
         .find(|d| d["line"] == 17)

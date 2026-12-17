@@ -18256,7 +18256,8 @@ fn a_git_listing_into_hundreds_of_uses_and_around_a_cycle_is_one_flow() {
         }
         lines.extend([
             "def fan(root):".to_owned(),
-            "    out = subprocess.check_output([\"git\", \"ls-files\"], cwd=root, text=True)".to_owned(),
+            "    out = subprocess.check_output([\"git\", \"ls-files\"], cwd=root, text=True)"
+                .to_owned(),
             "    first = out.splitlines()[0]".to_owned(),
             "    kept = [c0(first, 3)]".to_owned(),
         ]);

@@ -10,9 +10,7 @@ use crate::{CheckContext, ModuleUnit};
 use heki_ast::text;
 use heki_diagnostics::Diagnostic;
 use heki_effect::FuncKey;
-use heki_effect::data_values::listed::{
-    Found, Listing, Origin, PathUse, Reaches, Root, resolve,
-};
+use heki_effect::data_values::listed::{Found, Listing, Origin, PathUse, Reaches, Root, resolve};
 
 pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("DATA105", unit) {
@@ -57,7 +55,10 @@ fn report(
     let line = cx.line(&unit.input.path, origin.span);
     let origin = match origin.runner {
         Some(runner) => text![
-            format!("`{command}` output (run by `{}`, called at line ", runner.qualname),
+            format!(
+                "`{command}` output (run by `{}`, called at line ",
+                runner.qualname
+            ),
             line,
             ")"
         ],

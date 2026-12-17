@@ -740,7 +740,8 @@ impl<'f> LocalFlow<'f, '_> {
                 elems,
                 ..
             } => {
-                let starred = (self.input.shape.first_starred(root)).map_or(elems.len(), |s| s as usize);
+                let starred =
+                    (self.input.shape.first_starred(root)).map_or(elems.len(), |s| s as usize);
                 let mut out: Vec<Word> = elems[..starred].iter().map(|e| self.word(*e)).collect();
                 if let Some(first) = elems.get(starred) {
                     out.extend(self.words(*first, depth + 1));
@@ -781,7 +782,11 @@ impl<'f> LocalFlow<'f, '_> {
         let mut out: Vec<(u8, Arg)> = Vec::new();
         for &(p, v) in bound {
             let root = self.input.shape.copy_root(v);
-            let arg = match (self.literal(root), self.param(root), self.input.shape.inst(root)) {
+            let arg = match (
+                self.literal(root),
+                self.param(root),
+                self.input.shape.inst(root),
+            ) {
                 (Some(s), ..) => Arg::Lit(s.to_owned()),
                 (None, Some(q), _) => Arg::Param(q),
                 (
@@ -927,7 +932,10 @@ impl<'f> LocalFlow<'f, '_> {
         let slot = row.argv.as_ref()?;
         let argv = (slot.arg.and_then(|a| args.get(usize::from(a))).copied()).or_else(|| {
             let name = slot.param.as_deref()?;
-            kwargs.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| *v)
+            kwargs
+                .iter()
+                .find(|(k, _)| k.as_deref() == Some(name))
+                .map(|(_, v)| *v)
         })?;
         let words = self.words(argv, 0);
         if !words.first().is_some_and(runs_git) || (closed(&words) && listing(&words).is_none()) {
@@ -1147,7 +1155,10 @@ impl<'f> LocalFlow<'f, '_> {
     ) {
         let first = args.first() == Some(&v);
         let position = args.iter().position(|a| *a == v);
-        let keyword = kwargs.iter().find(|(_, a)| *a == v).and_then(|(k, _)| k.as_deref());
+        let keyword = kwargs
+            .iter()
+            .find(|(_, a)| *a == v)
+            .and_then(|(k, _)| k.as_deref());
         match self.input.callees.get(&at) {
             Some(Callee::External(s)) => match s.as_str() {
                 s if PATH_CLASSES.contains(&s)
@@ -1167,7 +1178,8 @@ impl<'f> LocalFlow<'f, '_> {
                     let rel = if items { rel.map(Shape::item) } else { rel };
                     out.extend(Self::use_at(span, PathUse::Hashed, rel));
                 }
-                s if first && HOLDING_BUILTINS.contains(&s)
+                s if first
+                    && HOLDING_BUILTINS.contains(&s)
                     && !matches!(s, "builtins.zip" | "builtins.enumerate") =>
                 {
                     let held = |s: Shape| s.item().and_then(Shape::held);
@@ -1522,7 +1534,9 @@ pub(crate) fn propagate<'i>(
     facts.path_params = path_params;
     // What callers read of the parameters is decided: their flows are needed no more. Each pass
     // of a cycle starts again from the local facts.
-    facts.flows.retain(|f| !matches!(f.source, ListedSource::Param(_)));
+    facts
+        .flows
+        .retain(|f| !matches!(f.source, ListedSource::Param(_)));
     if facts.is_empty() {
         s.listed_paths = None;
     }
