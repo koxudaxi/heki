@@ -648,23 +648,27 @@ fn tests_state(g: &InputGuard) -> bool {
         )
 }
 
-/// The bits (bit `i`: parameter `i`) of the parameters whose state the tests `tests` test
-/// ([`tests_state`]).
-fn state_tested<'g>(tests: impl IntoIterator<Item = &'g InputGuard>) -> u64 {
-    (tests.into_iter().filter(|g| tests_state(g))).fold(0, |mask, g| {
-        mask | 1u64.checked_shl(u32::from(g.subject.param)).unwrap_or(0)
-    })
-}
-
-/// `given` without the tests of the state of the parameters `inputs` ([`state_tested`]), which
-/// a callee may have changed in place before them ([`crate::KeptBy::Fills`]).
-pub(crate) fn without_state_tests(given: &MayGiven, inputs: u64) -> MayGiven {
-    let mut out = MayGiven::default();
-    for tests in given.alternatives() {
-        let kept = tests.iter().filter(|g| state_tested([*g]) & inputs == 0);
-        out.add(kept.cloned().collect());
+/// `at` where the caller's inputs `filled` (bit `i`: parameter `i`) may have been filled before
+/// it: their state at a callee's test, or at one of the tests holding there, is not what the
+/// caller was passed. A test of their `None`-ness or class still is (`ArgView::ChangedInput`).
+pub(crate) fn opened(at: &CallTests, filled: u64) -> Cow<'_, CallTests> {
+    if filled == 0 {
+        return Cow::Borrowed(at);
     }
-    out
+    let is_filled = |p: u8| 1u64.checked_shl(u32::from(p)).unwrap_or(0) & filled != 0;
+    let args = (at.args.iter())
+        .map(|(p, view)| match view {
+            ArgView::Input(s) if s.attr.is_none() && is_filled(s.param) => {
+                (*p, ArgView::ChangedInput(s.clone()))
+            }
+            view => (*p, view.clone()),
+        })
+        .collect();
+    let known = (at.known.iter())
+        .filter(|g| !(tests_state(g) && is_filled(g.subject.param)))
+        .cloned()
+        .collect();
+    Cow::Owned(CallTests { args, known })
 }
 
 impl CallTests {

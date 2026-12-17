@@ -934,11 +934,6 @@ pub enum KeptBy {
     /// project functions (sorted): ended when one of those callees rebinds the attribute
     /// ([`EffectSummary::rebinds_param_attr`]), as a rebinding in the function itself ends it.
     PartUntil(String, Vec<(FuncKey, u8)>),
-    /// No store: the function's input `.2` was handed to parameter `.1` of the project
-    /// function `.0` before the point asked about. Where that callee changes it in place, a
-    /// test of the input's state the other conditions name may find it filled, not as the
-    /// caller passed it (`errors` filled by `validate(child, errors)` before `if errors:`).
-    Fills(FuncKey, u8, u8),
 }
 
 /// What a call tells of the tests its callee makes of its parameters ([`MayGiven`]): the

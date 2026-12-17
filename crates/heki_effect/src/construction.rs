@@ -1287,21 +1287,6 @@ impl Recorder {
                 prior.store(*hp, &handed_keys[i]);
             }
         }
-        // The inputs a callee was handed before this point, which it may have filled
-        // (`KeptBy::Fills`): a test of one, here or in a callee handed it on, may find it
-        // filled. Not for a return: what a call does with the result runs later.
-        for (keep, (_, hp)) in handed_keys.iter().zip(&state.handed) {
-            if let KeptBy::Callee(callee, at) = &keep.by
-                && !of_return
-            {
-                for input in roots_in(*hp).filter_map(|i| u8::try_from(i).ok()) {
-                    keeps.push(Keep {
-                        by: KeptBy::Fills(callee.clone(), *at, input),
-                        at: CallTests::default(),
-                    });
-                }
-            }
-        }
         if let Some(param) = param {
             let cond = NewCond::new(Vec::new(), keeps).with_prior(prior);
             return NewArg::Param { param, cond };

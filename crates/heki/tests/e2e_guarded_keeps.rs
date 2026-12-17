@@ -539,6 +539,13 @@ def checked_relay(parent: Node, child: Node, errors: list[str]) -> None:
 def relay_checking_after(parent: Node, child: Node, errors: list[str]) -> None:
     add_flagged(parent, child, errors=errors)
     validate(child, errors)
+
+
+def relay_testing_first(parent: Node, child: Node, errors: list[str]) -> None:
+    if errors:
+        return
+    validate(child, errors)
+    add_flagged(parent, child, errors=errors)
 "#;
 
 /// The functions handing those helpers a node they make: those whose names end in `_kept` are
@@ -555,6 +562,7 @@ const WRITING_PASSES: &str = r#"from pkg.model import (
     checked_relay,
     relay,
     relay_checking_after,
+    relay_testing_first,
 )
 
 
@@ -653,6 +661,12 @@ def errors_filled_after_a_relayed_call(parent: Node) -> Node:
     child = Node()
     relay_checking_after(parent, child, [])
     return child
+
+
+def errors_tested_then_filled_before_a_relayed_call_kept(parent: Node) -> Node:
+    child = Node()
+    relay_testing_first(parent, child, [])
+    return child
 "#;
 
 /// A helper storing its parameter only where a flag is true and writing it after the store: a
@@ -660,7 +674,8 @@ def errors_filled_after_a_relayed_call(parent: Node) -> Node:
 /// over a node nothing kept before the write, under an effect boundary and under a
 /// `write-owners` contract judging the private helper's write at its calls. An empty list a call
 /// of the helper fills, or keeps where other code may fill it, before the write decides nothing,
-/// also for a test a helper it calls makes, or one a helper the relay calls after the fill makes;
+/// also for a test a helper it calls makes, or one a helper the relay calls after the fill makes,
+/// even where the relay tested the list before the fill;
 /// one filled only after the write or the relayed call, or handed before the test to a call only
 /// reading it, still decides the test.
 #[test]

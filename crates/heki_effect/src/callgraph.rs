@@ -2525,11 +2525,11 @@ impl Resolver<'_> {
     /// Whether `cond` holds (for `own`, the new object must own its containers): the least kind
     /// of the objects its project functions return, and the tests of the function's inputs
     /// under which a store, its own or one of those functions', may have kept the object
-    /// (`None` when one may keep it whatever the function is passed).
-    fn holds(&self, cond: &NewCond, own: bool) -> Option<(NewKind, MayGiven)> {
+    /// (`None` when one may keep it whatever the function is passed). A test of the state of an
+    /// input of `filled` ([`Self::filled`]) decides nothing.
+    fn holds(&self, cond: &NewCond, own: bool, filled: u64) -> Option<(NewKind, MayGiven)> {
         let mut kind = NewKind::Own;
         let mut kept = MayGiven::default();
-        let filled = self.filled(cond);
         for from in cond.returns() {
             let k = &from.callee;
             if (self.in_scc)(k) {
@@ -2540,7 +2540,7 @@ impl Resolver<'_> {
                 return None;
             }
             kind = kind.min(r);
-            kept.join(&given_at_call(stored, &from.at));
+            kept.join(&given_at_call(stored, &guards::opened(&from.at, filled)));
         }
         for keep in cond.keeps() {
             let given = match &keep.by {
@@ -2557,7 +2557,7 @@ impl Resolver<'_> {
                 KeptBy::Holder(from) if !(self.in_scc)(&from.callee) => {
                     let summary = self.index.summary(&from.callee)?;
                     if let Some((_, stored)) = summary.returns_new.at_call(from.empty_params) {
-                        kept.join(&given_at_call(stored, &from.at));
+                        kept.join(&given_at_call(stored, &guards::opened(&from.at, filled)));
                         continue;
                     }
                     MayGiven::given(Vec::new())
@@ -2578,25 +2578,28 @@ impl Resolver<'_> {
                         MayGiven::given(Vec::new())
                     }
                 }
-                KeptBy::Fills(..) => MayGiven::default(),
             };
-            kept.join(&given_at_call(&given, &keep.at));
-        }
-        if filled != 0 {
-            kept = guards::without_state_tests(&kept, filled);
+            kept.join(&given_at_call(&given, &guards::opened(&keep.at, filled)));
         }
         (!kept.always()).then_some((kind, kept))
     }
 
-    /// The inputs a callee handed them before the point `cond` answers for changes in place
-    /// ([`KeptBy::Fills`]): a test of their state there is not one of what the caller passes.
-    fn filled(&self, cond: &NewCond) -> u64 {
-        (cond.keeps().iter()).fold(0u64, |mask, keep| match &keep.by {
-            KeptBy::Fills(callee, at, input) if self.fills(callee, *at) => {
-                mask | 1u64.checked_shl(u32::from(*input)).unwrap_or(0)
-            }
-            _ => mask,
-        })
+    /// The inputs of the function that a callee handed them before the point `cond` answers
+    /// for (of `param`, when it asks about a parameter) may have filled: a test of their state
+    /// there is not one of what the caller passes (`validate(child, errors)` before
+    /// `if errors:`). The hand-overs are the stores the answer names: of the parameter asked
+    /// about in its keeps, of the others in its prior stores ([`Prior`]), where a parameter kept
+    /// outright, or past the stores a prior names, may have been filled too.
+    fn filled(&self, cond: &NewCond, param: Option<u8>) -> u64 {
+        let filling =
+            |keep: &Keep| matches!(&keep.by, KeptBy::Callee(callee, at) if self.fills(callee, *at));
+        let own = (param.filter(|_| cond.keeps().iter().any(filling)))
+            .map_or(0, |p| 1u64.checked_shl(u32::from(p)).unwrap_or(0));
+        let others = cond.prior().map_or(0, |prior| {
+            (prior.tested.iter().filter(|(_, keep)| filling(keep)))
+                .fold(prior.stored, |mask, (params, _)| mask | params)
+        });
+        own | others
     }
 
     /// Whether the project function `callee` may change in place what its parameter `p` holds,
@@ -2609,9 +2612,12 @@ impl Resolver<'_> {
             })
     }
 
-    /// Whether `cond` holds whatever the function is passed.
-    fn holds_always(&self, cond: &NewCond, own: bool) -> bool {
-        self.holds(cond, own).is_some_and(|(_, kept)| kept.never())
+    /// Whether `cond` holds whatever the function is passed, for the parameter `param` it asks
+    /// about, if any.
+    fn holds_always(&self, cond: &NewCond, own: bool, param: Option<u8>) -> bool {
+        let filled = self.filled(cond, param);
+        self.holds(cond, own, filled)
+            .is_some_and(|(_, kept)| kept.never())
     }
 
     /// The construction, in the caller, of a write a callee makes to the object bound to its
@@ -2619,11 +2625,11 @@ impl Resolver<'_> {
     fn through_arg(&self, arg: Option<&ArgOrigin>, own: bool) -> Construction {
         match arg.map(|o| &o.new_object) {
             Some(NewArg::New { kind, cond })
-                if !(own && *kind == NewKind::Copy) && self.holds_always(cond, own) =>
+                if !(own && *kind == NewKind::Copy) && self.holds_always(cond, own, None) =>
             {
                 Construction::Yes
             }
-            Some(NewArg::Param { param, cond }) if self.holds_always(cond, own) => {
+            Some(NewArg::Param { param, cond }) if self.holds_always(cond, own, Some(*param)) => {
                 Construction::Param {
                     param: *param,
                     own,
@@ -2645,19 +2651,21 @@ impl Resolver<'_> {
             stored: prior.stored,
             ..Prior::default()
         };
+        // `filled` is in the caller's terms at a call, else in the function's own.
+        let at_call = call.map(|(site, bc)| {
+            guards::opened(&CallTests::of_call(&bc.params, &site.guards), filled).into_owned()
+        });
+        let own = if call.is_some() { 0 } else { filled };
         for (params, keep) in &prior.tested {
             let single = NewCond::new(Vec::new(), vec![keep.clone()]);
-            let Some((_, given)) = self.holds(&single, false) else {
+            let Some((_, given)) = self.holds(&single, false, own) else {
                 out.stored |= params;
                 continue;
             };
-            let given = match call {
-                Some((site, bc)) => {
-                    given_at_call(&given, &CallTests::of_call(&bc.params, &site.guards))
-                }
+            let given = match &at_call {
+                Some(at) => given_at_call(&given, at),
                 None => given,
             };
-            let given = guards::without_state_tests(&given, filled);
             for tests in given.alternatives() {
                 if tests.is_empty() {
                     out.stored |= params;
@@ -2690,14 +2698,14 @@ impl Resolver<'_> {
     ) -> Construction {
         let arg = bc.params.get(usize::from(param));
         let mut answer = self.through_arg(arg, own);
-        let Some(NewArg::New { cond, .. } | NewArg::Param { cond, .. }) =
-            arg.map(|o| &o.new_object)
-        else {
-            return answer;
+        let (cond, asked) = match arg.map(|o| &o.new_object) {
+            Some(NewArg::New { cond, .. }) => (cond, None),
+            Some(NewArg::Param { param, cond }) => (cond, Some(*param)),
+            _ => return answer,
         };
         // An input of the caller filled before the call: the callee's tests of it there, in
         // the caller's terms, decide nothing.
-        let filled = self.filled(cond);
+        let filled = self.filled(cond, asked);
         let prior = self.prior(before, Some((site, bc)), filled);
         // A relay can pass one parameter twice. A guarded store through either
         // argument then follows that parameter itself until a caller decides the guard.
@@ -2747,14 +2755,15 @@ impl Resolver<'_> {
     /// kept.
     fn resolved(&self, construction: &Construction) -> Option<Construction> {
         Some(match construction {
-            Construction::Pending { cond, own } if self.holds_always(cond, *own) => {
+            Construction::Pending { cond, own } if self.holds_always(cond, *own, None) => {
                 Construction::Yes
             }
             Construction::Param { param, own, cond } if !cond.is_empty() => {
-                let Some((_, kept)) = self.holds(cond, *own) else {
+                let filled = self.filled(cond, Some(*param));
+                let Some((_, kept)) = self.holds(cond, *own, filled) else {
                     return Some(Construction::No);
                 };
-                let mut prior = self.prior(cond, None, self.filled(cond));
+                let mut prior = self.prior(cond, None, filled);
                 let bit = 1u64.checked_shl(u32::from(*param)).unwrap_or(0);
                 for tests in kept.alternatives() {
                     let keep = Keep {
@@ -2805,7 +2814,7 @@ impl Resolver<'_> {
         } = &s.returns_new
             && !cond.is_empty()
         {
-            s.returns_new = match self.holds(cond, false) {
+            s.returns_new = match self.holds(cond, false, 0) {
                 Some((k, stored)) => {
                     let mut kept = kept.clone();
                     kept.join(&stored);
