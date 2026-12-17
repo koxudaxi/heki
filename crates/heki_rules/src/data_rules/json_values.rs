@@ -17,7 +17,8 @@ use heki_effect::data_values::{
     DataEnd, DataFlow, DataSource, DataValueFacts, Live, SiteKind, resolve,
 };
 use heki_effect::{EffectSummary, FuncKey};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 
 /// What one report says: the site, how the value meets it, where the value comes from, and
 /// whether a call heki cannot resolve stands on the way.
@@ -63,6 +64,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                     summary_of: &summary_of,
                     children: &children,
                     live,
+                    names: RefCell::default(),
+                    handing: RefCell::default(),
                 };
                 let mut found = Vec::new();
                 rule.found_in(facts, live, None, &mut found);
@@ -82,7 +85,14 @@ struct Rule<'a> {
     summary_of: &'a dyn Fn(&FuncKey) -> Option<&'a EffectSummary>,
     children: &'a FxHashSet<FuncKey>,
     live: Live,
+    /// The source `named` gives the result of each comprehension call, by the facts holding the
+    /// call and its span: a chain of comprehensions is walked once.
+    names: RefCell<FxHashMap<(*const DataValueFacts, Span), &'a DataSource>>,
+    /// The flows a function's facts hand each comprehension, by the call's span.
+    handing: RefCell<FxHashMap<*const DataValueFacts, Handing<'a>>>,
 }
+
+type Handing<'a> = FxHashMap<(Span, &'a FuncKey), Vec<&'a DataFlow>>;
 
 impl<'a> Rule<'a> {
     fn facts(&self, k: &FuncKey) -> Option<&'a DataValueFacts> {
@@ -146,16 +156,28 @@ impl<'a> Rule<'a> {
     /// in place names it.
     fn named(&self, facts: &'a DataValueFacts, source: &'a DataSource) -> &'a DataSource {
         let (mut facts, mut source) = (facts, source);
-        // A loop may hand a comprehension what it returned before: each source is taken once.
-        let mut seen: Vec<&DataSource> = Vec::new();
+        let mut walked = Vec::new();
         while let DataSource::Result { span, callees } = source
             && let [child] = callees.as_slice()
             && self.children.contains(child)
-            && !seen.iter().any(|s| std::ptr::eq(*s, source))
-            && let Some(named) = self.handed_to(facts, *span, child)
         {
-            seen.push(source);
+            let key = (std::ptr::from_ref(facts), *span);
+            // A name found before ends the walk, and so does a loop handing a comprehension
+            // what it returned before: until the walk ends, a result names itself.
+            if let Some(&named) = self.names.borrow().get(&key) {
+                source = named;
+                break;
+            }
+            self.names.borrow_mut().insert(key, source);
+            walked.push(key);
+            let Some(named) = self.handed_to(facts, *span, child) else {
+                break;
+            };
             (facts, source) = named;
+        }
+        let mut names = self.names.borrow_mut();
+        for key in walked {
+            names.insert(key, source);
         }
         source
     }
@@ -167,23 +189,37 @@ impl<'a> Rule<'a> {
         &self,
         facts: &'a DataValueFacts,
         span: Span,
-        child: &FuncKey,
+        child: &'a FuncKey,
     ) -> Option<(&'a DataValueFacts, &'a DataSource)> {
         let admits = |f: &DataFlow| match self.live {
             Live::Loaded => f.source.is_loaded(),
             _ => f.source.is_own(),
         };
-        let handing = (facts.flows.iter()).filter(|f| {
-            (f.ends.iter()).any(|e| {
-                matches!(e, DataEnd::Arg { site, callee, .. } if *site == span && callee == child)
-            })
-        });
+        let handing: Vec<&'a DataFlow> = {
+            let mut by_facts = self.handing.borrow_mut();
+            let by_call = by_facts
+                .entry(std::ptr::from_ref(facts))
+                .or_insert_with(|| {
+                    let mut by_call: Handing<'a> = FxHashMap::default();
+                    for f in &facts.flows {
+                        for e in &f.ends {
+                            if let DataEnd::Arg { site, callee, .. } = e
+                                && self.children.contains(callee)
+                            {
+                                by_call.entry((*site, callee)).or_default().push(f);
+                            }
+                        }
+                    }
+                    by_call
+                });
+            by_call.get(&(span, child)).cloned().unwrap_or_default()
+        };
         let own = self.facts(child).into_iter().flat_map(|c| {
             (c.flows.iter())
                 .filter(|f| f.ends.iter().any(|e| matches!(e, DataEnd::Return(_))))
                 .map(move |f| (c, f))
         });
-        (handing.map(|f| (facts, f)).chain(own))
+        (handing.into_iter().map(|f| (facts, f)).chain(own))
             .filter(|(_, f)| !matches!(f.source, DataSource::Param(_)))
             .min_by_key(|(_, f)| !admits(f))
             .map(|(facts, f)| (facts, &f.source))

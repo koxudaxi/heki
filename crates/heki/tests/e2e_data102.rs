@@ -1108,3 +1108,100 @@ fn a_declared_field_holds_on_validated_instances_and_subclasses() {
         ))
     );
 }
+
+/// A generator returns what it yields, held as a list holds its items: a generator function, a
+/// generator expression, `yield from`, also through `next()` of one. The `== 1` on
+/// `Selector.first` was reported while the model's instance was unknown and is kept now that
+/// `model_validate_json` gives the instance. Names and lengths yielded are no JSON values, and
+/// a display holding the value's class keeps the kinds apart.
+const GENERATORS: &str = r#"import json
+
+from pydantic import BaseModel
+
+
+def rows_of(rows):
+    for r in rows:
+        yield r
+
+
+def via_generator(text):
+    return set(rows_of(json.loads(text)))  # DATA102
+
+
+def via_generator_expression(text):
+    return set(v for v in json.loads(text))  # DATA102
+
+
+def first(rows, field):
+    return next((r[field] for r in rows), None)
+
+
+def via_first(text, field):
+    return first(json.loads(text), field) == 1  # DATA102
+
+
+class Selector(BaseModel):
+    field: str
+
+    def first(self, rows):
+        return next((r[self.field] for r in rows), None)
+
+
+def enabled(config, payload):
+    selector = Selector.model_validate_json(config)
+    return selector.first(json.loads(payload)) == 1  # DATA102
+
+
+def items_of(text):
+    yield from json.loads(text)
+
+
+def via_yield_from(text):
+    return set(items_of(text))  # DATA102
+
+
+def lines_of(path):
+    with open(path) as f:
+        for line in f:
+            yield json.loads(line)
+
+
+def unique_lines(path):
+    return set(lines_of(path))  # DATA102
+
+
+def names_of(names: list[str]):
+    yield from names
+
+
+def unique_names(names: list[str]):
+    return set(names_of(names))
+
+
+def lengths(text):
+    return set(len(v) for v in json.loads(text))
+
+
+def kinds(text):
+    return set((type(v), v) for v in json.loads(text))
+"#;
+
+#[test]
+fn a_generator_returns_what_it_yields() {
+    let want = sorted(marked("pkg/g.py", GENERATORS, &["DATA102", "DATA103"]));
+    for (name, requires) in [
+        ("data102_generators_311", ">=3.11"),
+        ("data102_generators_312", ">=3.12"),
+    ] {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\nrequires-python = \"{requires}\"\n\n[tool.heki.lint]\nselect = [\"DATA102\", \"DATA103\"]\n"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/g.py", GENERATORS);
+        assert_eq!(found(&p, &[]), want, "{requires}");
+    }
+}

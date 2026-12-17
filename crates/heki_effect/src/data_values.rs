@@ -15,7 +15,8 @@
 //!   says it keeps the kinds apart (`EcosystemEntry::data_key`) ends the flow, and so does a list
 //!   or tuple display holding the value's class or its name beside it (`(type(v), v)`), and
 //!   calls heki cannot resolve. A child scope the function makes (a generator expression, a
-//!   comprehension before 3.12) is handed the iterable it runs on as its parameter 0 (`.0`).
+//!   comprehension before 3.12) is handed the iterable it runs on as its parameter 0 (`.0`). A
+//!   generator (a generator expression, a function holding `yield`) returns what it yields.
 //! - **Sites**: a set, frozenset, or dict key holding the value (a display, `set()`,
 //!   `frozenset()`, `dict()`); `==`, `!=`, `in`, and `not in` against anything but a constant
 //!   that cannot merge with a boolean (`x == 200`, `x in ("a", "b")`) or a value whose type
@@ -1008,6 +1009,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }));
             }
             InstKind::Copy { dst, .. } => out.push(Step::To(*dst, kind)),
+            // A generator returns what it yields, held as a list holds its items, and what it
+            // yields from.
+            InstKind::Yield { value: Some(x), .. } if *x == v => {
+                out.push(Step::End(DataEnd::Return(kind.holding())));
+            }
+            InstKind::YieldFrom { value, .. } if *value == v => {
+                out.push(Step::End(DataEnd::Return(kind)));
+            }
             InstKind::SubscriptLoad { dst, obj, .. } if *obj == v => {
                 out.push(Step::To(*dst, kind.value()));
             }
