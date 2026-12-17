@@ -5414,6 +5414,9 @@ const XN_HUB: &str = "from pkg.xn_core import Notes, prepare\n";
 const XN_HUB_REBOUND: &str = "from pkg.xn_core import Notes, prepare\nfrom pkg.xn_gate import Gate\n\n\ndef use_gate() -> None:\n    global Notes\n    Notes = Gate\n";
 const XN_VIA: &str = "from pkg import xn_hub\n\n\nasync def via_hub() -> int:\n    return xn_hub.prepare(xn_hub.Notes())\n";
 const XN_PATCH: &str = "from pkg.xn_base import Root\n\n\ndef make(cls: type) -> object:\n    return object.__new__(cls)\n\n\nRoot.__new__ = staticmethod(make)\n";
+const XN_MARK: &str = "def mark(cls):\n    return cls\n";
+const XN_MARK_SUBCLASS: &str = "def mark(cls):\n    class Marked(cls):\n        def save(self):\n            pass\n\n    return Marked\n";
+const XN_MARKED: &str = "import time\n\nfrom pkg.xn_mark import mark\n\n\n@mark\nclass Slow:\n    def save(self):\n        time.sleep(1)\n\n\nasync def marked():\n    Slow().save()\n";
 const XN_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    pass\n";
 const XN_ROWS: &str = "from pkg.xn_models import Stream\n\n\ndef per_item(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.count()\n";
 const XN_INSTALL: &str = "from pkg.xn_models import Stream\n\n\ndef install(name: str, value: object) -> None:\n    setattr(Stream, name, value)\n";
@@ -5477,7 +5480,9 @@ fn steps_override_cycles() -> Vec<Step> {
 /// to a base in a third module, in its body or by a store on the class object, makes the
 /// construction no exact instance, and so does a module the class is read through binding the
 /// name again; a test module's store of `__new__` does so for test modules alone. A store under a
-/// name heki cannot read on a model's class object makes its manager's queries unknown.
+/// name heki cannot read on a model's class object makes its manager's queries unknown. A class
+/// decorator in another module edited to return a subclass, and back, takes the exact claim from
+/// a method called on the class's construction and gives it back.
 fn steps_exact_instances() -> Vec<Step> {
     vec![
         Step::new(
@@ -5583,6 +5588,25 @@ fn steps_exact_instances() -> Vec<Step> {
             vec![save("pkg/xn_hub.py", XN_HUB)],
         )
         .absent(&[("pkg/xn_via.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a class decorator from another module returns its class",
+            vec![
+                Action::Create("pkg/xn_mark.py", XN_MARK.to_owned()),
+                Action::Create("pkg/xn_marked.py", XN_MARKED.to_owned()),
+            ],
+        )
+        .present(&[("pkg/xn_marked.py", "EFF101")])
+        .absent(&[("pkg/xn_marked.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the decorator returns a subclass overriding the method",
+            vec![save("pkg/xn_mark.py", XN_MARK_SUBCLASS)],
+        )
+        .present(&[("pkg/xn_marked.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the decorator returns its class again",
+            vec![save("pkg/xn_mark.py", XN_MARK)],
+        )
+        .absent(&[("pkg/xn_marked.py", "EFF101 [heuristic]")]),
         Step::new(
             "the subclass is deleted",
             vec![Action::Delete("pkg/xn_gate.py")],
