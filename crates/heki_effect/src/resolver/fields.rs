@@ -141,14 +141,17 @@ pub enum FieldDefault {
 /// `@dataclass` that leaves `init` on, and a class a `dataclass_transform` of the project may
 /// build ([`Generated::Transform`]), each defining none of the methods that would make or change
 /// an instance otherwise (`__init__`, `__new__`, `__post_init__`, `__setattr__`) or hook its
-/// reads (`__getattr__`, `__getattribute__`).
+/// reads (`__getattr__`, `__getattribute__`). A class statement under `if TYPE_CHECKING:` never
+/// runs: where another statement of the class runs, the fields are that one's.
 pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let stores = GlobalStores::of(&input.ir.functions);
-    let found: Vec<(String, InitFields, Vec<CallableAnnotation>)> = input
-        .ir
-        .functions
-        .iter()
-        .filter(|f| f.is_class_body)
+    let bodies = || input.ir.functions.iter().filter(|f| f.is_class_body);
+    let runs = |body: &IrFunction| !input.semantic.in_type_checking(body.span.start);
+    let running: FxHashSet<&str> = (bodies().filter(|b| runs(b)))
+        .map(|b| b.qualname.as_str())
+        .collect();
+    let found: Vec<(String, InitFields, Vec<CallableAnnotation>)> = bodies()
+        .filter(|body| runs(body) || !running.contains(body.qualname.as_str()))
         .filter_map(|body| {
             let (fields, callable) = class_fields(body, decls, &stores)?;
             Some((body.qualname.clone(), fields, callable))

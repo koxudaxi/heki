@@ -2599,12 +2599,16 @@ targets = [
     "Counter.value",
     "Settings.total",
     "Pinned.value",
+    "Loose.value",
     "Thawable.debug",
+    "Frozen.pending",
+    "Frozen.parts",
 ]
 allowed-writers = ["pkg.refusing.*"]
 "#;
 
-const REFUSING: &str = r#"import dataclasses
+const REFUSING: &str = r#"import collections
+import dataclasses
 import functools
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -2619,6 +2623,8 @@ class Amount(NamedTuple):
 class Frozen:
     value: int = 0
     items: list[int] = dataclasses.field(default_factory=list)
+    pending: list[int] | collections.deque[int] = dataclasses.field(default_factory=list)
+    parts: tuple[int, ...] = ()
 
 
 class Settings(BaseModel):
@@ -2669,6 +2675,18 @@ else:
         value: int = 0
 
 
+if TYPE_CHECKING:
+
+    @dataclasses.dataclass(frozen=True)
+    class Loose:
+        value: int = 0
+
+else:
+
+    class Loose:
+        value: int = 0
+
+
 class Thawable(BaseModel):
     model_config = ConfigDict(frozen=True)
     debug: bool = False
@@ -2679,7 +2697,7 @@ Thawable.model_config = ConfigDict(frozen=False)
 
 const REFUSED: &str = r#"import argparse
 
-from pkg.refusing import Amount, Base, Counter, Frozen, Pinned, Settings, Thawable, Thawed
+from pkg.refusing import Amount, Base, Counter, Frozen, Loose, Pinned, Settings, Thawable, Thawed
 
 
 def stores_a_named_tuple_field(a: Amount) -> None:
@@ -2760,15 +2778,29 @@ def stores_on_a_class_frozen_for_type_checkers(p: Pinned) -> None:
 
 def stores_on_a_model_unfrozen_after_its_body(t: Thawable) -> None:
     t.debug = True
+
+
+def stores_on_a_plain_class_frozen_for_type_checkers(o: Loose) -> None:
+    o.value = 1
+
+
+def extends_a_list_or_deque_in_a_frozen_field(f: Frozen) -> None:
+    f.pending += [1]
+
+
+def extends_a_tuple_in_a_frozen_field(f: Frozen) -> None:
+    f.parts += (1,)
 "#;
 
 /// A store or deletion the class refuses raises and writes nothing: a field of a `NamedTuple`
 /// or of a frozen dataclass (also through `setattr` and `delattr`), a public field of a frozen
-/// pydantic model, also one given by `Field(...)`. A change in place of a container a frozen field holds (also by `+=`, which
-/// changes the list before the store raises), a store past the class's `__setattr__`, a private
-/// name and a `cached_property` of a model, a store on a class a subclass unfreezes or gives a
-/// `__setattr__`, on a class frozen only for type checkers, and on a model whose configuration
-/// is replaced after its body are writes.
+/// pydantic model, also one given by `Field(...)`, and `+=` on a frozen tuple field, which makes
+/// a new tuple. A change in place of a container a frozen field holds (also by `+=` on a list or a
+/// deque, which changes it before the store raises), a store past the class's
+/// `__setattr__`, a private name and a `cached_property` of a model, a store on a class a
+/// subclass unfreezes or gives a `__setattr__`, on a class frozen only for type checkers (a
+/// dataclass or a plain class at run time), and on a model whose configuration is replaced after
+/// its body are writes.
 #[test]
 fn a_store_the_class_refuses_writes_nothing() {
     let p = Project::new("refused_stores");
@@ -2787,6 +2819,8 @@ fn a_store_the_class_refuses_writes_nothing() {
         "invalidates_a_cached_property",
         "stores_on_a_class_frozen_for_type_checkers",
         "stores_on_a_model_unfrozen_after_its_body",
+        "stores_on_a_plain_class_frozen_for_type_checkers",
+        "extends_a_list_or_deque_in_a_frozen_field",
     ]
     .into_iter()
     .map(|q| (q.to_owned(), "MUT201".to_owned()))

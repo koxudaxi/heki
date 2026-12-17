@@ -10165,9 +10165,15 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether `lhs op= ...` changes the built-in container `lhs` holds in place, whatever the
-    /// result is stored to.
+    /// result is stored to: each class `lhs` may be does (`list[int] | deque[int]`), but `None`,
+    /// on which the operator raises.
     fn has_in_place_operator(&self, lhs: VarId, op: BinOpKind) -> bool {
-        matches!(self.val(lhs), Some(Val::Inst(class, _)) if self.cx.project.operator_changes_in_place(class, op))
+        let changes = |c: &String| self.cx.project.operator_changes_in_place(c, op);
+        match self.val(lhs) {
+            Some(Val::Inst(class, _)) => changes(class),
+            Some(Val::Union(cs)) => (cs.iter().filter(|c| *c != "builtins.NoneType")).all(changes),
+            _ => false,
+        }
     }
 
     /// Whether the checked container of `self` that `obj` holds has the key `key` at instruction
