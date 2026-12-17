@@ -27,7 +27,7 @@ use crate::held::{Acquisitions, Change};
 use crate::locks::{self, ObjRef};
 use crate::order_flow::PATH_KEEPING;
 use crate::ownership::Live;
-use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg};
+use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg, const_literal};
 use crate::{CallHop, FuncKey, SharedChain};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
@@ -412,16 +412,7 @@ impl<'f> PathCx<'_, '_, 'f> {
 
     /// Whether a call may pass something but `None` at `slot`.
     fn passed_something(&self, inst: &Inst, slot: &ArgSlot) -> bool {
-        let none = |v: VarId| {
-            let kind = self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
-            matches!(
-                kind,
-                Some(InstKind::Const {
-                    literal: ConstLiteral::None,
-                    ..
-                })
-            )
-        };
+        let none = |v: VarId| const_literal(|x| self.shape.inst(x), v) == Some(&ConstLiteral::None);
         call_operands(&inst.kind).is_some_and(|(_, args, kwargs, star_from)| {
             match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
                 BoundArg::Unbound => false,
