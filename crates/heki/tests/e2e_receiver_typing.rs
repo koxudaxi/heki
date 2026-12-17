@@ -2596,12 +2596,16 @@ targets = [
     "Base.debug",
     "Thawed.value",
     "Counter.value",
+    "Settings.total",
+    "Pinned.value",
+    "Thawable.debug",
 ]
 allowed-writers = ["pkg.refusing.*"]
 "#;
 
 const REFUSING: &str = r#"import dataclasses
-from typing import NamedTuple
+import functools
+from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -2620,6 +2624,10 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
     debug: bool = False
     _cache: int = 0
+
+    @functools.cached_property
+    def total(self) -> int:
+        return 1
 
 
 class Base(BaseModel):
@@ -2644,11 +2652,32 @@ class Thawing(Thawed):
 class Counter:
     def __init__(self) -> None:
         self.value = 0
+
+
+if TYPE_CHECKING:
+
+    @dataclasses.dataclass(frozen=True)
+    class Pinned:
+        value: int = 0
+
+else:
+
+    @dataclasses.dataclass
+    class Pinned:
+        value: int = 0
+
+
+class Thawable(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    debug: bool = False
+
+
+Thawable.model_config = ConfigDict(frozen=False)
 "#;
 
 const REFUSED: &str = r#"import argparse
 
-from pkg.refusing import Amount, Base, Counter, Frozen, Settings, Thawed
+from pkg.refusing import Amount, Base, Counter, Frozen, Pinned, Settings, Thawable, Thawed
 
 
 def stores_a_named_tuple_field(a: Amount) -> None:
@@ -2709,13 +2738,31 @@ def stores_on_a_class_a_subclass_hooks(t: Thawed) -> None:
 
 def stores_on_a_plain_class(c: Counter) -> None:
     c.value = 1
+
+
+def extends_a_list_in_a_frozen_field(f: Frozen) -> None:
+    f.items += [1]
+
+
+def invalidates_a_cached_property(s: Settings) -> None:
+    del s.total
+
+
+def stores_on_a_class_frozen_for_type_checkers(p: Pinned) -> None:
+    p.value = 1
+
+
+def stores_on_a_model_unfrozen_after_its_body(t: Thawable) -> None:
+    t.debug = True
 "#;
 
 /// A store or deletion the class refuses raises and writes nothing: a field of a `NamedTuple`
 /// or of a frozen dataclass (also through `setattr` and `delattr`), a public name of a frozen
-/// pydantic model. A change in place of a container a frozen field holds, a store past the
-/// class's `__setattr__`, a private name of a model, and a store on a class a subclass unfreezes
-/// or gives a `__setattr__` are writes.
+/// pydantic model. A change in place of a container a frozen field holds (also by `+=`, which
+/// changes the list before the store raises), a store past the class's `__setattr__`, a private
+/// name and a `cached_property` of a model, a store on a class a subclass unfreezes or gives a
+/// `__setattr__`, on a class frozen only for type checkers, and on a model whose configuration
+/// is replaced after its body are writes.
 #[test]
 fn a_store_the_class_refuses_writes_nothing() {
     let p = Project::new("refused_stores");
@@ -2730,6 +2777,10 @@ fn a_store_the_class_refuses_writes_nothing() {
         "stores_on_a_model_a_subclass_unfreezes",
         "stores_on_a_class_a_subclass_hooks",
         "stores_on_a_plain_class",
+        "extends_a_list_in_a_frozen_field",
+        "invalidates_a_cached_property",
+        "stores_on_a_class_frozen_for_type_checkers",
+        "stores_on_a_model_unfrozen_after_its_body",
     ]
     .into_iter()
     .map(|q| (q.to_owned(), "MUT201".to_owned()))

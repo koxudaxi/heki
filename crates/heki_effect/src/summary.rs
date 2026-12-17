@@ -10154,10 +10154,12 @@ impl<'a> Extractor<'a> {
 
     /// Whether the augmented assignment `lhs op= ...` (defining `dst`) changes the container
     /// `lhs` holds in place: a built-in container whose class does so for `op`, bound to a name
-    /// (a store of the result to an attribute or item is a write of its own).
+    /// (a store of the result to an attribute or item is a write of its own), or stored to an
+    /// attribute the class refuses, whose store raises after the change ([`Self::store_raises`]).
     fn changes_in_place(&self, dst: VarId, lhs: VarId, op: BinOpKind) -> bool {
         let stored = self.uses.get(&dst).into_iter().flatten().any(|u| {
-            matches!(u, InstKind::AttrStore { value, .. } | InstKind::SubscriptStore { value, .. } if *value == dst)
+            matches!(u, InstKind::SubscriptStore { value, .. } if *value == dst)
+                || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.store_raises(*obj, attr))
         });
         !stored && self.has_in_place_operator(lhs, op)
     }

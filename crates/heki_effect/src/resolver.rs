@@ -8933,10 +8933,14 @@ impl ProjectDecls {
     /// of writing, on the class and on each project subclass the code `asker` names. A class
     /// along its MRO declares `attr` as a field of a `NamedTuple` or of a frozen stdlib
     /// dataclass, which refuse it, or its pydantic configuration is frozen and `attr` is no
-    /// private name (a frozen model stores `_cache`). No project class along the MRO binds
-    /// `attr` to a property or binds `__setattr__` or `__delattr__`, in its body or after it.
-    /// `object.__setattr__` gets past the class's own refusal, so this is the answer for a plain
-    /// store, `setattr` and `delattr` only.
+    /// private name (a frozen model stores `_cache`). The configuration is read at each store,
+    /// so no class along the MRO may bind `model_config` after its body. No project class along
+    /// the MRO binds `attr` to code (a property, a `cached_property`, any call,
+    /// `ClassDecl::code_attrs`) or binds `__setattr__` or `__delattr__`, in its body or after
+    /// it, and none has another `class` statement that may make it instead (`if TYPE_CHECKING:`
+    /// around a frozen one, `ClassDecl::other_bases`). `object.__setattr__` gets past the
+    /// class's own refusal, so this is the answer for a plain store, `setattr` and `delattr`
+    /// only.
     pub fn store_raises(&self, class: &str, attr: &str, asker: Asker) -> bool {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
@@ -8959,11 +8963,17 @@ impl ProjectDecls {
                     && mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()))
                     && self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
                         == MergedSetting::Set(Some("True"))
+                    && !mro
+                        .iter()
+                        .any(|c| self.bound_on_class(c, "model_config", asker))
             };
             let hooked = |c: &String| {
                 self.read(|k| k.note(KeyKind::ClassFact, c));
                 self.class(c).is_some_and(|d| {
                     d.properties.contains(attr)
+                        || d.code_attrs.contains(attr)
+                        || !d.other_bases.is_empty()
+                        || self.bound_on_class(c, attr, asker)
                         || (ATTR_HOOKS.iter())
                             .any(|n| d.members.contains(*n) || self.bound_on_class(c, n, asker))
                 })
