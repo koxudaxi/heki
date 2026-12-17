@@ -531,10 +531,16 @@ BUILT = dict(slots=True)
 CHANGED = {"slots": True}
 LATER = {"slots": True}
 LATER["init"] = False
+ALIASED = {"slots": True}
+DEFAULTS = ALIASED
 
 
 def turn_off():
     CHANGED["init"] = False
+
+
+def tune():
+    DEFAULTS.update(init=False)
 
 
 @dataclass(**CONDITIONAL)
@@ -567,7 +573,14 @@ class Later:
     mark: object = KEEP
 
 
-def tests(a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later) -> bool:
+@dataclass(**ALIASED)
+class Aliased:
+    mark: object = KEEP
+
+
+def tests(
+    a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later, g: Aliased
+) -> bool:
     return (
         a.mark is KEEP
         or b.mark is KEEP
@@ -575,10 +588,13 @@ def tests(a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later
         or d.mark is KEEP
         or e.mark is KEEP
         or f.mark is KEEP
+        or g.mark is KEEP
     )
 
 
-def copies(a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later):
+def copies(
+    a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later, g: Aliased
+):
     return (
         copy.deepcopy(a),
         copy.deepcopy(b),
@@ -586,13 +602,14 @@ def copies(a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Late
         copy.deepcopy(d),
         copy.deepcopy(e),
         copy.deepcopy(f),
+        copy.deepcopy(g),
     )
 "#,
     );
     let diags = diagnostics(&p, &[]);
     assert_eq!(
         reported(&diags),
-        vec![("options.py".to_owned(), 62), ("options.py".to_owned(), 63)],
+        vec![("options.py".to_owned(), 78), ("options.py".to_owned(), 79)],
         "{diags:#?}"
     );
 }

@@ -4302,6 +4302,7 @@ fn module_constants(
     // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
     let bound_always = std::cell::OnceCell::new();
+    let dict_budget = std::cell::OnceCell::new();
     // Names bound to dict displays by one conditional expression or more, with the displays.
     let mut keyed: Vec<(String, VarId, Vec<VarId>, Vec<String>)> = Vec::new();
     for bb in &module.blocks {
@@ -4357,9 +4358,14 @@ fn module_constants(
             {
                 tables.push((name.clone(), *value, grows));
             }
-            if let Some((displays, keys)) = dict_displays(&ix, *value)
-                && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
-                    .always_runs(&ix.shape, bb.id)
+            if let Some((displays, keys)) = dict_displays(
+                &ix,
+                dict_budget.get_or_init(|| {
+                    Budget::of_function("heki_ir::facts::FnIndex::grown_vars", ix.f)
+                }),
+                *value,
+            ) && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
+                .always_runs(&ix.shape, bb.id)
             {
                 keyed.push((name.clone(), *value, displays, keys));
             }
@@ -4474,8 +4480,11 @@ pub fn grown_by_functions(
 /// The dict displays `value` is one of (a display, or a conditional expression of them), and the
 /// sorted string keys any holds ([`ModuleConstants::dict_keys`]); `None` for any other value, a
 /// display with a key that is no string literal, or one with a `**` entry.
-fn dict_displays(ix: &FnIndex<'_>, value: VarId) -> Option<(Vec<VarId>, Vec<String>)> {
-    let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", ix.f);
+fn dict_displays(
+    ix: &FnIndex<'_>,
+    budget: &Budget,
+    value: VarId,
+) -> Option<(Vec<VarId>, Vec<String>)> {
     let mut displays = Vec::new();
     let next = |v: VarId, out: &mut Vec<VarId>| {
         if let Def::Phi(block, at) = ix.shape.def(v) {
@@ -4491,7 +4500,7 @@ fn dict_displays(ix: &FnIndex<'_>, value: VarId) -> Option<(Vec<VarId>, Vec<Stri
         }
         _ => Visit::Stop(()),
     };
-    let walked = reach(&budget, [ix.shape.copy_root(value)], next, visit);
+    let walked = reach(budget, [ix.shape.copy_root(value)], next, visit);
     if !matches!(walked, Answer::Known(None)) {
         return None;
     }
@@ -4531,16 +4540,19 @@ fn fixed_dict_keys(
     let in_body = ix.changed_of(&names, &targets);
     let in_functions =
         grown_by_functions(functions, module_fn, constants, &names, Change::Contents);
-    let changed_values: FxHashSet<VarId> = (keyed.iter())
+    // The displays of a name a function changes, which another name bound to the same display
+    // (`defaults = OPTIONS`) shares.
+    let changed_displays: FxHashSet<VarId> = (keyed.iter())
         .filter(|(name, ..)| in_functions.contains(name.as_str()))
-        .map(|(_, value, ..)| *value)
+        .flat_map(|(_, _, displays, _)| displays.iter().copied())
         .collect();
     (keyed.into_iter())
         .filter(|(name, value, displays, _)| {
             !in_functions.contains(name.as_str())
-                && !changed_values.contains(value)
                 && !in_body.contains(value)
-                && !displays.iter().any(|d| in_body.contains(d))
+                && !displays
+                    .iter()
+                    .any(|d| in_body.contains(d) || changed_displays.contains(d))
         })
         .map(|(name, _, _, keys)| (name, keys))
         .collect()
