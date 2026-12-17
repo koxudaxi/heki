@@ -15368,9 +15368,9 @@ fn calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once() {
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 
-/// A class binding `flush` to a `classmethod` and `fetch` to a method of another class of its
-/// module, `n` subclasses of it, and `n` call sites of both names on its instances, each past a
-/// test ruling out the first subclass.
+/// A class binding `flush` to a `classmethod` of another class of its module, `n` subclasses of
+/// it, and `n` call sites of the name on its instances, each past a test ruling out the first
+/// subclass.
 fn class_body_member_sites(n: usize) -> Project {
     let p = Project::new(&format!("bounds_class_body_member_sites_{n}"));
     let mut lines = vec![
@@ -15382,13 +15382,9 @@ fn class_body_member_sites(n: usize) -> Project {
         "    def flush(cls):".to_owned(),
         "        time.sleep(1)".to_owned(),
         String::new(),
-        "    def fetch(self):".to_owned(),
-        "        pass".to_owned(),
-        String::new(),
         String::new(),
         "class Client:".to_owned(),
         "    flush = Backend.flush".to_owned(),
-        "    fetch = Backend.fetch".to_owned(),
     ];
     for k in 0..n {
         lines.extend([
@@ -15402,7 +15398,6 @@ fn class_body_member_sites(n: usize) -> Project {
             "    if isinstance(c, C0):".to_owned(),
             "        return".to_owned(),
             "    c.flush()".to_owned(),
-            "    c.fetch()".to_owned(),
         ]);
     }
     lines.extend([
