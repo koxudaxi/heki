@@ -223,15 +223,16 @@ class Store:
             self._discard_index()
 
 
-def logged_by_a_function_defined_first(path: Path) -> str:
-    def log() -> None:
-        print(path)
+def checked_through_its_name(path: str, data: bytes) -> None:
+    def private(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600)
 
-    with open(path, encoding="utf-8") as stream:
-        data = stream.read()
-        log()
-        os.remove(path)
-        return data
+    with open(path, "xb", opener=private) as out:
+        out.write(data)
+        out.flush()
+        with open(out.name, "rb") as check:
+            if not check.read(1):
+                os.remove(path)
 "#;
 
 /// Tests of the platform before a change: those that keep it off Windows, and those that let a
@@ -333,6 +334,24 @@ def any_line(path: Path) -> None:
             seen = seen or bool(line.strip())
         if os.name != "nt" and seen:
             os.remove(path)
+
+
+def posix_by_name(path: Path) -> str:
+    posix = ("linux", "darwin")
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in posix:
+            os.remove(path)
+        return handle.read()
+
+
+def platforms_grown(path: Path, force: bool) -> str:
+    platforms = ["linux", "darwin"]
+    if force:
+        platforms.append("win32")
+    with open(path, encoding="utf-8") as handle:
+        if sys.platform in platforms:
+            os.remove(path)
+        return handle.read()
 "#;
 
 /// The shapes left out, one per function.
@@ -648,17 +667,6 @@ def mapped_through_an_opener(path: str) -> bytes:
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             os.remove(path)
             return data[:]
-
-
-def closed_by_a_function_defined_first(path: Path) -> str:
-    def finish() -> None:
-        stream.close()
-
-    with open(path, encoding="utf-8") as stream:
-        data = stream.read()
-        finish()
-        os.remove(path)
-        return data
 "#;
 
 fn reports(p: &Project) -> Vec<String> {
@@ -695,6 +703,7 @@ fn a_change_of_a_path_a_with_holds_open_is_reported() {
     // attribute keeps open from `__init__`, which the rule does not follow yet, and
     // `compact_while_reading`, whose path reaches the helper as an attribute of a local object.
     let expected = [
+        "pkg/gated.py:114: `platforms_grown` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 112) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/gated.py:73: `posix_or_forced` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 71) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/gated.py:80: `windows_among` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 78) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/gated.py:87: `among_given` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 85) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
@@ -705,7 +714,7 @@ fn a_change_of_a_path_a_with_holds_open_is_reported() {
         "pkg/reported.py:114: `archive` deletes `path` (`pathlib.Path.unlink`) while the handle from `zipfile.ZipFile` (line 112) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:128: `through_two_calls` calls `pkg.reported._drop_twice_removed`, which deletes `path` (`os.remove`), while the handle from `builtins.open` (line 126) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:141: `Store.discard_while_reading` calls `pkg.reported.Store._discard_index`, which deletes `self.root / \"index.json\"` (`os.remove`), while the handle from `builtins.open` (line 139) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
-        "pkg/reported.py:151: `logged_by_a_function_defined_first` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 148) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
+        "pkg/reported.py:153: `checked_through_its_name` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 151) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:20: `delete_while_open` deletes `path` (`os.remove`) while the handle from `builtins.open` (line 16) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:27: `joined` deletes `directory / \"state.json\"` (`os.remove`) while the handle from `builtins.open` (line 25) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",
         "pkg/reported.py:33: `joined_path` deletes `base / \"a\" / \"b.txt\"` (`pathlib.Path.unlink`) while the handle from `pathlib.Path.open` (line 31) holds it open: Windows refuses to rename, replace or delete an open file or a directory above one (`PermissionError`)",

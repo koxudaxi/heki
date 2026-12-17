@@ -282,7 +282,11 @@ impl<'f> PathCx<'_, '_, 'f> {
                     Some(parts) => Step::Below(*recv, parts),
                     None => Step::Base(PathBase::Value(v)),
                 },
-                "fileno" if args.is_empty() => self.handle_path(*recv, v),
+                // An opener may open another file than the name the handle keeps.
+                "fileno" if args.is_empty() => match self.opened_by(*recv) {
+                    Some(holder) if self.opens_other(&holder) => Step::Base(PathBase::Value(v)),
+                    _ => self.handle_path(*recv, v),
+                },
                 // A function read on its module (`os.path.join(base, "x")`).
                 _ if matches!(self.types.get(recv), Some(Val::Ref(_))) => {
                     self.kept_path(v, &inst.kind, args)
@@ -320,7 +324,6 @@ impl<'f> PathCx<'_, '_, 'f> {
             return Step::Base(PathBase::Handle(holder.call));
         }
         (self.slot_value(holder.inst, &holder.holds.path))
-            .filter(|_| !self.opens_other(&holder))
             .map_or(Step::Base(PathBase::Value(v)), Step::Same)
     }
 
@@ -703,24 +706,31 @@ impl<'f> PathCx<'_, '_, 'f> {
             },
             CompareOpKind::In | CompareOpKind::NotIn => match self.platform_value(rhs) {
                 Some(windows) => windows.contains(text(lhs)?),
-                None => self.strings(rhs)?.contains(&self.platform_value(lhs)?),
+                None => {
+                    let windows = self.platform_value(lhs)?;
+                    self.strings(rhs)?.contains(&windows)
+                }
             },
             _ => return None,
         };
         Some(holds == matches!(op, CompareOpKind::Eq | CompareOpKind::In))
     }
 
-    /// The strings of a tuple, list or set display of string literals (`("linux", "darwin")`).
+    /// The strings of a display of string literals: a tuple (`("linux", "darwin")`), also
+    /// through a variable, or a list or a set written in the test itself, which nothing can
+    /// change before it.
     fn strings(&self, v: VarId) -> Option<Vec<&str>> {
-        let v = self.shape.copy_root(v);
-        match &self.shape.inst(v)?.kind {
-            InstKind::AllocBuiltin {
-                kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
-                elems,
-                ..
-            } if self.shape.first_starred(v).is_none() => (elems.iter())
-                .map(|e| self.shape.str_const(self.shape.copy_root(*e)))
-                .collect(),
+        let root = self.shape.copy_root(v);
+        match &self.shape.inst(root)?.kind {
+            InstKind::AllocBuiltin { kind, elems, .. }
+                if (*kind == BuiltinKind::Tuple
+                    || (root == v && matches!(kind, BuiltinKind::List | BuiltinKind::Set)))
+                    && self.shape.first_starred(root).is_none() =>
+            {
+                (elems.iter())
+                    .map(|e| self.shape.str_const(self.shape.copy_root(*e)))
+                    .collect()
+            }
             _ => None,
         }
     }
@@ -861,8 +871,6 @@ impl HandleSteps {
             return steps;
         }
         let handle_of = |v: VarId| handles.get(&px.shape.copy_root(v));
-        let nested_reads =
-            |v: VarId| (f.var_name(v)).is_some_and(|n| f.captured_vars.iter().any(|c| c == n));
         for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
             for (i, inst) in bb.insts.iter().enumerate() {
                 let mut given: Vec<usize> = match &inst.kind {
@@ -874,9 +882,7 @@ impl HandleSteps {
                 for v in InstKind::operands(&inst.kind) {
                     let ks = handle_of(v).into_iter().flatten();
                     let held = |k: usize| Acquisitions::item(&steps.taken, k);
-                    given.extend(
-                        ks.filter(|k| !Self::keeps(&inst.kind, v, held(**k), &nested_reads)),
-                    );
+                    given.extend(ks.filter(|k| !Self::keeps(&inst.kind, v, held(**k))));
                 }
                 let names = rebound(inst);
                 if !names.is_empty() {
@@ -897,13 +903,12 @@ impl HandleSteps {
     /// Whether `kind`, which reads the handle `v` holding `held`, leaves it open: its `with`
     /// entering and leaving it, a copy, a call of one of its methods but `close`, a read of its
     /// `name`, and a loop over it unless that closes it at its end. A call it is handed to, a
-    /// store, a closure capturing it, a copy into a variable a nested scope reads (`nested_reads`:
-    /// a call of that scope, defined before or after, may close it), or another attribute
-    /// (`buffer`, a bound `close`) may close it.
-    fn keeps(kind: &InstKind, v: VarId, held: &Held, nested_reads: &dyn Fn(VarId) -> bool) -> bool {
+    /// store, a closure capturing it, or another attribute (`buffer`, a bound `close`) may close
+    /// it.
+    fn keeps(kind: &InstKind, v: VarId, held: &Held) -> bool {
         match kind {
             InstKind::EnterWith { mgr, .. } | InstKind::ExitWith { mgr, .. } => *mgr == v,
-            InstKind::Copy { dst, .. } => !nested_reads(*dst),
+            InstKind::Copy { .. } => true,
             InstKind::MethodCall { recv, method, .. } => *recv == v && method != "close",
             InstKind::AttrLoad { attr, .. } => attr == "name",
             InstKind::MakeIter { .. } => !held.closes_when_exhausted,
