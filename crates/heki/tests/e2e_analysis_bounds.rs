@@ -609,6 +609,55 @@ fn whether_a_receivers_class_is_established_takes_linear_time() {
     assert_eq!(changes[0]["certainty"], "heuristic");
 }
 
+/// `pairs` classes each with a method `export` that another class binds in its body, and one
+/// such method changing what a cached method of its class returns.
+fn borrowed_methods(pairs: usize) -> String {
+    let mut lines = vec![
+        "from functools import cache".to_owned(),
+        String::new(),
+        String::new(),
+        "class Store:".to_owned(),
+        "    @cache".to_owned(),
+        "    def rows(self, key):".to_owned(),
+        "        return [key]".to_owned(),
+        String::new(),
+        "    def export(self):".to_owned(),
+        "        self.rows(1).append(2)".to_owned(),
+        String::new(),
+        String::new(),
+        "class Live:".to_owned(),
+        "    export = Store.export".to_owned(),
+    ];
+    for i in 0..pairs {
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("class Model{i}:"));
+        lines.push("    def export(self):".to_owned());
+        lines.push("        return self.id".to_owned());
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push(format!("class View{i}:"));
+        lines.push(format!("    export = Model{i}.export"));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Whether another class binds a method is looked up once for each method, among the bindings
+/// of its own class and subclasses, however many classes bind a method of the same name.
+#[test]
+fn methods_other_classes_bind_take_linear_time() {
+    let found = check_linear(2000, |pairs| {
+        let p = Project::new(&format!("bounds_borrowed_methods_{pairs}"));
+        p.write("m.py", &borrowed_methods(pairs));
+        p
+    });
+    let changes: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .collect();
+    assert_eq!(changes.len(), 1, "{found:#?}");
+    assert_eq!(changes[0]["certainty"], "heuristic");
+}
+
 /// A class declaring a `TypeIs` method that `n` subclasses override, and `n` methods of the
 /// base class each testing a value with it on `self`: every definition the call may run is read
 /// for each test.

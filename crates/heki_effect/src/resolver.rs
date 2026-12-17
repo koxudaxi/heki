@@ -143,7 +143,7 @@ struct Indexes {
     returning_names: Metered<FxHashSet<String>, tables::ReturningNames>,
     binding_names: Metered<FxHashSet<String>, tables::BindingNames>,
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
-    taken_members: Metered<FxHashMap<String, Vec<TakenMember>>, tables::TakenMembers>,
+    taken_members: Metered<TakenMembers, tables::TakenMembers>,
     frozen: Metered<FxHashSet<String>, tables::Frozen>,
     built: Metered<FxHashMap<String, Built>, tables::Built>,
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
@@ -5147,10 +5147,11 @@ pub struct ProjectDecls {
     /// (`ClassDecl::named_attrs`): an attribute with another name is no class alias
     /// ([`Self::class_alias`]), without walking any class hierarchy.
     alias_names: Metered<FxHashSet<String>, tables::AliasNames>,
-    /// The methods class bodies bind by reading them off a class (`export = Store.export`,
+    /// The classes whose bodies bind a member they read off a class (`export = Store.export`,
     /// [`NamedAttr::body_member`], [`NamedAttr::body`], [`NamedAttr::body_paths`]), by the name
-    /// read: the classes whose instances may run such a method ([`Self::bound_elsewhere`]).
-    taken_members: Metered<FxHashMap<String, Vec<TakenMember>>, tables::TakenMembers>,
+    /// read and the class it is read off (canonical): their instances may run the method the
+    /// lookup of the name along that class's MRO finds ([`Self::bound_elsewhere`]).
+    taken_members: Metered<TakenMembers, tables::TakenMembers>,
     /// Every project class deriving (transitively) from `TypedDict`.
     typed_dicts: Metered<FxHashSet<String>, tables::TypedDicts>,
     /// Every frozen project class (`Self::transform_builds`).
@@ -6079,7 +6080,7 @@ impl ProjectDecls {
         let mut returning_names = FxHashSet::default();
         let mut binding_names = FxHashSet::default();
         let mut alias_names = FxHashSet::default();
-        let mut taken_members: FxHashMap<String, Vec<TakenMember>> = FxHashMap::default();
+        let mut taken_members = TakenMembers::default();
         let mut pytest_modules: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let plugins = fixtures::plugin_modules(out.modules.values().map(|m| &**m));
         for m in out.modules.values() {
@@ -6099,9 +6100,9 @@ impl ProjectDecls {
                         alias_names.insert(attr.clone());
                     }
                     for (holder, name) in named.taken_members(&m.module_name) {
-                        (taken_members.entry(name.to_owned()).or_default()).push(TakenMember {
+                        let by_holder = taken_members.entry(name.to_owned()).or_default();
+                        (by_holder.entry(out.canonical(&holder)).or_default()).push(TakenMember {
                             binder: fqn.clone(),
-                            holder,
                             by: Asker::of(m.test_module),
                         });
                     }
@@ -6138,6 +6139,14 @@ impl ProjectDecls {
         for subs in (subclasses.values_mut()).chain(pytest_modules.values_mut()) {
             subs.sort();
             subs.dedup();
+        }
+        for binders in taken_members
+            .values_mut()
+            .flat_map(|by_holder| by_holder.values_mut())
+        {
+            binders.sort_by(|a, b| {
+                (&a.binder, a.by == Asker::Tests).cmp(&(&b.binder, b.by == Asker::Tests))
+            });
         }
         self.production_subclasses = (subclasses.iter())
             .filter(|(_, subs)| subs.iter().any(|c| in_tests.contains(c)))
@@ -10810,9 +10819,9 @@ impl ProjectDecls {
 
     /// Whether the body of a project class outside the family of the project class `owner`
     /// (`owner`, its subclasses) binds the method `qualname` of `module` for code `asker` names,
-    /// reading it off a class whose lookup finds it (`export = Store.export`, also wrapped in
-    /// `staticmethod`, [`Self::taken_members`]): the method then runs on instances of a class
-    /// that need not derive from `owner`.
+    /// reading it off a class of that family whose lookup finds it (`export = Store.export`,
+    /// also wrapped in `staticmethod`, [`Self::taken_members`]): the method then runs on
+    /// instances of a class that need not derive from `owner`.
     pub(crate) fn bound_elsewhere(
         &self,
         owner: &str,
@@ -10822,11 +10831,16 @@ impl ProjectDecls {
     ) -> bool {
         let name = mangling::member_name(qualname);
         self.read(|k| k.note(KeyKind::TakenMember, &name));
-        let taken = self.taken_members.get(name.as_ref()).into_iter().flatten();
-        taken.filter(|t| stores::sees(t.by, asker)).any(|t| {
-            let found = self.mro_method(&self.canonical(&t.holder), &name);
-            found.is_some_and(|k| k.module == module && k.qualname == qualname)
-                && !self.mro(&t.binder).iter().any(|c| c == owner)
+        let Some(by_holder) = self.taken_members.get(name.as_ref()) else {
+            return false;
+        };
+        let mut family = std::iter::once(owner.to_owned()).chain(self.subclasses_of(owner, asker));
+        family.any(|holder| {
+            let mut binders = (by_holder.get(&holder).into_iter().flatten())
+                .filter(|t| stores::sees(t.by, asker));
+            binders.any(|t| !self.mro(&t.binder).iter().any(|c| c == owner))
+                && (self.mro_method(&holder, &name))
+                    .is_some_and(|k| k.module == module && k.qualname == qualname)
         })
     }
 
@@ -19027,13 +19041,15 @@ struct SuperLookup {
     rebound: bool,
 }
 
-/// A class whose body binds a method it reads off a class ([`ProjectDecls::taken_members`]).
+/// The classes whose bodies bind a member they read off a class, by the name read and the class
+/// read from ([`ProjectDecls::taken_members`]).
+type TakenMembers = FxHashMap<String, FxHashMap<String, Vec<TakenMember>>>;
+
+/// A class whose body binds a member it reads off a class ([`ProjectDecls::taken_members`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TakenMember {
     /// The class binding it, by fqn.
     binder: String,
-    /// What it reads the method off, by the fqn its module gives it.
-    holder: String,
     /// The code whose runs see the binding: that of a test module, or all code.
     by: Asker,
 }
