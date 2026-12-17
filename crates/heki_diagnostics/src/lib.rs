@@ -2991,9 +2991,12 @@ impl RatchetBaseline {
     /// report keys past their allowance of the same rule and target that `takes` accepts (a
     /// function renamed, a file moved), one site for one, exact sites first where a report needs
     /// exact ones. Entries and reports go in key order. Only the moves of the reports they bring
-    /// within their allowance are returned: another report keeps its regression. Groups never
+    /// within their allowance are returned: another report keeps its regression, and so does a
+    /// report whose sites would come from entries of another group than its own entry's, or of
+    /// two groups, as the written key keeps one group ([`Self::entries_of`]). Group entries never
     /// move. Each entry and report is passed once, so the cost grows with their number.
     pub fn moves(
+        &self,
         cmp: &RatchetComparison,
         gives: &dyn Fn(&BaselineKey) -> bool,
         takes: &dyn Fn(&BaselineKey) -> bool,
@@ -3042,7 +3045,11 @@ impl RatchetBaseline {
                     entries.pop_front();
                 }
             }
-            if count == 0 && exact == 0 {
+            let group = |key: &BaselineKey| self.groups.of.get(key);
+            let own = self.counts.contains_key(&r.key).then(|| group(&r.key));
+            let first = own.unwrap_or_else(|| given.first().and_then(|m| group(&m.entry)));
+            let one_group = given.iter().all(|m| group(&m.entry) == first);
+            if count == 0 && exact == 0 && one_group {
                 out.extend(given);
             }
         }

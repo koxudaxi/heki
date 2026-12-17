@@ -1716,6 +1716,18 @@ impl RunBaseline {
             .docs(Docs::Baselines)
             .into());
         }
+        // The two options change what an existing baseline allows: without one, the first
+        // recording would take every finding.
+        let changing = args.accept_moves || !args.record_contract.is_empty();
+        if let Some(bp) = path.as_ref().filter(|bp| changing && !bp.exists()) {
+            return Err(Problem::new(format!(
+                "`--accept-moves` and `--record-contract` change the baseline `{}`, which does not exist",
+                shown_text(bp)
+            ))
+            .help("restore the baseline, or record a first one with `heki check --update-baseline`")
+            .docs(Docs::Baselines)
+            .into());
+        }
         if args.update_baseline && path.is_none() {
             return Err(
                 Problem::new(format!("{} needs a baseline file", recording(args)))
@@ -1997,12 +2009,12 @@ fn report(
             Some(b) => {
                 let own = b.counts_of(&diags, &key_path);
                 let of_named = named_contract_keys(b, &diags, &key_path, &contracts_of, args);
-                let moves = (args.accept_moves)
-                    .then(|| {
-                        let cmp = b.compare(&own);
-                        RatchetBaseline::moves(&cmp, &decided, &|key| !of_named.contains(key))
-                    })
-                    .unwrap_or_default();
+                let moves = if args.accept_moves {
+                    let cmp = b.compare(&own);
+                    b.moves(&cmp, &decided, &|key| !of_named.contains(key))
+                } else {
+                    Vec::new()
+                };
                 let entries_of = b.entries_of(&diags, &key_path, &own, &moves);
                 (entries_of, b.left_to_own_code(&own), of_named, moves)
             }

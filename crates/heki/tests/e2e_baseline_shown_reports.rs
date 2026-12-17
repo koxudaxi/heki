@@ -301,6 +301,40 @@ fn accepted_moves_give_a_renamed_function_or_moved_file_its_entry_and_group() {
             "shop/legacy/views.py cancel_old shop.models.Order.status legacy",
         ]
     );
+
+    // An entry keeps one group, so the sites of entries in two groups never go to one key: the
+    // two functions merged into one refuse the update.
+    let entry = |path: &str, function: &str, group: &str| {
+        format!(
+            "  {{ rule_code = \"MUT201\", path = \"{path}\", qualname = \"{function}\", \
+             target = \"shop.models.Order.status\", heuristic = 1, contracts = [\"order-status\"], \
+             group = \"{group}\" }},\n"
+        )
+    };
+    p.write(
+        "base.toml",
+        &format!(
+            "version = 8\ngroups = [\n  {{ name = \"helpers\", reason = \"taken out\" }},\n  \
+             {{ name = \"legacy\", reason = \"cancelled before the store\" }},\n]\nentries = [\n{}{}]\n",
+            entry("shop/helpers.py", "cancel", "helpers"),
+            entry("shop/legacy/views.py", "cancel_old", "legacy"),
+        ),
+    );
+    assert_eq!(p.check(&[]).0, 0);
+    let before = p.read("base.toml");
+    std::fs::remove_file(p.dir.join("shop/helpers.py")).unwrap();
+    p.write("shop/legacy/views.py", &two.replace("cancel_old", "cancel_both"));
+    let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains(
+            "note: baseline entry shop/legacy/views.py::cancel_both MUT201 `shop.models.Order.status` \
+             allows 0 site(s), found 2\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("moved:"), "{stderr}");
+    assert_eq!(p.read("base.toml"), before);
 }
 
 /// A new finding that no entry gives a site to refuses the update with `--accept-moves` too, and
@@ -389,6 +423,23 @@ fn a_recorded_contract_adds_only_its_own_findings() {
         ),
         "{stderr}"
     );
+    // Both options change a baseline that exists: without one they record nothing.
+    let recorded = p.read("base.toml");
+    std::fs::remove_file(p.dir.join("base.toml")).unwrap();
+    for option in ["--accept-moves", "--record-contract=order-total"] {
+        let (code, _, stderr) = p.check(&["--update-baseline", option]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.contains(
+                "error: `--accept-moves` and `--record-contract` change the baseline `base.toml`, \
+                 which does not exist\n  = help: restore the baseline, or record a first one with \
+                 `heki check --update-baseline`\n"
+            ),
+            "{stderr}"
+        );
+        assert!(!p.dir.join("base.toml").exists());
+    }
+    p.write("base.toml", &recorded);
     // A new site of the older contract refuses the update.
     p.write("shop/admin.py", &VIEWS.replace("legacy_cancel", "reopen"));
     let before = p.read("base.toml");
