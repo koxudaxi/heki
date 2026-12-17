@@ -2853,12 +2853,12 @@ impl RatchetBaseline {
     /// This baseline upgraded to the reports `diags` of unchanged code, which this heki keys and
     /// finds as its release does, and what changed. An entry that matched nothing and that the
     /// configuration names another way now takes the targets `renamed` gives it
-    /// ([`Self::renamed_pairs`]). A contract entry passes to each report key of its function
-    /// and code naming one of its members, and a report key takes the entries of every member it
-    /// names, where a release joins the members of a site another way and the entries allow the
-    /// sites of each member ([`Self::member_pairs`]). Another entry takes the key of the one report key without an
+    /// ([`Self::renamed_pairs`]). Another takes the key of the one report key without an
     /// allowance that differs from it in exactly one part, its function or its target, in the
-    /// same file ([`Self::upgrade_pairs`]). Each keeps its group. The codes of a family
+    /// same file ([`Self::upgrade_pairs`]). Of the rest, a contract entry passes to the report
+    /// keys of its function and code naming its members, and a report key takes the entries of
+    /// the members it names, where a release joins the members of a site another way and the
+    /// entries allow the sites of each member ([`Self::member_pairs`]). Each keeps its group. The codes of a family
     /// already match as [`Self::compare`] matches them. Every other report past its allowance is
     /// recorded in the group `heki-<this release>`, and the entries that allow more than they
     /// match shrink or go, as `--update-baseline` does. Each entry names the contracts of its
@@ -2878,13 +2878,13 @@ impl RatchetBaseline {
         let mut moved: BTreeMap<BaselineKey, Vec<BaselineKey>> = (renamed.into_iter())
             .map(|(report, entry)| (report, vec![entry]))
             .collect();
-        moved.extend(self.member_pairs(&cmp, &moved, step));
         let pairs = self.upgrade_pairs(&cmp, &moved, step);
         moved.extend(
             pairs
                 .into_iter()
                 .map(|(report, entry)| (report, vec![entry])),
         );
+        moved.extend(self.member_pairs(&cmp, &moved, step));
         let mut supplier = self.suppliers(&own);
         supplier
             .extend((moved.iter()).map(|(report, entries)| (report.clone(), entries[0].clone())));
@@ -2977,14 +2977,15 @@ impl RatchetBaseline {
     }
 
     /// The report keys of `cmp` without an allowance, each with the contract entries of its
-    /// function and code naming one of its members that allow more than they matched: the target
-    /// of a contract report joins the members a site may reach by `|` ([`Reached::name`]), and a
+    /// function and code naming its members that allow more than they matched: the target of a
+    /// contract report joins the members a site may reach by `|` ([`Reached::name`]), and a
     /// release that joins them another way writes one entry as several keys, or several as one.
     /// A report key pairs when such entries name each of its members, and, member by member,
     /// what they allow beyond what they matched covers the sites and the exact ones of every
-    /// such report key naming the member. The first entry supplies the key. The report keys of
-    /// `moved` and their entries are taken already. The entries are looked up by member, never
-    /// found by a scan of every key.
+    /// report key without an allowance naming the member. The report keys take the sites of a
+    /// member from its entries in turn, and each lists the entries it takes sites from, the
+    /// first of which supplies it. The report keys of `moved` and their entries are taken
+    /// already. The entries are looked up by member, never found by a scan of every key.
     fn member_pairs(
         &self,
         cmp: &RatchetComparison,
@@ -2995,19 +2996,20 @@ impl RatchetBaseline {
         let entries = (cmp.stale_entries.iter())
             .filter(|e| !e.key.is_group() && self.contracts.contains_key(&e.key))
             .filter(|e| e.found.count < e.allowed.count && !taken.contains(&e.key));
-        // Per member, what its entries allow beyond what they matched, and the entries.
-        let mut of_member: BTreeMap<MemberOf<'_>, (Tally, Vec<&BaselineKey>)> = BTreeMap::new();
+        // Per member, what its entries allow beyond what they matched, and each entry's sites.
+        let mut of_member: BTreeMap<MemberOf<'_>, (Tally, Vec<(&BaselineKey, u32)>)> =
+            BTreeMap::new();
         for e in entries {
+            let left = e.allowed.beyond(e.found);
             for member in e.key.members_reached() {
-                let (left, entries) = of_member.entry(member).or_default();
-                *left = *left + e.allowed.beyond(e.found);
-                entries.push(&e.key);
+                let (sum, entries) = of_member.entry(member).or_default();
+                *sum = *sum + left;
+                entries.push((&e.key, left.count));
             }
         }
         let reports: Vec<&Regression> = (cmp.regressions.iter())
             .filter(|r| !r.key.is_group() && r.allowed == Tally::default())
             .filter(|r| !moved.contains_key(&r.key))
-            .filter(|r| (r.key.members_reached()).all(|m| of_member.contains_key(&m)))
             .collect();
         let mut needed: BTreeMap<MemberOf<'_>, Tally> = BTreeMap::new();
         for r in &reports {
@@ -3016,17 +3018,35 @@ impl RatchetBaseline {
                 *need = *need + r.found;
             }
         }
-        let covered = |m: &MemberOf<'_>| !of_member[m].0.exceeded_by(needed[m]);
-        (reports.into_iter())
+        let covered = |m: &MemberOf<'_>| {
+            (of_member.get(m)).is_some_and(|(left, _)| !left.exceeded_by(needed[m]))
+        };
+        // Per member, the entry the next site is taken from, and the sites taken from it.
+        let mut next: BTreeMap<MemberOf<'_>, (usize, u32)> = BTreeMap::new();
+        let mut pairs = BTreeMap::new();
+        for r in reports
+            .into_iter()
             .filter(|r| r.key.members_reached().all(|m| covered(&m)))
-            .map(|r| {
-                let entries: BTreeSet<&BaselineKey> = (r.key.members_reached())
-                    .flat_map(|m| of_member[&m].1.iter().copied())
-                    .inspect(|_| step())
-                    .collect();
-                (r.key.clone(), entries.into_iter().cloned().collect())
-            })
-            .collect()
+        {
+            let mut from: BTreeSet<&BaselineKey> = BTreeSet::new();
+            for member in r.key.members_reached() {
+                let entries = &of_member[&member].1;
+                let (at, used) = next.entry(member).or_default();
+                let mut need = r.found.count;
+                while need > 0 {
+                    step();
+                    let (entry, sites) = entries[*at];
+                    from.insert(entry);
+                    let take = need.min(sites - *used);
+                    (need, *used) = (need - take, *used + take);
+                    if *used == sites {
+                        (*at, *used) = (*at + 1, 0);
+                    }
+                }
+            }
+            pairs.insert(r.key.clone(), from.into_iter().cloned().collect());
+        }
+        pairs
     }
 
     /// The report keys of `cmp` without an allowance whose target is one `renamed` gives an
