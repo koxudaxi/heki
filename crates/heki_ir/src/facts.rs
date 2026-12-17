@@ -4486,36 +4486,34 @@ fn dict_displays(
     value: VarId,
 ) -> Option<(Vec<VarId>, Vec<String>)> {
     let mut displays = Vec::new();
-    let next = |v: VarId, out: &mut Vec<VarId>| {
-        if let Def::Phi(block, at) = ix.shape.def(v) {
-            let phi = &ix.f.block(block).phis[at as usize];
-            out.extend(phi.incoming.iter().map(|(_, x)| ix.shape.copy_root(*x)));
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    let next = |v: VarId, out: &mut Vec<VarId>| ix.alias_sources_of(ix.shape.copy_root(v), out);
+    let visit = |v: VarId| {
+        let v = ix.shape.copy_root(v);
+        match (ix.shape.def(v), ix.shape.inst(v).map(|i| &i.kind)) {
+            (Def::Phi(..), _) => Visit::Expand,
+            (_, Some(InstKind::DictLiteral { entries, .. })) => {
+                let literal: Option<Vec<&str>> = (entries.iter())
+                    .map(|entry| match entry {
+                        DictEntry::KeyValue { key, .. } => ix.shape.str_const(*key),
+                        DictEntry::Unpack { .. } => None,
+                    })
+                    .collect();
+                match literal {
+                    Some(own) => {
+                        displays.push(v);
+                        keys.extend(own.into_iter().map(str::to_owned));
+                        Visit::Prune
+                    }
+                    None => Visit::Stop(()),
+                }
+            }
+            _ => Visit::Stop(()),
         }
-    };
-    let visit = |v: VarId| match (ix.shape.def(v), ix.shape.inst(v).map(|i| &i.kind)) {
-        (Def::Phi(..), _) => Visit::Expand,
-        (_, Some(InstKind::DictLiteral { .. })) => {
-            displays.push(v);
-            Visit::Prune
-        }
-        _ => Visit::Stop(()),
     };
     let walked = reach(budget, [ix.shape.copy_root(value)], next, visit);
     if !matches!(walked, Answer::Known(None)) {
         return None;
-    }
-    let mut keys = BTreeSet::new();
-    for display in &displays {
-        let Some(InstKind::DictLiteral { entries, .. }) = ix.shape.inst(*display).map(|i| &i.kind)
-        else {
-            return None;
-        };
-        for entry in entries {
-            let DictEntry::KeyValue { key, .. } = entry else {
-                return None;
-            };
-            keys.insert(ix.shape.str_const(*key)?.to_owned());
-        }
     }
     Some((displays, keys.into_iter().collect()))
 }

@@ -533,6 +533,7 @@ LATER = {"slots": True}
 LATER["init"] = False
 ALIASED = {"slots": True}
 DEFAULTS = ALIASED
+UNPACKED = {**SINGLE}
 
 
 def turn_off():
@@ -578,8 +579,20 @@ class Aliased:
     mark: object = KEEP
 
 
+@dataclass(**UNPACKED)
+class Unpacked:
+    mark: object = KEEP
+
+
 def tests(
-    a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later, g: Aliased
+    a: Conditional,
+    b: Single,
+    c: WithInit,
+    d: Built,
+    e: Changed,
+    f: Later,
+    g: Aliased,
+    h: Unpacked,
 ) -> bool:
     return (
         a.mark is KEEP
@@ -589,11 +602,19 @@ def tests(
         or e.mark is KEEP
         or f.mark is KEEP
         or g.mark is KEEP
+        or h.mark is KEEP
     )
 
 
 def copies(
-    a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later, g: Aliased
+    a: Conditional,
+    b: Single,
+    c: WithInit,
+    d: Built,
+    e: Changed,
+    f: Later,
+    g: Aliased,
+    h: Unpacked,
 ):
     return (
         copy.deepcopy(a),
@@ -603,13 +624,17 @@ def copies(
         copy.deepcopy(e),
         copy.deepcopy(f),
         copy.deepcopy(g),
+        copy.deepcopy(h),
     )
 "#,
     );
     let diags = diagnostics(&p, &[]);
     assert_eq!(
         reported(&diags),
-        vec![("options.py".to_owned(), 78), ("options.py".to_owned(), 79)],
+        vec![
+            ("options.py".to_owned(), 99),
+            ("options.py".to_owned(), 100)
+        ],
         "{diags:#?}"
     );
 }
