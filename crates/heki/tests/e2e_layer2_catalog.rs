@@ -2958,14 +2958,14 @@ async def tp_remote(url):
                 ),
                 (
                     "app/client.py",
-                    "import logging\n\nimport requests\n\nimport app.hooks\n\n\ndef offline(cls):\n    logging.root.debug(\"%s\", cls)\n    app.hooks.install(cls)\n    return cls\n\n\n@offline\nclass Local(requests.Session):\n    pass\n\n\nasync def run(url):\n    return Local().get(url)\n"
+                    "import logging\n\nimport requests\n\nimport app.hooks\n\n\ndef offline(cls):\n    logging.root.debug(\"%s\", cls)\n    logging.getLogger(__name__).debug(\"%s\", cls)\n    app.hooks.install(cls)\n    return cls\n\n\n@offline\nclass Local(requests.Session):\n    pass\n\n\nasync def run(url):\n    return Local().get(url)\n"
                 ),
             ],
             "EFF101",
         ),
         vec![(
             "app/client.py".to_owned(),
-            20,
+            21,
             "EFF101 [heuristic]".to_owned(),
             "run".to_owned(),
             "requests.Session.get".to_owned(),

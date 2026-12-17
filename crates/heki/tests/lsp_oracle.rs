@@ -5802,6 +5802,19 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
             ],
         )
         .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new(
+            "an unsaved edit mounts an adapter heki does not read again",
+            vec![Action::Change("pkg/unfol_mount.py", MOUNT.to_owned())],
+        )
+        .reported(
+            "pkg/unfol_use.py",
+            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
+        ),
+        Step::new(
+            "the helper mounts the library's adapter, saved",
+            vec![save("pkg/unfol_mount.py", &pooled)],
+        )
+        .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
     ]
 }
 

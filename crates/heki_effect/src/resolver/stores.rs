@@ -1111,24 +1111,35 @@ fn with_handed(
     stores.map(Box::new)
 }
 
+/// Most attributes [`named_object`] reads off a module (`app.hooks` reads one).
+const MODULE_PATH_DEPTH: usize = 8;
+
 /// What the variable `v` of the function `shape` names, with no types inferred: a module-level
 /// name, what an import in the function binds, or a member of a project module it names
 /// (`app.hooks` after `import app.hooks`).
 fn named_object(shape: &FnShape<'_>, cx: &TypeCtx<'_>, v: VarId) -> Option<Ty> {
-    match shape.inst(shape.copy_root(v)).map(|i| (&i.kind, i.span)) {
-        Some((InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }, _)) => {
-            Some(cx.global(name))
-        }
-        Some((InstKind::Import { .. }, span)) => cx.import_type(span),
-        Some((InstKind::AttrLoad { obj, attr, .. }, _)) => named_member(shape, cx, *obj, attr),
-        _ => None,
+    // The attributes the chain reads, the last one first, down to the name it starts at.
+    let mut attrs: Vec<&str> = Vec::new();
+    let mut at = shape.inst(shape.copy_root(v))?;
+    for _ in 0..MODULE_PATH_DEPTH {
+        let InstKind::AttrLoad { obj, attr, .. } = &at.kind else {
+            break;
+        };
+        attrs.push(attr);
+        at = shape.inst(shape.copy_root(*obj))?;
     }
+    let start = match &at.kind {
+        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => cx.global(name),
+        InstKind::Import { .. } => cx.import_type(at.span)?,
+        _ => return None,
+    };
+    (attrs.iter().rev()).try_fold(start, |module, attr| module_member(cx, module, attr))
 }
 
-/// The member `name` of the project module the variable `module` names ([`named_object`]).
-fn named_member(shape: &FnShape<'_>, cx: &TypeCtx<'_>, module: VarId, name: &str) -> Option<Ty> {
-    match named_object(shape, cx, module) {
-        Some(Ty::Ref(m)) if cx.project.module(&m).is_some() => Some(Ty::Ref(format!("{m}.{name}"))),
+/// The member `name` of the project module `module` names.
+fn module_member(cx: &TypeCtx<'_>, module: Ty, name: &str) -> Option<Ty> {
+    match module {
+        Ty::Ref(m) if cx.project.module(&m).is_some() => Some(Ty::Ref(format!("{m}.{name}"))),
         _ => None,
     }
 }
@@ -1180,7 +1191,8 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> BTreeSet<(String,
             }
             let callee = match callee {
                 HelperCallee::Named(v) => named_object(&shape, cx, v),
-                HelperCallee::Member(module, method) => named_member(&shape, cx, module, method),
+                HelperCallee::Member(module, method) => (named_object(&shape, cx, module))
+                    .and_then(|module| module_member(cx, module, method)),
             };
             let Some(Ty::Ref(callee)) = callee else {
                 continue;
