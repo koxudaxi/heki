@@ -602,11 +602,21 @@ fn distinct_last_names(
     // Every access of an unknown class is tried against each pattern, and many targets share a
     // last name (`_[!_]*` of each class whose private members a contract owns): each name is
     // kept once.
+    // A bad glob is named by its whole entry, as the contract's rule names it.
     let mut seen = FxHashSet::default();
     targets
-        .map(|t| last_name(t.as_ref()).to_owned())
-        .filter(|name| seen.insert(name.clone()))
-        .map(|name| MemberPattern::new(&name, None, &ContractClasses::default(), context))
+        .map(|t| (last_name(t.as_ref()).to_owned(), t))
+        .filter(|(name, _)| seen.insert(name.clone()))
+        .map(|(name, entry)| {
+            match MemberPattern::new(&name, None, &ContractClasses::default(), context) {
+                Err(RuleConfigError::Glob { context, cause, .. }) => Err(RuleConfigError::Glob {
+                    pattern: entry.as_ref().to_owned(),
+                    context,
+                    cause,
+                }),
+                pattern => pattern,
+            }
+        })
         .collect()
 }
 

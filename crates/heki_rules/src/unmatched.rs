@@ -31,7 +31,8 @@ use crate::{
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
+    AccessKind, ContractClass, FileSummary, FuncKey, ProjectDecls, ReadKind, Unresolved,
+    resolver::FromImport,
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
@@ -752,6 +753,8 @@ struct ProjectNames<'a> {
     /// The modules of the analyzed files and the packages holding them, namespace packages
     /// included: what a module pattern may name.
     modules: FxHashSet<&'a str>,
+    /// The packages whose `__init__.py` holds no code ([`holds_no_code`]).
+    empty_packages: FxHashSet<&'a str>,
     /// The top-level modules outside the project heki knows the analyzed files to use: those
     /// their module-level imports name.
     imported_outside: FxHashSet<&'a str>,
@@ -946,10 +949,15 @@ impl<'a> ProjectNames<'a> {
             .map(|fqn| top_level(fqn))
             .filter(|m| !project_modules.contains(m))
             .collect();
+        let empty_packages = (cx.index.files.values())
+            .filter(|f| f.decls.is_package && holds_no_code(f))
+            .map(|f| f.module_name.as_str())
+            .collect();
         let definitions = defined.len() + classes.len();
         Self {
             project_modules,
             modules,
+            empty_packages,
             imported_outside,
             outside_calls,
             outside_reads,
@@ -1101,6 +1109,35 @@ impl<'a> ProjectNames<'a> {
             .into_iter()
             .flatten())
         .any(|&at| pattern.name().is_match(&self.functions[at].module))
+    }
+
+    /// What an entry naming the module's own code names none of when it names only a package
+    /// whose `__init__.py` holds no code ([`Self::empty_packages`]), written out without a glob
+    /// and naming no function or class of that name: it leaves out the modules below the
+    /// package, so it guards or allows nothing.
+    fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
+        if has_glob_syntax(entry) || entry.contains(':') || !self.empty_packages.contains(entry) {
+            return None;
+        }
+        let last = last_name(entry);
+        let defines = (self.functions_by_last.get(last).into_iter().flatten())
+            .any(|k| k.fqn() == entry)
+            || self.classes.ending_in(last).any(|c| c.fqn == entry);
+        if defines {
+            return None;
+        }
+        let below = format!("{entry}.");
+        let hint = if self.modules.iter().any(|m| m.starts_with(&below)) {
+            format!(": `{entry}.*` names the package and the modules below it")
+        } else {
+            String::new()
+        };
+        Some(Missing {
+            selection: Some(format!(
+                "names only the package `{entry}`, whose `__init__.py` holds no code{hint}"
+            )),
+            ..Missing::new("module".to_owned(), Vec::new())
+        })
     }
 
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
@@ -1733,6 +1770,17 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(context, entry)? => return names.only_called(context, entry),
+        Shape::Module | Shape::Definition(Definition::Scope)
+            if let Some(missing) = names.names_only_empty_package(entry) =>
+        {
+            return Ok(Some(missing));
+        }
+        Shape::Definition(Definition::Function)
+            if lists_code(context)
+                && let Some(missing) = names.names_only_empty_package(entry) =>
+        {
+            return Ok(Some(missing));
+        }
         Shape::Attribute
             if let Some(form) = namespace_form(entry, |m| cx.decls.module(m).is_some()) =>
         {
@@ -1884,6 +1932,23 @@ fn judge_producer<'a>(
 /// files or a package holding one, as `import` finds a namespace package too, or, where the list
 /// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
 /// the import of it reads it, or a glob of the names of one.
+/// Whether the module of `file` holds no code: it binds no name and imports none (under
+/// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
+/// one holding a docstring or comments, does. A module heki could not read may hold any.
+fn holds_no_code(file: &FileSummary) -> bool {
+    let d = &file.decls;
+    !d.unread
+        && d.imports.is_empty()
+        && d.type_checking_imports.is_empty()
+        && d.star_imports.is_none()
+        && d.aliases.is_empty()
+        && d.classes.is_empty()
+        && d.functions.is_empty()
+        && d.unknown_globals.is_empty()
+        && file.call_sites.is_empty()
+        && (file.functions.values()).all(|s| s.direct_exec_effects.is_empty())
+}
+
 fn judge_module(
     cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,

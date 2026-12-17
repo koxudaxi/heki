@@ -1133,7 +1133,7 @@ fn fresh_objects_and_unresolved_take_known_values_only() {
     assert_eq!(code, 2);
     assert!(
         stderr.contains(
-            "unknown `unresolved` value `yes` in write-owners `s` (expected `ignore`, `report`, or `unique`)"
+            "unknown `unresolved` value `yes` in write-owners `s` (expected `unique`, `ignore`, or `report`)"
         ),
         "{stderr}"
     );
@@ -2644,8 +2644,8 @@ fn strict_modes_report_the_reads_and_calls_heki_cannot_tie_to_a_class() {
         d(u, 56, "MUT204", "swap_typed", "DataType.replace_reference"),
         d(u, 69, "MUT204", "narrowed", "DataType.replace_reference"),
     ];
-    // Off by default: the typed rules alone.
-    let p = strict_access_project("strict_access_off", "");
+    // `"ignore"`: the typed rules alone.
+    let p = strict_access_project("strict_access_off", "unresolved = \"ignore\"\n");
     assert_eq!(found(&diagnostics(&p, &[])), typed);
     let p = strict_access_project("strict_access_on", "unresolved = \"report\"\n");
     let diags = diagnostics(&p, &[]);
@@ -2697,15 +2697,16 @@ fn strict_modes_report_the_reads_and_calls_heki_cannot_tie_to_a_class() {
     // `unique`: `Other` has `children` and `replace_reference` too, so an object of unknown
     // class may be an `Other`. Only the read whose caller binds a `Reference` stays reported.
     let p = strict_access_project("strict_access_unique", "unresolved = \"unique\"\n");
-    assert_eq!(
-        found(&diagnostics(&p, &[])),
-        vec![
-            typed[0].clone(),
-            d(u, 31, "MUT206", "kids_handed", "children"),
-            typed[1].clone(),
-            typed[2].clone(),
-        ]
-    );
+    let unique = vec![
+        typed[0].clone(),
+        d(u, 31, "MUT206", "kids_handed", "children"),
+        typed[1].clone(),
+        typed[2].clone(),
+    ];
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
+    // `unique` is the default.
+    let p = strict_access_project("strict_access_default", "");
+    assert_eq!(found(&diagnostics(&p, &[])), unique);
 }
 
 const UNIQUE_MODEL: &str = r#"from typing import Protocol, TypedDict
@@ -3012,7 +3013,7 @@ fn strict_reads_and_calls_honor_the_contract_scopes_and_values() {
         assert_eq!(code, 2, "{stdout}{stderr}");
         assert!(
             stderr.contains(&format!(
-                "unknown `unresolved` value `maybe` in {section} `{contract}` (expected `ignore`, `report`, or `unique`)"
+                "unknown `unresolved` value `maybe` in {section} `{contract}` (expected `unique`, `ignore`, or `report`)"
             )),
             "{stderr}"
         );
@@ -4962,7 +4963,8 @@ fn class_vars_project(name: &str, extra: &str) -> Project {
 }
 
 /// A store of a class variable through the class (`Node.LIMIT = 4`) is judged as a write by the
-/// targets that name it: outside their allowed writers it is reported.
+/// targets that name it: outside their allowed writers it is reported. On an object of unknown
+/// class, `LIMIT`, which only `Node` has, is reported by `MUT205`.
 #[test]
 fn a_class_variable_store_is_a_write_of_the_targets_naming_it() {
     let limits = "\n[[tool.heki.write-owners]]\n\
@@ -4975,13 +4977,16 @@ fn a_class_variable_store_is_a_write_of_the_targets_naming_it() {
         .collect();
     assert_eq!(
         limit,
-        vec![d(
-            "pkg/graph.py",
-            41,
-            "MUT201",
-            "outsider",
-            "pkg.graph.Node.LIMIT"
-        )]
+        vec![
+            d(
+                "pkg/graph.py",
+                41,
+                "MUT201",
+                "outsider",
+                "pkg.graph.Node.LIMIT"
+            ),
+            d("pkg/graph.py", 47, "MUT205", "untyped", "LIMIT"),
+        ]
     );
     assert_eq!(
         message_at(&diags, "pkg/graph.py", 41),

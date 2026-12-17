@@ -1715,6 +1715,27 @@ missing-direct-dependency = "error"
   shrink. `heki baseline upgrade` removes it ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)).
 - `IMP302` still reports a distribution declared only in extras, which ty accepts.
 
+### From heki 0.33 and earlier
+
+Two contract defaults changed, so a configuration can report more than before:
+
+- A `write-owners`, `read-owners`, or `call-owners` table without `unresolved` takes `"unique"`:
+  an access on an object of unknown class of a name only the targets' project classes have is
+  reported (`MUT205`, `MUT206`, `MUT207`), and a function some code hands on as a value is
+  judged as if it had no callers ([Names other classes
+  have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `"unique"` no longer matches a target
+  that no project class has (a member of a class outside the project, a name of a module) by its
+  name: only `"report"` does. `heki baseline upgrade` records the new reports. To keep the old
+  behaviour, write `unresolved = "ignore"` in the table, or in its `<kind>-defaults` table
+  ([Defaults for the tables of a kind](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind)).
+- In a run over the whole project, an entry of `targets`, `scopes`, `importers`, or `producers`
+  that names nothing is an error, which fails the run: rename it after the code it guards, or
+  remove it. `lint.unmatched-contract-entries = "warning"` keeps every such entry a warning
+  ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
+- An entry naming only a package whose `__init__.py` holds no code (`importers = ["pkg.plugins"]`
+  over an empty `pkg/plugins/__init__.py`) names nothing: it never named the modules below the
+  package. `pkg.plugins.*` names the package and those modules.
+
 ## Effect snapshots (`MUT103`)
 
 For a library, a change in what a public function *does* is worth reviewing even when no rule
@@ -2849,7 +2870,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 | Nobody changes a shared value that a producer returns | `readonly-returns` | [`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/) | heuristic, contract |
 | Every change of an attribute is followed by a call that announces it | `invalidation` | [`MUT208`](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | heuristic, contract |
 
-The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. Set `unresolved = "report"` in the contract to get it, or `"unique"`, which `heki recommend` writes, to leave out the names other project classes have too, and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). A contract that sets it while its rule does not run (not in `select`, or in `ignore`) makes `heki check` warn, naming the code to select.
+The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. By default (`unresolved = "unique"`) it leaves out the names other project classes have too, the names of targets no project class has (a member of a class outside the project), and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `unresolved = "report"` reports those too, and `"ignore"` none. A contract that sets `"unique"` or `"report"` while its rule does not run (not in `select`, or in `ignore`) makes `heki check` warn, naming the code to select.
 
 A contract rule is on as soon as a contract table exists. Its reports fail the run unless the table sets `fail = false`. Record today's findings in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so only new breaks fail.
 A contract that lists every allowed site itself can keep its reports out of the baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
@@ -4296,7 +4317,12 @@ private names included.
 
 An `*-owners` contract protects its `targets` and lists who may touch them, by an `allowed-*` list
 of the functions that may (every other access is reported) or a `forbidden-*` list of those that
-may not ([Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions)). A
+may not ([Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions)). It
+also reports an access of a target's name on an object of unknown class (an unannotated parameter,
+`Any`). When another project class has a member of that name, or the target is a member of a class
+outside the project, it reports such an access only where a caller passes an instance of a
+target's class (`unresolved = "unique"`, [Names other classes
+have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). A
 `*-boundaries` contract is drawn around the code it names (`scopes`, `importers`) and lists what
 that code must not reach or import. A list that several contracts share goes into a
 [named group](https://heki.koxudaxi.dev/contracts/governance/#named-groups).
@@ -4385,7 +4411,7 @@ unresolved = "report"
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, and `allowed-protocols` that allowed no write. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/). `"unique"` reports a write of an attribute name on an object of unknown class only when no project class outside the targets' classes has the name, and a name no target names only when a class it would be new to has it ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/). `"unique"` reports a write of an attribute name on an object of unknown class only when the name is one of the targets' project classes and no project class outside them has it, and a name no target names only when a class it would be new to has it ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob (`Context._*`) matches on an object of unknown class only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [Where an access is judged](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report). |
 | `allowed-protocols` | `[]` | Project protocols, as [selector tables](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report). |
@@ -4427,11 +4453,15 @@ These are allowed without an entry:
 - a write in a helper that only allowed code calls, private or not
   ([Where an access is judged](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged)).
 
+These are reported under `MUT205` by default (`unresolved = "unique"`):
+
+- a write on an object of unknown class, such as an unannotated parameter no caller types, of a
+  name no project class outside the targets' classes has, and a write of a name computed at run
+  time (`setattr(order, name, v)`). `unresolved = "ignore"` leaves them out, and `"report"` also
+  reports a write of a name other classes have ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
+
 These are not seen by default:
 
-- a write on an object of unknown class, such as an unannotated parameter no caller types, and a
-  write of a name computed at run time (`setattr(order, name, v)`). `unresolved = "report"`
-  reports them under `MUT205`.
 - a change in place of an item of a target that a property returns (`order.opts.append(1)` with
   `opts` returning `self.data["options"]`), which no setting reports. A property returning the
   target itself (`return self.data`) is followed.
@@ -4776,7 +4806,7 @@ typed with it included (see [How contracts report](https://heki.koxudaxi.dev/con
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, and `allowed-protocols` that allowed no read. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/). `"unique"` reports a read of a name another project class has too only where a caller binds the object to an instance of a target's class ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/). `"unique"` reports a read of a name another project class has too, or one no class of the targets has, only where a caller binds the object to an instance of a target's class ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
 | `allowed-protocols` | `[]` | As in `write-owners`, for a read or a call through the protocol. |
@@ -4802,11 +4832,13 @@ These are allowed without an entry:
 - the class's own initialization through `self`, as for `write-owners`.
 - a read in a helper that only allowed code calls, private or not.
 
+A read through a parameter without a project-class annotation is reported under `MUT206` by
+default (`unresolved = "unique"`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)), unless every caller binds
+the parameter to an instance of a project class outside the targets' classes.
+`unresolved = "ignore"` leaves it out.
+
 These are not seen by default:
 
-- a read through a parameter without a project-class annotation. `unresolved = "report"` reports
-  it under `MUT206`, unless every caller binds the parameter to an instance of a project class
-  outside the targets' classes.
 - a name loaded only to be called (`api.run()`). That is a call, which `call-owners` judges.
 
 ## `call-owners`
@@ -4833,7 +4865,7 @@ The call side of `write-owners`.
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, and `allowed-protocols` that allowed no call. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
-| `unresolved` | `"ignore"` | `"ignore"`, `"report"`, or `"unique"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). `"unique"` reports a call of a name another project class has too only where a caller binds the receiver to an instance of a target's class ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
+| `unresolved` | `"unique"` | `"unique"`, `"ignore"`, or `"report"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). `"unique"` reports a call of a name another project class has too, or of a target that is no method of a project class (a function, a method outside the project), only where a caller binds the receiver to an instance of a target's class ([below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `"ignore"` reports none of them. A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"all"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`, as in `write-owners`. |
@@ -4865,7 +4897,10 @@ These are not seen by default:
   `field(default_factory=Rule)`). `references = "calls"` counts them.
 - a class statement naming a class target among its bases (`references = "calls-and-bases"`), and
   any other use of a target's value, such as `isinstance(x, Keys)` (`references = "all"`).
-- a call on an object of unknown class. `unresolved = "report"` reports it under `MUT207`.
+- a call on an object of unknown class of a name another project class has too, unless a caller
+  binds the receiver to an instance of a target's class. `unresolved = "report"` reports it under
+  `MUT207`, which reports the other calls on an object of unknown class by default
+  (`unresolved = "unique"`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
 - the values a call passes. A [project test](https://heki.koxudaxi.dev/contracts/project-checks/) checks them.
 
 ### Selector tables as targets
@@ -5116,7 +5151,9 @@ forbidden-readers = ["pkg.parser.*"]
 - Only a call or a read heki resolves counts: a name of unknown origin, or an attribute read by
   name (`getattr(sys, name)`), is not reported. With `unresolved = "report"`, an `<external>`
   entry matches nothing on an object of unknown class. A written last name (`sys._getframe`)
-  matches its name there, as any target's last name does.
+  matches its name there, as any target's last name does. With `"unique"`, the default, a target
+  outside the project matches nothing there: that no project class has the name says nothing of
+  the classes of other libraries.
 - The rest of the contract applies as for project targets: the allowed and forbidden functions,
   `attribution`, and the reports of private helpers at their callers. A
   class's own initialization and `own-receiver` allow none of these accesses: an outside symbol
@@ -5159,14 +5196,14 @@ is that base's API, which any object may have: with `targets = ["Context._*"]` a
 A name a target matches on an object of unknown class may also be the name of another project
 class's member: `_entries` of a `Cache` target and of an `Index`, or `reset` of many classes. With
 `unresolved = "report"`, such an access is reported whichever class the object is of. With
-`unresolved = "unique"`, it is reported only when no project class outside the classes of the
-targets it matches has the name, counting the names the classes have as globs count them above:
+`unresolved = "unique"`, the default, it is reported only when no project class outside the
+classes of the targets it matches has the name, counting the names the classes have as globs
+count them above:
 
 ```toml
 [[tool.heki.read-owners]]
 targets = ["app.cache.Cache._entries"]
 allowed-readers = ["app.cache.Cache.*"]
-unresolved = "unique"
 ```
 
 ```python
@@ -5191,6 +5228,11 @@ def cache_size(cache: Cache) -> int:
   reported.
 - A target naming no class (`reset` among the `call-owners` targets) names the method of every
   class, so no class is outside it, and its calls are reported as with `"report"`.
+- A target that no project class has, a member of a class outside the project
+  (`sqlite3.Connection.commit`), a name of a module (`pkg.api.run`), or a function, matches only
+  where a path of callers binds the object to an instance of a target's class: that no project
+  class has the name says nothing of the classes of other libraries, so an untyped
+  `session.commit()` is no call of `sqlite3.Connection.commit`. `"report"` matches it by name.
 - Protocols and `TypedDict` classes have no members here: a name they declare is the API of the
   classes that implement them.
 
@@ -6607,14 +6649,16 @@ baseline = "never"
 ## Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
-contract silent. `heki check` warns about each such entry, once per kind, key, and text, naming
+contract silent. `heki check` reports each such entry, once per kind, key, and text, naming
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
-[`heki recommend`](https://heki.koxudaxi.dev/recommend/) lists them:
+[`heki recommend`](https://heki.koxudaxi.dev/recommend/) lists them. An entry of what a contract guards or confines,
+its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
+of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning:
 
 ```console
 $ heki check
-warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
+error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-caches` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field._type_cache` exists
 ```
 
 - Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`, and
@@ -6625,16 +6669,16 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   rules run, as the passed-to table it names would be in `scopes`, but by the lambdas alone, as
   it types no function (`names no lambda passed there`). The warning is at the table: `` `lambda-parameters` table `{ passed-to = "pkg.passes.PassSpek", parameter = "when" }`
   (at pyproject.toml:12) names no class, function, or method in the analyzed files ``.
-- A [selector table](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables) is judged as a whole. It warns when the table
+- A [selector table](https://heki.koxudaxi.dev/contracts/advanced/#selector-tables) is judged as a whole. It is reported when the table
   selects no class, naming the first key that leaves none (selects no class: `modules` names
   12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
   whether the decorator marks classes outside the keys before it, decorates nothing, or names
-  nothing in its project module. It also warns when an `exclude` entry removes nothing of the
+  nothing in its project module. It is also reported when an `exclude` entry removes nothing of the
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
-- A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) is judged as a whole in the same way: it warns
-  when the table selects no function, naming the first key that leaves none, when an `exclude`
+- A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) is judged as a whole in the same way: it is
+  reported when the table selects no function, naming the first key that leaves none, when an `exclude`
   entry removes nothing of the selection, and when `exclude` removes all of it.
-- An [attribute table](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) warns when its `classes` selects no class (a
+- An [attribute table](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) is reported when its `classes` selects no class (a
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
@@ -6676,11 +6720,11 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   files leaves out.
 - Braces are taken first. A `{...}` group without an empty alternative lists names, each judged
   on its own: `pkg.store.Base.{a,c}` is `pkg.store.Base.a` and `pkg.store.Base.c`, and the
-  warning lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
+  report lists those that name nothing (`pkg.store.Base.c` when the class has no `c`), in one
   line for each kind of name they name none of (no class, no attribute of a class). The
   `attributes` glob of a selector table is judged the same way: `attributes = "{default,typo}"`
-  warns about `typo` when no class the table selects has a member it names. An entry of a list
-  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` warns about the
+  reports `typo` when no class the table selects has a member it names. An entry of a list
+  of `attributes` is an entry of its own: `attributes = ["default", "typo"]` reports the
   table naming `typo`. A group
   with an empty alternative is one name with its extensions, which names something when
   one of them does: `pkg.run.outer{,_v2}` when `outer` or `outer_v2` does.
@@ -6729,12 +6773,20 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large
   module only the first get names. Every entry is still reported.
+- A module name in a list of code (`importers`, `scopes`, an allowed or forbidden list of
+  functions) names the module's own code, not the modules below it. An entry naming only a
+  package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
+  it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
+  no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
+  and the modules below it.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
-- The warnings do not fail the run. With `unmatched-contract-entries = "error"` they are errors,
-  which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
-  hide them.
+- An entry of `targets`, `scopes`, `importers`, or `producers` is an error when it names nothing
+  wholly or in part (a name of its `{...}` group, an `exclude` entry of its table). The warnings
+  do not fail the run. With `unmatched-contract-entries = "error"` every entry is an error, with
+  `"warning"` every entry a warning, and `"ignore"` turns them off. A suppression comment or a
+  baseline does not hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python
   files below the project root (`heki check pkg/stores`) would find unmatched the entries naming
   code in the others, and a run over some paths that cannot tell (the count of the files below
@@ -6850,7 +6902,7 @@ gives every key with its default and the cases it covers.
 
 | Key | Kinds | Default | What it changes |
 | --- | ----- | ------- | --------------- |
-| `unresolved` | owners, `effect-boundaries`, `import-boundaries` | `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply)). The owners also take `"unique"` ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`; an owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select; an `effect-boundaries` contract reports through `EFF201` itself. |
+| `unresolved` | owners: `"unique"`, boundaries: `"ignore"` | `"report"` also reports the accesses heki cannot tie to a class or a module ([below](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply)). The owners also take `"unique"`, their default, which leaves out the names other project classes have too ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). The reports come from `MUT205`, `MUT206`, `MUT207`, and `IMP202`. An owner or `import-boundaries` contract that sets `"report"` (or `"unique"`) while that rule does not run makes `heki check` warn, naming the code to select. An `effect-boundaries` contract reports through `EFF201` itself. |
 | `attribution` | owners | `"call-graph"` | Which function an access is judged in ([Where an access is judged](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged)). |
 | `own-receiver` | owners | `"report"` | `"allow"` allows an access through the method's own `self`, `cls`, or `super()` ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
 | `allowed-protocols` | owners | `[]` | Project protocols. An access through a value annotated with one of them is allowed ([How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report)). |
@@ -6884,7 +6936,7 @@ These three settings change what a contract reports more than their names sugges
 | ------- | ------- | --------------- |
 | [`attribution = "lexical"`](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function, so each helper needs an entry of its own. |
 | [`passed-to = "pkg.passes.PassSpec"`](https://heki.koxudaxi.dev/contracts/effects/#functions-and-lambdas-a-call-passes) | none | A passed-to table in `scopes` names the callable where it is defined, and selects what its calls pass to the parameter in every module of the project, functions and lambdas alike, with no filter on the other arguments. |
-| [`unresolved = "report"`](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. An ownership contract also takes `"unique"`, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. |
+| [`unresolved = "report"`](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply) | owners: `"unique"`, boundaries: `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. A boundary does not report these accesses by default. An ownership contract does, with `"unique"`, its default, which leaves out an access of a name another project class has too unless a caller binds the object to an instance of a target's class. `"ignore"` leaves out all of them. |
 
 ## How contracts apply
 
@@ -6995,8 +7047,8 @@ These three settings change what a contract reports more than their names sugges
   an unknown value of `forbid`,
   `fresh-objects`, `unresolved`, `references`, `attribution`, `own-receiver`, `type-checking`,
   or `reach`.
-- With `unresolved = "report"`, a contract also reports the accesses it cannot tie to a class,
-  each under its own rule (`MUT205` writes, `MUT206` reads, `MUT207` calls): an attribute or
+- With `unresolved = "report"` (and `"unique"`, the default of the owner contracts), a contract
+  also reports the accesses it cannot tie to a class, each under its own rule (`MUT205` writes, `MUT206` reads, `MUT207` calls): an attribute or
   method named like a target, accessed on an object of unknown class (an unannotated parameter,
   a loop variable, an untyped call result, `Any`, a protocol whose implementations heki cannot
   list). A baseline counts them apart from the violations the typed rules prove. An owner
@@ -7004,10 +7056,11 @@ These three settings change what a contract reports more than their names sugges
   attribute, an argument, a return: `HANDLERS = [helper]`, `REQUIRE = staticmethod(helper)`)
   in that function, as if it had no callers: such a function has callers heki does not see, so
   its allowed callers do not allow what it does.
-- With `unresolved = "unique"`, a `write-owners`, `read-owners`, or `call-owners` contract
-  reports such an access only when no project class outside the targets' classes has the name,
-  or where a caller binds the object to an instance of a target's class: see [Names other
-  classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have).
+- With `unresolved = "unique"`, the default of a `write-owners`, `read-owners`, or
+  `call-owners` contract, it reports such an access only when the name is one of the targets'
+  project classes and no project class outside them has it, or where a caller binds the object
+  to an instance of a target's class: see [Names other classes
+  have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have). `unresolved = "ignore"` reports none of them.
 - An attribute named through a string (`setattr`, `getattr`, `__dict__`, `vars`) is followed
   when the string is a constant: see [Dynamic names](https://heki.koxudaxi.dev/scope/#dynamic-names).
 
@@ -8448,17 +8501,18 @@ analysis, which has the facts of the contracts it declares.
 
 Medium candidates are in the block too, an ownership one with `unresolved = "ignore"`: heki may
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
-that the rule of such accesses would report. A high one sets `unresolved = "unique"`, unless the
-configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays ignored, so the entry
-sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
+that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
+default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
+value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
+ignored, so the entry sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block, whatever their confidence (the block sets `unresolved = "unique"` only
-when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
+`scopes`) are one block, whatever their confidence (the block takes `unresolved = "unique"` only
+when every candidate in it does, and sets `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
@@ -9120,7 +9174,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
 | `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
-| `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
+| `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `set-order-output-warnings` | `false` | `true`: [`EFF112`](https://heki.koxudaxi.dev/rules/set-order-output/) also counts the text of `warnings.warn` as an output, as it counts the message of a raised exception: a warning built from a set's order is reported where it is written. |
 | `baseline-exact` | `false` | `true`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). |
@@ -9765,9 +9819,9 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT202 | [readonly-return-mutation](https://heki.koxudaxi.dev/rules/readonly-return-mutation/) | Mutating a shared object returned by a declared `readonly-returns` producer, directly or through the functions that return it. | ≈ 📜 |
 | MUT203 | [read-owner-violation](https://heki.koxudaxi.dev/rules/read-owner-violation/) | Reading a guarded attribute (directly, via alias, `getattr`, or `__dict__`) outside declared `read-owners`. | ≈ 📜 |
 | MUT204 | [call-owner-violation](https://heki.koxudaxi.dev/rules/call-owner-violation/) | Calling a guarded function or method, or constructing a guarded class (directly, via a bound method, `getattr`, or a helper), outside declared `call-owners`. | ≈ 📜 |
-| MUT205 | [unresolved-guarded-write](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/) | Strict mode of a `write-owners` contract (`unresolved = "report"` or `"unique"`): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class. | ≈ 📜 |
-| MUT206 | [unresolved-guarded-read](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/) | Strict mode of a `read-owners` contract (`unresolved = "report"` or `"unique"`): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
-| MUT207 | [unresolved-guarded-call](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/) | Strict mode of a `call-owners` contract (`unresolved = "report"` or `"unique"`): calling a method named like a target on an object of unknown class. | ≈ 📜 |
+| MUT205 | [unresolved-guarded-write](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/) | Strict mode of a `write-owners` contract (`unresolved`, `"unique"` by default): writing an attribute named like a target on an object of unknown class, or a computed attribute name on a guarded class. | ≈ 📜 |
+| MUT206 | [unresolved-guarded-read](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/) | Strict mode of a `read-owners` contract (`unresolved`, `"unique"` by default): reading an attribute named like a target on an object of unknown class. | ≈ 📜 |
+| MUT207 | [unresolved-guarded-call](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/) | Strict mode of a `call-owners` contract (`unresolved`, `"unique"` by default): calling a method named like a target on an object of unknown class. | ≈ 📜 |
 | MUT208 | [write-without-invalidation](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | Writing a declared `invalidation` target (directly, via alias, or via helper) without reaching one of its invalidators on every path to the function's return. | ≈ 📜 |
 
 ## Execution Effects (EFF)
@@ -12392,28 +12446,31 @@ Missed findings close as heki learns more:
   (`return self.data["options"]`), and every class the object may be runs it. A
   `cached_property` hands out
   nothing: what the instance keeps can be replaced.
-- A `write-owners` contract with `unresolved = "report"` reports the writes heki cannot tie to a
-  class ([`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/)). With `"unique"` it leaves out a write of
-  a name a project class outside the targets' classes has too, and of a name no target names
-  that no class it would be new to has
+- A `write-owners` contract reports the writes heki cannot tie to a class
+  ([`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/)). With `unresolved = "unique"`, the default, it
+  leaves out a write of a name a project class outside the targets' classes has too, of a target
+  no project class has, and of a name no target names that no class it would be new to has
   ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)).
+  `"report"` reports them too, and `"ignore"` none.
 - A private helper hands its accesses to the callers heki sees. A helper some code also hands on
   as a value (a table, a class attribute, an argument) has callers heki does not see: an owner
-  contract with `unresolved = "report"` or `"unique"` judges it as if it had no callers, and one
-  without lets its callers decide.
+  contract judges it as if it had no callers, and one with `unresolved = "ignore"` lets its
+  callers decide.
 - An effect boundary is silent where heki cannot see: a call it cannot resolve, or a write on an
   object of unknown class, in a scope's reach. With `unresolved = "report"` it reports them
   (`EFF201`).
 
 ### Objects without a known class
 
-- Reads and writes through `Any` or unannotated parameters are not tied to a class, so contracts
-  on that class do not see them. A contract with `unresolved = "report"` reports them by name:
+- Reads and writes through `Any` or unannotated parameters are not tied to a class, so the typed
+  rules of a contract on that class do not see them. An owner contract reports them by name:
   writes under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/), reads under
   [`MUT206`](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/), and method calls under
-  [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). With `"unique"`, a read or call of a name a
-  project class outside the targets' classes has too is reported only where a caller passes an
-  instance of a target's class, and a write of one by `MUT201` at that caller.
+  [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). With `unresolved = "unique"`, the default, a read
+  or call of a name a project class outside the targets' classes has too, or of a target no
+  project class has, is reported only where a caller passes an instance of a target's class, and
+  a write of one by `MUT201` at that caller. `"report"` reports each by name, and `"ignore"`
+  none.
 - A write in an unannotated helper is still found where a caller passes it an object of a known
   class. A read is not.
 - Typed: builtin classes, the builtin exception and warning classes among them

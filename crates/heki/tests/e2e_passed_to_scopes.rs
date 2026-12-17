@@ -72,7 +72,7 @@ fn project(name: &str, scopes: &str, typed: &str) -> Project {
     p
 }
 
-/// `path:line qualname` of every `EFF201` report, sorted, and the run's warnings.
+/// `path:line qualname` of every `EFF201` report, sorted, and the run's warnings and errors.
 fn reports(p: &Project) -> (Vec<String>, Vec<String>) {
     let (code, stdout, stderr) = p.check(&["--no-cache", "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
@@ -90,7 +90,7 @@ fn reports(p: &Project) -> (Vec<String>, Vec<String>) {
         .collect();
     out.sort();
     let warnings = (stderr.lines())
-        .filter(|l| l.starts_with("warning: "))
+        .filter(|l| l.starts_with("warning: ") || l.starts_with("error: "))
         .map(str::to_owned)
         .collect();
     (out, warnings)

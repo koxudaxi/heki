@@ -1062,6 +1062,9 @@ Two contract defaults changed, so a configuration can report more than before:
   that names nothing is an error, which fails the run: rename it after the code it guards, or
   remove it. `lint.unmatched-contract-entries = "warning"` keeps every such entry a warning
   ([Entries that match nothing](contracts/governance.md#entries-that-match-nothing)).
+- An entry naming only a package whose `__init__.py` holds no code (`importers = ["pkg.plugins"]`
+  over an empty `pkg/plugins/__init__.py`) names nothing: it never named the modules below the
+  package. `pkg.plugins.*` names the package and those modules.
 
 ## Effect snapshots (`MUT103`)
 

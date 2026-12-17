@@ -386,6 +386,12 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   last part. A run makes at most 64 such comparisons per function and class of the project (at
   least 4,096) for all its entries, so of thousands of entries that name nothing in a large
   module only the first get names. Every entry is still reported.
+- A module name in a list of code (`importers`, `scopes`, an allowed or forbidden list of
+  functions) names the module's own code, not the modules below it. An entry naming only a
+  package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
+  it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
+  no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
+  and the modules below it.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
