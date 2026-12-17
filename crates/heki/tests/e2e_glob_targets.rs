@@ -947,7 +947,7 @@ class Replaced:
     fresh = None
 "#;
 
-const SLOT_USE: &str = r#"from pkg.model import Node
+const SLOT_USE: &str = r#"from pkg.model import Listed
 
 
 def link(node, owner):
@@ -991,8 +991,8 @@ def mark(node):
 
 
 def make(owner):
-    node = Node()
-    node.parent = owner
+    node = Listed()
+    node.left = owner
     return node
 "#;
 
