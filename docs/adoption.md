@@ -397,11 +397,13 @@ Repair the file, then run the upgrade. It does three things:
   target in the same way, even beside other such entries of the function. These are an
   `EFF201` entry an older heki wrote for an effect boundary without a name
   ([Contracts without a name](contracts/migrating.md#contracts-without-a-name)), and the entry
-  of a target written `pkg.*:NAME`. An entry naming members joined by `|` (a site that may
-  reach either) moves to every new report of its function and code that names one of its
-  members, and a new report that joins the members of several such entries takes them all,
-  when together they allow its sites: a release that joins the members of a site another way
-  turns one entry into several, or several into one, each with its group and reason.
+  of a target written `pkg.*:NAME`. A contract entry naming members joined by `|` (a site that
+  may reach either) moves to every new report of its function and code that names one of its
+  members, and a new report that joins the members of several entries takes them all: a release
+  that joins the members of a site another way turns one entry into several, or several into
+  one, each with its group and reason. This holds when entries name every member of the new
+  reports, and for each member allow the sites of the new reports naming it beyond the sites
+  they still match.
 - The other new reports (a report with no entry, more sites than an entry allows, or an exact
   report where the entry recorded a heuristic one) are recorded in the group `heki-<version>`,
   with the reason `recorded by the upgrade from heki <old> to <new>` (`to heki <new>` when the
