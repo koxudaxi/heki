@@ -510,6 +510,93 @@ def copies(b: Branches, u: Unpacked, e: Explicit, g: Generated):
     );
 }
 
+/// A `**` mapping the module binds to dict displays passes the keys of them alone: without
+/// `init` in any branch the fields stay stored on each instance and the deep copy is reported.
+/// A branch holding `init`, a mapping a call builds, one a function changes, and one a statement
+/// of the module changes keep the reading of a mapping that may pass `init=False`.
+#[test]
+fn mapping_of_dict_displays_passes_its_keys() {
+    let p = Project::new("mut118_mapping_keys");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/options.py",
+        r#"import copy
+import sys
+from dataclasses import dataclass
+
+KEEP = object()
+CONDITIONAL = {"slots": True} if sys.version_info >= (3, 10) else {}
+SINGLE = {"repr": False}
+WITH_INIT = {"slots": True} if sys.version_info >= (3, 10) else {"init": False}
+BUILT = dict(slots=True)
+CHANGED = {"slots": True}
+LATER = {"slots": True}
+LATER["init"] = False
+
+
+def turn_off():
+    CHANGED["init"] = False
+
+
+@dataclass(**CONDITIONAL)
+class Conditional:
+    mark: object = KEEP
+
+
+@dataclass(**SINGLE)
+class Single:
+    mark: object = KEEP
+
+
+@dataclass(**WITH_INIT)
+class WithInit:
+    mark: object = KEEP
+
+
+@dataclass(**BUILT)
+class Built:
+    mark: object = KEEP
+
+
+@dataclass(**CHANGED)
+class Changed:
+    mark: object = KEEP
+
+
+@dataclass(**LATER)
+class Later:
+    mark: object = KEEP
+
+
+def tests(a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later) -> bool:
+    return (
+        a.mark is KEEP
+        or b.mark is KEEP
+        or c.mark is KEEP
+        or d.mark is KEEP
+        or e.mark is KEEP
+        or f.mark is KEEP
+    )
+
+
+def copies(a: Conditional, b: Single, c: WithInit, d: Built, e: Changed, f: Later):
+    return (
+        copy.deepcopy(a),
+        copy.deepcopy(b),
+        copy.deepcopy(c),
+        copy.deepcopy(d),
+        copy.deepcopy(e),
+        copy.deepcopy(f),
+    )
+"#,
+    );
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        reported(&diags),
+        vec![("options.py".to_owned(), 62), ("options.py".to_owned(), 63)],
+        "{diags:#?}"
+    );
+}
+
 /// Open premises: an object that may be of a subclass holding the sentinel, a subclass that
 /// may decide the copy, a base outside the project, and a model the catalog describes but
 /// whose reads it does not.

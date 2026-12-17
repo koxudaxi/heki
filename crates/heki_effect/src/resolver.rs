@@ -32,8 +32,8 @@ use heki_ir::walk::{
 };
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
-    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, Must,
-    PathReader, Paths, PatternShape, Progress, SmallDisplay, Terminator, VarId,
+    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleConstants,
+    ModuleIr, Must, PathReader, Paths, PatternShape, Progress, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
@@ -4438,13 +4438,19 @@ pub enum PassedFlag {
 }
 
 impl PassedFlag {
-    /// The flag the arguments `args` (the source between the call's parentheses) pass as `name`.
-    pub(crate) fn of_args(args: &str, name: &str) -> PassedFlag {
+    /// The flag the arguments `args` (the source between the call's parentheses) pass as `name`,
+    /// where `constants` are those of the module they are written in ([`ModuleConstants::dict_keys`]).
+    ///
+    pub(crate) fn of_args(args: &str, name: &str, constants: &ModuleConstants) -> PassedFlag {
         let mut out = PassedFlag::Absent;
         for arg in split_top_level(args, ',') {
             let arg = arg.trim();
-            if arg.starts_with("**") {
-                return PassedFlag::Unread;
+            if let Some(mapping) = arg.strip_prefix("**") {
+                // A module global bound to dict displays passes the keys of them alone.
+                match constants.mapping_keys(mapping.trim()) {
+                    Some(keys) if keys.iter().all(|k| k != name) => continue,
+                    _ => return PassedFlag::Unread,
+                }
             }
             if let Some((k, v)) = arg.split_once('=')
                 && k.trim() == name
@@ -4663,12 +4669,14 @@ impl DataclassArgs {
 pub(crate) fn dataclass_args(
     text: &str,
     resolve: &impl Fn(&str) -> Option<String>,
+    constants: &ModuleConstants,
 ) -> Option<DataclassArgs> {
     let passed = |head: &str, call: &str| {
         if resolve(head)? != "dataclasses.dataclass" {
             return None;
         }
-        match heki_ast::call_arguments(call, DATACLASS_PARAMS)? {
+        let keys = |name: &str| constants.mapping_keys(name).map(<[String]>::to_vec);
+        match heki_ast::call_arguments(call, DATACLASS_PARAMS, &keys)? {
             heki_ast::Applied::Directly => {
                 Some(vec![heki_ast::Argument::Absent; DATACLASS_PARAMS.len()])
             }
@@ -4695,13 +4703,14 @@ pub(crate) fn dataclass_args(
 pub(crate) fn transform_decorator(
     text: &str,
     resolve: &impl Fn(&str) -> Option<String>,
+    constants: &ModuleConstants,
 ) -> Option<Transform> {
     let (head, args) = decorator_parts(text);
     let fqn = resolve(head)?;
     let module = fqn.strip_suffix(".dataclass_transform")?;
     matches!(module, "typing" | "typing_extensions").then(|| Transform {
         frozen_default: keyword_bool(args, "frozen_default") == Some(true),
-        kw_only_default: PassedFlag::of_args(args, "kw_only_default").or(Some(false)),
+        kw_only_default: PassedFlag::of_args(args, "kw_only_default", constants).or(Some(false)),
         field_specifiers: field_specifiers(args, resolve),
     })
 }
@@ -14132,7 +14141,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let t = f
             .decorators
             .iter()
-            .find_map(|d| transform_decorator(d, &resolve));
+            .find_map(|d| transform_decorator(d, &resolve, &input.ir.constants));
         let slot = transforms.entry(&f.qualname).or_insert(None);
         *slot = Transform::join(slot.take(), t);
     }
@@ -14888,7 +14897,13 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             let own_init = members.is_some_and(|m| m.contains("__init__"))
                 && (decls.classes.get(&f.qualname))
                     .is_none_or(|c| c.defined_on("__init__") != DefinedOn::NoPath);
-            let step = init_step(f, own_init, init_names.get(f.qualname.as_str()), decls);
+            let step = init_step(
+                f,
+                own_init,
+                init_names.get(f.qualname.as_str()),
+                decls,
+                &input.ir.constants,
+            );
             if let Some(class) = decls.classes.get_mut(&f.qualname) {
                 class.field_len_caps = caps.into();
                 class.init_step = step.map(Box::new);
@@ -14949,6 +14964,7 @@ fn init_step(
     own_init: bool,
     names: Option<&(bool, bool)>,
     decls: &ModuleDecls,
+    constants: &ModuleConstants,
 ) -> Option<InitStep> {
     let mut step = match (own_init, names) {
         (false, _) => None,
@@ -14964,7 +14980,7 @@ fn init_step(
             {
                 continue;
             }
-            Some("dataclasses.dataclass") if sentinels::init_left_on(args) => {
+            Some("dataclasses.dataclass") if sentinels::init_left_on(args, constants) => {
                 InitStep::StdDataclass
             }
             Some("pydantic.dataclasses.dataclass") if !own_init => InitStep::PydanticDataclass,
@@ -17301,7 +17317,8 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let mut found: Vec<Found> = Vec::new();
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        let dataclass_call = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
+        let dataclass_call =
+            (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve, &input.ir.constants));
         let dataclass =
             (dataclass_call.as_ref()).map(|args| args.flag("frozen", false) == Some(true));
         let named_tuple = decls.classes.get(&body.qualname).is_some_and(|c| {
@@ -17334,8 +17351,9 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                     // know: its empty head names nothing.
                     head: resolve(head).or_else(|| head.is_empty().then(String::new))?,
                     frozen: keyword_bool(args, "frozen"),
-                    kw_only: PassedFlag::of_args(args, "kw_only"),
-                    hash: dataclass_args(d, &resolve).map(|args| DataclassHash::of_args(&args)),
+                    kw_only: PassedFlag::of_args(args, "kw_only", &input.ir.constants),
+                    hash: dataclass_args(d, &resolve, &input.ir.constants)
+                        .map(|args| DataclassHash::of_args(&args)),
                 })
             })
             .collect();
@@ -17353,7 +17371,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             transform: body
                 .decorators
                 .iter()
-                .find_map(|d| transform_decorator(d, &resolve)),
+                .find_map(|d| transform_decorator(d, &resolve, &input.ir.constants)),
         });
     }
     // Instance attributes declared `self.x: Final[...]` in `__init__`.

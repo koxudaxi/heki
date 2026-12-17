@@ -510,6 +510,14 @@ pub struct ModuleConstants {
     /// changed): the display's items are what the name holds.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
+    /// Names fixed as those of the tables above are (bound once, on every path that finishes the
+    /// module body), bound to a dict display or a conditional expression of dict displays
+    /// (`OPTIONS = {"slots": True} if new else {}`), that nothing in the module changes, each with
+    /// the string keys any of the displays holds, sorted: a `**` unpacking of the name passes no
+    /// other keyword. A display with another kind of key, a `**` entry, or a branch that is no
+    /// display leaves the name out ([`ModuleConstants::mapping_keys`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dict_keys: BTreeMap<String, Vec<String>>,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
     /// all of them when it has a star import.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -530,6 +538,11 @@ pub struct ModuleConstants {
 }
 
 impl ModuleConstants {
+    /// The keys the dict the module global `name` holds may have ([`Self::dict_keys`]).
+    pub fn mapping_keys(&self, name: &str) -> Option<&[String]> {
+        self.dict_keys.get(name).map(Vec::as_slice)
+    }
+
     /// A global load of the builtin `name` in any code of the module finds the real builtin.
     pub fn trusts_builtin(&self, name: &str) -> bool {
         !self.dynamic && !self.shadowed.contains(name)
@@ -1568,7 +1581,9 @@ impl<'a> FnIndex<'a> {
                             .map(|(_, a)| *a),
                     );
                 }
-                out.extend(kwargs.iter().map(|(_, v)| *v));
+                // A `**mapping` is copied into the callee's keywords, as a `*items` is into its
+                // arguments: the callee gets no way to change it.
+                out.extend(kwargs.iter().filter(|(k, _)| k.is_some()).map(|(_, v)| *v));
             }
             InstKind::Call {
                 dst,
@@ -1589,7 +1604,9 @@ impl<'a> FnIndex<'a> {
                             .map(|(_, a)| *a),
                     );
                 }
-                out.extend(kwargs.iter().map(|(_, v)| *v));
+                // A `**mapping` is copied into the callee's keywords, as a `*items` is into its
+                // arguments: the callee gets no way to change it.
+                out.extend(kwargs.iter().filter(|(k, _)| k.is_some()).map(|(_, v)| *v));
             }
             InstKind::AllocBuiltin { dst, elems, .. } => out.extend(
                 elems
@@ -4285,6 +4302,8 @@ fn module_constants(
     // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
     let bound_always = std::cell::OnceCell::new();
+    // Names bound to dict displays by one conditional expression or more, with the displays.
+    let mut keyed: Vec<(String, VarId, Vec<VarId>, Vec<String>)> = Vec::new();
     for bb in &module.blocks {
         if ix.shape.loop_depth(bb.id) > 0 {
             continue;
@@ -4338,6 +4357,12 @@ fn module_constants(
             {
                 tables.push((name.clone(), *value, grows));
             }
+            if let Some((displays, keys)) = dict_displays(&ix, *value)
+                && (bound_always.get_or_init(|| LastBindings::of(&ix.shape)))
+                    .always_runs(&ix.shape, bb.id)
+            {
+                keyed.push((name.clone(), *value, displays, keys));
+            }
         }
     }
     // The store binding a list or dict table is no place it escapes to: the uses of its value
@@ -4375,10 +4400,12 @@ fn module_constants(
         .filter(|(name, _, _)| grown_tables.contains(name.as_str()) || changed.contains(name))
         .map(|(_, value, _)| rows_object(&ix, *value))
         .collect();
+    let dict_keys = fixed_dict_keys(&ix, functions, module_fn, &out, keyed);
     out.tables = (tables.iter())
         .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
         .map(|(name, _, _)| name.clone())
         .collect();
+    out.dict_keys = dict_keys;
     out.ints = ints;
     out.strs = strs;
     out.str_tuples = str_tuples;
@@ -4442,6 +4469,81 @@ pub fn grown_by_functions(
         }
     }
     changed
+}
+
+/// The dict displays `value` is one of (a display, or a conditional expression of them), and the
+/// sorted string keys any holds ([`ModuleConstants::dict_keys`]); `None` for any other value, a
+/// display with a key that is no string literal, or one with a `**` entry.
+fn dict_displays(ix: &FnIndex<'_>, value: VarId) -> Option<(Vec<VarId>, Vec<String>)> {
+    let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", ix.f);
+    let mut displays = Vec::new();
+    let next = |v: VarId, out: &mut Vec<VarId>| {
+        if let Def::Phi(block, at) = ix.shape.def(v) {
+            let phi = &ix.f.block(block).phis[at as usize];
+            out.extend(phi.incoming.iter().map(|(_, x)| ix.shape.copy_root(*x)));
+        }
+    };
+    let visit = |v: VarId| match (ix.shape.def(v), ix.shape.inst(v).map(|i| &i.kind)) {
+        (Def::Phi(..), _) => Visit::Expand,
+        (_, Some(InstKind::DictLiteral { .. })) => {
+            displays.push(v);
+            Visit::Prune
+        }
+        _ => Visit::Stop(()),
+    };
+    let walked = reach(&budget, [ix.shape.copy_root(value)], next, visit);
+    if !matches!(walked, Answer::Known(None)) {
+        return None;
+    }
+    let mut keys = BTreeSet::new();
+    for display in &displays {
+        let Some(InstKind::DictLiteral { entries, .. }) = ix.shape.inst(*display).map(|i| &i.kind)
+        else {
+            return None;
+        };
+        for entry in entries {
+            let DictEntry::KeyValue { key, .. } = entry else {
+                return None;
+            };
+            keys.insert(ix.shape.str_const(*key)?.to_owned());
+        }
+    }
+    Some((displays, keys.into_iter().collect()))
+}
+
+/// [`ModuleConstants::dict_keys`] of the names `keyed` binds (each with its stored value, its
+/// displays and their keys, [`dict_displays`]) that no code changes: neither the module body, nor
+/// a function through a load of the name, nor through another name bound to the same value.
+fn fixed_dict_keys(
+    ix: &FnIndex<'_>,
+    functions: &[IrFunction],
+    module_fn: FunctionId,
+    constants: &ModuleConstants,
+    keyed: Vec<(String, VarId, Vec<VarId>, Vec<String>)>,
+) -> BTreeMap<String, Vec<String>> {
+    if keyed.is_empty() {
+        return BTreeMap::new();
+    }
+    let names: FxHashSet<&str> = keyed.iter().map(|(n, ..)| n.as_str()).collect();
+    let targets: FxHashSet<VarId> = (keyed.iter())
+        .flat_map(|(_, value, displays, _)| displays.iter().chain([value]).copied())
+        .collect();
+    let in_body = ix.changed_of(&names, &targets);
+    let in_functions =
+        grown_by_functions(functions, module_fn, constants, &names, Change::Contents);
+    let changed_values: FxHashSet<VarId> = (keyed.iter())
+        .filter(|(name, ..)| in_functions.contains(name.as_str()))
+        .map(|(_, value, ..)| *value)
+        .collect();
+    (keyed.into_iter())
+        .filter(|(name, value, displays, _)| {
+            !in_functions.contains(name.as_str())
+                && !changed_values.contains(value)
+                && !in_body.contains(value)
+                && !displays.iter().any(|d| in_body.contains(d))
+        })
+        .map(|(name, _, _, keys)| (name, keys))
+        .collect()
 }
 
 /// Whether `value` is a table display ([`ModuleConstants::tables`]), and if so whether code may

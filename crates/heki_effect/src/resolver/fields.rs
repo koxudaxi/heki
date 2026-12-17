@@ -20,7 +20,9 @@ use crate::infer::Inferred;
 use crate::readonly::ContainerFamily;
 use crate::types::Ty;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
-use heki_ir::{ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, VarId};
+use heki_ir::{
+    ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants, VarId,
+};
 use heki_kb::LiteralValue;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -150,7 +152,7 @@ pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         .iter()
         .filter(|f| f.is_class_body)
         .filter_map(|body| {
-            let (fields, callable) = class_fields(body, decls, &stores)?;
+            let (fields, callable) = class_fields(body, decls, &stores, &input.ir.constants)?;
             Some((body.qualname.clone(), fields, callable))
         })
         .collect();
@@ -252,6 +254,7 @@ fn class_fields(
     body: &IrFunction,
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
+    constants: &ModuleConstants,
 ) -> Option<(InitFields, Vec<CallableAnnotation>)> {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let class = decls.classes.get(&body.qualname)?;
@@ -259,7 +262,7 @@ fn class_fields(
         .bases
         .iter()
         .any(|b| NAMED_TUPLE_BASES.contains(&b.as_str()));
-    let decorator = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve));
+    let decorator = (body.decorators.iter()).find_map(|d| dataclass_args(d, &resolve, constants));
     let mut kw_only = false;
     let by = match (named_tuple, decorator) {
         (true, None) => Generated::NamedTuple,
@@ -276,7 +279,8 @@ fn class_fields(
         // Which decorator, base or metaclass carries a transform, and so whether the fields are
         // keyword-only, only the project decides.
         (false, None) if may_be_transformed(class, body) => {
-            let init_on = (body.decorators.iter()).all(|d| init_left_on(decorator_parts(d).1))
+            let init_on = (body.decorators.iter())
+                .all(|d| init_left_on(decorator_parts(d).1, constants))
                 && class.init_keyword.or(Some(true)) == Some(true);
             if !init_on {
                 return None;
