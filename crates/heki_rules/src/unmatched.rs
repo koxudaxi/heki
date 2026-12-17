@@ -45,7 +45,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The most contracts, and the most names of a `{...}` group, the message of an entry names.
 const MAX_NAMED: usize = 3;
@@ -1172,12 +1172,33 @@ fn dotted_parts(path: Cow<'_, str>) -> Vec<Cow<'_, str>> {
     }
 }
 
+/// Whether the contracts name an entry the project reads two ways ([`ambiguous_entry`]), judged
+/// once for one state of the declarations ([`crate::ProjectShared`]). The answer is the
+/// project's, not a file's: the checks take it without recording what judging it read, and a
+/// state judged again compares its answer with the one the checks took
+/// ([`Self::differs_from`]).
+#[derive(Default)]
+pub(crate) struct Ambiguity(OnceLock<Result<(), RuleConfigError>>);
+
+impl Ambiguity {
+    /// The answer of this state, judged the first time it is asked.
+    pub(crate) fn of(&self, cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
+        self.0.get_or_init(|| ambiguous_entry(cx)).clone()
+    }
+
+    /// Whether the answers of this state and of `before` differ (not when either was never
+    /// judged: no check took it).
+    pub(crate) fn differs_from(&self, before: &Self) -> bool {
+        crate::differ(&self.0, &before.0)
+    }
+}
+
 /// The first entry of the contracts, of the kinds whose rules run, that the project reads two
 /// ways ([`two_readings`]): a configuration error naming both readings. The names inside a
 /// selector table (its `exclude` entries, the classes of `classes`) are judged as entries. A
 /// list naming modules only (importers, packages) reads one way, and an import pair is read by
 /// its imported side (the error names its `imported` value).
-pub(crate) fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
+fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
     for key in judged_keys(cx.config, Some(cx.selection)) {
         for Written {
             text: mut written,

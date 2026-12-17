@@ -46,6 +46,7 @@ use heki_kb::{
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -2687,13 +2688,13 @@ pub(crate) fn eff201(
     {
         cx.reference_sites_by_caller()
     } else {
-        SitesByCaller::default()
+        Cow::default()
     };
     let selects_lambdas = boundaries.iter().any(|b| !b.passed_to.is_empty());
     // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
     // searches of the bare contracts (`unused-allowances`), which share a budget per boundary,
     // run after, in the order of the units and their functions.
-    let sites_pair = (&sites, &references);
+    let sites_pair = (&*sites, &*references);
     let searched: Vec<Result<UnitSearches, RuleConfigError>> = if cx.decls.recording() {
         let search = |unit| search_unit(cx, &boundaries, sites_pair, selects_lambdas, unit);
         cx.units.iter().map(search).collect()

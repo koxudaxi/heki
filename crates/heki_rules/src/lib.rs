@@ -1628,6 +1628,10 @@ pub struct CheckExtras<'a> {
     /// whole index, the parsed contracts), kept by a caller that checks one file at a time
     /// against the same index (the LSP engine); `None`: computed for this check.
     pub project_shared: Option<&'a ProjectShared>,
+    /// The call sites of the index by caller, built once for the checks of one state of the
+    /// index by a caller that checks many files against it (the LSP engine's round of checks);
+    /// `None`: each check builds the tables its rules read.
+    pub sites: Option<&'a SharedSites<'a>>,
 }
 
 /// The project root and how module names derive from the paths below it.
@@ -1662,6 +1666,34 @@ pub(crate) type SitesByCaller<'a> = FxHashMap<&'a FuncKey, Vec<(&'a Path, &'a Ca
 /// its defining file and in source order (the IR-free call graph the contract rules walk).
 pub(crate) fn sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
     by_caller(index, |file| &file.call_sites)
+}
+
+/// The reference sites of every summarized function by caller (`FileSummary::reference_sites`),
+/// as [`sites_by_caller`] keeps the call sites.
+fn reference_sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
+    by_caller(index, |file| &file.reference_sites)
+}
+
+/// The tables of the call sites and of the reference sites by caller that the checks of one
+/// state of the index read ([`CheckExtras::sites`]): built once for them, not once per check.
+pub struct SharedSites<'a> {
+    calls: SitesByCaller<'a>,
+    references: SitesByCaller<'a>,
+}
+
+impl<'a> SharedSites<'a> {
+    /// The tables of `index`, when its checks under `config` and `selection` read them (`EFF201`
+    /// searches the effect boundaries over them).
+    pub fn of(
+        index: &'a ProjectIndex,
+        config: &HekiConfig,
+        selection: &RuleSelection,
+    ) -> Option<Self> {
+        eff_rules::judges_effect_boundaries(config, selection).then(|| Self {
+            calls: sites_by_caller(index),
+            references: reference_sites_by_caller(index),
+        })
+    }
 }
 
 fn by_caller<'a>(
@@ -1754,6 +1786,8 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::project_shared`], or this check's own; `None` in a context over the
     /// declarations alone, which runs no rule.
     shared: Option<&'a ProjectShared>,
+    /// [`CheckExtras::sites`].
+    sites: Option<&'a SharedSites<'a>>,
     pub(crate) table_selections: selector::TableSelections,
 }
 
@@ -1818,11 +1852,14 @@ struct Judged {
 /// edit changes either. What judging the reports and parsing the contracts read is the whole
 /// index, which no check records: the keeper makes both apart from its checks ([`Self::judge`])
 /// and, when it replaces them, checks again the files whose reports changed
-/// ([`Self::files_changed_from`]), and every file when the parsed contracts differ
-/// ([`Self::contracts_differ_from`]).
+/// ([`Self::files_changed_from`]), and every file when the parsed contracts differ or read an
+/// entry two ways differently ([`Self::contracts_differ_from`]).
 #[derive(Default)]
 pub struct ProjectShared {
     kept: OnceLock<Judged>,
+    /// Whether the contracts name an entry the project reads two ways: one answer for every
+    /// check of this state, judged with it.
+    ambiguity: unmatched::Ambiguity,
     /// The project classes every contract's class patterns are matched against.
     pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
@@ -1873,14 +1910,13 @@ impl ProjectShared {
         changed.into_iter().cloned().collect()
     }
 
-    /// Whether the contracts parsed in `before` and in this state differ (not when either was
-    /// never parsed: no check took them).
+    /// Whether the contracts parsed in `before` and in this state differ, or whether they name
+    /// an entry the project reads two ways (not when either was never parsed or judged: no check
+    /// took them).
     pub fn contracts_differ_from(&self, before: &Self) -> bool {
-        fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
-            matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
-        }
         differ(&self.owner_rules, &before.owner_rules)
             || differ(&self.boundaries, &before.boundaries)
+            || self.ambiguity.differs_from(&before.ambiguity)
     }
 
     /// Whether the targets of the project's imports resolved in `before` and in this state
@@ -2006,6 +2042,10 @@ impl ProjectShared {
         given: Option<SharedReports>,
     ) -> &Judged {
         self.kept.get_or_init(|| {
+            // Whether the contracts name an entry the project reads two ways is judged with the
+            // state, apart from the checks: they take the answer without recording what judging
+            // it read, and an error fails each of them.
+            let _ = self.ambiguity.of(cx);
             // What the judgments mark of the allowances is theirs, on every thread they run on
             // ([`par`]). A state judged again marks anew: the marks of the judgment it replaces
             // are forgotten. Given reports are those of a judgment, whose marks stand.
@@ -2050,6 +2090,12 @@ impl ProjectShared {
             }
         })
     }
+}
+
+/// Whether the values kept for two states differ (not when either was never computed: no check
+/// took it).
+fn differ<T: PartialEq>(now: &OnceLock<T>, then: &OnceLock<T>) -> bool {
+    matches!((now.get(), then.get()), (Some(now), Some(then)) if now != then)
 }
 
 /// What `build` makes of one state of the index and the declarations, with what it read of
@@ -2168,6 +2214,7 @@ fn check_context<'a>(
         runtime: extras.runtime,
         allowance_uses: extras.allowance_uses,
         shared: Some(shared),
+        sites: extras.sites,
         table_selections: Default::default(),
     }
 }
@@ -2199,7 +2246,7 @@ pub fn check_project(
         }
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
-    unmatched::ambiguous_entry(&cx)?;
+    shared.ambiguity.of(&cx)?;
     eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
@@ -2478,6 +2525,7 @@ impl<'a> CheckContext<'a> {
             runtime: config.runtime_profile(),
             allowance_uses: None,
             shared: None,
+            sites: None,
             table_selections: Default::default(),
         }
     }
@@ -2611,9 +2659,13 @@ impl<'a> CheckContext<'a> {
         funcs
     }
 
-    /// The call sites of the index by caller ([`sites_by_caller`]).
-    pub fn sites_by_caller(&self) -> SitesByCaller<'a> {
-        sites_by_caller(self.index)
+    /// The call sites of the index by caller ([`sites_by_caller`]): the table the checks of this
+    /// state share ([`CheckExtras::sites`]), else one built for this check.
+    pub fn sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(&shared.calls),
+            None => Cow::Owned(sites_by_caller(self.index)),
+        }
     }
 
     /// The project functions some code hands on as values (a reference site of one that is no
@@ -2630,10 +2682,13 @@ impl<'a> CheckContext<'a> {
             .collect()
     }
 
-    /// The reference sites of every summarized function (`FileSummary::reference_sites`), as
+    /// The reference sites of every summarized function ([`reference_sites_by_caller`]), as
     /// [`Self::sites_by_caller`] keeps the call sites.
-    pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
-        by_caller(self.index, |file| &file.reference_sites)
+    pub fn reference_sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(&shared.references),
+            None => Cow::Owned(reference_sites_by_caller(self.index)),
+        }
     }
 
     fn related(&self, chain: &[CallHop]) -> Vec<RelatedLocation> {
