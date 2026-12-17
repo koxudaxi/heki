@@ -12199,7 +12199,7 @@ impl<'a> Extractor<'a> {
     /// nothing of), or on a member with more project subclasses than
     /// [`resolver::DISPATCH_CLASS_LIMIT`] where its targets do not list each one's. Where they
     /// do not (a subclass taking the method from another base, or overriding one the member
-    /// takes from a library), what each class runs decides. A member no instance of which has
+    /// takes from a library), what an instance of exactly each class runs decides. A member no instance of which has
     /// an attribute of the name runs none.
     fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
         let project = self.cx.project;
@@ -12210,13 +12210,13 @@ impl<'a> Extractor<'a> {
             let holds = matches!(&callee, Callee::Project(keys, _) if keys.contains(key));
             (holds || self.cx.targets_complete_on(recv, name, &callee)).then_some(holds)
         };
-        // Whether an instance of a project subclass of `class` runs `key`, judged class by class.
-        let subclass_runs = |class: &str| {
-            let subclasses = project.subclasses_of(class, self.cx.asker());
-            if subclasses.len() > resolver::DISPATCH_CLASS_LIMIT {
-                return None;
-            }
-            (subclasses.iter()).try_fold(false, |any, c| Some(any | runs(Recv::Exact(c))?))
+        // Whether an instance of `class` runs `key`, judged class by class.
+        let each_runs = |class: &str| {
+            let mut any = false;
+            let known = project.every_instance_class(class, Excluded::NONE, self.cx.asker(), |c| {
+                runs(Recv::Exact(c)).inspect(|&r| any |= r).is_some()
+            });
+            known.then_some(any)
         };
         let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
         for m in members {
@@ -12225,8 +12225,7 @@ impl<'a> Extractor<'a> {
             };
             let any = match m.exact {
                 true => Some(own),
-                false => runs(Recv::Inst(&m.class, Excluded::NONE))
-                    .or_else(|| Some(own | subclass_runs(&m.class)?)),
+                false => runs(Recv::Inst(&m.class, Excluded::NONE)).or_else(|| each_runs(&m.class)),
             };
             let Some(any) = any else {
                 return RunsOn::Several;

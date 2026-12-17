@@ -12417,8 +12417,23 @@ impl ProjectDecls {
         asker: Asker,
     ) -> bool {
         let class = self.canonical(class);
-        let budget =
-            Budget::unmetered("heki_effect::resolver::ProjectDecls::instance_targets_complete");
+        self.every_instance_class(&class, excluded, asker, |c| {
+            self.runs_a_target((c, on), &class, method, callee, kb, asker)
+        })
+    }
+
+    /// Whether `each` holds for the project class `class` and every project subclass of it the
+    /// code `asker` names, but those `excluded` rules out ([`Self::rules_out`]): the classes an
+    /// instance of `class` may be under R2. Never past [`DISPATCH_CLASS_LIMIT`] classes.
+    pub(crate) fn every_instance_class(
+        &self,
+        class: &str,
+        excluded: &Excluded,
+        asker: Asker,
+        mut each: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let class = self.canonical(class);
+        let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::every_instance_class");
         let mut visited = 0;
         let missing = reach(
             &budget,
@@ -12429,9 +12444,7 @@ impl ProjectDecls {
                     return Visit::Prune;
                 }
                 visited += 1;
-                if visited > DISPATCH_CLASS_LIMIT
-                    || !self.runs_a_target((c, on), &class, method, callee, kb, asker)
-                {
+                if visited > DISPATCH_CLASS_LIMIT || !each(c) {
                     Visit::Stop(())
                 } else {
                     Visit::Expand
