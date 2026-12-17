@@ -12954,9 +12954,11 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, code may give an instance of such a class, or of the library class, a state
-    /// the library's rows do not describe ([`Self::state_set_on`]: a transport passed to the
-    /// inherited constructor, an adapter mounted on it), or a project
+    /// elsewhere, a decorator heki does not follow hands such a class to project code and a
+    /// store through a value that may be a class object binds one of the names
+    /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
+    /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
+    /// transport passed to the inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -12988,10 +12990,15 @@ impl ProjectDecls {
                 .is_some_and(|d| names.iter().any(|n| d.members.contains(*n)))
         };
         let state_set = |c: &String| self.state_set_on(c, asker);
+        // A class a decorator hands to project code heki does not follow may get a name a store
+        // through a value that may be a class object binds ([`Self::bound_on_classes`]).
+        let unfollowed = |c: &String| self.class(c).is_some_and(|d| self.decorated_unfollowed(d));
         own.clone().any(binds)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
-            || own.into_iter().any(state_set)
+            || own.clone().any(state_set)
             || self.state_set_on(library, asker)
+            || (own.into_iter().any(unfollowed)
+                && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }
 
     /// Whether a project class deriving from the library class `base` may run code of its own,

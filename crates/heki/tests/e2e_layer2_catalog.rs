@@ -2872,6 +2872,80 @@ async def tp_tagged(url):
         ),
         vec![d(18, "EFF101", "tp_tagged", "requests.Session.get")]
     );
+    // A factory's decorator storing `__exit__` may swallow what the `with` body raises. A class a
+    // registering factory decorates keeps its own `request` method where another function
+    // stores `request` on a value of unknown class: only the names a library client's methods
+    // look up, and special methods, are taken as bound on such a class.
+    assert_eq!(
+        check(
+            "cat_client_factory_exit",
+            "app.py",
+            r#"import time
+
+import requests
+
+
+def quiet(flag):
+    def decorate(cls):
+        cls.__exit__ = lambda self, *exc: flag
+        return cls
+
+    return decorate
+
+
+@quiet(True)
+class Quiet(requests.Session):
+    pass
+
+
+def load(session: requests.Session, disabled):
+    with session:
+        if disabled:
+            raise ValueError()
+        time.sleep(1)
+
+
+async def tn_quiet(disabled):
+    load(Quiet(), disabled)
+"#,
+            "EFF101",
+        ),
+        vec![d(27, "EFF101 [heuristic]", "tn_quiet", "time.sleep")]
+    );
+    assert_eq!(
+        check(
+            "cat_registered_class_own_method",
+            "app.py",
+            r#"import requests
+
+plugins = {}
+
+
+def register(name):
+    def decorate(cls):
+        plugins[name] = cls
+        return cls
+
+    return decorate
+
+
+def trace(context, request):
+    context.request = request
+
+
+@register("remote")
+class Remote:
+    def request(self, url):
+        return requests.get(url)
+
+
+async def tp_remote(url):
+    return Remote().request(url)
+"#,
+            "EFF101",
+        ),
+        vec![d(25, "EFF101", "tp_remote", "requests.get")]
+    );
     // A decorator handing its class to a helper through the dotted path of the helper's module.
     assert_eq!(
         check_files(
@@ -3039,6 +3113,10 @@ class Child:
     pass
 
 
+class Static:
+    pass
+
+
 def prepare(session):
     session.mount("https://", HTTPAdapter(max_retries=3))
 
@@ -3046,10 +3124,15 @@ def prepare(session):
 def configure(session: requests.Session):
     adapter = HTTPAdapter()
     session.mount("http://", adapter)
+    session.mount("http://local", requests.adapters.HTTPAdapter(max_retries=3))
 
 
 def attach(parent):
     parent.mount(Child())
+
+
+def assets(app):
+    app.mount("/static", Static(), name="static")
 
 
 async def tp_prepared(url):
@@ -3060,7 +3143,39 @@ async def tp_prepared(url):
 "#,
             "EFF101"
         ),
-        vec![d(26, "EFF101", "tp_prepared", "requests.Session.get")]
+        vec![d(35, "EFF101", "tp_prepared", "requests.Session.get")]
+    );
+    assert_eq!(
+        check(
+            "cat_session_any_helper",
+            "app.py",
+            r#"from typing import Any
+
+import requests
+
+
+class Offline(requests.adapters.HTTPAdapter):
+    def send(self, request, **kwargs):
+        return requests.Response()
+
+
+def setup(session: Any):
+    session.mount("https://", Offline())
+
+
+async def tn_any(url):
+    s = requests.Session()
+    setup(s)
+    return s.get(url)
+"#,
+            "EFF101"
+        ),
+        vec![d(
+            18,
+            "EFF101 [heuristic]",
+            "tn_any",
+            "requests.Session.get"
+        )]
     );
     // Across modules: a decorator handing its class by keyword to a helper it imports from
     // another module, and a mount and a decorated class in test modules, which production code

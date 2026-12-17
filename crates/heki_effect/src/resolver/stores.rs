@@ -4136,19 +4136,30 @@ impl<'c, 'f> Classifier<'c, 'f> {
             (None, [instance, rest @ ..]) if through_class => (*instance, rest),
             _ => (recv, positional),
         };
-        // The class of an argument the function constructs by calling the class itself: one an
-        // annotation, a return or an attribute types may be an instance of a subclass.
+        // The class of an argument the function constructs by calling the class itself, by its
+        // name or as a member of its module: one an annotation, a return or an attribute types
+        // may be an instance of a subclass.
         let shape = &self.s.shape;
         let class_of = |v: VarId| {
             let made = match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
                 Some(InstKind::Call {
                     callee_var: Some(c),
                     ..
-                }) => self.types.ty(*c),
+                }) => self.types.ty(*c).map(|t| (t, None)),
+                Some(InstKind::MethodCall { recv, method, .. }) => {
+                    self.types.ty(*recv).map(|t| (t, Some(method)))
+                }
                 _ => None,
             };
             match (self.types.ty(v), made) {
-                (Some(Ty::Inst(o)), Some(Ty::Ref(c))) if o.class == *c => Some(o.class.clone()),
+                (Some(Ty::Inst(o)), Some((Ty::Ref(c), None))) if o.class == *c => {
+                    Some(o.class.clone())
+                }
+                (Some(Ty::Inst(o)), Some((Ty::Ref(m), Some(name))))
+                    if o.class.strip_prefix(m.as_str()) == Some(&format!(".{name}")) =>
+                {
+                    Some(o.class.clone())
+                }
                 _ => None,
             }
         };
@@ -4185,7 +4196,12 @@ impl<'c, 'f> Classifier<'c, 'f> {
         );
         let members = self.types.ty(instance).map_or(&[][..], Ty::members);
         let typed = (members.iter()).map(|o| o.class.clone());
-        let untyped = own.is_none() && self.types.ty(instance).is_none();
+        // A receiver heki cannot type: no type, or `Any` or `object`.
+        let untyped = own.is_none()
+            && match self.types.ty(instance) {
+                None => true,
+                Some(_) => !members.is_empty() && members.iter().all(|o| of_any_class(&o.class)),
+            };
         for class in own.into_iter().chain(typed).map(|c| project.canonical(&c)) {
             let mro = project.mro(&class);
             let row = (mro.iter())
@@ -4203,21 +4219,34 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         |c: &String| project.class(c).is_some_and(|d| d.members.contains(method));
                     (project.is_project_class(&class)
                         && !mro.iter().skip(past).any(binds)
-                        && kb.receiver_state_rows(method).any(|(_, kept)| sets(kept)))
+                        && kb
+                            .receiver_state_rows(method)
+                            .any(|(_, kept, _)| sets(kept)))
                     .then_some(class)
                 }
             };
             out.foreign.state_set_on.extend(noted);
         }
         // A receiver heki cannot type, a parameter its callers may hand any value, may be an
-        // instance of each library class whose row sets the state, when the call passes what
-        // the row's cases test (a call that cannot bind them is not one of the method) and no
+        // instance of each library class whose row sets the state, when the call's arguments
+        // bind to the method's parameters (a mount of a web application passing `name=` is no
+        // mount of a session), pass what the row's cases test, or may through unpacking, and no
         // case keeps it.
         if untyped {
-            let rows = kb.receiver_state_rows(method);
-            let set =
-                rows.filter(|(_, kept)| kept.iter().all(|c| passed(c).is_some()) && sets(kept));
-            (out.foreign.state_set_on).extend(set.map(|(library, _)| library.to_owned()));
+            let unpacked = star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none());
+            let binds = |params: &[String]| {
+                positional.len() <= params.len()
+                    && (kwargs.iter()).all(|(k, _)| {
+                        k.as_ref()
+                            .is_none_or(|k| params[positional.len()..].contains(k))
+                    })
+            };
+            let rows = kb.receiver_state_rows(method).filter(|(_, kept, params)| {
+                binds(params)
+                    && (unpacked || kept.iter().all(|c| passed(c).is_some()))
+                    && sets(kept)
+            });
+            (out.foreign.state_set_on).extend(rows.map(|(library, ..)| library.to_owned()));
         }
     }
 
@@ -6675,8 +6704,10 @@ impl ProjectDecls {
     /// it is handed to stores the name on the parameter it gets ([`Self::hooked_class`]), a
     /// class decorator hands it to project code heki does not follow
     /// ([`Self::decorated_unfollowed`]) and a store through a receiver that may be a class object
-    /// binds the name ([`Self::bound_on_classes`]), or a module stores into it under a name heki
-    /// cannot read ([`StoresElsewhere::unnamed_on_classes`]), which binds no special method
+    /// binds the special method ([`Self::bound_on_classes`], which R1 reads for special methods
+    /// only: code stores ordinary names through such receivers on instances everywhere), or a
+    /// module stores into it under a name heki cannot read
+    /// ([`StoresElsewhere::unnamed_on_classes`]), which binds no special method
     /// ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
     pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
         self.read(|k| k.note(KeyKind::ClassFact, class));
@@ -6684,7 +6715,8 @@ impl ProjectDecls {
         let own = decl.is_some_and(|d| d.rebound_attrs.contains(name));
         let elsewhere = self.rebound_owner(class)
             && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
-        let unfollowed = decl.is_some_and(|d| self.decorated_unfollowed(d))
+        let unfollowed = is_special_name(name)
+            && decl.is_some_and(|d| self.decorated_unfollowed(d))
             && self.bound_on_classes(name, asker);
         own || elsewhere
             || self.hooked_class(class, name, asker)
@@ -6698,7 +6730,7 @@ impl ProjectDecls {
     /// (`@Hooks.local`, `@registry.register`), any other project object, and a decorator heki
     /// resolves to nothing. A decorator outside the project binds on the class only what the
     /// stores heki reads bind (R1).
-    fn decorated_unfollowed(&self, decl: &ClassDecl) -> bool {
+    pub(super) fn decorated_unfollowed(&self, decl: &ClassDecl) -> bool {
         let unfollowed = |d: &ClassDecorator| match self.split_module(&self.canonical(&d.head)) {
             Some((m, qualname)) => {
                 d.called || qualname.contains('.') || !m.functions.contains_key(qualname)
