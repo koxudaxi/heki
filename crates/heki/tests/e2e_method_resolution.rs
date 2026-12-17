@@ -3343,8 +3343,9 @@ async def abstract_metaclass_calling_the_next_call():
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
 /// `__init__`, and so does one whose `__new__` returns what `super().__new__(cls)` makes, of the
 /// class called (a subclass too), or the instance it keeps on `cls`. A method called on what
-/// such a `__new__` returns may be another class's, also through a function returning the
-/// construction, and one returning what heki does not know leaves the call heuristic.
+/// such a `__new__` returns may be another class's, so the call has no exact claim, also
+/// through a function returning the construction (which gives one of two classes, no type), and
+/// one returning what heki does not know leaves the call heuristic.
 const NEW_METHODS: &str = r#"import sys
 import time
 
@@ -3487,7 +3488,7 @@ async def method_of_another_class():
 
 
 async def method_through_a_function():
-    make_writer().save()  # EFF101 [heuristic]
+    make_writer().save()
 
 
 async def new_of_the_class_called():
