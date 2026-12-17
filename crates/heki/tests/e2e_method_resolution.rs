@@ -2291,12 +2291,13 @@ async def alias_found_past_a_plain_base():
 
 /// A function or another named object stored under a name through a receiver of no class (a
 /// class decorator's parameter, a helper's) may be bound on any class or instance: the lookup
-/// of that name runs it or the method. So may a `Callable`, and a parameter of the helper, also
-/// joined with a fallback, which its default or a caller may make a function. Another name, and
-/// a value of no named object (a constant, a parameter of a class that is none), leave the
-/// method the one that runs.
+/// of that name runs it or the method. So may a `Callable`, and a parameter of the helper of no
+/// class or of any class, also joined with a fallback, which its default or a caller may make a
+/// function. Another name, and a value of no named object (a constant, a parameter of a class
+/// that is none), leave the method the one that runs.
 const UNTYPED_STORES: &str = r#"import time
 from collections.abc import Callable
+from typing import Any
 
 
 def quiet(self):
@@ -2338,6 +2339,10 @@ def install_fallback(obj, callback=None):
     obj.sync = callback or quiet
 
 
+def install_any(obj, callback: Any):
+    obj.stop = callback
+
+
 class Remote:
     def get(self):
         time.sleep(1)
@@ -2364,6 +2369,9 @@ class Remote:
         time.sleep(1)
 
     def sync(self):
+        time.sleep(1)
+
+    def stop(self):
         time.sleep(1)
 
 
@@ -2422,6 +2430,10 @@ async def stored_a_callable(remote: Remote):
 async def stored_a_parameter_or_a_fallback(remote: Remote):
     install_fallback(remote)
     remote.sync()  # EFF101 [heuristic]
+
+
+async def stored_a_parameter_of_any_class(remote: Remote):
+    remote.stop()  # EFF101 [heuristic]
 
 
 def write_record(self):
