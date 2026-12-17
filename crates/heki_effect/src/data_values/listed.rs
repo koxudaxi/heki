@@ -21,8 +21,8 @@
 //!   field.
 //! - **Uses** ([`PathUse`]): a path made of the value (`Path(...)`, the other `pathlib` path
 //!   classes, `/`, `open`, an `os.path` function, the path argument of a catalog call that reads,
-//!   holds, or changes a path, a word of a git command line), and `in` a container,
-//!   `startswith`, `endswith`, or `fnmatch`, which take a whole name. Which shapes a use takes
+//!   holds, or changes a path, a word of a git command line), and `startswith`, `endswith`,
+//!   or `fnmatch`, which take a whole name. Which shapes a use takes
 //!   depends on how the listing's lines hold names ([`ListingKind`]). A use on one side of a
 //!   test of a flag parameter (`if read:`) is none, and a flow the function tests for git's
 //!   quotes (`line.startswith('"')`) has none.
@@ -657,15 +657,14 @@ pub enum PathUse {
     /// A path is made of it: `Path(...)`, `/`, `open`, an `os.path` function, the path of a
     /// catalog call, an argument of a git command.
     Path,
-    /// `startswith`, `endswith`, or `fnmatch`.
+    /// `startswith`, `endswith`, or `fnmatch`: a quoted line starts and ends with `"`.
     Matched,
-    /// `in` against a container, or a name looked up `in` the lines.
-    Member,
 }
 
 impl PathUse {
     /// Whether a value of `shape` of a listing of `kind` is used as a pathname here: a path
-    /// takes a name or a piece of one, the other uses a whole name.
+    /// takes a name or a piece of one, a match a whole name. Among the lines of commits, a
+    /// match tells a commit's line from a name, so only a path takes a line.
     pub fn takes(self, shape: Shape, kind: ListingKind) -> bool {
         let piece = matches!(shape, Shape::Piece | Shape::Last | Shape::Second);
         match (kind, self) {
@@ -676,7 +675,7 @@ impl PathUse {
             }
             (ListingKind::Whole, _) => matches!(shape, Shape::Line | Shape::Picked),
             (ListingKind::AmongCommits, Self::Path) => piece || shape == Shape::Line,
-            (ListingKind::AmongCommits, _) => shape == Shape::Line,
+            (ListingKind::AmongCommits, Self::Matched) => false,
         }
     }
 }
@@ -1333,23 +1332,10 @@ impl<'f> LocalFlow<'f, '_> {
                 kind: BuiltinKind::Set,
                 ..
             } => out.push(Step::To(*dst, rel.map(Shape::held))),
-            // `line in names` looks the line up among names, `name in lines` a name among the
-            // lines. A string on the right is searched, not looked up in.
+            // A lookup `in` other names is no use: it answers the same for a quoted line unless
+            // the other names hold one git quotes, which nothing here tells.
             InstKind::Compare { lhs, rhs, op, .. } if self.tests_quote(*op, *lhs, *rhs) => {
                 out.push(Step::End(ListedEnd::Unquotes));
-            }
-            InstKind::Compare {
-                op: CompareOpKind::In | CompareOpKind::NotIn,
-                lhs,
-                rhs,
-                ..
-            } if lhs != rhs => {
-                let rel = if *lhs == v {
-                    self.container(at.0, *rhs).then_some(rel)
-                } else {
-                    Some(rel.map(Shape::item))
-                };
-                out.extend(rel.and_then(|rel| Self::use_at(span, PathUse::Member, rel)));
             }
             InstKind::BinOp {
                 op: BinOpKind::Div, ..
@@ -1433,16 +1419,6 @@ impl<'f> LocalFlow<'f, '_> {
                 ..
             })
         )
-    }
-
-    /// Whether the right side of `in` is a container, not a string `in` searches.
-    fn container(&self, b: BlockId, v: VarId) -> bool {
-        match self.input.inferred.ty_in(b, v) {
-            Some(t @ (Ty::Inst(_) | Ty::Union(_))) => {
-                (t.members().iter()).all(|o| generic(&o.class).is_some())
-            }
-            _ => false,
-        }
     }
 
     /// What a call does with the value `v` of the flow it is handed.

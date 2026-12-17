@@ -29,8 +29,8 @@ def found_files(root: Path) -> list[bool]:
     return [(root / name).is_file() for name in _git(root, "ls-files").splitlines()]
 
 
-def is_tracked(root: Path) -> bool:
-    return NAME in set(_git(root, "ls-files").splitlines())
+def selected_tests(root: Path) -> list[str]:
+    return [name for name in _git(root, "ls-files").splitlines() if name.startswith("tests/")]
 
 
 # Quoted listing: `-z` writes each name as it is.
@@ -69,8 +69,8 @@ def main() -> int:
         failures = []
         if found_files(root) != [False]:
             failures.append("base: a listed line named the file")
-        if is_tracked(root):
-            failures.append("base: the set of listed lines held the name")
+        if selected_tests(root) != []:
+            failures.append("base: a listed line matched the folder of the file")
         ran = {
             "Quoted listing: -z": found_files_z(root) == [True],
             "Quoted listing: core.quotepath off": found_files_unquoted(root) == [True],

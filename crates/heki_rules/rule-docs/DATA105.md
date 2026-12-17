@@ -23,14 +23,16 @@ use of a pathname:
   `open`, an `os.path` function, the path argument of a catalog call that reads, holds, or
   changes a path (`shutil.copy`, `os.listdir`), and a word of another git command line (a
   pathspec, `f"{rev}:{name}"`).
-- a whole name looked up `in` a container, a name looked up `in` the lines, and `startswith`,
-  `endswith`, and `fnmatch`.
+- a whole name matched with `startswith`, `endswith`, or `fnmatch`: a quoted line starts and
+  ends with `"`.
 
 For a listing whose lines hold fields before the name (`--name-status`, `--raw`, `--numstat`,
 `status --porcelain`, `ls-files --stage`, `ls-tree`), the name is the last field
 (`line.split("\t")[-1]`) or the rest of the line past a column (`line[3:]`). For `log`, `show`,
 and `whatchanged` with `--name-only`, which print each commit's lines too unless the format is
-empty (`--format=`), a line counts when the code iterates the lines, not one it takes at an index.
+empty (`--format=`), a line counts when the code iterates the lines and makes a path of it, not
+one it takes at an index or matches (the code matches a line to tell a commit's line from a
+name).
 
 A use in the function is reported there. A project function whose parameter reaches a use is
 reported where a line is passed to it. Each git command is reported once in a function, at its
@@ -48,6 +50,8 @@ It does not report:
 - a field of a listing other than the name (`line.split()[1]` of `ls-files --stage`), and a line
   of `log --name-only` taken at an index (the first line is the commit's).
 - an item of a list or tuple of several values taken at an index.
+- a line looked up `in` other names, or a name looked up `in` the lines: the answer is the same
+  for a quoted line unless the other names hold one git quotes, which heki does not know.
 - a use on one side of a test of a parameter whose default is `True`, `False`, or `None`
   (`if read: open(name)`): a caller may never run it.
 - a flow the function tests for git's quotes (`line.startswith('"')`, `'"' in line`): it reads

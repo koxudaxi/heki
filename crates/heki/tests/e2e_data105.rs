@@ -4,10 +4,11 @@
 //! returned `CompletedProcess`), followed through `decode`, `strip`, `split`, `splitlines`,
 //! slices, items, iteration, `+`, a helper returning its argument, comprehensions in both forms,
 //! and a helper using its parameter as a path. The uses are a path made of it, `os.path`, `open`,
-//! a word of another git command, `in`, `startswith`, for whole names, the last field, and the
+//! a word of another git command, `startswith`, for whole names, the last field, and the
 //! lines of `log` iterated. And the shapes left silent: `-z` (also bundled), a command list
 //! changed after it is built, a default `-z`, `core.quotepath` turned off, commands listing no
-//! pathnames, output tested for being empty, counted, printed, kept in a set or a dict, or only
+//! pathnames, output tested for being empty, counted, printed, kept in a set or a dict, looked
+//! up `in` other names, or only
 //! read for its exit status, other fields, the commit line of `log` at an index, an item of a
 //! tuple of several values, a use under a flag, a flow tested for quotes, a command line heki
 //! cannot read, and a value through a call heki cannot resolve. Every line
@@ -80,7 +81,7 @@ def first_lines(root: str) -> list[str]:
 
 
 def tracked(root: Path, name: str) -> bool:
-    return name in set(_git(root, "ls-files").split("\n"))  # DATA105
+    return name in set(_git(root, "ls-files").split("\n"))
 
 
 def restage(root: Path) -> list[int]:
@@ -121,7 +122,7 @@ def renamed(root: Path) -> list[str]:
 
 def is_tracked(root: Path, name: str) -> bool:
     listed = _git(root, "ls-files").splitlines()
-    return name in listed  # DATA105
+    return name in listed
 
 
 def touched(root: Path) -> list[Path]:
@@ -594,10 +595,6 @@ fn a_report_names_the_command_where_it_runs_and_the_use() {
         "a line of `git diff --name-only` output (run by `_git`, called at line 9) is used as \
              a path here:"
     ));
-    assert!(message_at(&diags, "pkg/reported.py", 31).starts_with(
-        "a line of `git ls-files` output (run by `_git`, called at line 31) is looked up here \
-             among pathnames:"
-    ));
     assert!(message_at(&diags, "pkg/reported.py", 43).contains(
         "`git diff --name-only` output (run by `_run`, called at line 42) is matched here as a \
              pathname:"
@@ -606,10 +603,6 @@ fn a_report_names_the_command_where_it_runs_and_the_use() {
         message_at(&diags, "pkg/reported.py", 48)
             .contains("is passed to `_read`, which uses it as a pathname:")
     );
-    assert!(message_at(&diags, "pkg/reported.py", 72).contains(
-        "`git ls-files` output (run by `_git`, called at line 71) is looked up here among \
-             pathnames:"
-    ));
     let report = data105(&diags)
         .into_iter()
         .find(|d| d["line"] == 17)
@@ -673,7 +666,7 @@ fn counterexamples_of_each_premise_are_not_reported() {
         .collect();
     assert_eq!(
         reported,
-        vec![("found_files", TIER), ("is_tracked", TIER)],
+        vec![("found_files", TIER), ("selected_tests", TIER)],
         "{diags:#?}"
     );
 }

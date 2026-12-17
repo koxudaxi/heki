@@ -67,7 +67,6 @@ fn report(
     let used = match found.reaches {
         Reaches::Use(PathUse::Path) => "is used as a path here".to_owned(),
         Reaches::Use(PathUse::Matched) => "is matched here as a pathname".to_owned(),
-        Reaches::Use(PathUse::Member) => "is looked up here among pathnames".to_owned(),
         Reaches::Callee(callee) if callee.qualname.ends_with("comp>") => {
             "is used as a pathname in this comprehension".to_owned()
         }
