@@ -2531,10 +2531,10 @@ impl<'a> Extractor<'a> {
     /// own class for `self`, else the project class the parameter's annotation names. A `None`
     /// default makes the annotation an implicit `Optional` (PEP 484 before 2018). Where a test
     /// on the path to the call narrows the value, the class it leaves the value an instance of
-    /// for certain replaces it: an `isinstance` test passes an instance of a class deriving from
-    /// both, or of a class registered with an ABC, so the value may be one of the tested class
-    /// though the annotation names a class that neither derives from it nor is derived from it.
-    /// A test leaving several classes, an unknown one, or one another class may pass leaves none.
+    /// for certain replaces it when it derives from that class. A test of a class that does not
+    /// leaves none: it passes an instance of a class deriving from both outside the project, or
+    /// of a class registered with an ABC, which may run the methods of either. So does a test
+    /// leaving several classes, an unknown one, or one another class may pass.
     fn own_param_class(&self, var: VarId, param: u8) -> Option<SharedLine> {
         let declared = if self.self_vars.contains(&var) {
             self.own_line()?
@@ -2550,9 +2550,9 @@ impl<'a> Extractor<'a> {
             return Some(declared);
         }
         match (self.narrowed).certain_val_at(self.pos.0, var, self.types.get(&var))? {
-            Val::Inst(class, _) => (self.cx.project)
-                .is_project_class(class)
-                .then(|| self.cx.project.lineage(class, false)),
+            Val::Inst(class, _) if self.cx.project.derives_from(class, declared.class()) => {
+                Some(self.cx.project.lineage(class, false))
+            }
             _ => None,
         }
     }
