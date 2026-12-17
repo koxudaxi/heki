@@ -1891,6 +1891,17 @@ fn caller_lists_stop_at_their_caps() {
     let all = report_with(&p, &["target", "--callers"]);
     assert_eq!(all["callers"]["count"], 120);
     assert_eq!(all["callers"]["truncated"], false);
+    // The tests pytest calls a fixture for count against the same cap.
+    let fixture = "import pytest\n\n\n@pytest.fixture\ndef value():\n    return 1\n";
+    p.write("tests/__init__.py", "");
+    p.write("tests/conftest.py", fixture);
+    let tests: String = (0..120)
+        .map(|i| format!("def test_{i}(value):\n    pass\n\n\n"))
+        .collect();
+    p.write("tests/test_many.py", &tests);
+    let direct = report(&p, "tests.conftest.value");
+    assert_eq!(direct["callers"]["count"], 100);
+    assert_eq!(direct["callers"]["truncated"], true);
 }
 
 /// A pytest suite: fixtures in a `conftest.py`, one overriding another by name in a nearer
@@ -2110,7 +2121,8 @@ def wrapped(wrapped):
 ];
 
 /// The caller entries pytest makes by calling a fixture function, as `depth caller <- callee:
-/// name by`, with `(of n)` when it may call `n` fixture functions for the name.
+/// name by` (no callee at depth 1), with `(of n)` when it may call `n` fixture functions for
+/// the name.
 fn fixture_callers(r: &Value) -> Vec<String> {
     (r["callers"]["entries"].as_array().unwrap().iter())
         .filter(|c| c.get("fixture").is_some())
@@ -2120,11 +2132,11 @@ fn fixture_callers(r: &Value) -> Vec<String> {
                 1 => String::new(),
                 n => format!(" (of {n})"),
             };
+            let via = (c["via"].as_str()).map_or_else(String::new, |via| format!(" <- {via}"));
             format!(
-                "{} {} <- {}: {} {}{of}",
+                "{} {}{via}: {} {}{of}",
                 c["depth"],
                 c["fqn"].as_str().unwrap(),
-                c["via"].as_str().unwrap_or_default(),
                 fixture["name"].as_str().unwrap(),
                 fixture["by"].as_str().unwrap(),
             )
@@ -2234,6 +2246,30 @@ fn callers_include_the_tests_and_fixtures_pytest_calls_a_fixture_for() {
     p.write("pyproject.toml", settings);
     let changed = report_with(&p, &["sel.core.changed", "--callers", "--depth", "3"]);
     assert_eq!(fixture_callers(&changed), Vec::<String>::new());
+}
+
+#[test]
+fn a_fixture_two_plugins_give_lists_each_as_a_candidate() {
+    let p = Project::new("inspect_fixture_plugins");
+    let plugged = "import pytest\n\n\n@pytest.fixture\ndef plugged():\n    return 1\n";
+    p.write("conftest.py", "pytest_plugins = [\"tests.plugin\"]\n");
+    p.write("tests/__init__.py", "");
+    p.write("tests/plugin.py", plugged);
+    p.write("tests/plugin2.py", plugged);
+    p.write("tests/test_one.py", "def test_one(plugged):\n    pass\n");
+    p.write(
+        "tests/test_two.py",
+        "pytest_plugins = [\"tests.plugin2\"]\n\n\ndef test_two(plugged):\n    pass\n",
+    );
+    // pytest registers the plugins in an order heki does not follow: either may serve a test.
+    let r = report(&p, "tests.plugin.plugged");
+    assert_eq!(
+        fixture_callers(&r),
+        [
+            "1 tests.test_one.test_one: plugged parameter (of 2)",
+            "1 tests.test_two.test_two: plugged parameter (of 2)",
+        ]
+    );
 }
 
 const CONTRACTS: &str = r#"[project]
