@@ -142,6 +142,10 @@ def build():
     return None
 
 
+def wait():
+    time.sleep(1)
+
+
 def close(self):
     time.sleep(1)
 
@@ -286,10 +290,20 @@ class Waits:
     def sync():
         time.sleep(1)
 
+    @classmethod
+    def first_of(cls, first, second=build):
+        first()
+
+    @staticmethod
+    def load(owner, primary, fallback=build):
+        return primary() or fallback()
+
 
 class Reader:
     drain = Waits.drain
     sync = Waits.sync
+    first_of = Waits.first_of
+    load = Waits.load
 
 
 async def alias():
@@ -366,6 +380,23 @@ async def a_class_method_read_from_another_class():
 
 async def a_static_method_read_from_another_class():
     Reader.sync()  # EFF101
+
+
+async def a_class_method_another_class_binds_takes_the_arguments_past_cls():
+    Reader.first_of(build, wait)
+
+
+async def the_first_argument_of_a_class_method_another_class_binds():
+    Reader.first_of(wait)  # EFF101
+
+
+async def a_class_method_named_through_its_class():
+    handler = Waits.first_of
+    handler(build, wait)
+
+
+async def a_static_method_another_class_binds_read_on_an_instance():
+    Reader().load(lambda: 1, wait)
 "#;
 
 /// A name a class body binds (`flush = close`, `flush = build()`, `if cond: flush = close`)

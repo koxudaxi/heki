@@ -15368,6 +15368,59 @@ fn calls_on_a_class_deep_in_a_chain_of_bases_look_up_its_definitions_once() {
     assert_eq!(blocking_callers(&found), ["run"]);
 }
 
+/// A class binding `flush` to a `classmethod` and `fetch` to a method of another class of its
+/// module, `n` subclasses of it, and `n` call sites of both names on its instances.
+fn class_body_member_sites(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_class_body_member_sites_{n}"));
+    let mut lines = vec![
+        "import time".to_owned(),
+        String::new(),
+        String::new(),
+        "class Backend:".to_owned(),
+        "    @classmethod".to_owned(),
+        "    def flush(cls):".to_owned(),
+        "        time.sleep(1)".to_owned(),
+        String::new(),
+        "    def fetch(self):".to_owned(),
+        "        pass".to_owned(),
+        String::new(),
+        String::new(),
+        "class Client:".to_owned(),
+        "    flush = Backend.flush".to_owned(),
+        "    fetch = Backend.fetch".to_owned(),
+    ];
+    for k in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class C{k}(Client):"),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def site{k}(c: Client):"),
+            "    c.flush()".to_owned(),
+            "    c.fetch()".to_owned(),
+        ]);
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "async def run(c: Client):".to_owned(),
+        "    c.flush()".to_owned(),
+    ]);
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Which classes of a family find a name a class body binds to named objects is decided once
+/// per class and name: `n` call sites on instances of a class with `n` subclasses list them
+/// once, past the dispatch limit as below it.
+#[test]
+fn calls_of_a_name_a_class_body_binds_list_the_subclasses_once() {
+    let found = check_linear(400, class_body_member_sites);
+    assert_eq!(blocking_callers(&found), ["run"]);
+}
+
 /// A private class whose constructor stores each of its `n` parameters, constructed with a
 /// function that waits for the last one.
 fn stored_constructor_parameters(n: usize) -> Project {
