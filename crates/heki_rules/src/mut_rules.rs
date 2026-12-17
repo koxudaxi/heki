@@ -5561,9 +5561,8 @@ pub(crate) fn mut201(
                         // A function that only runs inside the owner's operations (every caller
                         // path starts in an allowed context) writes inside them. The report of
                         // one running outside names the callers running it from there.
-                        let entering = if rule.allowance.escapes(owner) {
-                            Some(Entering::default())
-                        } else {
+                        let entering = rule.allowance.escapes(owner).then(Entering::default);
+                        let entering = entering.or_else(|| {
                             judged_outside_allowed(
                                 cx,
                                 sites,
@@ -5572,7 +5571,7 @@ pub(crate) fn mut201(
                                 (owner, site.obj_params),
                                 &mut inside[r][ti],
                             )
-                        };
+                        });
                         let Some(entering) = entering else {
                             continue;
                         };
@@ -8768,11 +8767,9 @@ pub(crate) fn delegated_reports<'k>(
         if !in_scope || allowance.owns(cx, func, family, (obj, looked_up)) {
             return Vec::new();
         }
-        let entering = if escapes {
-            Some(Entering::default())
-        } else {
-            judged_outside_allowed(cx, sites, allowance, family, (func, obj), inside)
-        };
+        let entering = escapes
+            .then(Entering::default)
+            .or_else(|| judged_outside_allowed(cx, sites, allowance, family, (func, obj), inside));
         return Vec::from_iter(entering.map(|entering| DelegatedReport {
             func: func.clone(),
             chain: Vec::new(),
