@@ -2987,7 +2987,7 @@ class Settings:
 
 
 class Config(argparse.Namespace):
-    debug = False
+    dry_run = False
 
 
 class Transaction:
@@ -3065,7 +3065,7 @@ def close() -> None:
 
 
 def tweak(ns) -> None:
-    ns.debug = True
+    ns.dry_run = True
 
 
 def tweak_args(parser: argparse.ArgumentParser) -> None:
@@ -3134,7 +3134,7 @@ allowed-readers = ["pkg.model.*"]
 
 [[tool.heki.write-owners]]
 name = "configs"
-targets = ["pkg.model.Config.debug"]
+targets = ["pkg.model.Config.dry_run"]
 allowed-writers = ["pkg.model.*"]
 
 [[tool.heki.call-owners]]
@@ -3163,7 +3163,7 @@ allowed-callers = ["pkg.model.*"]
             d(u, 16, "MUT205", "parse_raw", "verbose"),
             d(u, 17, "MUT206", "parse_raw", "verbose"),
             d(u, 29, "MUT207", "close.<locals>.settle", "settle"),
-            d(u, 35, "MUT205", "tweak", "debug"),
+            d(u, 35, "MUT205", "tweak", "dry_run"),
             d(u, 50, "MUT207", "push", "update"),
             d(u, 61, "MUT205", "mark", "verbose"),
             d(u, 70, "MUT205", "report", "verbose"),
