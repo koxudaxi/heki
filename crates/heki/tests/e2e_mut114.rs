@@ -4200,6 +4200,290 @@ fn mut114_keeps_open_what_is_derived_from_a_value_an_isinstance_test_left_open()
     }
 }
 
+const OPEN_VALUE_HANDED: &str = r#"import abc
+from functools import cache
+
+
+class Cached:
+    @cache
+    def items(self, key: str) -> list[str]:
+        return []
+
+
+class Fast(Cached):
+    pass
+
+
+class Catalog(abc.ABC):
+    name: str
+    store: Fast
+    stores: list[Fast]
+
+    def provider(self) -> Fast:
+        return Fast()
+
+    def fill(self, found: list[Fast]) -> None:
+        found.append(self.store)
+
+
+class Plain:
+    stores: list[Fast]
+
+    def provider(self) -> Fast:
+        return Fast()
+
+
+class Registry(dict[str, Fast]):
+    pass
+
+
+def add(found, store=None):
+    found.append(store)
+    raise ValueError
+
+
+def add_at(found, store):
+    found.insert(0, store)
+
+
+def check(found, stores):
+    if len(found) > len(stores[0].items("k")):
+        raise ValueError
+
+
+def chosen(source):
+    if isinstance(source, Catalog):
+        return source.provider()
+    return Fast()
+
+
+def chosen_plain(source):
+    if isinstance(source, Plain):
+        return source.provider()
+    return Fast()
+
+
+def summed(source):
+    if isinstance(source, Catalog):
+        return sum(len(store.items("k").pop()) for store in source.stores)
+
+
+def defaulted(source, local: Fast):
+    if isinstance(source, Catalog):
+        found = {"local": local}
+        found.get("remote", source.store).items("k").append("v")
+
+
+def shared(source, kept: set[Fast]):
+    if isinstance(source, Catalog):
+        for store in kept.intersection(source.stores):
+            store.items("k").append("v")
+
+
+def popped(source, registry: Registry):
+    if isinstance(source, Catalog):
+        registry.pop("main", source.store).items("k").append("v")
+
+
+def numbered_pairs(source, keys: list[str]):
+    if isinstance(source, Catalog):
+        for i, (store, key) in enumerate(zip(source.stores, keys)):
+            store.items(key).append(str(i))
+
+
+def named(source):
+    if isinstance(source, Catalog):
+        dict(main=source.store)["main"].items("k").append("v")
+
+
+def inserted(source, local: Fast):
+    if isinstance(source, Catalog):
+        found = [local]
+        add_at(found, source.store)
+        found[0].items("k").append("v")
+
+
+def handed(source, local: Fast, handler):
+    if isinstance(source, Catalog):
+        found = [local]
+        handler(found, source.store)
+        found[0].items("k").append("v")
+
+
+def filled(source, local: Fast):
+    if isinstance(source, Catalog):
+        found = [local]
+        source.fill(found)
+        found[0].items("k").append("v")
+
+
+def indirect(source):
+    chosen(source).items("k").append("v")
+
+
+def recovered(source, local: Fast):
+    if isinstance(source, Catalog):
+        found = [local]
+        try:
+            add(found, store=source.store)
+        except ValueError:
+            found[-1].items("k").append("v")
+
+
+def replaced(source):
+    if isinstance(source, Catalog):
+        local = [Fast()]
+        local[0] = source.stores[0]
+        local[0].items("k").append("v")
+
+
+def summed_plain(source):
+    if isinstance(source, Plain):
+        return sum(len(store.items("k").pop()) for store in source.stores)
+
+
+def summed_tested(source):
+    if isinstance(source, Catalog):
+        return sum(len(store.items("k").pop()) for store in source.stores if isinstance(store, Fast))
+
+
+def defaulted_plain(source, local: Fast, other: Fast):
+    if isinstance(source, Catalog):
+        found = {"local": local}
+        found.get(source.name, other).items("k").append("v")
+
+
+def popped_plain(source, registry: Registry, local: Fast):
+    if isinstance(source, Catalog):
+        registry.pop(source.name, local).items("k").append("v")
+
+
+def named_plain(source, local: Fast):
+    if isinstance(source, Catalog):
+        dict(main=local)["main"].items(source.name).append("v")
+
+
+def checked(source, local: Fast):
+    if isinstance(source, Catalog):
+        found = [local]
+        check(found, source.stores)
+        found[0].items("k").append("v")
+
+
+def indirect_plain(source):
+    chosen_plain(source).items("k").append("v")
+
+
+def recovered_plain(source, local: Fast, other: Fast):
+    if isinstance(source, Catalog):
+        found = [local]
+        try:
+            add(found, store=other)
+        except ValueError:
+            found[-1].items(source.name).append("v")
+
+
+def replaced_plain(source):
+    if isinstance(source, Catalog):
+        local = [Fast()]
+        local[0] = Fast()
+        local[0].items(source.name).append("v")
+
+
+class Sink:
+    def add(self, found, store, first=True):
+        pass
+
+
+class LocalSink(Sink):
+    @staticmethod
+    def add(found, store, first=True):
+        found.insert(0, store)
+
+
+def overridden(source, local: Fast, sink: Sink):
+    if isinstance(source, Catalog):
+        found = [local]
+        sink.add(found, source.store)
+        found[0].items("k").append("v")
+"#;
+
+const OPEN_VALUE_HANDED_CALLER: &str = r#"from handed import chosen, chosen_plain
+
+
+def elsewhere(source):
+    chosen(source).items("k").append("v")
+
+
+def elsewhere_plain(source):
+    chosen_plain(source).items("k").append("v")
+"#;
+
+/// A value read from one a true `isinstance` test of an ABC let through stays open where a call
+/// of library code is handed it, by position or by keyword, and gives it back: a method of a
+/// display (`found.get(key, default)`, `kept.intersection(...)`), one a project `dict` subclass
+/// inherits (`registry.pop(key, default)`), a library class (`dict(main=...)`). It stays open in
+/// the scope of a generator expression iterating it, in a display handed beside it to a project
+/// function that appends or inserts it (also where that function then raises and the caller
+/// catches it, and through a static method a subclass overrides an instance method with), to a
+/// callable of unknown class, or to a method of the open value itself, and in what a function
+/// returns of a value its own test left open, for a caller in the same module or in another one.
+/// The same flows keep the claim exact for a value of an ordinary class, an open value of a
+/// builtin scalar class (a key, a label) beside one, a display handed beside an open value to a
+/// project function that only reads what it is handed, and a true test of an ordinary class
+/// inside the generator expression.
+#[test]
+fn mut114_keeps_open_what_a_call_or_a_nested_scope_is_handed_of_an_open_value() {
+    let p = Project::new("mut114_open_value_handed");
+    p.write("handed.py", OPEN_VALUE_HANDED);
+    p.write("caller.py", OPEN_VALUE_HANDED_CALLER);
+    let expected: &[(&str, &str, u64, &str)] = &[
+        ("caller.py", "elsewhere", 5, "heuristic"),
+        ("caller.py", "elsewhere_plain", 9, "exact"),
+        ("handed.py", "summed.<locals>.<genexpr>", 66, "heuristic"),
+        ("handed.py", "defaulted", 72, "heuristic"),
+        ("handed.py", "shared", 78, "heuristic"),
+        ("handed.py", "popped", 83, "heuristic"),
+        ("handed.py", "numbered_pairs", 89, "heuristic"),
+        ("handed.py", "named", 94, "heuristic"),
+        ("handed.py", "inserted", 101, "heuristic"),
+        ("handed.py", "handed", 108, "heuristic"),
+        ("handed.py", "filled", 115, "heuristic"),
+        ("handed.py", "indirect", 119, "heuristic"),
+        ("handed.py", "recovered", 128, "heuristic"),
+        ("handed.py", "replaced", 135, "heuristic"),
+        ("handed.py", "summed_plain.<locals>.<genexpr>", 140, "exact"),
+        (
+            "handed.py",
+            "summed_tested.<locals>.<genexpr>",
+            145,
+            "exact",
+        ),
+        ("handed.py", "defaulted_plain", 151, "exact"),
+        ("handed.py", "popped_plain", 156, "exact"),
+        ("handed.py", "named_plain", 161, "exact"),
+        ("handed.py", "checked", 168, "exact"),
+        ("handed.py", "indirect_plain", 172, "exact"),
+        ("handed.py", "recovered_plain", 181, "exact"),
+        ("handed.py", "replaced_plain", 188, "exact"),
+        ("handed.py", "overridden", 206, "heuristic"),
+    ];
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let mut reports: Vec<(&str, &str, u64, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    reports.sort_unstable_by_key(|r| (r.0, r.2));
+    assert_eq!(reports, expected, "{diags:#?}");
+}
+
 const STANDARD_LIBRARY_ABC_BASES: &str = r#"import io
 from contextlib import ExitStack
 from enum import Enum
