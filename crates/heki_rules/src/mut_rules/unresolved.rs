@@ -753,10 +753,10 @@ fn unknown_above(
     visited.insert((func.clone(), obj));
     // The allowed callers paths end in, marked once no path ends in a finding.
     let mut allowed_on_paths: Vec<&FuncKey> = Vec::new();
-    // The project classes an argument of each class outside the project may be an instance of
-    // ([`heki_effect::ProjectDecls::outside_instances`]), once per class however many callers
-    // pass one.
-    let mut outside: FxHashMap<&str, Option<Vec<String>>> = FxHashMap::default();
+    // Whether a project class an argument of each class outside the project may be an instance
+    // of ([`heki_effect::ProjectDecls::outside_instances`]) ends a path (`None`: an object of
+    // any class may be one), once per class however many callers pass one.
+    let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
         let Some(callers) = cx
             .index
@@ -802,15 +802,16 @@ fn unknown_above(
                             continue;
                         }
                         if let Some((class, exact)) = origin.and_then(|o| outside_class(cx, o))
-                            && let Some(derived) = (outside.entry(class))
-                                .or_insert_with(|| cx.decls.outside_instances(class, cx.kb))
+                            && let Some(derived) = *outside.entry(class).or_insert_with(|| {
+                                let classes = cx.decls.outside_instances(class, cx.kb)?;
+                                Some(classes.iter().any(|c| ends.leave.is_none_or(|l| l(c))))
+                            })
                         {
-                            // A project class an instance of it may be may be a target's:
-                            // `leave` judges it, and without one (a write, which `MUT201` ties
-                            // at the caller to the class heki knows) the object stays of unknown
-                            // class.
-                            let may = |c: &String| !exact && ends.leave.is_none_or(|l| l(c));
-                            if ends.leave.is_some_and(|l| l(class)) || derived.iter().any(may) {
+                            // A project class an instance of it may be may be a target's
+                            // (`derived`): `leave` judges it, and without one (a write, which
+                            // `MUT201` ties at the caller to the class heki knows) the object
+                            // stays of unknown class.
+                            if ends.leave.is_some_and(|l| l(class)) || (derived && !exact) {
                                 return true;
                             }
                             continue;
