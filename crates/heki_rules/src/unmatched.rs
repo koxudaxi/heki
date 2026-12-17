@@ -1282,13 +1282,8 @@ pub(crate) fn unmatched_entries(
                         }
                         Some(TableOf::Attribute(entry, table)) => {
                             let siblings = attribute_siblings(&key, cx, (position, table));
-                            unmatched_attributes(
-                                cx,
-                                &mut names,
-                                key.context,
-                                (entry, table),
-                                &siblings,
-                            )?
+                            let own = (entry, table);
+                            unmatched_attributes(cx, &mut names, key.context, own, &siblings)?
                         }
                         Some(TableOf::Methods(text, table)) => {
                             unmatched_methods(cx, &names, key.context, (text, table))?
@@ -1673,13 +1668,8 @@ fn unmatched_attributes<'a>(
     // out as one table per entry, so an `exclude` entry is judged over the writes of all of them.
     let mut others = Vec::new();
     for sibling in siblings {
-        let sibling_targets = parse_targets(
-            cx,
-            &names.classes,
-            std::slice::from_ref(sibling.0),
-            section,
-            context,
-        )?;
+        let one = std::slice::from_ref(sibling.0);
+        let sibling_targets = parse_targets(cx, &names.classes, one, section, context)?;
         others.push((
             sibling_targets,
             sibling.1.attributes_glob().unwrap_or_default(),
