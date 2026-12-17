@@ -17,7 +17,7 @@ use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
 use crate::types::{Args, Elem, Excluded};
 use crate::{ConstClass, FuncKey, ModuleInput};
-use heki_ir::walk::{Answer, Budget, Def, FnShape};
+use heki_ir::walk::{Answer, Budget, FnShape};
 use heki_ir::{
     BuiltinKind, FnIndex, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource,
     Terminator, VarId,
@@ -780,36 +780,8 @@ pub(super) fn record_return_facts(
         write_return_facts(decls, decided);
         return;
     }
-    // What a `__new__` of the module returns types the calls of its class, which its other
-    // functions may return ([`ProjectDecls::constructed`]): decided first, and read by the rest.
-    let (news, typed): (Vec<_>, Vec<_>) = (typed.into_iter())
-        .partition(|(_, ds)| (ds.iter()).any(|d| matches!(d.returned, Returned::Constructed)));
-    let mut completed = completed_alone(input, decls, kb);
-    let mut held: Option<ModuleDecls> = None;
-    if !news.is_empty() {
-        let facts = ReturnFacts {
-            cx: TypeCtx::new(input, &completed, kb),
-            candidates: &candidates,
-            inferred: RefCell::default(),
-            types: RefCell::default(),
-        };
-        for (qualname, definitions) in &news {
-            let Some(ty) = facts.returned_type(definitions) else {
-                continue;
-            };
-            let fact = decided.entry(qualname).or_default();
-            fact.ty = Some(ty);
-            fact.ty_globals = facts.globals_read(decls, definitions);
-            let fact = Box::new(fact.clone());
-            let module = held.get_or_insert_with(|| decls.clone());
-            if let Some(d) = module.functions.get_mut(*qualname) {
-                d.returns = Some(fact);
-            }
-        }
-    }
-    if let Some(held) = &held {
-        completed = completed_alone(input, held, kb);
-    }
+    let own = ProjectDecls::new([decls.clone()]);
+    let completed = ProjectDecls::new([complete_decls(input, decls.clone(), &own, kb)]);
     let facts = ReturnFacts {
         cx: TypeCtx::new(input, &completed, kb),
         candidates: &candidates,
@@ -830,17 +802,6 @@ pub(super) fn record_return_facts(
         }
     }
     write_return_facts(decls, decided);
-}
-
-/// The module's declarations `decls` completed against themselves, as the project of the
-/// module alone: what pass 1 infers the module's return facts against.
-fn completed_alone(
-    input: &ModuleInput<'_>,
-    decls: &ModuleDecls,
-    kb: &EffectiveEcosystemKb,
-) -> ProjectDecls {
-    let own = ProjectDecls::new([decls.clone()]);
-    ProjectDecls::new([complete_decls(input, decls.clone(), &own, kb)])
 }
 
 fn write_return_facts(decls: &mut ModuleDecls, decided: FxHashMap<&str, ReturnFact>) {
@@ -905,9 +866,6 @@ enum Returned {
     /// The instance of one class that the calls they are give (a construction of the class, a
     /// call the declarations or the catalog give a class), where the annotation names no class.
     Called,
-    /// The instances the calls they are give, joined: what an unannotated `__new__` returns
-    /// ([`constructed_returns`]), which types the calls of its class.
-    Constructed,
 }
 
 /// The functions of the module whose every definition returns a value on every `return` and
@@ -941,9 +899,8 @@ fn typed_candidates<'f>(
             .functions
             .get(&f.qualname)
             .and_then(|d| d.return_type.as_ref());
-        let mut values = returned_values(decls, f);
-        let returned = match (declared, &mut values) {
-            (None, Some(values)) if is_new(decls, f) => constructed_returns(f, values),
+        let values = returned_values(decls, f);
+        let returned = match (declared, &values) {
             (Some(t), Some(_)) if t.obj().is_some_and(|o| specializable(&o.class)) => {
                 Some(Returned::Narrower(t.clone()))
             }
@@ -1018,90 +975,20 @@ fn returned_without_class(
     if may_return_named(decls, &shape, values) {
         return Some(Returned::Named);
     }
-    values
-        .iter()
-        .all(|v| gives_call_result(&shape, *v))
-        .then_some(Returned::Called)
-}
-
-/// Whether `f` is the `__new__` of a class.
-fn is_new(decls: &ModuleDecls, f: &IrFunction) -> bool {
-    f.name == "__new__" && (decls.functions.get(&f.qualname)).is_some_and(|d| d.is_method)
-}
-
-/// [`Returned::Constructed`] for the `__new__` `f` when each value it returns, `values`, is what a
-/// call gives (`super().__new__(cls)`, `Local()`), a parameter (`if isinstance(value, cls):
-/// return value`), or a read of an attribute of the class it is handed, or of an item of one,
-/// that `f` stores only what calls give in (`cls._instance`, `cls._instances[cls]`: the
-/// instance a singleton keeps), whose place in `values` the stored values take.
-fn constructed_returns(f: &IrFunction, values: &mut Vec<VarId>) -> Option<Returned> {
-    let shape = FnShape::new(f);
-    let cls = f.params.first()?.var;
-    let is_call = |v: VarId| gives_call_result(&shape, v);
-    let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
-    // The attribute of `cls` that `v` reads.
-    let on_cls = |v: VarId| match kind(v) {
-        Some(InstKind::AttrLoad { obj, attr, .. }) if shape.copy_root(*obj) == cls => {
-            Some(attr.as_str())
-        }
-        _ => None,
-    };
-    let mut out = Vec::with_capacity(values.len());
-    for &v in values.iter() {
-        if is_call(v) || matches!(shape.def(shape.copy_root(v)), Def::Param) {
-            out.push(v);
-            continue;
-        }
-        let (attr, item) = match kind(v) {
-            Some(InstKind::SubscriptLoad { obj, .. }) => (on_cls(*obj)?, true),
-            _ => (on_cls(v)?, false),
-        };
-        let stored: Vec<VarId> = (f.blocks.iter().flat_map(|b| &b.insts))
-            .filter_map(|i| match &i.kind {
-                InstKind::AttrStore {
-                    obj,
-                    attr: a,
-                    value,
-                } if !item && a == attr => (shape.copy_root(*obj) == cls).then_some(*value),
-                InstKind::SubscriptStore { obj, value, .. } if item => {
-                    (on_cls(*obj) == Some(attr)).then_some(*value)
-                }
-                _ => None,
-            })
-            .collect();
-        (!stored.is_empty() && stored.iter().all(|s| is_call(*s))).then_some(())?;
-        out.extend(stored);
-    }
-    *values = out;
-    Some(Returned::Constructed)
-}
-
-/// The type of `v`, a value the `__new__` `f` returns or stores the instance it keeps in
-/// ([`constructed_returns`]), `inferred` typing `f`: as the checks guarding each `return` of it
-/// narrow it there (`if isinstance(value, cls): return value`), joined.
-fn constructed_ty(inferred: &Inferred, f: &IrFunction, v: VarId) -> Option<Ty> {
-    let mut at = (f.blocks.iter())
-        .filter(|b| matches!(b.terminator, Terminator::Return(Some(r)) if r == v))
-        .map(|b| inferred.ty_in(b.id, v).cloned());
-    match at.next() {
-        Some(first) => at.try_fold(first?, |joined, t| joined.join(&t?)),
-        None => inferred.ty(v).cloned(),
-    }
-}
-
-/// Whether `v` is what a call gives, or what awaiting one gives, through copies.
-fn gives_call_result(shape: &FnShape<'_>, v: VarId) -> bool {
     let made_by = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
-    let called = |kind: Option<&InstKind>| {
+    let is_call = |kind: Option<&InstKind>| {
         matches!(
             kind,
             Some(InstKind::Call { .. } | InstKind::MethodCall { .. })
         )
     };
-    match made_by(v) {
-        Some(InstKind::Await { value, .. }) => called(made_by(*value)),
-        kind => called(kind),
-    }
+    values
+        .iter()
+        .all(|v| match made_by(*v) {
+            Some(InstKind::Await { value, .. }) => is_call(made_by(*value)),
+            kind => is_call(kind),
+        })
+        .then_some(Returned::Called)
 }
 
 /// Whether every value `f` returns may be a named object, or a tuple display of them (`return
@@ -1348,9 +1235,8 @@ impl<'f> ReturnFacts<'_, 'f> {
     /// The type every value of `definitions` returns, past what the annotations say: one class
     /// narrower than the annotation, or the instance of one class where the annotation names
     /// none, that they agree on, or the named objects they are, when each is one
-    /// ([`Returned::Named`]: a function returning one of two functions returns one of them), or
-    /// the instances of a `__new__`, joined ([`Returned::Constructed`]). Open where a definition
-    /// returns an open value ([`returns_open`]).
+    /// ([`Returned::Named`]: a function returning one of two functions returns one of them).
+    /// Open where a definition returns an open value ([`returns_open`]).
     fn returned_type(&self, definitions: &[TypedReturns<'_>]) -> Option<Ty> {
         let open = (definitions.iter()).any(|d| returns_open(&self.inferred(d.f), d.f));
         let ty = self.agreed_type(definitions)?;
@@ -1364,32 +1250,24 @@ impl<'f> ReturnFacts<'_, 'f> {
             let inferred = self.inferred(d.f);
             let declared = match &d.returned {
                 Returned::Narrower(t) => project.declared_ty(t),
-                Returned::Named | Returned::Called | Returned::Constructed => None,
+                Returned::Named | Returned::Called => None,
             };
             d.values
                 .iter()
                 .map(|v| {
-                    let t = inferred.ty(*v);
+                    let t = inferred.ty(*v)?;
                     match &d.returned {
-                        Returned::Narrower(_) => t.filter(|t| {
-                            (declared.as_ref())
-                                .is_some_and(|declared| project.narrower(t, declared, self.cx.kb))
-                        }),
-                        Returned::Named => t.filter(|t| names_objects(t)),
-                        Returned::Called => t.filter(|t| matches!(t, Ty::Inst(_))),
-                        Returned::Constructed => {
-                            return constructed_ty(&inferred, d.f, *v)
-                                .filter(|t| matches!(t, Ty::Inst(_) | Ty::Union(_)));
-                        }
+                        Returned::Narrower(_) => declared
+                            .as_ref()
+                            .is_some_and(|declared| project.narrower(t, declared, self.cx.kb))
+                            .then(|| t.clone()),
+                        Returned::Named => names_objects(t).then(|| t.clone()),
+                        Returned::Called => matches!(t, Ty::Inst(_)).then(|| t.clone()),
                     }
-                    .cloned()
                 })
                 .collect::<Vec<_>>()
         });
         let first = each.next().flatten()?;
-        if (definitions.iter()).any(|d| matches!(d.returned, Returned::Constructed)) {
-            return each.try_fold(first, |joined, t| self.cx.join(&joined, &t?));
-        }
         if !first.named().is_empty() {
             let mut named: Vec<String> = first.named().to_vec();
             for t in each {

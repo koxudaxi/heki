@@ -2318,10 +2318,9 @@ async def alias_found_past_a_plain_base():
 /// `Callable`, and a parameter of the helper of no class, of any class or of a protocol, also
 /// joined with a fallback, which its default or a caller may make a function, an item, an
 /// element or an attribute of one, what a method of one returns, and a parameter of an
-/// enclosing function the helper reads, also as the builtins read one (`getattr`, `next`,
-/// `iter`) or a bound method of one returns. Another name, and a value of no named object (a
+/// enclosing function the helper reads. Another name, and a value of no named object (a
 /// constant, a parameter of a class that is none, a captured constant, a value of any class a
-/// library call or a project function returns), leave the method the one that runs.
+/// library call returns), leave the method the one that runs.
 const UNTYPED_STORES: &str = r#"import json
 import time
 from collections.abc import Callable
@@ -2407,18 +2406,6 @@ def install_loaded(obj, text):
     obj.seek = json.loads(text)
 
 
-def make_default():
-    return json.loads("null")
-
-
-def install_read(obj, hooks, settings, **options):
-    obj.peek = next(iter(hooks))
-    get = options.get
-    obj.poll = get("poll", quiet)
-    obj.ping = getattr(settings, "on_ping", quiet)
-    obj.spin = make_default()
-
-
 class Remote:
     def get(self):
         time.sleep(1)
@@ -2478,18 +2465,6 @@ class Remote:
         time.sleep(1)
 
     def seek(self):
-        time.sleep(1)
-
-    def peek(self):
-        time.sleep(1)
-
-    def poll(self):
-        time.sleep(1)
-
-    def ping(self):
-        time.sleep(1)
-
-    def spin(self):
         time.sleep(1)
 
 
@@ -2597,17 +2572,6 @@ async def stored_a_captured_constant(remote: Remote):
 
 async def stored_a_value_a_library_call_returns(remote: Remote):
     remote.seek()  # EFF101
-
-
-async def stored_what_the_builtins_or_a_bound_method_read(remote: Remote, settings):
-    install_read(remote, [quiet], settings, poll=quiet)
-    remote.peek()  # EFF101 [heuristic]
-    remote.poll()  # EFF101 [heuristic]
-    remote.ping()  # EFF101 [heuristic]
-
-
-async def stored_what_a_named_function_returns(remote: Remote):
-    remote.spin()  # EFF101
 
 
 def write_record(self):
@@ -3341,12 +3305,7 @@ async def abstract_metaclass_calling_the_next_call():
 /// `type.__call__` runs `__init__` only on an instance of the class that `__new__` returns: a
 /// project `__new__`, also one a base defines on one of its `class` statements, may return an
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
-/// `__init__`, and so does one whose `__new__` returns what `super().__new__(cls)` makes, of the
-/// class called (a subclass too), an argument it tests is an instance, or the instance it keeps
-/// on `cls` (also in a mapping there). One kept in a module global is not followed. A method
-/// called on what such a `__new__` returns may be another class's, so the call has no exact
-/// claim, also through a function returning the construction (which gives one of two classes,
-/// no type), and one returning what heki does not know leaves the call heuristic.
+/// `__init__`.
 const NEW_METHODS: &str = r#"import sys
 import time
 
@@ -3418,154 +3377,6 @@ async def object_new():
 
 async def new_of_a_library_base():
     return Failure()  # EFF101
-
-
-class LocalWriter:
-    def save(self):
-        pass
-
-
-class Writer:
-    def __new__(cls, offline=False):
-        if offline:
-            return LocalWriter()
-        return super().__new__(cls)
-
-    def save(self):
-        time.sleep(1)
-
-
-class Connection:
-    def __new__(cls):
-        instance = super().__new__(cls)
-        instance.ready = False
-        return instance
-
-    def __init__(self):
-        time.sleep(1)
-
-    def save(self):
-        time.sleep(1)
-
-
-class Pool(Connection):
-    def __init__(self):
-        time.sleep(1)
-
-
-class Registry:
-    _instance = None
-
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
-
-    def __init__(self):
-        time.sleep(1)
-
-    def save(self):
-        time.sleep(1)
-
-
-class Service:
-    _instances = {}
-
-    def __new__(cls):
-        if cls not in cls._instances:
-            cls._instances[cls] = super().__new__(cls)
-        return cls._instances[cls]
-
-    def save(self):
-        time.sleep(1)
-
-
-class Version:
-    def __new__(cls, value):
-        if isinstance(value, Version):
-            return value
-        return super().__new__(cls)
-
-    def save(self):
-        time.sleep(1)
-
-
-_settings = None
-
-
-class Settings:
-    def __new__(cls):
-        global _settings
-        if _settings is None:
-            _settings = super().__new__(cls)
-        return _settings
-
-    def save(self):
-        time.sleep(1)
-
-
-class Built:
-    def __new__(cls, factory):
-        return factory()
-
-    def save(self):
-        time.sleep(1)
-
-
-def make_writer():
-    return Writer(offline=True)
-
-
-def make_registry():
-    return Registry()
-
-
-async def method_of_another_class():
-    Writer(offline=True).save()  # EFF101 [heuristic]
-
-
-async def method_through_a_function():
-    make_writer().save()
-
-
-async def new_of_the_class_called():
-    return Connection()  # EFF101
-
-
-async def method_of_the_class_called():
-    Connection().save()  # EFF101
-
-
-async def new_of_a_subclass():
-    return Pool()  # EFF101
-
-
-async def new_keeping_an_instance():
-    return Registry()  # EFF101
-
-
-async def method_of_a_kept_instance():
-    Registry().save()  # EFF101
-
-
-async def kept_instance_through_a_function():
-    make_registry().save()  # EFF101
-
-
-async def method_of_an_instance_kept_by_class():
-    Service().save()  # EFF101
-
-
-async def method_of_a_narrowed_argument_or_a_new_instance():
-    Version("1").save()  # EFF101
-
-
-async def method_of_an_instance_kept_in_a_global():
-    Settings().save()  # EFF101 [heuristic]
-
-
-async def new_returning_what_heki_does_not_know():
-    Built(LocalWriter).save()  # EFF101 [heuristic]
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,

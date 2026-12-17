@@ -3343,10 +3343,6 @@ pub(crate) enum AttrOp<'f> {
     Namespace { dst: VarId, obj: VarId },
 }
 
-/// The builtins whose result is read out of their first argument as an instruction reads it:
-/// an attribute of it (`getattr`), an iterator over it (`iter`), and its next item (`next`).
-const READING_BUILTINS: &[&str] = &["builtins.getattr", "builtins.iter", "builtins.next"];
-
 /// What `kind` does to the attributes of an object: the one recognition of the stores and
 /// deletions of attributes through every spelling. `val` gives what a variable holds (the
 /// builtins by their symbol, as call resolution names them); `named` the name a variable
@@ -4560,10 +4556,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// make(hook): def install(obj): obj.save = hook`), reached through copies and branches
     /// (`callback or quiet`), or read out of one: an item, an element, an attribute, or what a
     /// method of it returns (`args[0]`, `kwargs["flush"]`, `for hook in hooks`,
-    /// `options.on_save`, `kwargs.get("flush")`), as the builtins read it (`getattr(options,
-    /// name)`, `next(iter(hooks))`), or what calling it returns (`get = options.get`, then
-    /// `get(key)`). Past the budget it may. Each value is walked once, so many stores of it spend
-    /// no more of the budget.
+    /// `options.on_save`, `kwargs.get("flush")`). Past the budget it may. Each value is walked
+    /// once, so many stores of it spend no more of the budget.
     fn may_be_handed(&self, value: VarId) -> bool {
         let shape = &self.s.shape;
         let handed = |v: VarId| {
@@ -4578,13 +4572,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             InstKind::MethodCall { recv, .. } => Some(*recv),
             InstKind::IterNext { iter, .. } => Some(*iter),
             InstKind::MakeIter { iterable, .. } => Some(*iterable),
-            kind @ InstKind::Call {
-                callee_var: Some(callee),
-                ..
-            } => match super::plain_call(kind, READING_BUILTINS, |v| self.vals.get(&v)) {
-                Some((_, _, [read, ..])) => Some(*read),
-                _ => Some(*callee),
-            },
             _ => None,
         };
         *(self.handed.borrow_mut().entry(value))
