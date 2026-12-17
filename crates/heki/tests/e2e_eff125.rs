@@ -1028,7 +1028,7 @@ def through_a_helper_moving(name: str, archive_dir: str) -> None:
         _archive(name, archive_dir)
 "#;
 
-/// Changes after a loop whose test joins two tests by `and` or `or` (#2236).
+/// Changes after a loop whose test joins two tests by `and` or `or`: the path stays the parameter.
 const LOOPS: &str = r#""""Changes after a loop whose test joins two tests."""
 
 import os
