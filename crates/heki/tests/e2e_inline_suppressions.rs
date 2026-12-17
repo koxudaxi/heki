@@ -276,37 +276,59 @@ class Store:
 }
 
 /// A `scopes` entry that names nothing allows the comments nowhere. It is reported as a contract
-/// entry that names nothing is: a warning at the entry, from a pattern or a table, which
-/// `unmatched-contract-entries` makes an error. An entry naming code says nothing.
+/// entry that names nothing is: a warning at the `scopes` of each table listing it, from a
+/// pattern or a table, which `unmatched-contract-entries` makes an error. An entry that holds
+/// some comment's code says nothing: a class body, or the functions nested in one.
 #[test]
 fn a_scope_that_names_nothing_is_reported() {
-    let source = "class Store:\n    def put(self):\n        return 1  # noqa: E501\n";
-    let run = |lint: &str, scopes: &str| {
-        let lint = format!(
-            "{lint}[tool.heki.lint.inline-suppressions]\n\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"linters\"]\nscopes = [{scopes}]\n"
-        );
+    let source = "\
+class Store:
+    size: int = None  # type: ignore[assignment]
+
+    def put(self):
+        def inner():
+            return 1  # noqa: E501
+
+        return inner
+";
+    let allow = |scopes: &str| {
+        format!(
+            "\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"all\"]\nscopes = [{scopes}]\n"
+        )
+    };
+    let run = |lint: &str, tables: &str| {
+        let lint = format!("{lint}[tool.heki.lint.inline-suppressions]\ndeny = \"all\"\n{tables}");
         let p = project("inline_scopes_unmatched", &lint, &[("pkg/repo.py", source)]);
         let (code, stdout, stderr) = p.heki(&["check"]);
         let notes = (stderr.lines())
-            .filter(|l| l.contains("names no"))
+            .filter(|l| l.contains("of `lint.inline-suppressions.allow`"))
             .map(str::to_owned)
             .collect::<Vec<_>>();
         (code, notes, format!("{stdout}{stderr}"))
     };
-    let (code, notes, out) = run("", "\"repo\", \"Store.put\", { modules = [\"pkg.gone\"] }");
+    // The first table's scopes hold the comments: a class body by a table, and the functions
+    // nested in a method by `<locals>`. The second's name nothing, each at its own table, and
+    // `repo`, in both, at both.
+    let used = allow("\"repo\", { names = [\"Store\"] }, \"pkg.repo.Store.put.<locals>\"");
+    let stale = allow("\"repo\", { modules = [\"pkg.gone\"] }, \"{gone,lost}\"");
+    let (code, notes, out) = run("", &format!("{used}{stale}"));
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         notes,
         [
-            "warning: `scopes` entry `repo` of `lint.inline-suppressions.allow` (from pyproject.toml:10) names no function or method in the analyzed files",
-            "warning: `scopes` entry `{ modules = [\"pkg.gone\"] }` of `lint.inline-suppressions.allow` (from pyproject.toml:10) selects no function: `modules = pkg.gone` names none",
+            "warning: `scopes` entry `repo` of `lint.inline-suppressions.allow` (from pyproject.toml:11, pyproject.toml:15) names no function or method in the analyzed files",
+            "warning: `scopes` entry `{ modules = [\"pkg.gone\"] }` of `lint.inline-suppressions.allow` (from pyproject.toml:15) selects no function: `modules = pkg.gone` names none",
+            "warning: `scopes` entry `{gone,lost}` of `lint.inline-suppressions.allow` (from pyproject.toml:15) lists `gone` and `lost`, which name no function or method in the analyzed files",
         ],
         "{out}"
     );
-    let (code, notes, out) = run("unmatched-contract-entries = \"error\"\n", "\"repo\", \"Store.put\"");
+    let (code, notes, out) = run(
+        "unmatched-contract-entries = \"error\"\n",
+        &allow("\"repo\", \"Store\""),
+    );
     assert_eq!((code, notes.len()), (1, 1), "{out}");
     assert!(notes[0].starts_with("error: `scopes` entry `repo`"), "{out}");
-    let (code, notes, out) = run("", "\"pkg.repo\", \"Store\"");
+    let (code, notes, out) = run("", &allow("\"pkg.repo\", \"Store\""));
     assert_eq!((code, notes.len()), (0, 0), "{out}");
 }
 

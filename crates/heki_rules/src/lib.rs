@@ -2388,7 +2388,8 @@ pub fn unmatched_entries(
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
     let mut found = unmatched::unmatched_entries(&cx)?;
-    unmatched::place_inline_scopes(&mut found, &env.root, env.config_file.as_deref());
+    let config_file = env.config_file.as_deref();
+    unmatched::place_inline_scopes(&mut found, &env.root, config_file, &config.lint);
     Ok(found)
 }
 

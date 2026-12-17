@@ -280,6 +280,20 @@ def stop(text: str) -> object:
     ];
     expected.extend(main_block);
     assert_eq!(with, expected);
+    // The colon form, which named the same functions, is an error naming the dotted name of each
+    // entry, a function nested in another too.
+    let colon = format!(
+        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api:generate\", \"pkg.api:make.<locals>.handle\"]\n"
+    );
+    let p = project("eff121_colon", &colon, &files);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stderr}");
+    for written in [
+        "`pkg.api:generate` -> `pkg.api.generate`",
+        "`pkg.api:make.<locals>.handle` -> `pkg.api.make.<locals>.handle`",
+    ] {
+        assert!(stderr.contains(written), "{stderr}");
+    }
 }
 
 /// A `with` statement lets an exception through to the clauses of the `try` around it, nested

@@ -1410,9 +1410,24 @@ pub(crate) fn unmatched_entries(
             found[i].entry_at.extend(at.map(|at| at.place.clone()));
         }
     }
-    // The scopes of the inline-suppression allow tables name code as a list of code does. The
-    // configuration keeps no place of them ([`place_inline_scopes`]).
+    // The scopes of the inline-suppression allow tables name code as a list of code does. A
+    // scope names something when it holds the comments of some code as the policy reads it
+    // ([`crate::inline_policy::scope_holds_any`]): a function, a module body, or a class body,
+    // or what it is nested in (`outer.<locals>`). The configuration keeps no place of them
+    // ([`place_inline_scopes`]).
+    let classes: Vec<FuncKey> = (cx.index.files.values())
+        .flat_map(|f| {
+            (f.decls.classes.keys()).map(|q| FuncKey {
+                module: f.module_name.clone(),
+                qualname: q.clone(),
+            })
+        })
+        .collect();
+    let code: Vec<&FuncKey> = cx.code_keys().into_iter().chain(&classes).collect();
     for scope in scopes {
+        if crate::inline_policy::scope_holds_any(scope, &code) {
+            continue;
+        }
         let (entry, table) = function_entry(scope);
         let shape = Shape::Definition(Definition::Function);
         let unmatched = match table {
@@ -1426,34 +1441,51 @@ pub(crate) fn unmatched_entries(
     Ok(found)
 }
 
-/// Write into `found` where the configuration rooted at `root`, read from `config_file`, writes
-/// each scope of an inline-suppression allow table that names nothing: the configuration keeps
-/// no place of them, so they are found in its files by their value, and a table, which is no
-/// string, at the `scopes` keys.
+/// Write into `found` where the configuration `lint` rooted at `root`, read from `config_file`,
+/// writes each scope of an inline-suppression allow table that names nothing: at the `scopes`
+/// key of each table listing it. The configuration keeps no place of them, and only the main
+/// configuration file holds `lint`, so the `n`th table writing `scopes` there is the `n`th of
+/// `lint` that has them.
 pub(crate) fn place_inline_scopes(
     found: &mut [UnmatchedEntry],
     root: &Path,
     config_file: Option<&Path>,
+    lint: &heki_env::LintConfig,
 ) {
-    let Some(main) = config_file else {
+    let mut unmatched: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for (i, entry) in found.iter().enumerate() {
+        if entry.kind == INLINE_ALLOW {
+            unmatched.entry(entry.entry.as_str()).or_default().push(i);
+        }
+    }
+    if unmatched.is_empty() {
         return;
+    }
+    let setting = Setting {
+        table: INLINE_ALLOW.to_owned(),
+        entry: None,
+        key: Some("scopes".to_owned()),
+        value: None,
     };
-    for entry in found.iter_mut().filter(|e| e.kind == INLINE_ALLOW) {
-        let table = entry.entry.starts_with('{');
-        let setting = Setting {
-            table: INLINE_ALLOW.to_owned(),
-            entry: None,
-            key: Some(entry.key.clone()),
-            value: (!table).then(|| entry.entry.clone()),
-        };
-        for (path, (line, _)) in heki_env::problem::find_settings(main, &setting) {
-            entry.entry_at.push(EntryPlace {
-                file: heki_env::shown_path(&path, root),
+    let written = config_file.map(|main| heki_env::problem::find_settings(main, &setting));
+    let tables = lint.inline_suppression_table();
+    let scopes = (tables.iter().flat_map(|t| &t.allow)).filter_map(|a| a.scopes.as_ref());
+    let mut places: Vec<(usize, EntryPlace)> = Vec::new();
+    for (scopes, (path, (line, _))) in scopes.zip(written.into_iter().flatten()) {
+        let listed = scopes.iter().filter_map(|s| unmatched.get(s.text()));
+        for i in listed.flatten() {
+            let file = heki_env::shown_path(&path, root);
+            let place = EntryPlace {
+                file,
                 line,
                 group: None,
                 reason: None,
-            });
+            };
+            places.push((*i, place));
         }
+    }
+    for (i, place) in places {
+        found[i].entry_at.push(place);
     }
 }
 
@@ -2677,15 +2709,17 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
         function_patterns(entry, &mut scopes);
     }
-    // The scopes are read as a list of code, which takes function tables, and the entries of
-    // `lint.exceptions` as functions. The configuration keeps no place of them: the error finds
-    // them in the configuration file by their value.
-    let settings = (scopes.into_iter().map(|s| (INLINE_SCOPES, s, Reading::Code))).chain(
-        (config.lint.exceptions.entries.iter())
-            .map(|e| (EXCEPTION_ENTRIES, e.as_str(), Reading::Functions)),
-    );
-    for (key, written, reading) in settings {
-        if let Some(form) = dotted_form(written, reading) {
+    // The scopes are read as a list of code, which takes function tables. The configuration
+    // keeps no place of them or of the entries of `lint.exceptions`: the error finds them in the
+    // configuration file by their value.
+    let settings = (scopes.into_iter())
+        .map(|s| (INLINE_SCOPES, s, dotted_form(s, Reading::Code)))
+        .chain((config.lint.exceptions.entries.iter()).map(|e| {
+            let form = exception_entry_form(e);
+            (EXCEPTION_ENTRIES, e.as_str(), form)
+        }));
+    for (key, written, form) in settings {
+        if let Some(form) = form {
             let entry = RemovedEntry {
                 key: key.to_owned(),
                 entry: written.to_owned(),
@@ -2700,6 +2734,14 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
         }
     }
     out
+}
+
+/// The dotted name of an entry of `lint.exceptions.entries` written `module:object`, which
+/// named the function `module.object` whatever its object (`pkg.cli:main.<locals>.run`).
+fn exception_entry_form(entry: &str) -> Option<NewForm> {
+    let (module, object) = entry.split_once(':')?;
+    let dotted = format!("{}.{}", module.trim(), object.trim());
+    Some(NewForm::same(OldFormKind::ModulePart, vec![dotted]))
 }
 
 /// How `written`, a name written in an entry of the key `context`, is written now, when it is
