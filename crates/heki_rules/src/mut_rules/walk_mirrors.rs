@@ -581,14 +581,11 @@ impl<'t> PlaceTests<'t> {
     }
 
     /// The sets tested here that share members with the set `home`, with how many: counted
-    /// through the sets tested here, or through the sets holding the home's members, whichever
-    /// are fewer.
+    /// for each set tested here when they are no more than the home's members, else through the
+    /// sets holding each of the home's members.
     fn sharing(&self, home: usize, sets: &mut Sets<'t>) -> Vec<(usize, usize)> {
         let members = sets.members[home];
-        let holding = |m| sets.holding.get(m).map_or(0, Vec::len);
-        if self.sets.len() > members.len()
-            && members.iter().map(holding).sum::<usize>() < self.sets.len()
-        {
+        if self.sets.len() > members.len() {
             let mut counts: FxHashMap<usize, usize> = FxHashMap::default();
             for member in members {
                 for &set in sets.holding.get(member).into_iter().flatten() {
