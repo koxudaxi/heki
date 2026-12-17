@@ -5249,11 +5249,11 @@ pub struct ProjectDecls {
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
     /// asker; cleared with the indexes.
     first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
-    /// The answers of [`Self::never_awaitable`] so far, by class and asker; cleared with the
+    /// The answers of [`Self::never_awaitable`] so far, by class and asker, cleared with the
     /// indexes.
     never_awaitables: KeptAnswers<(String, Asker), bool>,
     /// The answers of [`TypeCtx::member_targets`] so far, by what instances of the class count,
-    /// class, called name, and asker; cleared with the indexes.
+    /// class, called name, and asker, cleared with the indexes.
     member_targets: KeptAnswers<(MemberReach, String, String, Asker), ListedTargets>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
