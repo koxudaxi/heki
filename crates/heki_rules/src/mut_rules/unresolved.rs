@@ -12,7 +12,7 @@
 
 use super::call_owners::CallOwnerRule;
 use super::{
-    Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
+    Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MemberNames,
     Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode, placed_functions,
     project_classes, runs_inside_allowed, write_hits,
 };
@@ -599,7 +599,7 @@ fn add<'u>(
         file,
         key,
         span,
-        (target.to_owned(), name, target),
+        (target.to_owned(), name, Accessed::alone(target)),
         (key.fqn(), span),
         note,
         message,

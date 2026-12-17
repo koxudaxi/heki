@@ -123,7 +123,10 @@ pub fn renamed_entry_targets(
 /// ([`Diagnostic::reached`]), whatever contracts of a kind find them and however the
 /// configuration spells them, the first is kept and stands for the contracts of all. Of the
 /// reports left at a place, each member counts its sites once, under the first report of its
-/// function reaching it, so a site found by contracts that report it apart counts once.
+/// function reaching it, so a site found by contracts that report it apart counts once. A
+/// `MUT201`, `MUT203`, or `MUT204` report counts the sites every contract finds at its place
+/// ([`crate::mut_rules::MergedReports`]), so the most sites one of them gives a member are all
+/// of them.
 /// `diags` are sorted ([`heki_diagnostics::sort_diagnostics`]): the reports of one place and
 /// rule are next to each other.
 pub(crate) fn fold_reports(diags: &mut Vec<Diagnostic>) {

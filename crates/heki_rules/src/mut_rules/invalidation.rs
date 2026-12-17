@@ -8,7 +8,7 @@
 //! announced either), and a function every caller path of which announces the change after
 //! calling it (invalidation in bulk by a caller) is not reported.
 
-use super::{MergedReports, is_private, place_functions};
+use super::{Accessed, MergedReports, is_private, place_functions};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::{ConfigContracts, InvalidationNames};
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
@@ -115,7 +115,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     &unit.input.path,
                     key,
                     u.span,
-                    (report_target.clone(), name, &member),
+                    (report_target.clone(), name, Accessed::of_class(&member, &u.class_qualname)),
                     (writer, u.origin.span),
                     rule.message.as_deref(),
                     || {

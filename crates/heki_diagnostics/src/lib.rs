@@ -77,7 +77,8 @@ pub struct Reached {
     /// What the code reaches, named by the code, never by the configuration: the member written,
     /// read, or called, the effect, or the module imported.
     pub name: String,
-    /// The sites of the report that reach it. A site counts under one report of its rule at
+    /// The sites of the report that reach it, and of a `MUT201`, `MUT203`, or `MUT204` report
+    /// those every contract finds at its place. A site counts under one report of its rule at
     /// its place: 0 where another report there counts it.
     pub sites: u32,
 }
