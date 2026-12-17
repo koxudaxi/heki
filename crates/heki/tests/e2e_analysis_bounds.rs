@@ -18826,9 +18826,10 @@ fn eff124_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
     (diags, walk_steps(&path))
 }
 
-/// A `with` holding a file open, thousands of tests of `sys.platform` against other names, then a
-/// deletion of the file (`EFF125`): the walk of the blocks a run on Windows reaches visits each
-/// block once, so its steps grow with the function. The deletion is reported.
+/// A `with` holding a file open, thousands of tests of `sys.platform` against other names, each
+/// joined to a read by `and`, then a deletion of the file (`EFF125`): the sweep of the blocks a
+/// run on Windows reaches takes each block once, and the value each `and` merges from the edges
+/// into it, so its steps grow with the function. The deletion is reported.
 #[test]
 fn platform_tests_before_a_change_take_linear_steps() {
     let shape = |n: usize| {
@@ -18837,7 +18838,7 @@ fn platform_tests_before_a_change_take_linear_steps() {
         );
         for i in 0..n {
             src.push_str(&format!(
-                "        if sys.platform == \"p{i}\":\n            handle.read()\n"
+                "        if sys.platform == \"p{i}\" and handle.read():\n            handle.read()\n"
             ));
         }
         src.push_str("        os.remove(path)\n");

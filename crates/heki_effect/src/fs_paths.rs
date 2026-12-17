@@ -30,9 +30,10 @@ use crate::ownership::Live;
 use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg, const_literal};
 use crate::{CallHop, FuncKey, SharedChain};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape};
 use heki_ir::{
-    BinOpKind, BlockId, CompareOpKind, ConstLiteral, Inst, InstKind, Terminator, UnaryOpKind, VarId,
+    BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, Inst, InstKind, PhiNode,
+    Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{ArgSlot, ChangesPaths, HoldsPath};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -319,6 +320,7 @@ impl<'f> PathCx<'_, '_, 'f> {
             return Step::Base(PathBase::Handle(holder.call));
         }
         (self.slot_value(holder.inst, &holder.holds.path))
+            .filter(|_| !self.opens_other(&holder))
             .map_or(Step::Base(PathBase::Value(v)), Step::Same)
     }
 
@@ -393,8 +395,7 @@ impl<'f> PathCx<'_, '_, 'f> {
         let passed = |slot: &ArgSlot, default: bool| self.passed_bool(holder.inst, slot, default);
         let delayed =
             (holds.delayed_by.as_ref()).is_some_and(|delay| passed(delay, false) != Some(false));
-        let given =
-            (holds.unless_passed.iter()).any(|slot| self.passed_something(holder.inst, slot));
+        let given = self.opens_other(holder);
         let shares_delete = !holds.shares_delete_unless_false.is_empty()
             && !(holds.shares_delete_unless_false.iter())
                 .any(|slot| passed(slot, true) == Some(false));
@@ -408,6 +409,12 @@ impl<'f> PathCx<'_, '_, 'f> {
             });
         }
         self.term(self.slot_value(holder.inst, &holds.path)?)
+    }
+
+    /// Whether the call of `holder` may be given what to open in place of its path
+    /// (`HoldsPath::unless_passed`: an `opener`, a `fileobj`).
+    fn opens_other(&self, holder: &Holder<'_, '_>) -> bool {
+        (holder.holds.unless_passed.iter()).any(|slot| self.passed_something(holder.inst, slot))
     }
 
     /// Whether a call may pass something but `None` at `slot`.
@@ -534,51 +541,130 @@ impl<'f> PathCx<'_, '_, 'f> {
 
     /// The blocks a run on Windows may reach: from the entry, taking at a test of
     /// `sys.platform`, `os.name` or `platform.system()` only the way it goes on Windows, and the
-    /// exception edges. Open past the function's budget.
+    /// exception edges. One sweep in reverse postorder, so that the value an `and` or an `or`
+    /// merges (a phi) is known on Windows from the edges into it a run there takes before a
+    /// branch on it: the builder places no definition after its uses but a loop's, and a phi
+    /// with an edge back from a block not swept yet is unknown. Open past the function's budget.
     pub fn windows_blocks(&self, budget: &Budget) -> Answer<FxHashSet<BlockId>> {
         let f = self.shape.f;
-        let mut seen = FxHashSet::default();
-        let walked = reach(
-            budget,
-            f.blocks.first().map(|b| b.id),
-            |b, next| {
-                let bb = f.block(b);
-                match &bb.terminator {
-                    Terminator::Branch {
-                        cond,
-                        then_bb,
-                        else_bb,
-                    } => match self.on_windows(*cond) {
-                        Some(true) => next.push(*then_bb),
-                        Some(false) => next.push(*else_bb),
-                        None => next.extend([*then_bb, *else_bb]),
-                    },
-                    t => next.extend(t.successors()),
+        let rpo = self.shape.rpo();
+        // One step per block.
+        let swept = budget.take(rpo.len()).then(|| {
+            let mut reached = FxHashSet::default();
+            let mut merged: FxHashMap<VarId, Option<bool>> = FxHashMap::default();
+            for (at, &b) in rpo.iter().enumerate() {
+                let entered = at == 0
+                    || (self.shape.preds(b).iter())
+                        .any(|p| reached.contains(p) && self.windows_edge(*p, b, &merged));
+                if !entered {
+                    continue;
                 }
-                next.extend(bb.exc_target);
+                reached.insert(b);
+                for phi in &f.block(b).phis {
+                    let value = self.merged_on_windows(b, at, phi, &reached, &merged);
+                    merged.insert(phi.dst, value);
+                }
+            }
+            reached
+        });
+        swept.map_or(Answer::Open, Answer::Known)
+    }
+
+    /// Whether a run on Windows that reaches `from` may go on to `to`: an exception edge, or a
+    /// branch not decided against `to` on Windows.
+    fn windows_edge(
+        &self,
+        from: BlockId,
+        to: BlockId,
+        merged: &FxHashMap<VarId, Option<bool>>,
+    ) -> bool {
+        let bb = self.shape.f.block(from);
+        match &bb.terminator {
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } if bb.exc_target != Some(to) => match self.on_windows(*cond, merged) {
+                Some(true) => *then_bb == to,
+                Some(false) => *else_bb == to,
+                None => true,
             },
-            |b| {
-                seen.insert(b);
-                Visit::<()>::Expand
-            },
-        );
-        walked.map(|_| seen)
+            _ => true,
+        }
+    }
+
+    /// The truthiness on Windows of the value `phi` (in block `b`, at position `at` of the
+    /// sweep) merges: the same on every edge a run there takes into it. Along the edge a branch
+    /// on the incoming value itself takes (`a` of `a and b`), the branch decides it.
+    fn merged_on_windows(
+        &self,
+        b: BlockId,
+        at: usize,
+        phi: &PhiNode,
+        reached: &FxHashSet<BlockId>,
+        merged: &FxHashMap<VarId, Option<bool>>,
+    ) -> Option<bool> {
+        let mut values = phi.incoming.iter().filter_map(|(from, v)| {
+            // A block no path from the entry reaches brings no value, and one not swept yet
+            // (an edge back into a loop) an unknown one.
+            if self.shape.rpo_index(*from)? as usize >= at {
+                return Some(None);
+            }
+            if !reached.contains(from) || !self.windows_edge(*from, b, merged) {
+                return None;
+            }
+            let bb = self.shape.f.block(*from);
+            Some(match bb.terminator {
+                Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } if then_bb != else_bb
+                    && bb.exc_target != Some(b)
+                    && self.shape.copy_root(cond) == self.shape.copy_root(*v) =>
+                {
+                    Some(then_bb == b)
+                }
+                _ => self.on_windows(*v, merged),
+            })
+        });
+        let first = values.next()?;
+        values.all(|v| v == first).then_some(first).flatten()
     }
 
     /// The value of the condition `cond` on Windows, when it tests the platform:
     /// `sys.platform` against `"win32"`, `os.name` against `"nt"`, `platform.system()` against
-    /// `"Windows"`, or `sys.platform.startswith(...)`, through `not`.
-    fn on_windows(&self, cond: VarId) -> Option<bool> {
+    /// `"Windows"` (`==`, `!=`, `in` and `not in` a display of strings), or
+    /// `sys.platform.startswith(...)`, through `not`, and an `and` or `or` of such tests
+    /// (`merged`, [`Self::windows_blocks`]).
+    fn on_windows(&self, cond: VarId, merged: &FxHashMap<VarId, Option<bool>>) -> Option<bool> {
         let mut negated = false;
         let mut cur = self.shape.copy_root(cond);
-        let on_windows = (0..MAX_DERIVATION).find_map(|_| match &self.shape.inst(cur)?.kind {
+        let on_windows = (0..MAX_DERIVATION).find_map(|_| {
+            let Some(inst) = self.shape.inst(cur) else {
+                return Some(merged.get(&cur).copied().flatten());
+            };
+            self.inst_on_windows(inst, &mut negated, &mut cur)
+        });
+        on_windows.flatten().map(|value| value != negated)
+    }
+
+    /// One step of [`Self::on_windows`] at `inst`: `None` to go on from `cur` (a `not`
+    /// flips `negated`), else the value of the test.
+    fn inst_on_windows(
+        &self,
+        inst: &Inst,
+        negated: &mut bool,
+        cur: &mut VarId,
+    ) -> Option<Option<bool>> {
+        match &inst.kind {
             InstKind::UnaryOp {
                 op: UnaryOpKind::Not,
                 operand,
                 ..
             } => {
-                negated = !negated;
-                cur = self.shape.copy_root(*operand);
+                *negated = !*negated;
+                *cur = self.shape.copy_root(*operand);
                 None
             }
             InstKind::Compare { op, lhs, rhs, .. } => {
@@ -602,21 +688,41 @@ impl<'f> PathCx<'_, '_, 'f> {
                 )
             }
             _ => Some(None),
-        });
-        on_windows.flatten().map(|value| value != negated)
+        }
     }
 
-    /// The value on Windows of `lhs op rhs`, a comparison of a read of the platform with a
-    /// string by `==` or `!=`.
+    /// The value on Windows of `lhs op rhs`, a test of a read of the platform: `==` or `!=` a
+    /// string, `in` or `not in` a tuple, list or set display of strings, or a string `in` it
+    /// (a part of its text).
     fn compared_on_windows(&self, op: CompareOpKind, lhs: VarId, rhs: VarId) -> Option<bool> {
-        let equal = matches!(op, CompareOpKind::Eq);
-        let (platform, other) = match self.platform_value(lhs) {
-            Some(_) => (lhs, rhs),
-            None => (rhs, lhs),
+        let text = |v: VarId| self.shape.str_const(self.shape.copy_root(v));
+        let holds = match op {
+            CompareOpKind::Eq | CompareOpKind::NotEq => match self.platform_value(lhs) {
+                Some(windows) => windows == text(rhs)?,
+                None => self.platform_value(rhs)? == text(lhs)?,
+            },
+            CompareOpKind::In | CompareOpKind::NotIn => match self.platform_value(rhs) {
+                Some(windows) => windows.contains(text(lhs)?),
+                None => self.strings(rhs)?.contains(&self.platform_value(lhs)?),
+            },
+            _ => return None,
         };
-        let windows = self.platform_value(platform)?;
-        let text = self.shape.str_const(self.shape.copy_root(other))?;
-        matches!(op, CompareOpKind::Eq | CompareOpKind::NotEq).then(|| (windows == text) == equal)
+        Some(holds == matches!(op, CompareOpKind::Eq | CompareOpKind::In))
+    }
+
+    /// The strings of a tuple, list or set display of string literals (`("linux", "darwin")`).
+    fn strings(&self, v: VarId) -> Option<Vec<&str>> {
+        let v = self.shape.copy_root(v);
+        match &self.shape.inst(v)?.kind {
+            InstKind::AllocBuiltin {
+                kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+                elems,
+                ..
+            } if self.shape.first_starred(v).is_none() => (elems.iter())
+                .map(|e| self.shape.str_const(self.shape.copy_root(*e)))
+                .collect(),
+            _ => None,
+        }
     }
 
     /// What `v` reads on Windows when it reads the platform: `sys.platform`, `os.name`, or the
@@ -755,6 +861,8 @@ impl HandleSteps {
             return steps;
         }
         let handle_of = |v: VarId| handles.get(&px.shape.copy_root(v));
+        let nested_reads =
+            |v: VarId| (f.var_name(v)).is_some_and(|n| f.captured_vars.iter().any(|c| c == n));
         for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
             for (i, inst) in bb.insts.iter().enumerate() {
                 let mut given: Vec<usize> = match &inst.kind {
@@ -766,7 +874,9 @@ impl HandleSteps {
                 for v in InstKind::operands(&inst.kind) {
                     let ks = handle_of(v).into_iter().flatten();
                     let held = |k: usize| Acquisitions::item(&steps.taken, k);
-                    given.extend(ks.filter(|k| !Self::keeps(&inst.kind, v, held(**k))));
+                    given.extend(
+                        ks.filter(|k| !Self::keeps(&inst.kind, v, held(**k), &nested_reads)),
+                    );
                 }
                 let names = rebound(inst);
                 if !names.is_empty() {
@@ -787,12 +897,13 @@ impl HandleSteps {
     /// Whether `kind`, which reads the handle `v` holding `held`, leaves it open: its `with`
     /// entering and leaving it, a copy, a call of one of its methods but `close`, a read of its
     /// `name`, and a loop over it unless that closes it at its end. A call it is handed to, a
-    /// store, a closure capturing it, or another attribute (`buffer`, a bound `close`) may close
-    /// it.
-    fn keeps(kind: &InstKind, v: VarId, held: &Held) -> bool {
+    /// store, a closure capturing it, a copy into a variable a nested scope reads (`nested_reads`:
+    /// a call of that scope, defined before or after, may close it), or another attribute
+    /// (`buffer`, a bound `close`) may close it.
+    fn keeps(kind: &InstKind, v: VarId, held: &Held, nested_reads: &dyn Fn(VarId) -> bool) -> bool {
         match kind {
             InstKind::EnterWith { mgr, .. } | InstKind::ExitWith { mgr, .. } => *mgr == v,
-            InstKind::Copy { .. } => true,
+            InstKind::Copy { dst, .. } => !nested_reads(*dst),
             InstKind::MethodCall { recv, method, .. } => *recv == v && method != "close",
             InstKind::AttrLoad { attr, .. } => attr == "name",
             InstKind::MakeIter { .. } => !held.closes_when_exhausted,
