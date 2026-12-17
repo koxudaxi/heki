@@ -284,8 +284,7 @@ fn bind(words: &[Word], args: &[(u8, Arg)], defaults: &[(u8, Word)]) -> Vec<Word
             Word::Param(p) => out.push(match arg(*p) {
                 Some(Arg::Lit(s)) => Word::Lit(s.clone()),
                 Some(Arg::Param(q)) => Word::Param(*q),
-                Some(Arg::Opaque) => Word::Opaque,
-                Some(Arg::List(_)) => Word::Unknown,
+                Some(Arg::Opaque | Arg::List(_)) => Word::Opaque,
                 None => default(*p).unwrap_or(Word::Unknown),
             }),
             Word::Spread(p) => match arg(*p) {
@@ -705,12 +704,6 @@ pub(crate) struct LocalInput<'f, 'c> {
 
 type Node = (VarId, Rel);
 
-/// A piece of a command line [`LocalFlow::words`] reads: its words, or a list still to read.
-enum Part {
-    Words(Vec<Word>),
-    List(VarId),
-}
-
 enum Step {
     To(VarId, Rel),
     End(ListedEnd),
@@ -905,122 +898,103 @@ impl<'f> LocalFlow<'f, '_> {
     /// after it is built, other than by the call at `handed` it is handed to ([`Self::changed`]),
     /// holds words heki does not know.
     fn words(&self, v: VarId, handed: Option<(BlockId, usize)>) -> Vec<Word> {
-        let mut parts = vec![Part::List(v)];
-        // Four levels of displays and `+` at most: a list read deeper holds unknown words.
-        for _ in 0..4 {
-            if !parts.iter().any(|p| matches!(p, Part::List(_))) {
-                break;
-            }
+        // A word, or a list still to read. Each list read takes a step of the budget, and the
+        // lists a list is made of are defined before it, so the reading ends.
+        let mut parts: Vec<Result<Word, VarId>> = vec![Err(v)];
+        while parts.iter().any(Result::is_err) {
             parts = (parts.into_iter())
                 .flat_map(|p| match p {
-                    Part::List(v) => self.parts(v, handed),
-                    words => vec![words],
+                    Err(list) => self.parts(list, handed),
+                    word => vec![word],
                 })
                 .collect();
         }
         (parts.into_iter())
-            .flat_map(|p| match p {
-                Part::Words(words) => words,
-                Part::List(v) => vec![
-                    self.param(self.input.shape.copy_root(v))
-                        .map_or(Word::Unknown, Word::Spread),
-                ],
-            })
+            .map(|p| p.unwrap_or(Word::Unknown))
             .collect()
     }
 
-    /// One level of [`Self::words`]: the words of the list `v`, and the lists it is made of.
-    fn parts(&self, v: VarId, handed: Option<(BlockId, usize)>) -> Vec<Part> {
+    /// One step of [`Self::words`]: the words of the list `v`, and the lists it is made of.
+    fn parts(&self, v: VarId, handed: Option<(BlockId, usize)>) -> Vec<Result<Word, VarId>> {
         let root = self.input.shape.copy_root(v);
         if let Some(p) = self.param(root) {
-            return vec![Part::Words(vec![Word::Spread(p)])];
+            return vec![Ok(Word::Spread(p))];
         }
-        let unknown = || vec![Part::Words(vec![Word::Unknown])];
-        let Some(inst) = self.input.shape.inst(root) else {
-            return unknown();
-        };
-        match &inst.kind {
-            InstKind::AllocBuiltin { .. } if self.changed(root, inst, handed) => unknown(),
-            InstKind::AllocBuiltin {
+        let inst = (self.input.shape.inst(root)).filter(|_| self.budget.take(1));
+        match inst.map(|i| &i.kind) {
+            Some(InstKind::AllocBuiltin {
+                kind: BuiltinKind::List,
+                ..
+            }) if self.changed(root, handed) => vec![Ok(Word::Unknown)],
+            Some(InstKind::AllocBuiltin {
                 kind: BuiltinKind::List | BuiltinKind::Tuple,
                 elems,
                 ..
-            } => {
+            }) => {
                 let starred =
                     (self.input.shape.first_starred(root)).map_or(elems.len(), |s| s as usize);
-                let mut out = vec![Part::Words(
-                    elems[..starred].iter().map(|e| self.word(*e)).collect(),
-                )];
-                if let Some(first) = elems.get(starred) {
-                    out.push(Part::List(*first));
-                }
+                let mut out: Vec<Result<Word, VarId>> =
+                    elems[..starred].iter().map(|e| Ok(self.word(*e))).collect();
+                out.extend(elems.get(starred).map(|e| Err(*e)));
                 // Past the first starred item, an item may be starred too.
-                out.push(Part::Words(
-                    (elems.iter().skip(starred + 1))
-                        .map(|e| match self.literal(*e) {
-                            Some(s) => Word::Lit(s.to_owned()),
-                            None => Word::Unknown,
-                        })
-                        .collect(),
-                ));
+                let lit = |e: &VarId| self.literal(*e).map(|s| Word::Lit(s.to_owned()));
+                out.extend(
+                    (elems.iter().skip(starred + 1)).map(|e| Ok(lit(e).unwrap_or(Word::Unknown))),
+                );
                 out
             }
-            InstKind::BinOp {
+            Some(InstKind::BinOp {
                 op: BinOpKind::Add,
                 lhs,
                 rhs,
                 ..
-            } => vec![Part::List(*lhs), Part::List(*rhs)],
-            _ => unknown(),
+            }) => vec![Err(*lhs), Err(*rhs)],
+            _ => vec![Ok(Word::Unknown)],
         }
     }
 
-    /// Whether the list `list` (built by `inst`) may change after it is built: a method of it or
+    /// The instructions reading `v`.
+    fn readers(&self, v: VarId) -> impl Iterator<Item = (BlockId, usize)> + '_ {
+        (self.input.shape.readers(v).iter()).filter_map(|u| {
+            let Use::Inst(b, n) = *u else { return None };
+            Some((b, n as usize))
+        })
+    }
+
+    /// The values copies of `v` define.
+    fn copies(&self, v: VarId) -> impl Iterator<Item = VarId> + '_ {
+        (self.readers(v)).filter_map(|at| match self.inst_kind(at) {
+            InstKind::Copy { dst, .. } => Some(*dst),
+            _ => None,
+        })
+    }
+
+    /// Whether the list `list` may change after it is built: a method of it or
     /// of a copy is called (`cmd.append("-z")`), `+=` extends it, an item is stored or deleted,
     /// or it is handed to a project function other than the call at `handed` or stored where
-    /// other code reaches it. A tuple never changes.
-    fn changed(&self, list: VarId, inst: &heki_ir::Inst, handed: Option<(BlockId, usize)>) -> bool {
-        if !matches!(
-            inst.kind,
-            InstKind::AllocBuiltin {
-                kind: BuiltinKind::List,
-                ..
-            }
-        ) {
-            return false;
-        }
+    /// other code reaches it.
+    fn changed(&self, list: VarId, handed: Option<(BlockId, usize)>) -> bool {
         // The list and its copies, each read once: a walk past the budget changes it.
-        let copies = |v: VarId, out: &mut Vec<VarId>| {
-            out.extend(self.input.shape.readers(v).iter().filter_map(|u| match *u {
-                Use::Inst(b, n) => match self.inst_kind((b, n as usize)) {
-                    InstKind::Copy { dst, .. } => Some(*dst),
-                    _ => None,
-                },
-                _ => None,
-            }));
-        };
+        let copies = |v: VarId, out: &mut Vec<VarId>| out.extend(self.copies(v));
         let changes = |v: VarId| {
-            self.input.shape.readers(v).iter().any(|u| {
-                let Use::Inst(b, n) = *u else { return false };
-                let at = (b, n as usize);
-                match self.inst_kind(at) {
-                    InstKind::MethodCall { recv, .. } if *recv == v => true,
-                    InstKind::SubscriptStore { obj, .. }
-                    | InstKind::SubscriptDelete { obj, .. } => *obj == v,
-                    InstKind::BinOp {
-                        lhs,
-                        in_place: true,
-                        ..
-                    } => *lhs == v,
-                    InstKind::AttrStore { .. }
-                    | InstKind::StoreGlobal { .. }
-                    | InstKind::StoreDeref { .. } => true,
-                    InstKind::Call { .. } | InstKind::MethodCall { .. } => {
-                        handed != Some(at)
-                            && matches!(self.input.callees.get(&at), Some(Callee::Project(..)))
-                    }
-                    _ => false,
+            self.readers(v).any(|at| match self.inst_kind(at) {
+                InstKind::MethodCall { recv, .. } if *recv == v => true,
+                InstKind::SubscriptStore { obj, .. } | InstKind::SubscriptDelete { obj, .. } => {
+                    *obj == v
                 }
+                InstKind::BinOp {
+                    lhs,
+                    in_place: true,
+                    ..
+                } => *lhs == v,
+                InstKind::AttrStore { .. }
+                | InstKind::StoreGlobal { .. }
+                | InstKind::StoreDeref { .. } => true,
+                InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                    handed != Some(at)
+                        && matches!(self.input.callees.get(&at), Some(Callee::Project(..)))
+                }
+                _ => false,
             })
         };
         let found = reach(&self.budget, [list], copies, |v| match changes(v) {
@@ -1068,16 +1042,15 @@ impl<'f> LocalFlow<'f, '_> {
         }
         let decl = self.input.cx.project.function_decl(callee);
         let varargs = decl.and_then(|d| Some((d, u8::try_from(d.varargs_param()?).ok()?)));
-        if let Some((decl, varargs)) = varargs {
-            let (args, star_from) = match self.inst_kind(at) {
-                InstKind::Call {
-                    args, star_from, ..
-                }
-                | InstKind::MethodCall {
-                    args, star_from, ..
-                } => (args.as_slice(), *star_from),
-                _ => (&[][..], None),
-            };
+        if let Some((decl, varargs)) = varargs
+            && let InstKind::Call {
+                args, star_from, ..
+            }
+            | InstKind::MethodCall {
+                args, star_from, ..
+            } = self.inst_kind(at)
+        {
+            let star_from = *star_from;
             let first = usize::from(decl.positional_params).saturating_sub(usize::from(binds_recv));
             out.push((
                 varargs,
@@ -1195,20 +1168,9 @@ impl<'f> LocalFlow<'f, '_> {
 
     /// Whether the list or tuple `display` is the command line of a call starting git.
     fn git_argv(&self, display: VarId) -> bool {
-        let readers = |v: VarId| {
-            (self.input.shape.readers(v).iter()).filter_map(|u| match *u {
-                Use::Inst(b, n) => Some((b, n as usize)),
-                _ => None,
-            })
-        };
-        let copies = |v: VarId, out: &mut Vec<VarId>| {
-            out.extend(readers(v).filter_map(|at| match self.inst_kind(at) {
-                InstKind::Copy { dst, .. } => Some(*dst),
-                _ => None,
-            }));
-        };
+        let copies = |v: VarId, out: &mut Vec<VarId>| out.extend(self.copies(v));
         let handed = |v: VarId| {
-            readers(v).any(|at| match self.inst_kind(at) {
+            self.readers(v).any(|at| match self.inst_kind(at) {
                 InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
                     self.argv(at, args, kwargs) == Some(v)
                 }
@@ -1555,18 +1517,17 @@ impl<'f> LocalFlow<'f, '_> {
                 }));
             }
             Some(Callee::Project(..)) => {
-                let Some(call) = self.calls.get(&at) else {
-                    return;
-                };
-                for (callee, bound) in call.candidates {
-                    for (param, var) in bound {
-                        if *var == v {
-                            out.push(Step::End(ListedEnd::Arg {
-                                site: call.span,
-                                callee: callee.clone(),
-                                param: *param,
-                                rel,
-                            }));
+                if let Some(call) = self.calls.get(&at) {
+                    for (callee, bound) in call.candidates {
+                        for (param, var) in bound {
+                            if *var == v {
+                                out.push(Step::End(ListedEnd::Arg {
+                                    site: call.span,
+                                    callee: callee.clone(),
+                                    param: *param,
+                                    rel,
+                                }));
+                            }
                         }
                     }
                 }
@@ -1716,8 +1677,8 @@ pub fn resolve<'a, 'i>(
             (Root::Param(p), ListedSource::Param(q)) if p == *q => {
                 starts.push((i, Rel::IDENTITY, None));
             }
-            (Root::Own, ListedSource::Start { .. } | ListedSource::Result { .. }) => {
-                for (o, origin) in outputs(summary_of, &flow.source) {
+            (Root::Own, source) => {
+                for (o, origin) in outputs(summary_of, source) {
                     if closed(&o.words) && listing(&o.words).is_none() {
                         continue;
                     }

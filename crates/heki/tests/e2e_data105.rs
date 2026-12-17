@@ -293,10 +293,196 @@ def skip_quoted(root: Path) -> list[Path]:
     return [Path(n) for n in _git(root, "ls-files").splitlines() if not n.startswith('"')]
 "#;
 
+/// More command lines, wrappers, and uses, reported and left silent, each line reported marked.
+const SHAPES: &str = r#"import fnmatch
+import shutil
+import subprocess
+from pathlib import Path
+
+from pkg.wrappers import _git, _git_list
+
+NUL = "-z"
+
+
+class Lister:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.cmd: list[str] = []
+
+    def names(self) -> list[Path]:
+        cmd = ["git", "ls-files"]
+        self.cmd = cmd
+        out = subprocess.check_output(cmd, cwd=self.root, text=True)
+        return [Path(n) for n in out.splitlines()]
+
+
+def _names(root: Path, staged: bool) -> list[str]:
+    out = _git(root, "diff", "--name-only")
+    if staged:
+        return out.strip().splitlines()
+    return out.splitlines()
+
+
+def changed_sources(root: Path) -> list[str]:
+    return [(root / name).read_text() for name in _names(root, False)]  # DATA105
+
+
+def _diff_names(root: Path, rev: str) -> str:
+    return subprocess.check_output(["git", "diff", "--name-only", rev], cwd=root, text=True)
+
+
+def _merge_base(root: Path) -> str:
+    return subprocess.check_output(["git", "merge-base", "HEAD", "main"], cwd=root, text=True)
+
+
+def against_head(root: Path) -> list[Path]:
+    return [root / n for n in _diff_names(root, "HEAD").splitlines()]  # DATA105
+
+
+def against(root: Path, rev: str) -> list[Path]:
+    return [root / n for n in _diff_names(root, rev).splitlines()]  # DATA105
+
+
+def against_merge_base(root: Path) -> list[Path]:
+    return [root / n for n in _diff_names(root, _merge_base(root)).splitlines()]  # DATA105
+
+
+def _lines(root: Path, args: list[str]) -> list[str]:
+    return _git_list(root, args).splitlines()
+
+
+def listed_sources(root: Path) -> list[str]:
+    return [(root / n).read_text() for n in _lines(root, ["ls-files", "src"])]  # DATA105
+
+
+def _args() -> list[str]:
+    return ["ls-files"]
+
+
+def from_helper(root: Path) -> list[Path]:
+    return [Path(n) for n in _git_list(root, _args()).splitlines()]
+
+
+def todo_files(root: Path) -> list[str]:
+    return [(root / n).read_text() for n in _git(root, "grep", "-il", "todo").splitlines()]  # DATA105
+
+
+def with_option(root: Path, option: str) -> list[Path]:
+    out = subprocess.check_output(["git", option, "ls-files"], cwd=root, text=True)
+    return [Path(n) for n in out.splitlines()]
+
+
+def env_config(root: Path) -> list[Path]:
+    out = subprocess.check_output(["git", "--config-env=core.quotepath=QP", "ls-files"], cwd=root, text=True)
+    return [Path(n) for n in out.splitlines()]
+
+
+def no_pager(root: Path) -> list[Path]:
+    out = subprocess.check_output(["git", "--no-pager", "diff", "--name-only"], cwd=root, text=True)
+    return [Path(n) for n in out.splitlines()]  # DATA105
+
+
+def concatenated(root: Path) -> list[Path]:
+    base = ["git", "-C", str(root)]
+    out = subprocess.check_output(base + ["diff", "--name-only"], text=True)
+    return [Path(n) for n in out.splitlines()]  # DATA105
+
+
+def joined(root: Path) -> list[Path]:
+    out = subprocess.check_output(["git", "ls-files"] + _args(), cwd=root, text=True)
+    return [Path(n) for n in out.splitlines()]
+
+
+def nul_default(root: Path, flag: str = NUL) -> list[Path]:
+    return [Path(p) for p in _git(root, "ls-files", flag).split("\0") if p]
+
+
+def numstat(root: Path) -> list[Path]:
+    return [root / line.split("\t")[-1] for line in _git(root, "diff", "--numstat").splitlines()]  # DATA105
+
+
+def log_status(root: Path) -> list[Path]:
+    return [root / line.split("\t")[-1] for line in _git(root, "log", "--name-status").splitlines()]
+
+
+def _maybe_remove(line: str, dry_run: bool = False) -> None:
+    if not dry_run:
+        Path(line).unlink()
+
+
+def remove_untracked(root: Path) -> None:
+    for line in _git(root, "ls-files", "--others").splitlines():
+        _maybe_remove(line)
+
+
+def either(root: Path, nul: bool) -> list[Path]:
+    cmd = ["git", "ls-files", "-z"] if nul else ["git", "ls-files"]
+    out = subprocess.check_output(cmd, cwd=root, text=True)
+    return [Path(p) for p in out.split("\0") if p]
+
+
+def scoped(root: Path, opts: list[str], path: Path) -> list[Path]:
+    out = subprocess.check_output(["git", *opts, "ls-files", str(path)], cwd=root, text=True)
+    return [Path(n) for n in out.splitlines()]
+
+
+def patched(root: Path) -> list[Path]:
+    cmd = ["git", "ls-files", "--cached"]
+    cmd[2] = "-z"
+    return [Path(p) for p in subprocess.check_output(cmd, cwd=root, text=True).split("\0") if p]
+
+
+def unpacked(root: Path) -> list[Path]:
+    parts = [root, "ls-files"]
+    return [Path(n) for n in _git(*parts).splitlines()]
+
+
+def between(root: Path, revs: list[str]) -> list[Path]:
+    return [root / n for n in _git(root, "diff", *revs, "--name-only").splitlines()]
+
+
+def keyword_args(root: Path) -> list[Path]:
+    out = subprocess.run(args=["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout
+    return [Path(n) for n in out.splitlines()]  # DATA105
+
+
+def copied(root: Path) -> list[Path]:
+    names = [*_git(root, "ls-files").splitlines()]
+    return [Path(n) for n in names]  # DATA105
+
+
+def plain_names(root: Path) -> list[Path]:
+    return [Path(n) for n in _git(root, "ls-files").splitlines() if '"' not in n]
+
+
+def joined_paths(root: str) -> list[Path]:
+    return [Path(f"{root}/{n}") for n in _git(Path(root), "ls-files").splitlines()]  # DATA105
+
+
+def top_dirs(root: Path) -> set[Path]:
+    return {root / n.partition("/")[0] for n in _git(root, "ls-files").splitlines()}  # DATA105
+
+
+def python_names(root: Path) -> list[str]:
+    return [n for n in _git(root, "ls-files").splitlines() if fnmatch.fnmatch(n, "*.py")]  # DATA105
+
+
+def gathered(root: Path) -> list[str]:
+    names: list[str] = []
+    names.extend(_git(root, "diff", "--name-only").splitlines())
+    return [(root / n).read_text() for n in names]  # DATA105
+
+
+def backed_up(backup: Path) -> None:
+    for n in subprocess.check_output(["git", "ls-files"], text=True).splitlines():
+        shutil.copy(src=n, dst=backup)  # DATA105
+"#;
+
 const SOURCES: &[(&str, &str)] = &[
     ("pkg/wrappers.py", WRAPPERS),
     ("pkg/reported.py", REPORTED),
     ("pkg/silent.py", SILENT),
+    ("pkg/shapes.py", SHAPES),
 ];
 
 fn project(name: &str) -> Project {
