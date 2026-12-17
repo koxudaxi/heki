@@ -1473,14 +1473,15 @@ impl ContractTarget {
     }
 
     /// What the class family has of the names the target's glob may name on an object of
-    /// unknown class ([`GlobNames`]). `None` when its member is no glob, whose matches there take
-    /// nothing of the family ([`Self::matches_on_unknown`]).
+    /// unknown class ([`GlobNames`]). `None` when its member is no glob and no `exclude` entry may
+    /// take it from the classes, whose matches there take nothing of the family
+    /// ([`Self::matches_on_unknown`]).
     pub(crate) fn glob_names(
         &self,
         members: &ClassMembers<'_>,
         decls: &ProjectDecls,
     ) -> Option<GlobNames> {
-        let pattern = self.attr.as_ref().filter(|p| p.is_glob())?;
+        let pattern = (self.attr.as_ref()).filter(|p| p.is_glob() || !self.exclude.is_empty())?;
         Some(self.family_members(members, decls).named_by(pattern))
     }
 
@@ -1907,6 +1908,7 @@ impl<'a> FamilyMembers<'a> {
                 .map(str::to_owned)
                 .collect(),
             any: self.any,
+            by_name: self.by_name,
         }
     }
 }
@@ -1920,11 +1922,17 @@ pub(crate) struct GlobNames {
     names: BTreeSet<String>,
     /// Some class of the family may have any member.
     any: bool,
+    /// The target names its written-out name whether or not the family has it
+    /// ([`FamilyMembers::by_name`]).
+    by_name: bool,
 }
 
 impl GlobNames {
     /// What the family has of the member `attr` ([`FamilyMembers::membership`]).
     pub(crate) fn membership(&self, attr: &str) -> Membership {
+        if self.by_name {
+            return Membership::Has;
+        }
         membership_of(|name| self.names.contains(name), self.any, attr)
     }
 }

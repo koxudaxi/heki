@@ -415,6 +415,33 @@ fn attribute_tables_name_the_members_of_the_read_and_write_lists() {
         targets("forbid_keys_table_unknown_written_out", &poke),
         ["gates:unresolved-writes:done"]
     );
+    // An `exclude` entry that leaves no class of the family the attribute takes it from an object
+    // of unknown class too, as under `write-owners`.
+    let emptied = boundary(
+        "gates",
+        "scopes = [\"shop.gates.peek\"]\nforbid-writes = [{ classes = \"shop.state.ArgsView\", attributes = \"split\", exclude = [\"shop.state.ArgsView.split\"] }]\nforbid-reads = [{ classes = \"shop.state.ArgsView\", attributes = \"split\", exclude = [\"shop.state.ArgsView.split\"] }]\nunresolved = \"report\"\n",
+    );
+    let p = shop("forbid_keys_unknown_emptied", &emptied);
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert_eq!(stdout.trim(), "[]", "{stderr}");
+    // A written-out name no class of the family has from project code stays matched by name.
+    let named = Project::new("forbid_keys_unknown_by_name");
+    named
+        .write("app/__init__.py", "")
+        .write(
+            "app/state.py",
+            "class Run:\n    pass\n\n\nclass Other(Run):\n    pass\n",
+        )
+        .write("app/gates.py", "def peek(thing):\n    return thing.ghost\n")
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"app\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"gates\"\nscopes = [\"app.gates.peek\"]\nforbid-reads = [{ classes = \"app.state.*\", attributes = \"ghost\", exclude = [\"app.state.Other.ghost\"] }]\nunresolved = \"report\"\n",
+        );
+    let (_, stdout, stderr) = named.check(&["--output-format", "json"]);
+    assert!(
+        stdout.contains("unresolved-reads:ghost"),
+        "{stdout}{stderr}"
+    );
     // A read table names no entry of an attribute.
     let p = shop(
         "forbid_keys_table_read_key",
