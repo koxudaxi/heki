@@ -3073,6 +3073,17 @@ def push(rec) -> None:
 
 def push_record() -> None:
     push(Record())
+
+
+from typing import Any
+
+
+def mark(obj) -> None:
+    obj.verbose = True
+
+
+def mark_loaded(items: list[Any]) -> None:
+    mark(items[0])
 "#;
 
 /// Under `"unique"`, the default, an access on an object heki ties to one class outside the
@@ -3081,8 +3092,8 @@ def push_record() -> None:
 /// passes (`sqlite3.connect(...)`), and a name a project class takes from a base outside the
 /// project (`update` of `Cache(dict)`), which makes the name no target's alone. Kept: a property
 /// whose value heki cannot tell, a library object whose class a target class derives from
-/// (`Ledger(logging.Logger)`, `Config(argparse.Namespace)`: the object may be one), and a caller
-/// binding an instance of the target's class.
+/// (`Ledger(logging.Logger)`, `Config(argparse.Namespace)`: the object may be one), an object
+/// typed `Any`, and a caller binding an instance of the target's class.
 #[test]
 fn unique_ties_an_object_to_one_class_outside_the_targets() {
     let p = Project::new("unique_one_class");
@@ -3137,6 +3148,7 @@ allowed-callers = ["pkg.model.*"]
             d(u, 29, "MUT207", "close.<locals>.settle", "settle"),
             d(u, 35, "MUT205", "tweak", "debug"),
             d(u, 50, "MUT207", "push", "update"),
+            d(u, 61, "MUT205", "mark", "verbose"),
         ]
     );
 }

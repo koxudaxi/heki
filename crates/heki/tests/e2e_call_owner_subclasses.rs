@@ -422,10 +422,10 @@ fn a_class_method_target_names_what_the_class_finds_under_the_name() {
     assert_eq!(
         found,
         vec![
-            at(10, "finish", "Base.commit"),
-            at(14, "finish_session", "Session.flush"),
-            at(18, "flush_session", "Session.flush"),
-            at(30, "finish_nested", "Base.commit"),
+            at(10, "finish", "pkg.tx.Transaction.commit"),
+            at(14, "finish_session", "pkg.tx.Session.commit"),
+            at(18, "flush_session", "pkg.tx.Session.commit"),
+            at(30, "finish_nested", "pkg.tx.Transaction.commit"),
         ]
     );
 }

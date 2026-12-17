@@ -830,13 +830,15 @@ fn unknown_above(
 /// ([`heki_effect::ArgOrigin::class`]: `sqlite3.connect(...)`, `parser.parse_args()`), with the
 /// project classes deriving from it that the argument may be an instance of too: none when the
 /// caller constructs it by naming the class ([`heki_effect::ArgOrigin::exact`]). `None` for an
-/// argument of no such class, and for `object`, which any object is.
+/// argument of no such class, and for one of a class any object may be an instance of
+/// ([`heki_effect::ClassLine::of_any_class`]: `Any`, `object`, a protocol).
 fn outside_instance<'o>(
     cx: &CheckContext<'_>,
     o: &'o heki_effect::ArgOrigin,
 ) -> Option<(&'o str, Vec<String>)> {
-    let class = o.class.as_deref()?.class();
-    if class == "builtins.object" || cx.decls.is_project_class(class) {
+    let line = o.class.as_deref().filter(|l| !l.of_any_class())?;
+    let class = line.class();
+    if cx.decls.is_project_class(class) {
         return None;
     }
     let derived = if o.exact {
