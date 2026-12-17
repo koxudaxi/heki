@@ -5760,8 +5760,8 @@ fn steps_library_state_handed() -> Vec<Step> {
 /// decorates keeps the claim while no module stores `request` through a parameter and loses it
 /// once the factory's decorator does (as does any session, which may be an instance of the
 /// class), and a helper mounting an adapter heki does not read on a parameter it cannot type
-/// leaves every session's request open until it mounts the library's own, also by an unsaved
-/// edit.
+/// leaves every session's request open until it mounts the library's own, once the edit is
+/// saved.
 fn steps_library_state_unfollowed() -> Vec<Step> {
     const DECO: &str = "def tagged(name):\n    def decorate(cls):\n        cls.label = name\n        return cls\n\n    return decorate\n";
     const STORES: &str = "import requests\n\n\ndef tagged(name):\n    def decorate(cls):\n        cls.request = lambda self, method, url, **kw: requests.Response()\n        return cls\n\n    return decorate\n";
@@ -5807,12 +5807,13 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
             "an unsaved edit mounts an adapter heki does not read again",
             vec![Action::Change("pkg/unfol_mount.py", MOUNT.to_owned())],
         )
-        .reported(
+        .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        Step::new("the edit is saved", vec![save("pkg/unfol_mount.py", MOUNT)]).reported(
             "pkg/unfol_use.py",
             &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
         ),
         Step::new(
-            "the helper mounts the library's adapter, saved",
+            "the helper mounts the library's adapter again",
             vec![save("pkg/unfol_mount.py", &pooled)],
         )
         .reported("pkg/unfol_use.py", &[(7, "EFF101"), (11, "EFF101")]),
