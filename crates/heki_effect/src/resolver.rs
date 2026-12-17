@@ -5246,7 +5246,7 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
-    /// The answers of [`Self::alias_binders`] so far, by class, name, and asker; cleared with the
+    /// The answers of [`Self::alias_binders`] so far, by class, name, and asker, cleared with the
     /// indexes.
     alias_binders: KeptAnswers<(String, String, Asker), AliasBinders>,
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
