@@ -73,7 +73,7 @@ pub struct MissingFilter {
     /// Where the home makes the test.
     pub home_at: WalkSite,
     /// Where the mirror reads the keys or items the filter decides on.
-    pub mirror_at: Option<WalkSite>,
+    pub mirror_at: WalkSite,
     /// The mirror tests the place for membership in a set without some of the members the
     /// home's test has: its test, and the members it lacks.
     pub fewer: Option<(WalkSite, Vec<LiteralValue>)>,
@@ -529,9 +529,7 @@ impl<'t> PlaceTests<'t> {
                 None => self.unknown_set = true,
                 Some(members) => {
                     let first = self.sets.entry(sets.id(members, true)).or_insert(at);
-                    if site < self.tests[*first].1 {
-                        *first = at;
-                    }
+                    *first = std::cmp::min_by_key(*first, at, |&i| self.tests[i].1);
                 }
             }
         }
@@ -570,45 +568,36 @@ impl<'t> PlaceTests<'t> {
             };
             return (candidates.into_iter()).any(|set| sets.shared(home, set) == members.len());
         }
-        let postings: Option<Vec<&Vec<usize>>> = (test_keys(test).iter())
-            .map(|k| self.by_key.get(k))
-            .collect();
-        let rarest = postings.and_then(|p| p.into_iter().min_by_key(|p| p.len()));
-        rarest
-            .into_iter()
-            .flatten()
-            .any(|&i| same_test(test, self.tests[i].0))
+        // A test with every key of the home's: the same literals at least, or the same function,
+        // then called with the same constants.
+        let keys = test_keys(test);
+        let postings: Option<Vec<&Vec<usize>>> = keys.iter().map(|k| self.by_key.get(k)).collect();
+        let Some(postings) = postings else {
+            return false;
+        };
+        let has_every_key = |i: &usize| postings.iter().all(|p| p.binary_search(i).is_ok());
+        let rarest = postings.iter().min_by_key(|p| p.len()).copied();
+        (rarest.into_iter().flatten().filter(|i| has_every_key(i)))
+            .any(|&i| constants_match(constants(test), constants(self.tests[i].0)))
     }
 
-    /// The sets tested here that share members with the set `home`, with how many: counted
-    /// for each set tested here when they are no more than the home's members, else through the
-    /// sets holding each of the home's members.
-    fn sharing(&self, home: usize, sets: &mut Sets<'t>) -> Vec<(usize, usize)> {
-        let members = sets.members[home];
-        if self.sets.len() > members.len() {
-            let mut counts: FxHashMap<usize, usize> = FxHashMap::default();
-            for member in members {
-                for &set in sets.holding.get(member).into_iter().flatten() {
-                    if self.sets.contains_key(&set) {
-                        *counts.entry(set).or_default() += 1;
-                    }
+    /// The sets tested here that share members with the set `home`, with how many, counted
+    /// through the sets holding each of the home's members.
+    fn sharing(&self, home: usize, sets: &Sets<'t>) -> Vec<(usize, usize)> {
+        let mut counts: FxHashMap<usize, usize> = FxHashMap::default();
+        for member in sets.members[home] {
+            for &set in sets.holding.get(member).into_iter().flatten() {
+                if self.sets.contains_key(&set) {
+                    *counts.entry(set).or_default() += 1;
                 }
             }
-            return counts.into_iter().collect();
         }
-        (self.sets.keys())
-            .map(|&set| (set, sets.shared(home, set)))
-            .filter(|&(_, n)| n > 0)
-            .collect()
+        counts.into_iter().collect()
     }
 
     /// The set tested here lacking the fewest members of the set `home`, the first among
     /// equals, with the members it lacks.
-    fn closest_set(
-        &self,
-        home: usize,
-        sets: &mut Sets<'t>,
-    ) -> Option<(WalkSite, Vec<LiteralValue>)> {
+    fn closest_set(&self, home: usize, sets: &Sets<'t>) -> Option<(WalkSite, Vec<LiteralValue>)> {
         let site = |set: &usize| self.tests[self.sets[set]].1;
         let best = (self.sharing(home, sets).into_iter())
             .map(|(set, n)| (std::cmp::Reverse(n), site(&set), set))
@@ -635,7 +624,7 @@ fn missing_filters<'t>(
 ) -> Vec<MissingFilter> {
     let missed: BTreeSet<&[Step]> = missing.iter().map(|m| m.place.as_slice()).collect();
     // By anchor: where the mirror reads the keys or items first, and its tests by place below.
-    type AnchorTests<'t> = Option<(Option<&'t WalkSite>, BTreeMap<&'t [Step], PlaceTests<'t>>)>;
+    type AnchorTests<'t> = Option<(&'t WalkSite, BTreeMap<&'t [Step], PlaceTests<'t>>)>;
     let mut at_anchor: BTreeMap<&[Step], AnchorTests<'t>> = BTreeMap::new();
     let mut sets = Sets::default();
     let mut out = Vec::new();
@@ -647,19 +636,17 @@ fn missing_filters<'t>(
             continue;
         }
         let found = at_anchor.entry(anchor).or_insert_with(|| {
+            // None where the mirror does not read the keys or items itself (it is handed them).
             let nodes = tree.along(anchor);
-            let read = nodes.iter().any(|&n| tree.nodes[n].read);
-            read.then(|| {
-                let first = nodes.iter().filter_map(|&n| tree.nodes[n].site).min();
-                let mut by_place: BTreeMap<&[Step], PlaceTests<'t>> = BTreeMap::new();
-                for &(at, t, site) in nodes.iter().flat_map(|&n| &tree.nodes[n].tests) {
-                    by_place
-                        .entry(at)
-                        .or_default()
-                        .add(t, site, &mut sets, index);
-                }
-                (first, by_place)
-            })
+            let first = nodes.iter().filter_map(|&n| tree.nodes[n].site).min()?;
+            let mut by_place: BTreeMap<&[Step], PlaceTests<'t>> = BTreeMap::new();
+            for &(at, t, site) in nodes.iter().flat_map(|&n| &tree.nodes[n].tests) {
+                by_place
+                    .entry(at)
+                    .or_default()
+                    .add(t, site, &mut sets, index);
+            }
+            Some((first, by_place))
         });
         let Some((mirror_at, by_place)) = &*found else {
             continue;
@@ -671,36 +658,24 @@ fn missing_filters<'t>(
         }
         let fewer = tests.zip(members).and_then(|(t, members)| {
             let home = sets.id(members, false);
-            t.closest_set(home, &mut sets)
+            t.closest_set(home, &sets)
         });
         out.push(MissingFilter {
             tested: tested.clone(),
             test: test.clone(),
             home_at: home_at.clone(),
-            mirror_at: mirror_at.cloned(),
+            mirror_at: (*mirror_at).clone(),
             fewer,
         });
     }
     out
 }
 
-/// Whether the mirror's test `mirror` of a prefix, a suffix or a function makes the home's
-/// test `home`: the same literals at least, or a predicate called with the same constants.
-fn same_test(home: &FilterTest, mirror: &FilterTest) -> bool {
-    match (home, mirror) {
-        (FilterTest::Prefix(h), FilterTest::Prefix(m))
-        | (FilterTest::Suffix(h), FilterTest::Suffix(m)) => h.iter().all(|t| m.contains(t)),
-        (
-            FilterTest::Call {
-                callee: h,
-                constants: hc,
-            },
-            FilterTest::Call {
-                callee: m,
-                constants: mc,
-            },
-        ) => h == m && constants_match(hc, mc),
-        _ => false,
+/// The constants a test hands the function it calls: none for another test.
+fn constants(test: &FilterTest) -> &[(u8, ArgFact)] {
+    match test {
+        FilterTest::Call { constants, .. } => constants,
+        _ => &[],
     }
 }
 
@@ -850,15 +825,7 @@ fn report_filter(
     out: &mut Vec<Diagnostic>,
 ) -> Option<()> {
     let home = homes.first()?;
-    let at = (unfiltered.fewer.as_ref().map(|(site, _)| site))
-        .or(unfiltered.mirror_at.as_ref())
-        .cloned()
-        .or_else(|| {
-            Some(WalkSite {
-                func: mirror.func.clone(),
-                span: mirror.name?,
-            })
-        })?;
+    let at = (unfiltered.fewer.as_ref().map(|(site, _)| site)).unwrap_or(&unfiltered.mirror_at);
     let path = cx.index.file_of(&at.func)?;
     let home_path = cx.index.file_of(&unfiltered.home_at.func)?;
     let home_test = cx.excerpt(home_path, unfiltered.home_at.span);
@@ -912,30 +879,32 @@ fn report_filter(
         unfiltered.home_at.span,
         format!("`{}` tests `{tested}` here", shown(home)),
     );
-    let d = cx.emit_in(
+    let help = rule.message.clone();
+    let qualname = &at.func.qualname;
+    if let Some(d) = cx.emit_in(
         out,
         "MUT209",
         path,
         at.span,
-        &at.func.qualname,
+        qualname,
         target,
         message,
-        rule.message.clone(),
+        help,
         &[],
-    )?;
-    d.contracts = vec![u32::try_from(c).unwrap_or(u32::MAX)];
-    d.related.push(related);
+    ) {
+        d.contracts = vec![u32::try_from(c).unwrap_or(u32::MAX)];
+        d.related.push(related);
+    }
     Some(())
 }
 
-/// A literal as a report shows it: a string as its text.
+/// A literal as a report shows it: a string as its text, a number or a boolean as Python
+/// writes it.
 fn literal_text(literal: &LiteralValue) -> String {
     match literal {
         LiteralValue::Str(s) => s.clone(),
-        LiteralValue::Int(n) => n.to_string(),
-        LiteralValue::Float(f) => f.to_string(),
-        LiteralValue::Bool(true) => "True".to_owned(),
-        LiteralValue::Bool(false) => "False".to_owned(),
+        LiteralValue::Bool(b) => String::from(if *b { "True" } else { "False" }),
+        number => crate::inspect::literal_json(number).to_string(),
     }
 }
 

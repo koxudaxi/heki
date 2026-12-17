@@ -1428,3 +1428,205 @@ mirror `pkg.m.dispatch_on_case`: 0 place(s) not read
     );
     assert_eq!(targets(&p), ["sections:sections/servers/url"]);
 }
+
+const SHAPES_TABLES: &str = r#"[project]
+name = "t"
+
+[[tool.heki.walk-mirrors]]
+name = "root"
+home = "pkg.m.root"
+mirrors = ["pkg.m.root_too"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "models"
+home = "pkg.m.models"
+mirrors = ["pkg.m.models_too", "pkg.m.models_all"]
+
+[[tool.heki.walk-mirrors]]
+name = "params"
+home = "pkg.m.params"
+mirrors = ["pkg.m.params_too"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "codes"
+home = "pkg.m.codes"
+mirrors = ["pkg.m.codes_too"]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "per-path"
+home = "pkg.m.per_path"
+mirrors = [{ function = "pkg.m.summary", at = ["paths", "*"] }]
+ends-at = ["pkg.m.write"]
+
+[[tool.heki.walk-mirrors]]
+name = "sections"
+home = "pkg.m.sections"
+mirrors = ["pkg.m.sections_too"]
+ends-at = ["pkg.m.write"]
+"#;
+
+const SHAPES: &str = r#"def write(value: object) -> None:
+    print(value)
+
+
+def has_prefix(name: str, prefix: str) -> bool:
+    return name.startswith(prefix)
+
+
+def root(doc: dict) -> None:
+    for key, value in doc.items():
+        if key.startswith("x-"):
+            continue
+        write(value)
+
+
+def root_too(doc: dict) -> None:
+    for value in doc.values():
+        write(value)
+
+
+def models(doc: dict) -> dict:
+    out = {}
+    for name, schema in doc["schemas"].items():
+        if name.endswith("Response"):
+            continue
+        if not name.startswith(("x-", "X-")):
+            out[name] = schema
+    return out
+
+
+def models_too(doc: dict) -> dict:
+    out = {}
+    for name, schema in doc["schemas"].items():
+        if not name.endswith(("Request", "Response")):
+            out[name] = schema
+    return out
+
+
+def models_all(doc: dict) -> dict:
+    out = {}
+    for name, schema in doc["schemas"].items():
+        if name.endswith(("Request", "Response")) or name.startswith(("x-", "X-", "_")):
+            continue
+        out[name] = schema
+    return out
+
+
+def params(doc: dict) -> None:
+    for parameter in doc["parameters"]:
+        if "header" == parameter.get("in"):
+            continue
+        if parameter.get("name") == parameter.get("alias"):
+            continue
+        if has_prefix(parameter.get("name", ""), "x-"):
+            continue
+        write(parameter["schema"])
+
+
+def params_too(doc: dict, prefix: str) -> None:
+    for parameter in doc["parameters"]:
+        if parameter.get("in") in ("cookie", "header"):
+            continue
+        if parameter.get("in") == "path":
+            continue
+        if has_prefix(parameter.get("name", ""), prefix):
+            continue
+        write(parameter["schema"])
+
+
+def codes(doc: dict) -> None:
+    for item in doc["items"]:
+        if item.get("code") not in (400, 404, 409):
+            continue
+        if item.get("enabled") not in (True, "yes"):
+            continue
+        write(item["body"])
+
+
+def codes_too(doc: dict) -> None:
+    for item in doc["items"]:
+        if item.get("code") in (400, 404):
+            if item.get("enabled") == "yes":
+                write(item["body"])
+
+
+def per_path(doc: dict) -> None:
+    for path, item in doc["paths"].items():
+        if path.startswith("x-"):
+            continue
+        write(item["summary"])
+
+
+def summary(item: dict) -> None:
+    write(item["summary"])
+
+
+def sections(doc: dict) -> None:
+    for key, value in doc["sections"].items():
+        if key == "info":
+            if value.get("kind") == "internal":
+                continue
+            write(value["title"])
+        elif key == "tags":
+            write(value["names"].items())
+            for pair in value["groups"].items():
+                write(pair)
+
+
+def sections_too(doc: dict) -> None:
+    for key, value in doc["sections"].items():
+        match key:
+            case "info":
+                write(value["title"])
+            case "tags":
+                write(value["names"].items())
+                for pair in value["groups"].items():
+                    write(pair)
+"#;
+
+#[test]
+fn filters_of_each_kind_are_compared_where_the_mirror_iterates() {
+    // A filter of the document's own keys, suffixes and tuples of prefixes, a container filled
+    // under a filter, a literal on the left of `==`, a test of two values (no filter), a
+    // predicate the mirror hands a value heki does not know, members that are numbers or
+    // booleans, a mirror handed each item by its caller (no filter compared), a test of a value
+    // where a tested key fixes the place (no filter), and values that hold places in the code a
+    // tested key runs.
+    let p = Project::new("walk_filter_shapes");
+    p.write("pyproject.toml", SHAPES_TABLES);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", SHAPES);
+    let found = reports(&p);
+    let shown: Vec<(u64, &str, &str)> = (found.iter())
+        .map(|(_, line, target, message)| (*line, target.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                17,
+                r#"root:*:key.startswith("x-")"#,
+                r#"`root_too` iterates the document without the filter `root` applies there: `key.startswith("x-")` (pkg/m.py:11) (contract `root`)"#
+            ),
+            (
+                33,
+                r#"models:schemas/*:name.startswith(("x-", "X-"))"#,
+                r#"`models_too` iterates `schemas` without the filter `models` applies there: `name.startswith(("x-", "X-"))` (pkg/m.py:26) (contract `models`)"#
+            ),
+            (
+                81,
+                r#"codes:items/*/code:item.get("code") not in (400, 404, 409)"#,
+                r#"`codes_too` tests `items/*/code` with `item.get("code") in (400, 404)`, `codes` with `item.get("code") not in (400, 404, 409)` (pkg/m.py:72): `409` is missing (contract `codes`)"#
+            ),
+            (
+                82,
+                r#"codes:items/*/enabled:item.get("enabled") not in (True, "yes")"#,
+                r#"`codes_too` tests `items/*/enabled` with `item.get("enabled") == "yes"`, `codes` with `item.get("enabled") not in (True, "yes")` (pkg/m.py:74): `True` is missing (contract `codes`)"#
+            ),
+        ],
+        "{found:#?}"
+    );
+}

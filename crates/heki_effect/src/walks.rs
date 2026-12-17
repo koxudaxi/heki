@@ -1126,13 +1126,12 @@ impl Local<'_, '_, '_> {
                 self.atom(*dst, tested, FilterTest::OneOf(vec![literal]), span);
             }
             InstKind::AllocBuiltin { dst, kind, elems } => {
-                if matches!(
-                    kind,
-                    BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set
-                ) && let Some(mut literals) = (elems.iter())
-                    .map(|e| self.literal(*e))
-                    .collect::<Option<Vec<_>>>()
-                    .filter(|l| !l.is_empty())
+                let set = [BuiltinKind::Tuple, BuiltinKind::List, BuiltinKind::Set].contains(kind);
+                if set
+                    && let Some(mut literals) = (elems.iter())
+                        .map(|e| self.literal(*e))
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|l| !l.is_empty())
                 {
                     literals.sort();
                     literals.dedup();
