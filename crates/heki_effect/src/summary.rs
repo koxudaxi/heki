@@ -4087,7 +4087,7 @@ impl<'a> Extractor<'a> {
                     if let Some((named, _)) =
                         project.class_alias(class, method, self.cx.asker()) =>
                 {
-                    let fqn = project.object_named(named, self.cx.asker());
+                    let fqn = project.object_named(&named, self.cx.asker());
                     project.is_project_class(&fqn).then_some(fqn)
                 }
                 recv => self

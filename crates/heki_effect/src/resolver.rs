@@ -1615,7 +1615,7 @@ impl PartialAttr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClassAlias<'d> {
     /// The names it may hold, each with whether `staticmethod` wraps it.
-    pub names: Vec<(&'d str, bool)>,
+    pub names: Vec<(Cow<'d, str>, bool)>,
     /// On the other paths it holds what the class's own `def` of it makes: that function, by
     /// fqn.
     pub defined: Option<String>,
@@ -6089,7 +6089,7 @@ impl ProjectDecls {
                     in_tests.insert(fqn.clone());
                 }
                 for (attr, named) in &class.named_attrs {
-                    if named.names_objects() {
+                    if named.names_objects() || named.body_member.is_some() {
                         alias_names.insert(attr.clone());
                     }
                 }
@@ -7617,7 +7617,7 @@ impl ProjectDecls {
             return None;
         }
         self.class_alias(class, attr, asker)
-            .map(|(named, _)| named.to_owned())
+            .map(|(named, _)| named.into_owned())
     }
 
     /// The value the name `fqn` gives when its module or class body binds it last to different
@@ -10694,56 +10694,87 @@ impl ProjectDecls {
     /// the lookup along that class's MRO finds, without following such names again. A class on
     /// the way that binds the attribute to named objects, or whose module stores it on the class
     /// object, or a base outside the project but `object`, `Generic` and `ABC`, leaves it an
-    /// object heki does not name, and so does a `classmethod` or a `staticmethod` found there.
+    /// object heki does not name. A `classmethod` or a `staticmethod` found there is an object
+    /// the class holds as it is ([`Self::member_objects`]), named for the class alias lookup;
+    /// beside a method of the name on other paths, it is one heki does not name.
     fn own_binding(&self, class: &str, name: &str) -> Own {
         match self.body_binding(class, name) {
-            Own::Member(of, attr) => {
-                let mro = self.mro(&of);
-                let binding = |c: &String| {
-                    // A base outside the project may define the attribute.
-                    let replaced = match self.class(c) {
-                        Some(d) => {
-                            d.rebound_attrs.contains(&attr)
-                                || (d.named_attrs.get(&attr)).is_some_and(NamedAttr::names_objects)
-                        }
-                        None => !HOOKLESS_BASES.contains(&c.as_str()),
-                    };
-                    match replaced {
-                        true => Own::Other,
-                        false => self.body_binding(c, &attr),
+            Own::Member(of, attr) => match self.member_methods(&of, &attr) {
+                Some((partly, k)) if partly.iter().chain([&k]).all(|k| self.binds_instances(k)) => {
+                    match partly.is_empty() {
+                        true => Own::Method(k),
+                        false => Own::Methods(partly.into(), k),
                     }
-                };
-                // A class defining the attribute on some paths leaves the next one on the others.
-                let mut partly = Vec::new();
-                let found = mro.iter().map(binding).find_map(|own| match own {
-                    Own::Unbound | Own::Declared(_) => None,
-                    Own::Partly(k) => {
-                        partly.push(k);
-                        None
-                    }
-                    own => Some(own),
-                });
-                // Reading the attribute where no class binds it raises: the class body never
-                // finishes on those paths.
-                let last = match found {
-                    Some(own) => own.method(),
-                    None => partly.pop(),
-                };
-                // Read from its class, a `classmethod` is a method bound to that class and a
-                // `staticmethod` a plain function: neither binds the instances of this class as
-                // the method does.
-                let rebinds = |k: &FuncKey| {
-                    (self.function_decl(k)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
-                };
-                match last {
-                    Some(k) if !rebinds(&k) || !partly.iter().all(rebinds) => Own::Other,
-                    Some(k) if partly.is_empty() => Own::Method(k),
-                    Some(k) => Own::Methods(partly.into(), k),
-                    None => Own::Other,
                 }
-            }
+                _ if self.member_objects(class, name).is_some() => Own::Named,
+                _ => Own::Other,
+            },
             own => own,
         }
+    }
+
+    /// The methods reading `attr` on the project class `of` finds, which a class body binding a
+    /// name to that attribute holds ([`Self::own_binding`]): the lookup along the class's MRO,
+    /// without following such names again, gives the methods of the classes defining it on some
+    /// paths only, then the method of the first class defining it on every path, or the last of
+    /// the others where none does. `None` where a class on the way binds it to anything else, or
+    /// its module stores it on the class object, or a base outside the project but `object`,
+    /// `Generic` and `ABC` comes first.
+    fn member_methods(&self, of: &str, attr: &str) -> Option<(Vec<FuncKey>, FuncKey)> {
+        let binding = |c: &String| {
+            // A base outside the project may define the attribute.
+            let replaced = match self.class(c) {
+                Some(d) => {
+                    d.rebound_attrs.contains(attr)
+                        || (d.named_attrs.get(attr)).is_some_and(NamedAttr::names_objects)
+                }
+                None => !HOOKLESS_BASES.contains(&c.as_str()),
+            };
+            match replaced {
+                true => Own::Other,
+                false => self.body_binding(c, attr),
+            }
+        };
+        // A class defining the attribute on some paths leaves the next one on the others.
+        let mut partly = Vec::new();
+        let found = self.mro(of).iter().map(binding).find_map(|own| match own {
+            Own::Unbound | Own::Declared(_) => None,
+            Own::Partly(k) => {
+                partly.push(k);
+                None
+            }
+            own => Some(own),
+        });
+        // Reading the attribute where no class binds it raises: the class body never finishes
+        // on those paths.
+        let last = match found {
+            Some(own) => own.method(),
+            None => partly.pop(),
+        };
+        last.map(|k| (partly, k))
+    }
+
+    /// Whether the project function `key`, read from a class, is a method binding the instances
+    /// of a class that holds it: neither a `classmethod`, bound to the class it is read from, nor
+    /// a `staticmethod`, a plain function.
+    fn binds_instances(&self, key: &FuncKey) -> bool {
+        (self.function_decl(key)).is_none_or(|d| !d.is_classmethod && !d.is_staticmethod)
+    }
+
+    /// The functions the body of the project class `class` binds `name` to when it binds it to an
+    /// attribute of a class of its module (`flush = Backend.flush`, [`NamedAttr::body_member`])
+    /// whose methods along that class's MRO ([`Self::member_methods`]) are all a `classmethod` or
+    /// a `staticmethod`. Read from its class, a `classmethod` is bound to that class and a
+    /// `staticmethod` is a plain function: the class holds each as it is, and reading it on the
+    /// class or an instance gives that object, which the class alias lookup names
+    /// ([`Self::class_aliases`]), as it names one read from a class of another module.
+    fn member_objects(&self, class: &str, name: &str) -> Option<Vec<FuncKey>> {
+        let Own::Member(of, attr) = self.body_binding(class, name) else {
+            return None;
+        };
+        let (mut keys, last) = self.member_methods(&of, &attr)?;
+        keys.push(last);
+        (!keys.iter().any(|k| self.binds_instances(k))).then_some(keys)
     }
 
     /// What the body of the project class `class` binds `name` to. A name it binds on every
@@ -12055,14 +12086,14 @@ impl ProjectDecls {
         class: &str,
         attr: &str,
         asker: Asker,
-    ) -> Option<(&str, bool)> {
+    ) -> Option<(Cow<'_, str>, bool)> {
         match self.class_aliases(class, attr, asker)? {
             ClassAlias {
                 names,
                 defined: None,
                 partial: None,
                 getter: None,
-            } if names.len() == 1 => names.first().copied(),
+            } if names.len() == 1 => names.into_iter().next(),
             _ => None,
         }
     }
@@ -12089,8 +12120,9 @@ impl ProjectDecls {
             .collect()
     }
 
-    /// Whether some class body binds `attr` to a module-level name (`ClassDecl::named_attrs`):
-    /// otherwise no class reads it as an alias ([`Self::class_aliases`]).
+    /// Whether some class body binds `attr` to a module-level name or to an attribute of a class
+    /// of its module (`ClassDecl::named_attrs`): otherwise no class reads it as an alias
+    /// ([`Self::class_aliases`]).
     pub(crate) fn binds_alias(&self, attr: &str) -> bool {
         self.read(|k| k.note(KeyKind::AliasName, attr));
         self.alias_names.contains(attr)
@@ -12131,12 +12163,14 @@ impl ProjectDecls {
                 continue;
             }
             let named = decl.named_attrs.get(attr)?;
-            let names: Vec<(&str, bool)> = match &named.body {
-                Some(body) => vec![(body.as_str(), named.body_static)],
-                None => named
-                    .body_paths
-                    .iter()
-                    .map(|(name, is_static)| (name.as_str(), *is_static))
+            let names: Vec<(Cow<'_, str>, bool)> = match &named.body {
+                Some(body) => vec![(body.as_str().into(), named.body_static)],
+                None => (named.body_paths.iter())
+                    .map(|(name, is_static)| (name.as_str().into(), *is_static))
+                    .chain((self.member_objects(c, attr).into_iter().flatten()).map(|k| {
+                        // Read from its class, as one read from a class of another module.
+                        (k.fqn().into(), false)
+                    }))
                     .collect(),
             };
             let partial = named.body_partial.as_deref();
@@ -21069,7 +21103,7 @@ impl<'a> TypeCtx<'a> {
             .collect();
         let names = found.into_iter().flatten().flat_map(|alias| alias.names);
         let named = names.map(|(named, is_static)| {
-            let named = self.project.object_named(named, self.asker());
+            let named = self.project.object_named(&named, self.asker());
             match self.called_symbol(&named) {
                 Symbol::Function(key, _) if on_instance && !is_static => {
                     Callee::Project(vec![key], true)
@@ -21242,7 +21276,7 @@ impl<'a> TypeCtx<'a> {
             }));
         }
         let (named, is_static) = self.project.class_alias(class, attr, self.asker())?;
-        let named = self.project.object_named(named, self.asker());
+        let named = self.project.object_named(&named, self.asker());
         let binds = !is_static
             && matches!(
                 self.called_symbol(&named),
