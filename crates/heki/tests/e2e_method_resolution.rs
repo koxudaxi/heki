@@ -1059,7 +1059,7 @@ class Local:
 
 
 class Slow:
-    def get(self):
+    def get(self, key=None):
         time.sleep(1)
 
 
@@ -3701,6 +3701,48 @@ fn a_union_member_may_run_a_method_another_class_brings_in() {
     check_marks(
         "union_member_takes_elsewhere",
         &[("pkg/members.py", MEMBER_TAKES_ELSEWHERE)],
+        &["EFF101"],
+    );
+}
+
+/// A class of a union whose listed targets leave out what a subclass runs (an override of a
+/// method it takes from a library) is judged class by class, up to the dispatch limit: past it
+/// another class's method runs on it too.
+#[test]
+fn a_union_member_with_more_subclasses_than_the_limit_may_run_any_method() {
+    let mut source = String::from(
+        r#"import time
+
+
+class DiskCache:
+    def clear(self):
+        time.sleep(1)
+
+
+class Many(dict):
+    pass
+
+
+class SyncedMany(Many):
+    def clear(self):
+        time.sleep(1)
+        super().clear()
+
+
+def reset(cache: DiskCache | Many):
+    cache.clear()
+
+
+async def reset_many():
+    reset(Many())  # EFF101 [heuristic]
+"#,
+    );
+    for i in 0..64 {
+        source.push_str(&format!("\n\nclass Many{i}(Many):\n    pass\n"));
+    }
+    check_marks(
+        "union_member_past_the_limit",
+        &[("pkg/many.py", &source)],
         &["EFF101"],
     );
 }

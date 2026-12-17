@@ -12192,11 +12192,15 @@ impl<'a> Extractor<'a> {
     /// ([`Self::receiver_members`]) runs the function `key` on: an instance of the one member
     /// whose own MRO finds it for the name (also through a class-body assignment, `flush =
     /// close`), or of a subclass of the one member whose subclasses hold it: of the class
-    /// defining it when no other subclass binds it too (`flush = Local.flush`). A function several
-    /// members may run runs on any of them, as does every target of a call on a member an
-    /// instance of which may run a target heki does not list: a subclass taking the method from
-    /// another base, a method bound after the body or on the instance. A member no instance of
-    /// which has an attribute of the name runs none.
+    /// defining it when no instance of the member outside that class runs it (`flush =
+    /// Local.flush` in another subclass). A function several members may run runs on any of
+    /// them, as does every target of a call on a member an instance of which may run a target
+    /// heki does not list (a method bound after the body or on the instance, a base heki knows
+    /// nothing of), or on a member with more project subclasses than
+    /// [`resolver::DISPATCH_CLASS_LIMIT`] where its targets do not list each one's. Where they
+    /// do not (a subclass taking the method from another base, or overriding one the member
+    /// takes from a library), what each class runs decides. A member no instance of which has
+    /// an attribute of the name runs none.
     fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
         let project = self.cx.project;
         // Whether the call on `recv` runs `key`: `None` where an instance it may be runs a
@@ -12206,13 +12210,25 @@ impl<'a> Extractor<'a> {
             let holds = matches!(&callee, Callee::Project(keys, _) if keys.contains(key));
             (holds || self.cx.targets_complete_on(recv, name, &callee)).then_some(holds)
         };
+        // Whether an instance of a project subclass of `class` runs `key`, judged class by class.
+        let subclass_runs = |class: &str| {
+            let subclasses = project.subclasses_of(class, self.cx.asker());
+            if subclasses.len() > resolver::DISPATCH_CLASS_LIMIT {
+                return None;
+            }
+            (subclasses.iter()).try_fold(false, |any, c| Some(any | runs(Recv::Exact(c))?))
+        };
         let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
         for m in members {
-            let any = match m.exact {
-                true => Recv::Exact(&m.class),
-                false => Recv::Inst(&m.class, Excluded::NONE),
+            let Some(own) = runs(Recv::Exact(&m.class)) else {
+                return RunsOn::Several;
             };
-            let (Some(own), Some(any)) = (runs(Recv::Exact(&m.class)), runs(any)) else {
+            let any = match m.exact {
+                true => Some(own),
+                false => runs(Recv::Inst(&m.class, Excluded::NONE))
+                    .or_else(|| Some(own | subclass_runs(&m.class)?)),
+            };
+            let Some(any) = any else {
                 return RunsOn::Several;
             };
             holding.extend(any.then_some((m, own)));
