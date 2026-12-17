@@ -836,15 +836,10 @@ fn outside_instance<'o>(
     cx: &CheckContext<'_>,
     o: &'o heki_effect::ArgOrigin,
 ) -> Option<(&'o str, Vec<String>)> {
-    let line = o.class.as_deref().filter(|l| !l.of_any_class())?;
-    let class = line.class();
-    if cx.decls.is_project_class(class) {
-        return None;
-    }
-    let derived = if o.exact {
-        Vec::new()
-    } else {
-        cx.decls.subclasses_of(class, heki_effect::Asker::Tests)
-    };
-    Some((class, derived))
+    let outside = |l: &&heki_effect::ClassLine| !cx.decls.is_project_class(l.class());
+    let class = (o.class.as_deref())
+        .filter(|l| !l.of_any_class() && outside(l))?
+        .class();
+    let derived = (!o.exact).then(|| cx.decls.subclasses_of(class, heki_effect::Asker::Tests));
+    Some((class, derived.unwrap_or_default()))
 }
