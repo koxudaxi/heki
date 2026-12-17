@@ -552,71 +552,55 @@ def main() -> int:
 }
 
 /// A flag the call is given as the constant `True` rules its class out (`ignore_errors` all three,
-/// `missing_ok` the `FileNotFoundError`); the call without the flag, with a flag that is no
-/// constant or `False`, and with a `**kwargs` that may carry it keeps its report.
+/// `missing_ok` the `FileNotFoundError`); the call without the flag, with a flag that is `False` or
+/// no constant, and with a `**kwargs` that may carry it keeps its report. A function keeps four
+/// ways per class, so each group of calls is a project of its own: `main` holds them from line 7.
 #[test]
 fn constant_flags_rule_their_exceptions_out() {
-    let src = r#"import shutil
-import sys
-from pathlib import Path
-
-
-def quiet(path):
-    shutil.rmtree(path, ignore_errors=True)
-    shutil.rmtree(path, True)
-
-
-def loud(path):
-    shutil.rmtree(path)
-
-
-def off(path):
-    shutil.rmtree(path, ignore_errors=False)
-
-
-def unknown(path, flag):
-    shutil.rmtree(path, ignore_errors=flag)
-
-
-def spread(path, options):
-    shutil.rmtree(path, **options)
-
-
-def unlink_missing(path):
-    Path(path).unlink(missing_ok=True)
-
-
-def unlink_plain(path):
-    Path(path).unlink()
-
-
-def main() -> int:
-    quiet(sys.argv[1])
-    loud(sys.argv[1])
-    off(sys.argv[1])
-    unknown(sys.argv[1], sys.argv[2])
-    spread(sys.argv[1], {})
-    unlink_missing(sys.argv[1])
-    unlink_plain(sys.argv[1])
-    return 0
-"#;
     let tail = " on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback";
     let all = "`FileNotFoundError`, `OSError`, `PermissionError`";
-    let line = |n: u32, what: &str| format!("pkg/cli.py:{n}: {what}{tail}");
-    let p = project("eff121_flags", PYPROJECT, &[("pkg/cli.py", src)]);
-    let mut expected = vec![
-        line(12, &format!("`shutil.rmtree` can raise {all}")),
-        line(16, &format!("`shutil.rmtree` can raise {all}")),
-        line(20, &format!("`shutil.rmtree` can raise {all}")),
-        line(24, &format!("`shutil.rmtree` can raise {all}")),
-        line(
-            28,
-            "`pathlib.Path.unlink` can raise `OSError`, `PermissionError`",
-        ),
-        line(32, &format!("`pathlib.Path.unlink` can raise {all}")),
-    ];
-    expected.sort();
-    assert_eq!(reports(&p), expected);
+    let rmtree = format!("`shutil.rmtree` can raise {all}");
+    let unlink = format!("`pathlib.Path.unlink` can raise {all}");
+    let narrowed = "`pathlib.Path.unlink` can raise `OSError`, `PermissionError`".to_owned();
+    let run = |name: &str, calls: [&str; 3], expected: Vec<(u32, &String)>| {
+        let body: String = (calls.iter()).map(|c| format!("    {c}\n")).collect();
+        let src = format!(
+            "import shutil\nimport sys\nfrom pathlib import Path\n\n\ndef main() -> int:\n{body}    return 0\n"
+        );
+        let p = project(name, PYPROJECT, &[("pkg/cli.py", &src)]);
+        let mut want: Vec<String> = (expected.iter())
+            .map(|(n, what)| format!("pkg/cli.py:{n}: {what}{tail}"))
+            .collect();
+        want.sort();
+        assert_eq!(reports(&p), want, "{name}");
+    };
+    run(
+        "eff121_flag_true",
+        [
+            "shutil.rmtree(sys.argv[1], ignore_errors=True)",
+            "shutil.rmtree(sys.argv[1], True)",
+            "shutil.rmtree(sys.argv[1])",
+        ],
+        vec![(9, &rmtree)],
+    );
+    run(
+        "eff121_flag_other",
+        [
+            "shutil.rmtree(sys.argv[1], ignore_errors=False)",
+            "shutil.rmtree(sys.argv[1], ignore_errors=sys.argv[2] == 'x')",
+            "shutil.rmtree(sys.argv[1], **{})",
+        ],
+        vec![(7, &rmtree), (8, &rmtree), (9, &rmtree)],
+    );
+    run(
+        "eff121_flag_unlink",
+        [
+            "Path(sys.argv[1]).unlink(missing_ok=True)",
+            "Path(sys.argv[1]).unlink(missing_ok=False)",
+            "Path(sys.argv[1]).unlink()",
+        ],
+        vec![(7, &narrowed), (8, &unlink), (9, &unlink)],
+    );
 }
 
 /// A function keeps at most four ways per exception class and kind of origin, so the project's own
