@@ -1233,6 +1233,10 @@ pub struct Starts {
     /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
     #[serde(default)]
     pub waits: bool,
+    /// For a call that waits, the argument limiting how long it waits
+    /// ([`EcosystemEntry::timeout_slot`] where the entry has no case of it).
+    #[serde(default)]
+    pub timeout: Option<ArgSlot>,
     /// The call returns a coroutine that starts the party when it runs
     /// (`asyncio.create_subprocess_exec`): only an awaited call starts it where it is made.
     #[serde(default)]
@@ -1631,7 +1635,20 @@ impl ArgCase {
     }
 }
 
+/// The keyword of the argument limiting how long a call waits, as the catalog's cases and
+/// `[[starts]]` rows name it.
+pub const TIMEOUT_PARAM: &str = "timeout";
+
 impl EcosystemEntry {
+    /// The argument limiting how long the call waits: the slot of its first case that tests the
+    /// `timeout` argument (`threading.Lock.acquire`, `queue.Queue.get`).
+    pub fn timeout_slot(&self) -> Option<(Option<u8>, Option<&str>)> {
+        (self.cases.iter())
+            .flat_map(|c| std::iter::once(c).chain(c.also.as_deref()))
+            .find(|c| c.param.as_deref() == Some(TIMEOUT_PARAM))
+            .map(|c| (c.arg, c.param.as_deref()))
+    }
+
     /// The entry as the analyses read it: an `async_safe` API never blocks the event loop, so
     /// it keeps only its loop-sensitive effects (`db_query`, `unpooled_client_alloc`).
     fn normalized(mut self) -> Self {

@@ -403,6 +403,8 @@ pub struct InspectReport {
     /// The processes and threads the function starts, directly or through the functions it
     /// calls.
     pub starts: Vec<StartInfo>,
+    /// The waits it reaches that take a timeout, with where each timeout comes from.
+    pub waits: Vec<WaitInfo>,
     /// What the function changes.
     pub changes: Changes,
     /// What the function keeps.
@@ -801,6 +803,51 @@ pub struct EndInfo {
     /// The file, relative to the project root.
     pub path: String,
     /// The line.
+    pub line: u32,
+}
+
+/// A wait the function reaches whose library call takes a timeout (`heki_effect::waits`).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct WaitInfo {
+    /// The library call that waits (`subprocess.run`, `threading.Lock.acquire`).
+    pub call: String,
+    /// Whether the function makes the call itself, not only through a callee.
+    pub direct: bool,
+    /// When the body making the call runs: `called`, `awaited`, `iterated`, or
+    /// `result_iterated`.
+    #[schemars(extend("enum" = ["called", "awaited", "iterated", "result_iterated"]))]
+    pub runs: &'static str,
+    /// The calls from the function to the wait.
+    pub chain: Vec<Hop>,
+    /// Where the timeout comes from, followed up the chain through the parameters it is.
+    pub timeout: TimeoutInfo,
+}
+
+/// Where the timeout of a wait comes from: the call on the chain that decides it.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TimeoutInfo {
+    /// `absent` (left out, or `None`: the call waits without a limit), `constant` (a literal or
+    /// a module constant), `parameter` (a parameter of the function, as it is), `derived`
+    /// (computed from parameters of the function), `deadline` (computed from a local holding a
+    /// clock reading plus a budget), or `other` (a value heki does not follow further).
+    #[schemars(extend("enum" = ["absent", "constant", "parameter", "derived", "deadline", "other"]))]
+    pub source: &'static str,
+    /// `parameter`, `derived`: the parameters of the function.
+    pub params: Vec<String>,
+    /// `deadline`: the local holding the deadline, when the source names it.
+    pub deadline: Option<String>,
+    /// The value as the deciding call passes it: the variable's name, the expression, or the
+    /// literal default of a parameter the call leaves out, at most 80 characters. None for a
+    /// timeout left out.
+    pub text: Option<String>,
+    /// `text` is the default of a parameter the deciding call leaves out.
+    pub default: bool,
+    /// The file of the deciding call, relative to the project root: the wait, or the call on
+    /// the chain passing the value on.
+    pub path: String,
+    /// Its line.
     pub line: u32,
 }
 
@@ -1215,6 +1262,22 @@ impl<'i> Builder<'_, 'i> {
         chain.into_iter().map(|h| self.hop(h)).collect()
     }
 
+    /// The text of a value a call in `path` passes: its `name`, else the source at `span` on
+    /// one line, at most [`MAX_VALUE_TEXT`] characters.
+    fn value_text(&self, path: &Path, name: Option<&str>, span: Option<Span>) -> Option<String> {
+        let written = || {
+            let span = span?;
+            let text = self.inputs.texts.get(path);
+            let written = (text.as_ref()?.text).get(span.start as usize..span.end as usize)?;
+            Some(written.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        let mut text = name.map(str::to_owned).or_else(written)?;
+        if text.chars().count() > MAX_VALUE_TEXT {
+            text = text.chars().take(MAX_VALUE_TEXT - 3).collect::<String>() + "...";
+        }
+        Some(text)
+    }
+
     /// What the function with the summary `summary` and the parameters `params` may raise
     /// ([`Raises`]).
     fn raises(&self, summary: &heki_effect::EffectSummary, params: &[String]) -> Raises {
@@ -1424,6 +1487,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let params = with_captured_params(inputs.decls, key, own_params);
         let effects = effects(b, summary, &params);
         let starts = starts(b, key, path, summary);
+        let waits = waits(b, key, path, summary, &params);
         let changes = changes(b, key, summary, local, &params);
         let retains = Retains {
             stored: param_names(summary.escapes_params, &params),
@@ -1479,6 +1543,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             purity,
             effects,
             starts,
+            waits,
             changes,
             retains,
             only_reads,
@@ -1879,21 +1944,10 @@ fn start_info(
         .function_decl(caller)
         .map(|d| d.param_names.clone())
         .unwrap_or_default();
-    let text = b.inputs.texts.get(path);
     let value = |v: &Option<heki_effect::starts::PartyValue>| {
         let v = v.as_ref()?;
-        let written = || {
-            let span = v.span?;
-            let source = &text.as_ref()?.text;
-            let written = source.get(span.start as usize..span.end as usize)?;
-            Some(written.split_whitespace().collect::<Vec<_>>().join(" "))
-        };
-        let mut text = v.name.clone().or_else(written)?;
-        if text.chars().count() > MAX_VALUE_TEXT {
-            text = text.chars().take(MAX_VALUE_TEXT - 3).collect::<String>() + "...";
-        }
         Some(StartValue {
-            text,
+            text: b.value_text(path, v.name.as_deref(), v.span)?,
             params: param_names(v.params, &params),
         })
     };
@@ -1931,6 +1985,139 @@ fn start_info(
         target: value(&start.target),
         waits: start.waits,
         handle,
+    }
+}
+
+/// [`InspectReport::waits`] of `key` (in `path`, with the parameters `params`): every wait of
+/// its own body a blocking effect is left at, then the wait each chain of an effect ends in,
+/// through callees or through the subclasses a parameter may be an instance of, once per call.
+fn waits(
+    b: &Builder<'_, '_>,
+    key: &FuncKey,
+    path: &Path,
+    s: &EffectSummary,
+    params: &[String],
+) -> Vec<WaitInfo> {
+    let index = b.inputs.index;
+    let mut out = Vec::new();
+    let mut listed: FxHashSet<(FuncKey, Span)> = FxHashSet::default();
+    let own = s.waits.as_deref().map_or(&[][..], |w| w.calls.as_slice());
+    // The waits of its own body that still block where the catalog's cases are read.
+    let blocking: FxHashSet<Span> = (index.files.get(path).into_iter())
+        .flat_map(|f| &f.call_sites)
+        .filter(|c| c.caller == *key)
+        .filter_map(|c| match &c.target {
+            heki_effect::CallTarget::Layer2 { effects, .. } => {
+                effects.iter().any(|e| e.blocks()).then_some(c.span)
+            }
+            heki_effect::CallTarget::Project(_) => None,
+        })
+        .collect();
+    for call in own.iter().filter(|c| blocking.contains(&c.span)) {
+        if listed.insert((key.clone(), call.span)) {
+            let hop = CallHop {
+                caller: key.clone(),
+                callee: call.symbol.clone(),
+                span: call.span,
+                path: path.to_path_buf(),
+            };
+            out.push(WaitInfo {
+                call: call.symbol.clone(),
+                direct: true,
+                runs: runs_of(s, false),
+                chain: vec![b.hop(&hop)],
+                timeout: timeout_info(b, &[&hop], &call.timeout, params),
+            });
+        }
+    }
+    for (facts, result) in [(Some(s), false), (s.iterated.as_deref(), true)] {
+        let Some(facts) = facts else { continue };
+        let chains = (facts.exec_chains.values())
+            .chain((facts.provided_ways().iter()).flat_map(|w| w.exec_effects.values()));
+        for chain in chains {
+            let Some(last) = chain.last() else { continue };
+            let wait = index.summary(&last.caller).and_then(|summary| {
+                let calls = &summary.waits.as_deref()?.calls;
+                calls.iter().find(|c| c.span == last.span)
+            });
+            let Some(wait) = wait.filter(|_| listed.insert((last.caller.clone(), last.span)))
+            else {
+                continue;
+            };
+            let hops: Vec<&CallHop> = chain.iter().map(|h| &**h).collect();
+            out.push(WaitInfo {
+                call: wait.symbol.clone(),
+                direct: hops.len() == 1 && last.caller == *key,
+                runs: runs_of(s, result),
+                chain: b.hops(hops.iter().copied()),
+                timeout: timeout_info(b, &hops, &wait.timeout, params),
+            });
+        }
+    }
+    out
+}
+
+/// Where the timeout `bottom`, which the last hop of `chain` passes, comes from: a parameter
+/// of a function on the chain is followed to the value the call above it binds to the
+/// parameter, up to the function inspected (with the parameters `params`).
+fn timeout_info(
+    b: &Builder<'_, '_>,
+    chain: &[&CallHop],
+    bottom: &heki_effect::waits::Timeout,
+    params: &[String],
+) -> TimeoutInfo {
+    use heki_effect::waits::TimeoutFrom;
+    let mut value = bottom;
+    let mut at = chain.len() - 1;
+    let mut derived = false;
+    // The value the call `chain[at - 1]` binds to the one parameter `value` is of the function
+    // `chain[at]` is made in.
+    while let (TimeoutFrom::Param(bits) | TimeoutFrom::Derived(bits), Some(above)) =
+        (&value.from, at.checked_sub(1))
+    {
+        let (hop, callee) = (chain[above], &chain[at].caller);
+        let param = (bits.count_ones() == 1).then(|| bits.trailing_zeros());
+        let handed = b.inputs.index.summary(&hop.caller).and_then(|summary| {
+            let handed = &summary.waits.as_deref()?.handed;
+            (handed.iter()).find(|h| {
+                h.span == hop.span && h.callee == *callee && Some(u32::from(h.param)) == param
+            })
+        });
+        let Some(handed) = handed else {
+            // A value bound through unpacking, or a default that is no literal.
+            return TimeoutInfo {
+                source: "other",
+                params: Vec::new(),
+                deadline: None,
+                text: None,
+                default: false,
+                path: b.rel(&hop.path),
+                line: b.inputs.texts.line_col(&hop.path, hop.span.start).0,
+            };
+        };
+        derived |= matches!(value.from, TimeoutFrom::Derived(_));
+        value = &handed.value;
+        at = above;
+    }
+    let hop = chain[at];
+    let (source, params, deadline) = match &value.from {
+        TimeoutFrom::Absent => ("absent", Vec::new(), None),
+        TimeoutFrom::Constant => ("constant", Vec::new(), None),
+        TimeoutFrom::Param(bits) if !derived => ("parameter", param_names(*bits, params), None),
+        TimeoutFrom::Param(bits) | TimeoutFrom::Derived(bits) => {
+            ("derived", param_names(*bits, params), None)
+        }
+        TimeoutFrom::Deadline(name) => ("deadline", Vec::new(), name.clone()),
+        TimeoutFrom::Other => ("other", Vec::new(), None),
+    };
+    TimeoutInfo {
+        source,
+        params,
+        deadline,
+        text: b.value_text(&hop.path, value.text.as_deref(), value.span),
+        default: value.default,
+        path: b.rel(&hop.path),
+        line: b.inputs.texts.line_col(&hop.path, hop.span.start).0,
     }
 }
 
