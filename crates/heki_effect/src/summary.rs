@@ -8319,7 +8319,12 @@ impl<'a> Extractor<'a> {
                 ..
             } => self.change_cell(name, true, span),
             InstKind::AttrStore { obj, attr, value } => {
-                self.write_attr(*obj, attr, WriteKind::DirectAttr, span);
+                if self.may_change_before_store(*value) {
+                    let owner = self.owner_of(*obj);
+                    self.write_owner_attr(owner, attr, WriteKind::DirectAttr, span);
+                } else {
+                    self.write_attr(*obj, attr, WriteKind::DirectAttr, span);
+                }
                 self.note_escape(*value);
             }
             InstKind::AttrDelete { obj, attr } => {
@@ -10162,6 +10167,25 @@ impl<'a> Extractor<'a> {
                 || matches!(u, InstKind::AttrStore { obj, attr, value } if *value == dst && !self.refuses_store(*obj, attr))
         });
         !stored && self.has_in_place_operator(lhs, op)
+    }
+
+    /// Whether `value` is what `lhs op= ...` gives where `lhs` may hold a container the operator
+    /// changes in place, but not every class it may be does (`list[str] | tuple[str, ...]`): no
+    /// change in place is recorded, so the store of the result is the write, also where the
+    /// class refuses it, since the list changed before the store raised.
+    fn may_change_before_store(&self, value: VarId) -> bool {
+        let Some(InstKind::BinOp {
+            op,
+            lhs,
+            in_place: true,
+            ..
+        }) = self.defs.get(&value).map(|inst| &inst.kind)
+        else {
+            return false;
+        };
+        let changes = |c: &String| self.cx.project.operator_changes_in_place(c, *op);
+        matches!(self.val(*lhs), Some(Val::Union(cs)) if cs.iter().any(changes))
+            && !self.has_in_place_operator(*lhs, *op)
     }
 
     /// Whether `lhs op= ...` changes the built-in container `lhs` holds in place, whatever the
