@@ -1688,6 +1688,38 @@ fn lsp_does_not_log_unmatched_entries_when_the_setting_ignores_them() {
     lsp.stop(true);
 }
 
+/// A folder below the project's root is a run over part of the project: `heki check` judges
+/// no entry there by default, and the server logs none.
+#[test]
+fn lsp_does_not_log_unmatched_entries_for_a_folder_below_the_project_root() {
+    let p = Project::new("lsp_unmatched_subfolder");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"w\"\ntargets = [\"pkg.m.a\"]\nallowed-callers = [\"pkg.m.gone\"]\n",
+    );
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", "def a() -> int:\n    return 1\n");
+    let below = p.dir.join("pkg");
+    let mut lsp = Lsp::start(&below, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&below), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.log("heki: indexed 2 file(s)");
+    lsp.settle();
+    lsp.request("heki/stats", Value::Null);
+    let logged: Vec<_> = (lsp.backlog.iter())
+        .filter(|m| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("names no function"))
+        })
+        .collect();
+    assert!(logged.is_empty(), "{logged:#?}");
+    lsp.stop(true);
+}
+
 /// The editor's `python` option is taken for a project that reads library types, and the
 /// problems of the environment are logged as `heki check` warns about them.
 #[test]

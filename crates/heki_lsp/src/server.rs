@@ -385,7 +385,7 @@ impl State {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 let environment = environment_warnings(&ws.env.python);
                 let unjudged = unjudged_importers(&ws);
-                let unmatched = unmatched_entries(&ws);
+                let unmatched = unmatched_entries(&ws, &paths[0]);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
                 // logged.
@@ -1561,10 +1561,12 @@ fn unjudged_importers(ws: &Workspace) -> Vec<String> {
 
 /// The warnings of `heki check` on the contract entries that match nothing in the project `ws`
 /// indexes and on the groups no contract uses (`lint.unmatched-contract-entries`), in the texts
-/// `heki check` uses. The server judges the whole project, as a `heki check` run over it does.
-/// A contract that does not compile is logged by the checks.
-fn unmatched_entries(ws: &Workspace) -> Vec<String> {
-    if !heki_rules::judges_unmatched(&ws.env.cfg, true) {
+/// `heki check` uses. A folder that is not the project's root is a run over part of the project
+/// (`heki check` over a subdirectory), which judges none by default; a run whose checks fail, or
+/// a contract that does not compile, is logged by the checks.
+fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<String> {
+    let whole_project = ws.env.root.as_path() == folder;
+    if ws.check_failure().is_some() || !heki_rules::judges_unmatched(&ws.env.cfg, whole_project) {
         return Vec::new();
     }
     let found =
