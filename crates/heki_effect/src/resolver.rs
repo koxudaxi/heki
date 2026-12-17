@@ -12516,7 +12516,7 @@ impl ProjectDecls {
         let kept = |s: &&String| !self.rules_out(excluded, s);
         let missing = reach(
             &budget,
-            [class.as_str()],
+            [&class].into_iter().filter(kept).map(String::as_str),
             |c, out| {
                 let subclasses = self.direct_subclasses(c, asker).iter().filter(kept);
                 out.extend(
@@ -12526,9 +12526,6 @@ impl ProjectDecls {
                 );
             },
             |c| {
-                if self.rules_out(excluded, c) {
-                    return Visit::Prune;
-                }
                 visited += 1;
                 if visited > DISPATCH_CLASS_LIMIT || !each(c) {
                     Visit::Stop(())
