@@ -2979,6 +2979,77 @@ fn the_values_and_blocks_between_a_cached_call_and_its_removal_are_walked_once()
     assert_eq!(reported, vec!["keep"]);
 }
 
+/// A module whose cache item a caller removes after the call, beside a function storing a value
+/// that `n` branches may replace with a read of the cache under a key of their own, `n`
+/// functions each returning a read of the cache under one key, `n` new lists stored under keys
+/// of their own, and one list stored under `n` other keys: what each function does with the
+/// cache is walked once per function, each stored object once however many stores hold it,
+/// and the reads of other keys, stored or returned, the new lists, and the list held under
+/// other keys leave the removal freeing the object. A caller changing the result without the
+/// removal is reported.
+#[test]
+fn what_the_functions_of_a_module_do_with_a_cache_is_walked_once() {
+    let found = check_linear(200, |n| {
+        let mut lines = vec![
+            "_cache = {}".to_owned(),
+            "_saved = []".to_owned(),
+            String::new(),
+            String::new(),
+            "def build(path):".to_owned(),
+            "    if not path:".to_owned(),
+            "        return []".to_owned(),
+            "    return _cache.get(\"k\", [])".to_owned(),
+            String::new(),
+            String::new(),
+            "def scan(flags):".to_owned(),
+            "    v = None".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                format!("    if flags[{i}]:"),
+                format!("        v = _cache.get(\"k{i}\")"),
+            ]);
+        }
+        lines.extend([
+            "    _saved.append(v)".to_owned(),
+            String::new(),
+            String::new(),
+            "def fill():".to_owned(),
+            "    shared = []".to_owned(),
+        ]);
+        lines.extend((0..n).map(|i| format!("    _cache[\"a{i}\"] = []")));
+        lines.extend((0..n).map(|i| format!("    _cache[\"s{i}\"] = shared")));
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def read_{i}():"),
+                format!("    return _cache[\"b{i}\"]"),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def use(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    _cache.pop(\"k\", None)".to_owned(),
+            "    rows.append(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "def keep(path):".to_owned(),
+            "    rows = build(path)".to_owned(),
+            "    rows.append(1)".to_owned(),
+        ]);
+        let name = format!("bounds_cache_module_{n}");
+        module_project(&name, MUT112_CONFIG, &(lines.join("\n") + "\n"))
+    });
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, vec!["keep"]);
+}
+
 /// A function returning a new list under each of many comparisons of a parameter with literals,
 /// all inside one test of a flag, and a value it keeps otherwise: a return under more than
 /// `heki_effect::MAX_GIVEN_TESTS` tests is grouped by the tests of the outermost branches around

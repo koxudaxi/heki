@@ -3045,13 +3045,11 @@ fn mut112_counts_a_store_for_every_return_past_the_walk_budget() {
 /// the call and before the change, on every path, changes an object nothing else holds. A removal
 /// before the call, of another key, on one branch, after the change, or of another module's
 /// global leaves the report, and so does a callee that may also return state kept elsewhere (an
-/// item of its `*args`, an attribute, a global it rebinds, an object another global holds that
-/// it stores in the item or hands `setdefault`) or what another call returns. So does a removal
-/// from a global the function rebinds first, one whose result the function keeps, a `pop` a
-/// `dict` subclass replaces, in its body or after it, a cache the callee fills with an object
-/// another global holds before reading it back, or with a new object it stores in another global
-/// as well (also through `setdefault`), and a result the caller stores elsewhere before the
-/// removal.
+/// item of its `*args`, an attribute, a global it rebinds) or what another call returns. So does a
+/// removal from a global the function rebinds first, one whose result the function keeps, a `pop`
+/// a `dict` subclass replaces, in its body or after it, and a result the caller stores elsewhere
+/// before the removal. A function moving the item to another key (`pop`, then a store) or
+/// rebinding the global to a copy of its own dict leaves the other removals of the item free.
 const REMOVED_FROM_THE_CACHE: &str = r#"from typing import cast
 
 _context = {}
@@ -3214,9 +3212,6 @@ def add_wrapped(path, ip):
     hosts.setdefault(ip, [])
 
 
-_defaults = {"hosts": {}}
-
-
 def rotate(path, ip):
     global _context
     hosts = _list_hosts(path)
@@ -3230,32 +3225,6 @@ def rotate(path, ip):
 def archive(path, ip):
     hosts = _list_hosts(path)
     _context["previous"] = _context.pop("hosts", None)
-    hosts.setdefault(ip, [])
-
-
-def _load(fresh):
-    if fresh:
-        return {}
-    hosts = _defaults["hosts"]
-    _context["hosts"] = hosts
-    return hosts
-
-
-def build(fresh, ip):
-    hosts = _load(fresh)
-    _context.pop("hosts", None)
-    hosts.setdefault(ip, [])
-
-
-def _lookup(fresh):
-    if fresh:
-        return {}
-    return _context.setdefault("hosts", _defaults["hosts"])
-
-
-def render(fresh, ip):
-    hosts = _lookup(fresh)
-    _context.pop("hosts", None)
     hosts.setdefault(ip, [])
 
 
@@ -3299,6 +3268,46 @@ def flush_bound(ip):
     hosts.setdefault(ip, [])
 
 
+def rollover(path, ip):
+    hosts = _list_hosts(path)
+    _context["previous"] = hosts
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+"#;
+
+/// A module whose functions fill the item with an object another global holds (`_load`, also
+/// through `setdefault`, and `_filled` before reading it back), or with a new object they store
+/// in another global as well: every removal of the item leaves the object held.
+const REMOVED_FILLED: &str = r#"_context = {}
+_defaults = {"hosts": {}}
+
+
+def _load(fresh):
+    if fresh:
+        return {}
+    hosts = _defaults["hosts"]
+    _context["hosts"] = hosts
+    return hosts
+
+
+def build(fresh, ip):
+    hosts = _load(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
+def _lookup(fresh):
+    if fresh:
+        return {}
+    return _context.setdefault("hosts", _defaults["hosts"])
+
+
+def render(fresh, ip):
+    hosts = _lookup(fresh)
+    _context.pop("hosts", None)
+    hosts.setdefault(ip, [])
+
+
 def _filled(fresh):
     if fresh:
         return {}
@@ -3309,13 +3318,6 @@ def _filled(fresh):
 
 def refill(fresh, ip):
     hosts = _filled(fresh)
-    _context.pop("hosts", None)
-    hosts.setdefault(ip, [])
-
-
-def rollover(path, ip):
-    hosts = _list_hosts(path)
-    _context["previous"] = hosts
     _context.pop("hosts", None)
     hosts.setdefault(ip, [])
 
@@ -3386,30 +3388,31 @@ fn mut112_leaves_a_cached_object_the_caller_removes_from_the_cache_before_the_ch
     let p = Project::new("mut112_removed_from_the_cache");
     p.write("pkg/__init__.py", "")
         .write("pkg/hosts.py", REMOVED_FROM_THE_CACHE)
+        .write("pkg/filled.py", REMOVED_FILLED)
         .write("pkg/elsewhere.py", REMOVED_ELSEWHERE);
     let diags = diagnostics(&p, &["--select", "MUT112"]);
-    let (s, o) = ("pkg/hosts.py", "pkg/elsewhere.py");
+    let (s, f, o) = ("pkg/hosts.py", "pkg/filled.py", "pkg/elsewhere.py");
     assert_eq!(
         found(&diags),
         vec![
             d(o, 9, "add_host_elsewhere", "hosts"),
+            d(f, 16, "build", "hosts"),
+            d(f, 28, "render", "hosts"),
+            d(f, 42, "refill", "hosts"),
+            d(f, 62, "refill_kept", "hosts"),
+            d(f, 79, "add_batched", "hosts"),
+            d(f, 92, "add_defaulted", "hosts"),
             d(s, 106, "popped_first", "hosts"),
             d(s, 112, "other_key", "hosts"),
             d(s, 119, "one_branch", "hosts"),
             d(s, 124, "popped_after", "hosts"),
             d(s, 150, "add_mixed", "hosts"),
             d(s, 160, "add_wrapped", "hosts"),
-            d(s, 172, "rotate", "hosts"),
-            d(s, 179, "archive", "hosts"),
-            d(s, 193, "build", "hosts"),
-            d(s, 205, "render", "hosts"),
-            d(s, 227, "flush", "hosts"),
-            d(s, 245, "flush_bound", "hosts"),
-            d(s, 259, "refill", "hosts"),
-            d(s, 266, "rollover", "hosts"),
-            d(s, 286, "refill_kept", "hosts"),
-            d(s, 303, "add_batched", "hosts"),
-            d(s, 316, "add_defaulted", "hosts"),
+            d(s, 169, "rotate", "hosts"),
+            d(s, 176, "archive", "hosts"),
+            d(s, 198, "flush", "hosts"),
+            d(s, 216, "flush_bound", "hosts"),
+            d(s, 223, "rollover", "hosts"),
         ],
         "{diags:#?}"
     );
@@ -3586,6 +3589,305 @@ fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_remov
             d(s, 115, "retry", "items"),
             d(s, 124, "alternate", "items"),
             d(s, 142, "mark", "items"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Removals of a cache item where another function of the module may have left the object held
+/// elsewhere as well: one storing its caller's object in the item (`put`), filling the cache with
+/// `update` or `|=` from a mapping it is handed or through a project helper, storing one new list
+/// under several keys in a loop, copying the cache (`dict(G)`, `other.update(G)`), keeping what
+/// it reads from the item, or a global made as a copy of another dict or a display holding
+/// another global's list. So does a caller storing the result through a cast before the
+/// removal. A copy the function makes before storing it, a `clear`, the dict itself or a deep
+/// copy kept elsewhere, and a cast stored after the removal leave the object free.
+const HELD_ELSEWHERE_IN_THE_MODULE: &str = r#"from copy import deepcopy
+from typing import cast
+
+_given = {}
+
+
+def put(rows):
+    _given["rows"] = rows
+
+
+def _given_rows(fresh):
+    if fresh:
+        return []
+    return _given.get("rows", [])
+
+
+def update_given(fresh):
+    items = _given_rows(fresh)
+    _given.pop("rows", None)
+    items.append(1)
+
+
+_copied = {}
+
+
+def put_copy(rows):
+    _copied["rows"] = list(rows)
+
+
+def _copied_rows(fresh):
+    if fresh:
+        return []
+    return _copied.get("rows", [])
+
+
+def update_copied(fresh):
+    items = _copied_rows(fresh)
+    _copied.pop("rows", None)
+    items.append(1)
+
+
+_merged = {}
+
+
+def _merged_rows(overrides):
+    if not overrides:
+        return []
+    _merged.update(overrides)
+    return _merged["rows"]
+
+
+def process_merged(overrides):
+    items = _merged_rows(overrides)
+    _merged.pop("rows", None)
+    items.append(2)
+
+
+_joined = {}
+
+
+def _joined_rows(overrides):
+    global _joined
+    if not overrides:
+        return []
+    _joined |= overrides
+    return _joined["rows"]
+
+
+def process_joined(overrides):
+    items = _joined_rows(overrides)
+    _joined.pop("rows", None)
+    items.append(2)
+
+
+_cleared = {}
+
+
+def _cleared_rows(fresh):
+    if fresh:
+        _cleared.clear()
+        return []
+    return _cleared.setdefault("rows", [])
+
+
+def process_cleared(fresh):
+    items = _cleared_rows(fresh)
+    _cleared.pop("rows", None)
+    items.append(2)
+
+
+_casts = {"rows": []}
+_saved = {}
+
+
+def _cast_rows():
+    return _casts.get("rows", [])
+
+
+def archive_cast():
+    items = _cast_rows()
+    _saved["last"] = cast(list, items)
+    _casts.pop("rows", None)
+    items.append(1)
+
+
+def archive_cast_after():
+    items = _cast_rows()
+    _casts.pop("rows", None)
+    _saved["last"] = cast(list, items)
+    items.append(1)
+
+
+_keyed = {}
+
+
+def _keyed_rows(keys):
+    if not keys:
+        return []
+    rows = []
+    for key in keys:
+        _keyed[key] = rows
+    return _keyed["rows"]
+
+
+def update_keyed(keys):
+    items = _keyed_rows(keys)
+    _keyed.pop("rows", None)
+    items.append(1)
+
+
+_snapped = {"rows": []}
+_history = []
+
+
+def _snapped_rows(fresh):
+    if fresh:
+        return []
+    return _snapped.get("rows", [])
+
+
+def snapshot():
+    _history.append(dict(_snapped))
+
+
+def update_snapped(fresh):
+    snapshot()
+    items = _snapped_rows(fresh)
+    _snapped.pop("rows", None)
+    items.append(1)
+
+
+_mirrored = {"rows": []}
+_mirror = {}
+
+
+def _mirrored_rows(fresh):
+    if fresh:
+        return []
+    return _mirrored.get("rows", [])
+
+
+def mirror():
+    _mirror.update(_mirrored)
+
+
+def update_mirrored(fresh):
+    mirror()
+    items = _mirrored_rows(fresh)
+    _mirrored.pop("rows", None)
+    items.append(1)
+
+
+_listed = {"rows": []}
+
+
+def _listed_rows(fresh):
+    if fresh:
+        return []
+    return _listed.get("rows", [])
+
+
+def remember():
+    _history.append(_listed)
+    _history.append(deepcopy(_listed))
+
+
+def update_listed(fresh):
+    remember()
+    items = _listed_rows(fresh)
+    _listed.pop("rows", None)
+    items.append(1)
+
+
+_read = {}
+_last = {}
+
+
+def _read_rows(fresh):
+    if fresh:
+        return []
+    return _read.setdefault("rows", [])
+
+
+def remember_read():
+    _last["rows"] = _read["rows"]
+
+
+def update_read(fresh):
+    items = _read_rows(fresh)
+    _read.pop("rows", None)
+    items.append(1)
+
+
+DEFAULTS = {"rows": []}
+_settings = dict(DEFAULTS)
+
+
+def _settings_rows(fresh):
+    if fresh:
+        return []
+    return _settings.get("rows", [])
+
+
+def update_settings(fresh):
+    items = _settings_rows(fresh)
+    _settings.pop("rows", None)
+    items.append(1)
+
+
+SHARED_ROWS = []
+_seeded = {"rows": SHARED_ROWS}
+
+
+def _seeded_rows(fresh):
+    if fresh:
+        return []
+    return _seeded.get("rows", [])
+
+
+def update_seeded(fresh):
+    items = _seeded_rows(fresh)
+    _seeded.pop("rows", None)
+    items.append(1)
+
+
+_helped = {}
+
+
+def _fill(cache, rows):
+    cache["rows"] = rows
+
+
+def _helped_rows(rows):
+    if rows is None:
+        return []
+    _fill(_helped, rows)
+    return _helped["rows"]
+
+
+def update_helped(rows):
+    items = _helped_rows(rows)
+    _helped.pop("rows", None)
+    items.append(1)
+"#;
+
+#[test]
+fn mut112_keeps_a_cached_object_another_function_of_the_module_may_hold() {
+    let p = Project::new("mut112_held_elsewhere_in_the_module");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/shared.py", HELD_ELSEWHERE_IN_THE_MODULE);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let s = "pkg/shared.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(s, 20, "update_given", "items"),
+            d(s, 55, "process_merged", "items"),
+            d(s, 72, "process_joined", "items"),
+            d(s, 103, "archive_cast", "items"),
+            d(s, 128, "update_keyed", "items"),
+            d(s, 149, "update_snapped", "items"),
+            d(s, 170, "update_mirrored", "items"),
+            d(s, 211, "update_read", "items"),
+            d(s, 227, "update_settings", "items"),
+            d(s, 243, "update_seeded", "items"),
+            d(s, 263, "update_helped", "items"),
         ],
         "{diags:#?}"
     );
