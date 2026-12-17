@@ -1275,7 +1275,7 @@ def drop(order: Order) -> None:
 "#;
 
 const NAMED_BATCH: &str = r#"from shop.core.models import Order
-from shop.core.store import archive, void
+from shop.core.store import archive
 
 
 def bulk(order: Order) -> None:
@@ -1288,10 +1288,6 @@ def nightly(order: Order) -> None:
 
 def weekly(order: Order) -> None:
     bulk(order)
-
-
-def purge(order: Order) -> None:
-    void(order)
 "#;
 
 fn named_project(name: &str) -> Project {
@@ -1314,7 +1310,11 @@ fn named_project(name: &str) -> Project {
         )
         .write("shop/core/store.py", NAMED_STORE)
         .write("shop/web/views.py", NAMED_VIEWS)
-        .write("shop/web/batch.py", NAMED_BATCH);
+        .write("shop/web/batch.py", NAMED_BATCH)
+        .write(
+            "shop/web/worker.py",
+            "from shop.core.models import Order\nfrom shop.core.store import void\n\n\ndef purge(order: Order) -> None:\n    void(order)\n",
+        );
     p
 }
 
@@ -1371,7 +1371,7 @@ fn a_report_made_by_callers_outside_the_owners_names_them() {
                 5,
                 "MUT201",
                 &format!(
-                    "`void` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.drop` (line 24), `shop.web.views.hold` (line 15), and 1 more, which are not owners"
+                    "`void` writes `shop.core.models.Order.status` (by attribute) {status}: called from `shop.web.views.drop` (line 24), `shop.web.views.hold` (line 15), and 2 more, which are not owners"
                 )
             ),
             report(
@@ -1459,24 +1459,17 @@ fn a_report_made_by_callers_outside_the_owners_names_them() {
     );
     assert_eq!(related("scribble"), []);
     // A run over the files of the calls shows the reports they cause, also through a caller the
-    // message only counts.
-    let (code, stdout, stderr) = p.check(&[
-        "--touched",
-        "shop/web/batch.py",
-        "--output-format",
-        "concise",
-    ]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    let shown: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT")).collect();
-    assert_eq!(shown.len(), 2, "{stdout}");
-    assert!(
-        shown[0].starts_with("shop/core/store.py:22:5: MUT201"),
-        "{stdout}"
-    );
-    assert!(
-        shown[1].starts_with("shop/core/store.py:30:5: MUT201"),
-        "{stdout}"
-    );
+    // message only counts (`purge` in `worker.py`, one of the 2 more of `void`).
+    for (touched, shown_at) in [
+        ("shop/web/batch.py", "shop/core/store.py:22:5: MUT201"),
+        ("shop/web/worker.py", "shop/core/store.py:30:5: MUT201"),
+    ] {
+        let (code, stdout, stderr) = p.check(&["--touched", touched, "--output-format", "concise"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        let shown: Vec<&str> = (stdout.lines()).filter(|l| l.contains(": MUT")).collect();
+        assert_eq!(shown.len(), 1, "{stdout}");
+        assert!(shown[0].starts_with(shown_at), "{stdout}");
+    }
     // SARIF lists the calls with the places of the contract.
     let (_, stdout, _) = p.check(&["--output-format", "sarif"]);
     let sarif: Value = serde_json::from_str(&stdout).unwrap();
