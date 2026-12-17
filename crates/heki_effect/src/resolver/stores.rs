@@ -1187,8 +1187,21 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         // Each attribute load is named once: a chain of loads (`a2 = a1.attr`) is walked down to
         // the first load named before.
         let paths = RefCell::new(FxHashMap::<VarId, Option<Ty>>::default());
+        // In the module body a name bound to the value of another (`Backend = Stub`) is read as
+        // the module-level name: a function's `global` statement or another module may bind it
+        // again, so it holds one of its objects, not only the value its binding copies.
+        let read_as = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::Copy { src, .. })
+                if f.is_module_body
+                    && f.var_name(v).is_some()
+                    && f.var_name(v) != f.var_name(*src) =>
+            {
+                v
+            }
+            _ => shape.copy_root(v),
+        };
         let named = |v: VarId| {
-            let mut root = shape.copy_root(v);
+            let mut root = read_as(v);
             let mut path = Vec::new();
             let mut ty = loop {
                 if let Some(ty) = paths.borrow().get(&root) {

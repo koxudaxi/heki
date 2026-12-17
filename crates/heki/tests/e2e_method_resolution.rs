@@ -2933,10 +2933,11 @@ async def decorated():
     Remote().decorated()  # EFF101
 "#;
 
-/// A class decorator's parameter handed a class by a name the module binds again: a function's
-/// `global` statement on every path or on some (`{rebinding}`), or the module body. The name is
-/// one of the classes it may hold, so the store may be on any class. The control binds the name
-/// once and keeps the other class's call exact.
+/// A class decorator's parameter handed a class by a name the module binds again (`{rebinding}`):
+/// a function's `global` statement on every path or on some, also of a name the module body binds
+/// to another class first, or the module body. The name is one of the objects it may hold, so
+/// after `global` the store may be on any class. The control binds the name once (a function's
+/// local of the same name binds nothing of the module) and keeps the other class's call exact.
 const UNTYPED_STORES_REBOUND: &str = r#"import requests
 
 
@@ -3394,6 +3395,12 @@ fn a_step_the_lookup_cannot_follow_leaves_the_call_no_exact_claim() {
         (
             "switched_on_some_paths",
             "def pick(flag):\n    global Named\n    if flag:\n        Named = Other\n\n\npick(True)\ninstall(Named)",
+            heuristic,
+            heuristic,
+        ),
+        (
+            "alias_switched",
+            "Backend = Third\n\n\ndef configure():\n    global Backend\n    Backend = Other\n\n\nconfigure()\ninstall(Backend)",
             heuristic,
             heuristic,
         ),
