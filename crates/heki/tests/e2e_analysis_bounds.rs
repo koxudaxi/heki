@@ -37,8 +37,9 @@
 //! constructors inject, handed down a long chain of helpers, and the
 //! re-exports and bases the declaration reader follows through library stubs, the classes many
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
-//! read, the modules a function imports through many calls or down a long chain of helpers, and the
-//! files a run restoring a kept analysis analyzes again.
+//! read, the modules a function imports through many calls or down a long chain of helpers, the
+//! places a `walk-mirrors` home hands down a chain of helpers doubling them, and the files a run
+//! restoring a kept analysis analyzes again.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -19256,4 +19257,48 @@ fn imported_modules_around_a_long_cycle_leave_its_other_facts() {
         )
     );
     assert_eq!(large, small);
+}
+
+/// A chain of `levels` helpers, each handing two keys of its document to the next: the walk from
+/// the first, the home of a `walk-mirrors` contract, meets twice the places at each level.
+fn doubling_walk(levels: usize) -> String {
+    let mut lines = Vec::new();
+    for level in 0..levels {
+        lines.extend([
+            format!("def level{level}(doc: dict) -> None:"),
+            format!("    level{}(doc[\"a\"])", level + 1),
+            format!("    level{}(doc[\"b\"])", level + 1),
+            String::new(),
+            String::new(),
+        ]);
+    }
+    lines.extend([
+        format!("def level{levels}(doc: dict) -> object:"),
+        "    return doc[\"x\"]".to_owned(),
+        String::new(),
+        String::new(),
+        "def mirror(doc: dict) -> object:".to_owned(),
+        "    return doc[\"a\"]".to_owned(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// The walks of a `walk-mirrors` contract spend one budget for the contract, in proportion to the
+/// facts they read: past it the home's walk is open, and the contract compares nothing.
+#[test]
+fn a_walk_mirrors_home_doubling_its_places_stays_within_its_budget() {
+    let found = check_past_budgets(40, &["heki_effect::walks::Walks"], |levels| {
+        let p = Project::new(&format!("bounds_doubling_walk_{levels}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.walk-mirrors]]\nname = \"doubling\"\n\
+             home = \"m.level0\"\nmirrors = [\"m.mirror\"]\n",
+        )
+        .write("m.py", &doubling_walk(levels));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "MUT209"),
+        "{found:?}"
+    );
 }

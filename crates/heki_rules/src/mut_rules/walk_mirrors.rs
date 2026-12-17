@@ -1,0 +1,395 @@
+//! `MUT209` (`walk-mirror-misses-place`): a mirror of a `walk-mirrors` contract does not read a
+//! place of the document that the contract's home walk reaches.
+//!
+//! The walks come from the summaries ([`heki_effect::walks`]). The home's places are those it
+//! hands to the functions of `ends-at`, the places its recursive calls go on at, and each `$ref`
+//! it reads on the way to one of them; without `ends-at`, every place it reads. A mirror reaches
+//! a place when it reads it or one standing for it (`*` for any key), or calls itself again at a
+//! place above it. Each place a mirror misses is reported once, at the first of its keys the
+//! mirror does not read, where the mirror reads the place above it.
+
+use super::{FunctionMatcher, Overrides};
+use crate::{CheckContext, RuleConfigError};
+use heki_ast::Span;
+use heki_diagnostics::Diagnostic;
+use heki_effect::walks::{Step, WalkSite, WalkStart, Walked, Walks, argument_fact, place_text};
+use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
+use heki_env::{HekiConfig, WalkEntry, WalkMirrorRule};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What comparing a contract's mirrors with its home finds.
+pub struct WalkComparison {
+    /// The functions the home names.
+    pub home: Vec<FuncKey>,
+    /// The places the contract compares, each with where the home reaches it. None when the
+    /// home's walk is open.
+    pub places: BTreeMap<Vec<Step>, WalkSite>,
+    pub mirrors: Vec<MirrorComparison>,
+    /// The home's walk is not known (a function past what heki follows): nothing is compared.
+    pub open: bool,
+}
+
+/// One mirror's result.
+pub struct MirrorComparison {
+    pub func: FuncKey,
+    /// Each place the mirror misses: the first of its keys it does not read. None when the
+    /// mirror's walk is open.
+    pub missing: Vec<MissingPlace>,
+    /// Where the mirror reads nothing heki knows (a function past what heki follows): nothing
+    /// is reported for it.
+    pub open: bool,
+    /// Where the mirror's function is named in its `def`.
+    pub name: Option<Span>,
+}
+
+pub struct MissingPlace {
+    pub place: Vec<Step>,
+    /// Where the home reaches the place.
+    pub home_at: WalkSite,
+    /// Where the mirror reads the place above it, when it does.
+    pub mirror_at: Option<WalkSite>,
+}
+
+/// The project functions a walk entry names.
+fn functions_named(
+    index: &ProjectIndex,
+    entry: &WalkEntry,
+) -> Result<Vec<FuncKey>, RuleConfigError> {
+    let matcher = FunctionMatcher::place(entry.function(), "walk-mirrors")?;
+    let found: BTreeSet<&FuncKey> = (index.files.values())
+        .flat_map(|f| f.functions.keys())
+        .filter(|k| matcher.matches(k))
+        .collect();
+    Ok(found.into_iter().cloned().collect())
+}
+
+/// Where a walk of `entry` starts in the function `func`: the parameter `document` names (the
+/// first one after `self` by default) holding the place `at`, and the constants of `arguments`.
+fn start_of(
+    decls: &ProjectDecls,
+    rule: &str,
+    entry: &WalkEntry,
+    func: &FuncKey,
+) -> Result<Option<WalkStart>, RuleConfigError> {
+    decls
+        .function_decl(func)
+        .map(|decl| start_in(decl, rule, entry, func))
+        .transpose()
+}
+
+/// [`start_of`] in the function `func` declared as `decl`.
+fn start_in(
+    decl: &heki_effect::FunctionDecl,
+    rule: &str,
+    entry: &WalkEntry,
+    func: &FuncKey,
+) -> Result<WalkStart, RuleConfigError> {
+    let param = |name: &str| {
+        (decl.param_names.iter().position(|p| p == name))
+            .and_then(|p| u8::try_from(p).ok())
+            .ok_or_else(|| RuleConfigError::WalkParameter {
+                contract: rule.to_owned(),
+                function: func.fqn(),
+                parameter: name.to_owned(),
+            })
+    };
+    let first = u8::from(decl.is_method && !decl.is_staticmethod);
+    let table = entry.table();
+    let document = match table.document.as_deref() {
+        Some(name) => param(name)?,
+        None => first,
+    };
+    let at = table.at.iter().map(|k| step_of(k)).collect();
+    let mut arguments = Vec::new();
+    for (name, value) in &table.arguments {
+        if let Some(fact) = argument_fact(value) {
+            arguments.push((param(name)?, fact));
+        }
+    }
+    Ok(WalkStart {
+        func: func.clone(),
+        document,
+        at,
+        arguments,
+    })
+}
+
+/// What the walks of `entry` reach together.
+fn walk_entry(
+    walks: &Walks<'_>,
+    decls: &ProjectDecls,
+    rule: &str,
+    entry: &WalkEntry,
+    funcs: &[FuncKey],
+) -> Result<Walked, RuleConfigError> {
+    let mut walked = Walked::default();
+    for func in funcs {
+        if let Some(start) = start_of(decls, rule, entry, func)? {
+            heki_ir::walk::Join::join(&mut walked, &walks.walk_from(&start));
+        }
+    }
+    Ok(walked)
+}
+
+/// The step a key of the configuration names: `*` any key or item.
+fn step_of(key: &str) -> Step {
+    match key {
+        "*" => Step::Any,
+        k => Step::Key(k.to_owned()),
+    }
+}
+
+/// Whether the mirror's place `m` stands for the place `h`: as many steps, each the same key or
+/// any key.
+fn covers(m: &[Step], h: &[Step]) -> bool {
+    m.len() == h.len() && m.iter().zip(h).all(|(a, b)| a == b || *a == Step::Any)
+}
+
+/// Whether an `ignore` entry covers `place` or a place above it.
+fn ignored(place: &[Step], ignore: &[Vec<String>]) -> bool {
+    ignore.iter().any(|keys| {
+        keys.len() <= place.len()
+            && keys.iter().zip(place).all(|(k, p)| match p {
+                Step::Key(p) => k == "*" || k == p,
+                Step::Any => k == "*",
+            })
+    })
+}
+
+/// The size of the walk facts of the index: the budget of its walks.
+fn walk_units(index: &ProjectIndex) -> usize {
+    let facts = (index.files.values())
+        .flat_map(|f| f.functions.values())
+        .filter_map(|s| s.walks.as_deref());
+    facts.map(|w| 1 + w.reads.len() + w.calls.len()).sum()
+}
+
+/// Compare the mirrors of `rule` with its home.
+pub fn compare(
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+    rule: &WalkMirrorRule,
+) -> Result<WalkComparison, RuleConfigError> {
+    let missing = |key| RuleConfigError::WalkKey {
+        contract: rule.name.clone(),
+        key,
+    };
+    let Some(home_entry) = &rule.home else {
+        return Err(missing("home"));
+    };
+    if rule.mirrors.is_empty() {
+        return Err(missing("mirrors"));
+    }
+    let summary_of = |k: &FuncKey| index.summary(k);
+    let ends = (rule.ends_at.iter())
+        .map(|e| FunctionMatcher::entry(e, "walk-mirrors.ends-at", Overrides::ByBases, false))
+        .collect::<Result<Vec<_>, _>>()?;
+    let is_end = |k: &FuncKey| {
+        ends.iter()
+            .any(|m| m.matches(k) || m.overrides_in(decls, k))
+    };
+    let no_end = |_: &FuncKey| false;
+    let units = walk_units(index);
+    let home_walks = Walks::new(&summary_of, &is_end, units);
+    let mirror_walks = Walks::new(&summary_of, &no_end, units);
+    let home = functions_named(index, home_entry)?;
+    let home_walked = walk_entry(&home_walks, decls, &rule.name, home_entry, &home)?;
+    let mut places = if rule.ends_at.is_empty() {
+        home_walked.reads.clone()
+    } else {
+        let mut places = home_walked.ends.clone();
+        for (place, (site, func)) in &home_walked.recursive {
+            if home_walks.walks_to_an_end(func) {
+                places.entry(place.clone()).or_insert_with(|| site.clone());
+            }
+        }
+        places
+    };
+    // A `$ref` the home reads on the way to a place is part of the walk.
+    let reference = Step::Key("$ref".to_owned());
+    let on_the_way: BTreeSet<Vec<Step>> = (places.keys())
+        .flat_map(|p| (0..=p.len()).map(move |i| p[..i].to_vec()))
+        .collect();
+    for prefix in on_the_way {
+        let mut place = prefix;
+        place.push(reference.clone());
+        if let Some(site) = home_walked.reads.get(&place) {
+            places.entry(place).or_insert_with(|| site.clone());
+        }
+    }
+    places.retain(|p, _| !p.is_empty() && !ignored(p, &rule.ignore));
+    if home_walked.open {
+        places.clear();
+    }
+    let mut mirrors = Vec::new();
+    for entry in &rule.mirrors {
+        for func in functions_named(index, entry)? {
+            let walked = walk_entry(
+                &mirror_walks,
+                decls,
+                &rule.name,
+                entry,
+                std::slice::from_ref(&func),
+            )?;
+            let name = (index.summary(&func))
+                .and_then(|s| s.walks.as_deref())
+                .map(|w| w.name);
+            // The mirror is handed the place it starts at: the keys on the way are reached.
+            let at = entry.table().at;
+            let handed: Vec<Vec<Step>> = (1..=at.len())
+                .map(|i| at[..i].iter().map(|k| step_of(k)).collect())
+                .collect();
+            let missing = if walked.open {
+                Vec::new()
+            } else {
+                missing_places(&places, &home_walked, (&walked, &handed))
+            };
+            mirrors.push(MirrorComparison {
+                missing,
+                open: walked.open,
+                func,
+                name,
+            });
+        }
+    }
+    Ok(WalkComparison {
+        home,
+        places,
+        mirrors,
+        open: home_walked.open,
+    })
+}
+
+/// The places of `places` the mirror's walk misses, each at the first of its keys the mirror
+/// does not read, a place below one already missing left out.
+fn missing_places(
+    places: &BTreeMap<Vec<Step>, WalkSite>,
+    home: &Walked,
+    (mirror, handed): (&Walked, &[Vec<Step>]),
+) -> Vec<MissingPlace> {
+    let reads = |place: &[Step]| (mirror.reads.keys().chain(handed)).any(|m| covers(m, place));
+    let deep = |place: &[Step]| {
+        (mirror.recursive.keys()).any(|d| d.len() <= place.len() && covers(d, &place[..d.len()]))
+    };
+    let mut ordered: Vec<(&Vec<Step>, &WalkSite)> = places.iter().collect();
+    ordered.sort_by(|a, b| (a.0.len(), a.0).cmp(&(b.0.len(), b.0)));
+    let mut out: Vec<MissingPlace> = Vec::new();
+    for (place, site) in ordered {
+        if reads(place) || deep(place) {
+            continue;
+        }
+        let first = (1..=place.len())
+            .find(|&i| !reads(&place[..i]))
+            .unwrap_or(place.len());
+        let missing = &place[..first];
+        if out.iter().any(|m| missing.starts_with(&m.place)) {
+            continue;
+        }
+        let parent = &missing[..missing.len() - 1];
+        let mirror_at = (mirror.reads.iter())
+            .filter(|(m, _)| covers(m, parent))
+            .map(|(_, s)| s)
+            .min()
+            .cloned();
+        let home_at = (home.reads.get(missing))
+            .or_else(|| home.ends.get(missing))
+            .unwrap_or(site)
+            .clone();
+        out.push(MissingPlace {
+            place: missing.to_vec(),
+            home_at,
+            mirror_at,
+        });
+    }
+    out
+}
+
+/// The function's name in reports: its qualname.
+fn shown(func: &FuncKey) -> &str {
+    &func.qualname
+}
+
+pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<(), RuleConfigError> {
+    let enabled = cx.selection.is_enabled("MUT209");
+    for (c, rule) in (cx.config.walk_mirrors.iter().enumerate()).filter(|_| enabled) {
+        let compared = compare(cx.index, cx.decls, rule)?;
+        for mirror in &compared.mirrors {
+            for missing in &mirror.missing {
+                _ = report(cx, (c, rule), &compared.home, mirror, missing, out);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Report `missing` at the mirror's read of the place above it, else at the mirror's name.
+fn report(
+    cx: &CheckContext<'_>,
+    (c, rule): (usize, &WalkMirrorRule),
+    homes: &[FuncKey],
+    mirror: &MirrorComparison,
+    missing: &MissingPlace,
+    out: &mut Vec<Diagnostic>,
+) -> Option<()> {
+    let home = homes.first()?;
+    let (last, parent) = missing.place.split_last()?;
+    let (func, span) = (missing.mirror_at.as_ref())
+        .map(|site| (site.func.clone(), site.span))
+        .or_else(|| Some((mirror.func.clone(), mirror.name?)))?;
+    let path = cx.index.file_of(&func)?;
+    let home_path = cx.index.file_of(&missing.home_at.func)?;
+    let of = if parent.is_empty() {
+        "the document".to_owned()
+    } else {
+        format!("`{}`", place_text(parent))
+    };
+    let what = match last {
+        Step::Key(k) => format!("`{k}` of {of}"),
+        Step::Any => format!("the keys or items of {of}"),
+    };
+    let message = heki_ast::text![
+        format!(
+            "`{}` does not read {what}, which `{}` reads ({}:",
+            shown(&mirror.func),
+            shown(home),
+            cx.rel_path(home_path),
+        ),
+        cx.line(home_path, missing.home_at.span),
+        format!(") (contract {})", heki_env::contract_label(&rule.name)),
+    ];
+    let target = format!("{}:{}", rule.name, place_text(&missing.place));
+    let related = cx.related_at(
+        home_path,
+        missing.home_at.span,
+        format!(
+            "`{}` reads `{}` here",
+            shown(home),
+            place_text(&missing.place)
+        ),
+    );
+    let d = cx.emit_in(
+        out,
+        "MUT209",
+        path,
+        span,
+        &func.qualname,
+        target,
+        message,
+        rule.message.clone(),
+        &[],
+    )?;
+    d.contracts = vec![u32::try_from(c).unwrap_or(u32::MAX)];
+    d.related.push(related);
+    Some(())
+}
+
+/// [`compare`] of the contract `name` of `config`, for `heki inspect --walk`.
+pub fn comparison_of(
+    config: &HekiConfig,
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+    name: &str,
+) -> Option<Result<WalkComparison, RuleConfigError>> {
+    let rule = config.walk_mirrors.iter().find(|r| r.name == name)?;
+    Some(compare(index, decls, rule))
+}

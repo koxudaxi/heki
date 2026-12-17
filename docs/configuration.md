@@ -407,6 +407,7 @@ section's new place.
 | <a id="readonly-returns"></a>[`readonly-returns`](contracts/ownership.md#readonly-returns) | [Ownership contracts](contracts/ownership.md) |
 | <a id="invalidation"></a>[`invalidation`](contracts/ownership.md#invalidation) | [Ownership contracts](contracts/ownership.md) |
 | <a id="import-boundaries"></a>[`import-boundaries`](contracts/imports.md#import-boundaries) | [Import contracts](contracts/imports.md) |
+| <a id="walk-mirrors"></a>[`walk-mirrors`](contracts/walk-mirrors.md#walk-mirrors) | [Walk mirrors](contracts/walk-mirrors.md) |
 | <a id="modules-reached-by-value"></a>[Modules reached by value](contracts/imports.md#modules-reached-by-value) | [Import contracts](contracts/imports.md) |
 | <a id="relative-imports-only"></a>[Relative imports only](contracts/imports.md#relative-imports-only) | [Import contracts](contracts/imports.md) |
 | <a id="path-boundaries"></a>[`path-boundaries`](contracts/effects.md#path-boundaries) | [Effect boundaries](contracts/effects.md) |

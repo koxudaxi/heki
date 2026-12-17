@@ -158,6 +158,8 @@ pub(crate) struct ConfigContracts {
     references: References,
     /// [`Contracts::module_members`].
     module_members: bool,
+    /// [`Contracts::walks`]: a `walk-mirrors` contract is declared.
+    walks: bool,
     /// Whether a `read-owners` or `write-owners` target names a module namespace name.
     owner_namespaces: bool,
     /// The module namespace names the `read-owners` and `write-owners` targets and the effect
@@ -533,6 +535,7 @@ impl ConfigContracts {
             references: counts_references(config),
             // A dotted call target may name a name a project module binds (`pkg.run`).
             module_members: call_target_texts(config).any(|t| t.contains(['.', ':'])),
+            walks: !config.walk_mirrors.is_empty(),
             owner_namespaces: !owners.is_empty(),
             namespaces: NamespaceIndex::of(
                 (owners.into_iter())
@@ -765,6 +768,10 @@ impl Contracts for ConfigContracts {
         self.external.probes
     }
 
+    fn walks(&self) -> bool {
+        self.walks
+    }
+
     fn reads_modules(&self) -> bool {
         self.external.module_reads
     }
@@ -857,6 +864,7 @@ pub fn summary_contracts(
         && !contracts.owner_namespaces
         && contracts.external.is_empty()
         && contracts.passed_scopes.is_empty()
+        && !contracts.walks
     {
         return Ok(None);
     }
@@ -1280,6 +1288,13 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
+    for r in &config.walk_mirrors {
+        let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
+            .map(|e| (e.function(), e.function()))
+            .collect();
+        let lists = [("home", walks), ("ends-at", functions(&r.ends_at))];
+        add(&mut out, "walk-mirrors", &r.name, &lists);
+    }
     out
 }
 
@@ -1292,6 +1307,7 @@ pub fn contract_table_of_rule(code: &str) -> Option<&'static str> {
         "MUT204" | "MUT207" => "call-owners",
         "EFF201" => "effect-boundaries",
         "MUT208" => "invalidation",
+        "MUT209" => "walk-mirrors",
         "IMP201" | "IMP202" => "import-boundaries",
         "MUT202" => "readonly-returns",
         _ => return None,
@@ -1559,6 +1575,9 @@ impl<'c> ContractRoles<'c> {
         }
         for (place, rule) in config.import_boundaries.iter().enumerate() {
             add("import-boundaries", place, &rule.name, Vec::new());
+        }
+        for (place, rule) in config.walk_mirrors.iter().enumerate() {
+            add("walk-mirrors", place, &rule.name, Vec::new());
         }
         if self.kb.lookup(&fqn).is_some() {
             add("ecosystem", 0, &fqn, vec!["catalog-entry"]);

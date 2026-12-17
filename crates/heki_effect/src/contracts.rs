@@ -202,6 +202,12 @@ pub trait Contracts: Debug + Send + Sync {
     /// (the `forbid` token `import-probes`).
     fn import_probes(&self) -> bool;
 
+    /// Whether a `walk-mirrors` contract is declared: the summaries then keep what each
+    /// function reads of the documents its parameters hold ([`crate::walks`]).
+    fn walks(&self) -> bool {
+        false
+    }
+
     /// Whether an `import-boundaries` contract counts the modules an importer reaches by value
     /// (`module-reads = "report"`): they are kept (`AccessKind::ModuleRead`).
     fn reads_modules(&self) -> bool;

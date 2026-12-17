@@ -817,6 +817,9 @@ fn recompute(
     if index.opt_in.data_values {
         crate::data_values::propagate(&|k| index.summary(k), &mut s);
     }
+    if s.walks.is_some() {
+        crate::walks::propagate(&|k| index.summary(k), in_scc, &mut s);
+    }
     if index.opt_in.must_effects {
         must_through_calls(
             index,

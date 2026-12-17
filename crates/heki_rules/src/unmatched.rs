@@ -36,7 +36,7 @@ use heki_effect::{
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, Docs, EntryPlace,
     FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
-    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
+    Problem, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -277,6 +277,8 @@ enum Listed<'c> {
     Texts(&'c [String]),
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
+    /// The functions of `walk-mirrors` walk entries (`home`, `mirrors`).
+    Walks(&'c [WalkEntry]),
     /// The targets of a `call-owners` contract: functions, and attribute tables naming methods.
     CallTargets(&'c [CallOwnerTarget]),
     Attributes(&'c [AttributeEntry]),
@@ -370,6 +372,7 @@ impl<'c> Listed<'c> {
                 })
                 .collect(),
             Self::Functions(entries) => entries.iter().map(function_entry).collect(),
+            Self::Walks(entries) => entries.iter().map(|e| (e.function(), None)).collect(),
             Self::CallTargets(entries) => (entries.iter())
                 .map(|e| match e {
                     CallOwnerTarget::Entry(entry) => function_entry(entry),
@@ -661,6 +664,27 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             (
                 "invalidation.allowed-writers",
                 Listed::Functions(&r.allowed_writers),
+                Def(Function),
+            ),
+        ];
+        push(&mut out, (i, &r.name), &lists);
+    }
+    let walks = running(&config.walk_mirrors, "walk-mirrors", selection);
+    for (i, r) in walks.iter().enumerate() {
+        let lists = [
+            (
+                "walk-mirrors.home",
+                Listed::Walks(r.home.as_slice()),
+                Def(Function),
+            ),
+            (
+                "walk-mirrors.mirrors",
+                Listed::Walks(&r.mirrors),
+                Def(Function),
+            ),
+            (
+                "walk-mirrors.ends-at",
+                Listed::Functions(&r.ends_at),
                 Def(Function),
             ),
         ];

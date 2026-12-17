@@ -239,6 +239,11 @@ producers = ["load"]
 name = "shape-invalidation"
 targets = ["Base.cache"]
 invalidators = ["Base.reset"]
+
+[[walk-mirrors]]
+name = "shape-walks"
+home = "m.shape"
+mirrors = ["m.Shapes.shape", "m.g"]
 '''
 
 

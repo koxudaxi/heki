@@ -102,7 +102,7 @@ impl InspectArgs {
         let symbol = self
             .symbol
             .iter()
-            .filter(|_| self.project || self.contracts)
+            .filter(|_| self.project || self.contracts || self.walk.is_some())
             .map(PathBuf::from);
         let mut paths: Vec<PathBuf> = symbol.chain(self.paths.iter().cloned()).collect();
         if paths.is_empty() {
@@ -122,6 +122,8 @@ pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
             run_project(args)
         } else if args.contracts {
             run_contracts(args)
+        } else if let Some(name) = &args.walk {
+            run_walk(args, name)
         } else if args.imports {
             run_imports(args)
         } else {
@@ -254,6 +256,133 @@ fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
         );
     }
     crate::check::finish(format, &problems, ExitCode::SUCCESS)
+}
+
+/// One place `heki inspect --walk` lists, with the line of the code reaching it.
+struct WalkPlace {
+    /// The keys from the document's root, `*` for any key or item.
+    place: String,
+    /// The file, relative to the project root, and the line.
+    at: String,
+}
+
+/// What `heki inspect --walk` prints.
+struct WalkListing {
+    contract: String,
+    home: Vec<String>,
+    /// What the home's walk reaches is not known: heki compares nothing.
+    open: bool,
+    /// The places the contract compares, each with the line of the home that reaches it.
+    places: Vec<WalkPlace>,
+    mirrors: Vec<WalkMirror>,
+}
+
+struct WalkMirror {
+    function: String,
+    /// What the mirror reads is not known: heki reports nothing for it.
+    open: bool,
+    /// The places it does not read, each with the line of the home that reaches it.
+    missing: Vec<WalkPlace>,
+}
+
+/// `--walk NAME`: the places a `walk-mirrors` contract compares and those each mirror misses,
+/// from one analysis as `heki check` runs it. Exit codes: 2 when no contract has the name, or a
+/// file could not be read (the listing is still printed).
+fn run_walk(args: &InspectArgs, name: &str) -> Result<ExitCode> {
+    let format = OutputFormat::Full;
+    let paths = args.analyzed();
+    let indexed = load_and_index(
+        &paths.analyzed,
+        &args.analysis,
+        &selectors(&args.analysis),
+        format,
+        None,
+        Facts::Check,
+    )?;
+    warn_files_not_analyzed(&paths, &indexed.project, format);
+    let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
+    let config = &indexed.project.env.cfg;
+    let Some(compared) = heki_rules::walk_comparison(config, &indexed.index, &indexed.decls, name)
+    else {
+        let names: Vec<String> = (config.walk_mirrors.iter())
+            .map(|r| format!("`{}`", r.name))
+            .collect();
+        let problem = Problem::new(format!("no `walk-mirrors` contract is named `{name}`"))
+            .docs(Docs::InspectWalk)
+            .help(match names.as_slice() {
+                [] => "the configuration declares no `walk-mirrors` contract".to_owned(),
+                names => format!("the contracts are named {}", names.join(", ")),
+            });
+        return Err(problem.into());
+    };
+    let compared = compared?;
+    let files = Files::new(&indexed);
+    let place = |place: &[heki_effect::walks::Step], site: &heki_effect::walks::WalkSite| {
+        let file = files.of(&site.func);
+        let at = file.map(|f| {
+            let line = heki_ast::LineIndex::from_source(&f.source).line(site.span.start);
+            format!("{}:{line}", f.rel)
+        });
+        WalkPlace {
+            place: heki_effect::walks::place_text(place),
+            at: at.unwrap_or_default(),
+        }
+    };
+    let listing = WalkListing {
+        contract: name.to_owned(),
+        home: compared.home.iter().map(FuncKey::fqn).collect(),
+        open: compared.open,
+        places: (compared.places.iter()).map(|(p, s)| place(p, s)).collect(),
+        mirrors: (compared.mirrors.iter())
+            .map(|m| WalkMirror {
+                function: m.func.fqn(),
+                open: m.open,
+                missing: (m.missing.iter())
+                    .map(|missing| place(&missing.place, &missing.home_at))
+                    .collect(),
+            })
+            .collect(),
+    };
+    print!("{}", walk_text(&listing));
+    crate::check::finish(format, &problems, ExitCode::SUCCESS)
+}
+
+/// The text of `heki inspect --walk`.
+fn walk_text(listing: &WalkListing) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let home = match listing.home.as_slice() {
+        [] => "names no function".to_owned(),
+        homes => format!("home `{}`", homes.join("`, `")),
+    };
+    _ = writeln!(out, "walk-mirrors `{}`: {home}", listing.contract);
+    if listing.open {
+        _ = writeln!(
+            out,
+            "  the home's walk reaches code heki does not follow to the end: nothing is compared"
+        );
+    }
+    _ = writeln!(out, "{} place(s) compared:", listing.places.len());
+    let width = (listing.places.iter())
+        .map(|p| p.place.len())
+        .max()
+        .unwrap_or(0);
+    for p in &listing.places {
+        _ = writeln!(out, "  {:width$}  {}", p.place, p.at);
+    }
+    for m in &listing.mirrors {
+        let state = if m.open {
+            "reads code heki does not follow to the end: nothing is reported".to_owned()
+        } else {
+            format!("{} place(s) not read", m.missing.len())
+        };
+        _ = writeln!(out, "mirror `{}`: {state}", m.function);
+        let width = (m.missing.iter()).map(|p| p.place.len()).max().unwrap_or(0);
+        for p in &m.missing {
+            _ = writeln!(out, "  {:width$}  {}", p.place, p.at);
+        }
+    }
+    out
 }
 
 /// `--imports`: the import facts of the modules the symbol names, the module of a file that does
