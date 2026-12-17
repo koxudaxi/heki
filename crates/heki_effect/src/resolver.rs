@@ -12435,10 +12435,20 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::every_instance_class");
         let mut visited = 0;
+        // Past the limit's worth of a class's subclasses the walk stops whatever the others are:
+        // a class with many subclasses costs a call no more than the limit.
+        let kept = |s: &&String| !self.rules_out(excluded, s);
         let missing = reach(
             &budget,
             [class.as_str()],
-            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
+            |c, out| {
+                let subclasses = self.direct_subclasses(c, asker).iter().filter(kept);
+                out.extend(
+                    subclasses
+                        .take(DISPATCH_CLASS_LIMIT + 1)
+                        .map(String::as_str),
+                );
+            },
             |c| {
                 if self.rules_out(excluded, c) {
                     return Visit::Prune;
