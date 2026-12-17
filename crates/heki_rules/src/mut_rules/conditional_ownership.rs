@@ -1436,8 +1436,9 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     /// - adds items it does not store one by one (`G.update(m)`, `G |= m`), calls another
     ///   method of the dict whose result or change is not one of a builtin's item reads,
     ///   removals, and tests (`G.values()`), or hands the dict to a project function,
-    /// - returns the dict the global holds (`def cache(): return G`, not `old = G; G = {}; return
-    ///   old`): its callers, here or in another module, may fill it (`cache()["k"] = v`).
+    /// - returns the dict the global holds (`def cache(): return G`, not the old dict that `old =
+    ///   G`, then `G = {}` leaves): its callers, here or in another module, may fill it
+    ///   (`cache()["k"] = v`).
     ///
     /// Storing the dict itself somewhere adds no holder of its items: a removal from it removes
     /// the item there too. A key heki cannot read may be any key.
@@ -1589,7 +1590,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             }
         }
         // A load of the global that a rebind of it may follow is a dict the global no longer
-        // holds once the rebind runs (`old = G; G = old.copy(); return old`).
+        // holds once the rebind runs (`old = G`, then `G = old.copy()` and `return old`).
         let dominators = self.shape.dominators();
         let rebinds: Vec<((BlockId, usize), &str)> = live_insts()
             .filter_map(|(at, i)| match &i.kind {
