@@ -1080,13 +1080,13 @@ def by_adapter() -> int:
 /// An `allow-calls` entry naming a method of a protocol, or of a base class its subclasses
 /// override, allows a call through a value typed with it, whatever implementation runs: through
 /// a parameter, an attribute of `self`, and the item of a loop. A call of an adapter itself is
-/// judged by the adapter's method. The entries are used, and `forbid-calls` naming an
-/// implementation is no violation through the type either.
+/// judged by the adapter's method. The entries are used, and a call the entry allows is no
+/// `forbid-calls` violation of the port method either.
 #[test]
 fn allow_calls_naming_a_port_method_allows_the_calls_through_the_port() {
     let ports = r#"["pkg.ports.Repo.load", "pkg.ports.Clock.now"]"#;
     let sleep = "forbid = [\"sleep\"]";
-    let calls = "forbid-calls = [\"pkg.adapters.SleepyClock.now\"]";
+    let calls = "forbid-calls = [\"pkg.ports.Clock.now\"]";
     let cases = [
         (sleep, "[]", vec![6, 14, 19, 23]),
         (sleep, ports, vec![23]),
