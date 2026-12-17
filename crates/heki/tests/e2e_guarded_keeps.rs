@@ -478,11 +478,37 @@ def add_checked(parent: Node, child: Node, errors: list[str]) -> None:
     if errors:
         KEPT.append(child)
     child.parent = parent
+
+
+def add_checked_after(parent: Node, child: Node, errors: list[str]) -> None:
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
+    validate(child, errors)
+
+
+def count(errors: list[str]) -> int:
+    return len(errors)
+
+
+def add_counted(parent: Node, child: Node, errors: list[str]) -> None:
+    count(errors)
+    if errors:
+        KEPT.append(child)
+    child.parent = parent
 "#;
 
 /// The functions handing those helpers a node they make: those whose names end in `_kept` are
 /// reported at their call of the helper.
-const WRITING_PASSES: &str = r#"from pkg.model import Node, _add_child, add_checked, add_child, relay
+const WRITING_PASSES: &str = r#"from pkg.model import (
+    Node,
+    _add_child,
+    add_checked,
+    add_checked_after,
+    add_child,
+    add_counted,
+    relay,
+)
 
 
 def registration_off(parent: Node) -> Node:
@@ -544,13 +570,26 @@ def errors_filled_before_the_test_kept(parent: Node) -> Node:
     child = Node()
     add_checked(parent, child, [])
     return child
+
+
+def errors_filled_after_the_write(parent: Node) -> Node:
+    child = Node()
+    add_checked_after(parent, child, [])
+    return child
+
+
+def errors_read_before_the_test(parent: Node) -> Node:
+    child = Node()
+    add_counted(parent, child, [])
+    return child
 "#;
 
 /// A helper storing its parameter only where a flag is true and writing it after the store: a
 /// call passing `False`, also through a relay or behind a test of the caller's own flag, hands
 /// over a node nothing kept before the write, under an effect boundary and under a
-/// `write-owners` contract judging the private helper's write at its calls. An empty list the
-/// helper fills before its test decides nothing.
+/// `write-owners` contract judging the private helper's write at its calls. An empty list a call
+/// of the helper fills before its test decides nothing; one filled only after the write, or handed
+/// before the test to a call only reading it, still decides the test.
 #[test]
 fn a_write_after_a_store_a_call_turns_off_constructs_what_the_call_hands_over() {
     let p = Project::new("guarded_keeps_writing_helpers");

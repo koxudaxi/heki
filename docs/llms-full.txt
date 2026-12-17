@@ -4701,8 +4701,9 @@ the calls of the caller. A function records at most four sets of at most four te
 store. Past them it keeps the object whatever it is passed. A write a helper makes to its own
 parameter after such a store is decided at each call the same way:
 `add_child(parent, child, register=False)` hands over a `child` nothing kept. An empty list,
-dict, or set the call passes decides no truthiness test of a parameter the helper, or a call of
-it, fills.
+dict, or set the call passes decides no truthiness test of a parameter the helper fills itself, or
+hands before the write to a call that fills it (`validate(child, errors)` before `if errors:`). A
+call filling it only after the write leaves the test decided.
 
 In an effect boundary, a write a reached function makes to the object one of its parameters
 holds constructs that object when every call reaching the function hands it a new object that
@@ -4717,7 +4718,9 @@ an item, a builtin container by `append` and the like, also inside a display) ou
 function's own objects ends what a change in place of that attribute's value constructs, until the
 attribute is rebound: `QUEUE.append(order.data)` before `order.data["k"] = 1` makes the write
 reported, `QUEUE.append(order.name)` or `rows.append(order.data)` into a list the function made
-does not.
+does not. A helper handed the object rebinds it as well when it may rebind the attribute
+(`reset(order)` doing `order.data = {}`). Rebinding it to a parameter's object
+(`order.data = record`) leaves the write reported: the value is the caller's.
 
 A property is no attribute. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`

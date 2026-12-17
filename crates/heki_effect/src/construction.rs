@@ -30,6 +30,7 @@
 //! a value with no elements, where those paths raise or never reach their `return`
 //! (`elements_of` of [`ReturnsNew::New`]).
 
+use crate::guards;
 use crate::readonly::ContainerKind;
 use crate::{
     CallTests, FuncKey, InputGuard, Keep, KeptBy, MayGiven, NewArg, NewCond, NewFrom, NewKind,
@@ -201,11 +202,12 @@ enum Action {
         value: Vec<Kept>,
     },
     Kill(u64),
-    /// A store rebinding the attribute whose old value the stores `ids` ([`KeptBy::Part`])
-    /// kept, on the objects of these roots and parameters: a change in place of the attribute
-    /// reaches the new value from then on.
+    /// On the objects of these roots and parameters, the stores `moves` of an attribute's old
+    /// value ([`KeptBy::Part`]) keep it no more (`None`): a store rebinding the attribute, after
+    /// which a change in place of it reaches the new value; or keep it only until the callee
+    /// handed the object rebinds the attribute (`Some`, [`KeptBy::PartUntil`]).
     Rebind {
-        ids: Vec<usize>,
+        moves: Vec<(usize, Option<usize>)>,
         allocs: u64,
         params: u64,
     },
@@ -508,6 +510,9 @@ impl Recorder {
         let mut actions: Vec<(Pos, u8, Action)> = Vec::with_capacity(
             self.queries.len() + returned.len() + self.escapes.len() + self.allocs.len(),
         );
+        // The hand-overs to a project callee's parameter: the object's roots and parameters,
+        // the callee and the parameter.
+        let mut handovers: Vec<(Pos, u64, u64, FuncKey, u8)> = Vec::new();
         for (pos, var, how, known) in &self.escapes {
             let mut out = Vec::new();
             match how {
@@ -559,6 +564,9 @@ impl Recorder {
                     let (allocs, params) = roots.masks(*var);
                     if allocs | params != 0 {
                         let (callee, at) = handed_to(*s, *c, known);
+                        if matches!(how, Escape::Handed(..)) {
+                            handovers.push((*pos, allocs, params, callee.clone(), p));
+                        }
                         let by = Some(keeps.id(Keep {
                             by: KeptBy::Callee(callee, p),
                             at,
@@ -601,24 +609,73 @@ impl Recorder {
             (allocs | params != 0).then_some((pos, attr, known, allocs, params))
         });
         let (stored, rebound): (Vec<_>, Vec<_>) = parts.partition(|p| p.2.is_some());
+        let mut stores = Vec::new();
         for (pos, attr, known, allocs, params) in stored {
-            let by = Some(keeps.id(Keep {
+            let at = CallTests {
+                args: Vec::new(),
+                known: known.clone().unwrap_or_default(),
+            };
+            let id = keeps.id(Keep {
                 by: KeptBy::Part(attr.to_string()),
-                at: CallTests {
-                    args: Vec::new(),
-                    known: known.clone().unwrap_or_default(),
-                },
-            }));
+                at: at.clone(),
+            });
+            stores.push((id, attr, at, allocs, params));
+            let by = Some(id);
             actions.push((*pos, 1, Action::Escape(Kept { allocs, params, by })));
         }
-        // After every store of a part has its id: a loop may store after the rebinding.
-        for (pos, attr, _, allocs, params) in rebound {
-            let ids = (keeps.keys.iter().enumerate())
-                .filter(|(_, k)| matches!(&k.by, KeptBy::Part(a) if **a == **attr))
-                .map(|(id, _)| id)
+        // A hand-over of an object a part of which was stored: from then on the store keeps it
+        // until a callee handed it rebinds the attribute, which only the callee's summary tells.
+        // Each store gets an id per set of such callees, of at most `MAX_UNTIL` of them, and
+        // about `MAX_SETS` sets: past those, the later hand-overs leave it kept.
+        const MAX_UNTIL: usize = 2;
+        const MAX_SETS: usize = 64;
+        let mut moves: Vec<Vec<(usize, usize)>> = vec![Vec::new(); handovers.len()];
+        for (id, attr, at, allocs, params) in stores {
+            let mut family: Vec<(usize, Vec<(FuncKey, u8)>)> = vec![(id, Vec::new())];
+            let mut next = 0;
+            while let Some((from, set)) = family.get(next).cloned() {
+                next += 1;
+                let room = set.len() < MAX_UNTIL && family.len() < MAX_SETS;
+                let handed = (handovers.iter().enumerate()).filter(|(_, (_, a, p, callee, at))| {
+                    room && a & allocs | p & params != 0 && !set.contains(&(callee.clone(), *at))
+                });
+                for (h, (_, _, _, callee, p)) in handed {
+                    let mut until = set.clone();
+                    until.push((callee.clone(), *p));
+                    until.sort();
+                    let to = keeps.id(Keep {
+                        by: KeptBy::PartUntil(attr.to_string(), until.clone()),
+                        at: at.clone(),
+                    });
+                    if family.iter().all(|(id, _)| *id != to) {
+                        family.push((to, until));
+                    }
+                    moves[h].push((from, to));
+                }
+            }
+        }
+        for ((pos, allocs, params, ..), moves) in handovers.iter().zip(moves) {
+            let moves = moves
+                .into_iter()
+                .map(|(from, to)| (from, Some(to)))
                 .collect();
             let rebind = Action::Rebind {
-                ids,
+                moves,
+                allocs: *allocs,
+                params: *params,
+            };
+            actions.push((*pos, 2, rebind));
+        }
+        // After every store of a part has its ids: a loop may store after the rebinding.
+        for (pos, attr, _, allocs, params) in rebound {
+            let moves = (keeps.keys.iter().enumerate())
+                .filter(|(_, k)| {
+                    matches!(&k.by, KeptBy::Part(a) | KeptBy::PartUntil(a, ..) if **a == **attr)
+                })
+                .map(|(id, _)| (id, None))
+                .collect();
+            let rebind = Action::Rebind {
+                moves,
                 allocs,
                 params,
             };
@@ -709,13 +766,17 @@ impl Recorder {
                 }
             }
             Action::Rebind {
-                ids,
+                moves,
                 allocs,
                 params,
             } => {
-                for &id in ids {
-                    state.handed[id].0 &= !allocs;
-                    state.handed[id].1 &= !params;
+                for &(from, to) in moves {
+                    let (a, p) = state.handed[from];
+                    state.handed[from] = (a & !allocs, p & !params);
+                    if let Some(to) = to {
+                        state.handed[to].0 |= a & allocs;
+                        state.handed[to].1 |= p & params;
+                    }
                 }
             }
             Action::Query(_) => {}
@@ -1216,7 +1277,7 @@ impl Recorder {
         for (i, (ha, hp)) in state.handed.iter().enumerate() {
             // Only a write changing in place the value of the attribute stored reaches it: an
             // argument's callee decides its writes without telling which.
-            if let KeptBy::Part(part) = &handed_keys[i].by
+            if let KeptBy::Part(part) | KeptBy::PartUntil(part, ..) = &handed_keys[i].by
                 && changing != Some(part.as_str())
             {
                 continue;
@@ -1225,6 +1286,19 @@ impl Recorder {
                 keeps.push(handed_keys[i].clone());
             } else if param.is_some() && *hp != 0 {
                 prior.store(*hp, &handed_keys[i]);
+            }
+        }
+        // The inputs whose state the stores test that a callee was handed before this point,
+        // which may have filled them (`KeptBy::Fills`).
+        let tested = (keeps.iter()).fold(0, |mask, k| mask | guards::state_tested(&k.at.known));
+        for (keep, (_, hp)) in handed_keys.iter().zip(&state.handed) {
+            if let KeptBy::Callee(callee, at) = &keep.by {
+                for input in roots_in(hp & tested).filter_map(|i| u8::try_from(i).ok()) {
+                    keeps.push(Keep {
+                        by: KeptBy::Fills(callee.clone(), *at, input),
+                        at: CallTests::default(),
+                    });
+                }
             }
         }
         if let Some(param) = param {

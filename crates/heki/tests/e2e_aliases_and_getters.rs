@@ -1036,10 +1036,20 @@ def clear(order: Order, key: str) -> None:
 def clear_published(order: Order, key: str) -> None:
     PUBLISHED.append(order.data)
     order.data[key] = []
+
+
+def renew(order: Order) -> None:
+    order.data = {"options": []}
+
+
+def load_published(order: Order, record: dict[str, list[int]]) -> None:
+    PUBLISHED.append(order.data)
+    order.data = record
+    order.data["options"] = [1]
 "#;
 
 const RECEIVED_USES: &str = r#"from pkg.model import Checkout, Order, options_of, options_seq, same_list
-from pkg.store import clear, clear_published, reset
+from pkg.store import clear, clear_published, load_published, renew, reset
 
 QUEUE: list[Order] = []
 
@@ -1188,6 +1198,47 @@ def dict_of_a_part_changed_in_the_round_after_publishing_it(rows: list[int]) -> 
     for row in rows:
         o.data["options"] = [row]
         QUEUE.append(o.data)
+
+
+def dict_rebound_by_a_helper_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    renew(o)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_rebound_by_a_helper_before_publishing_it() -> None:
+    o = Order()
+    renew(o)
+    QUEUE.append(o.data)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_rebound_by_a_helper_between_readers() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    options_of(o)
+    renew(o)
+    options_of(o)
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_handed_to_readers_after_publishing_it() -> None:
+    o = Order()
+    QUEUE.append(o.data)
+    options_of(o)
+    o.options()
+    o.data["options"] = [1]
+    QUEUE.append(o)
+
+
+def dict_rebound_to_the_callers_by_a_helper(record: dict[str, list[int]]) -> None:
+    checkout = Checkout()
+    load_published(checkout.order, record)
+    QUEUE.append(checkout.order)
 "#;
 
 /// A change of an entry a getter hands out of an object the function makes, in any form the
@@ -1200,7 +1251,10 @@ def dict_of_a_part_changed_in_the_round_after_publishing_it(rows: list[int]) -> 
 /// getter's result) or one it kept before the change. A helper that makes no object of a class
 /// answers for its parameter too (`clear` storing a list display), and stores the dictionary it
 /// changes before the change (`clear_published`), as a function storing the dictionary of its new
-/// object does, unless it stores it in a list of its own or rebinds the attribute first.
+/// object does, unless it stores it in a list of its own or rebinds the attribute first, itself or
+/// by a helper (`renew`) it hands the object after the store, also between helpers only reading it.
+/// A helper storing the dictionary, then rebinding the attribute to the caller's dictionary before
+/// changing it (`load_published`), is reported at its call.
 #[test]
 fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
     let p = Project::new("getters_entry_new_object_forms");
@@ -1229,7 +1283,10 @@ fn a_change_the_visit_reads_through_a_getter_of_a_new_object_constructs_it() {
             entry(110),
             entry(134),
             entry(141),
-            entry(149)
+            entry(149),
+            entry(165),
+            entry(184),
+            entry(190)
         ]
     );
 }

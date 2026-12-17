@@ -616,11 +616,7 @@ fn test_at_call(
             TestAtCall::Fails
         };
     }
-    let is_state_test = !matches!(
-        g.test,
-        GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::HasAttr(_)
-    );
-    if changed && is_state_test && g.subject.attr.is_none() {
+    if changed && tests_state(g) {
         return TestAtCall::Open;
     }
     let subject = match (input, &g.subject.attr) {
@@ -640,6 +636,35 @@ fn test_at_call(
             holds: g.holds,
         }),
     }
+}
+
+/// Whether `g` tests the state of a parameter itself, which a change in place may turn: not
+/// `None`, its class, or the presence of an attribute.
+fn tests_state(g: &InputGuard) -> bool {
+    g.subject.attr.is_none()
+        && !matches!(
+            g.test,
+            GuardTest::IsNone | GuardTest::IsInstance(_) | GuardTest::HasAttr(_)
+        )
+}
+
+/// The bits (bit `i`: parameter `i`) of the parameters whose state the tests `tests` test
+/// ([`tests_state`]).
+pub(crate) fn state_tested<'g>(tests: impl IntoIterator<Item = &'g InputGuard>) -> u64 {
+    (tests.into_iter().filter(|g| tests_state(g))).fold(0, |mask, g| {
+        mask | 1u64.checked_shl(u32::from(g.subject.param)).unwrap_or(0)
+    })
+}
+
+/// `given` without the tests of the state of the parameters `inputs` ([`state_tested`]), which
+/// a callee may have changed in place before them ([`crate::KeptBy::Fills`]).
+pub(crate) fn without_state_tests(given: &MayGiven, inputs: u64) -> MayGiven {
+    let mut out = MayGiven::default();
+    for tests in given.alternatives() {
+        let kept = tests.iter().filter(|g| state_tested([*g]) & inputs == 0);
+        out.add(kept.cloned().collect());
+    }
+    out
 }
 
 impl CallTests {

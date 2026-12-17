@@ -19,9 +19,10 @@ use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
     CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts,
     FuncKey, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind,
-    Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, Prior, ProjectIndex, ProtectedReturn,
-    ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite,
-    TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow, readonly,
+    Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior, ProjectIndex,
+    ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot,
+    TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow,
+    readonly,
 };
 use heki_ast::{Place, Span};
 use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
@@ -2528,6 +2529,14 @@ impl Resolver<'_> {
     fn holds(&self, cond: &NewCond, own: bool) -> Option<(NewKind, MayGiven)> {
         let mut kind = NewKind::Own;
         let mut kept = MayGiven::default();
+        // The inputs a callee handed them before the write changes in place: a test of their
+        // state is not one of what the caller passes.
+        let filled = (cond.keeps().iter()).fold(0u64, |mask, keep| match &keep.by {
+            KeptBy::Fills(callee, at, input) if self.fills(callee, *at) => {
+                mask | 1u64.checked_shl(u32::from(*input)).unwrap_or(0)
+            }
+            _ => mask,
+        });
         for from in cond.returns() {
             let k = &from.callee;
             if (self.in_scc)(k) {
@@ -2562,12 +2571,36 @@ impl Resolver<'_> {
                 }
                 KeptBy::Holder(_) => MayGiven::given(Vec::new()),
                 // Only a change in place of that attribute's value carries it
-                // (`Recorder::answer`).
+                // (`Recorder::answer`), until a callee handed the object rebinds the attribute.
                 KeptBy::Part(_) => MayGiven::given(Vec::new()),
+                KeptBy::PartUntil(attr, handed) => {
+                    let rebinds = handed.iter().any(|(callee, p)| {
+                        !(self.in_scc)(callee)
+                            && (self.index.summary(callee))
+                                .is_some_and(|facts| facts.rebinds_param_attr(*p, attr))
+                    });
+                    if rebinds {
+                        MayGiven::default()
+                    } else {
+                        MayGiven::given(Vec::new())
+                    }
+                }
+                KeptBy::Fills(..) => MayGiven::default(),
             };
             kept.join(&given_at_call(&given, &keep.at));
         }
+        if filled != 0 {
+            kept = guards::without_state_tests(&kept, filled);
+        }
         (!kept.always()).then_some((kind, kept))
+    }
+
+    /// Whether the project function `callee` may change in place what its parameter `p` holds:
+    /// one of the call cycle being computed may.
+    fn fills(&self, callee: &FuncKey, p: u8) -> bool {
+        (self.in_scc)(callee)
+            || (self.index.summary(callee))
+                .is_none_or(|facts| facts.changes_param(p, &ParamChange::Itself))
     }
 
     /// Whether `cond` holds whatever the function is passed.
@@ -2613,10 +2646,6 @@ impl Resolver<'_> {
             };
             let given = match call {
                 Some((site, bc)) => {
-                    // An empty container the callee fills before its test decides nothing.
-                    let tested = (self.index.summary(&bc.callee))
-                        .map(|facts| guards::tested_binding(bc, facts));
-                    let bc = tested.as_deref().unwrap_or(bc);
                     given_at_call(&given, &CallTests::of_call(&bc.params, &site.guards))
                 }
                 None => given,
