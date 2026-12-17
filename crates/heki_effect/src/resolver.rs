@@ -10750,19 +10750,10 @@ impl ProjectDecls {
     }
 
     /// The MRO of `class` as a [`crate::ClassLine`], one copy shared by every site and fact
-    /// naming the class. `resolved`: the caller has just resolved a method on `class`, which
-    /// read every declaration its MRO depends on, so a line computed before serves; otherwise
-    /// the MRO is computed again, which reads them.
-    pub(crate) fn lineage(&self, class: &str, resolved: bool) -> crate::SharedLine {
-        if resolved
-            && let Some(line) = self
-                .lines
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(class)
-        {
-            return Arc::clone(line);
-        }
+    /// naming the class. The MRO is read through [`Self::mro`], whose kept answer records what
+    /// computing it read: a recording records the declarations the line depends on whichever
+    /// analysis made the line first.
+    pub(crate) fn lineage(&self, class: &str) -> crate::SharedLine {
         let mro = self.mro(class);
         let known = self
             .lines

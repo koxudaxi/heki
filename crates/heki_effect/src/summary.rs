@@ -2546,7 +2546,7 @@ impl<'a> Extractor<'a> {
         let class = self.cx.module.param_class(self.cx.project, self.f, p)?;
         (self.cx.project)
             .is_project_class(&class)
-            .then(|| self.cx.project.lineage(&class, false))
+            .then(|| self.cx.project.lineage(&class))
     }
 
     /// `fact` as an argument binding keeps it ([`ArgBinding::fact`]): the flags the catalog
@@ -4206,10 +4206,9 @@ impl<'a> Extractor<'a> {
             return (None, false);
         }
         match self.val(var) {
-            Some(Val::Inst(class, reach)) => (
-                Some(self.cx.project.lineage(class, false)),
-                reach.is_exact(),
-            ),
+            Some(Val::Inst(class, reach)) => {
+                (Some(self.cx.project.lineage(class)), reach.is_exact())
+            }
             _ => (None, false),
         }
     }
@@ -4286,7 +4285,7 @@ impl<'a> Extractor<'a> {
                     Some(HeldClasses {
                         attr: attr.clone(),
                         classes: (t.members().iter())
-                            .map(|m| self.cx.project.lineage(&m.class, false))
+                            .map(|m| self.cx.project.lineage(&m.class))
                             .collect(),
                     })
                 }
@@ -11768,7 +11767,7 @@ impl<'a> Extractor<'a> {
                                 && let RunsOn::Member(member) = self.runs_on(&members, key, name)
                                 && !matches!(recv.param, Some((_, None)))
                             {
-                                recv.class = Some(self.cx.project.lineage(&member.class, false));
+                                recv.class = Some(self.cx.project.lineage(&member.class));
                                 recv.exact = member.exact;
                             }
                             recv
@@ -12148,7 +12147,7 @@ impl<'a> Extractor<'a> {
                 self.cx
                     .project
                     .is_project_class(&owner)
-                    .then(|| self.cx.project.lineage(&owner, false))
+                    .then(|| self.cx.project.lineage(&owner))
             })
             .clone()
     }
@@ -12225,7 +12224,7 @@ impl<'a> Extractor<'a> {
         let line = if call.recv_is_self {
             self.own_line()?
         } else {
-            project.lineage(class, true)
+            project.lineage(class)
         };
         let in_line = |c: (&str, &str)| line.mro.iter().any(|m| is(c, m));
         let receiver = callees
@@ -12251,7 +12250,7 @@ impl<'a> Extractor<'a> {
                 let provider = match (class_of(bc), &members[..]) {
                     (_, [_, ..]) => self.member_provider(&members, bc, call),
                     (Some(c), []) if !in_line(c) => {
-                        let provider = project.lineage(&format!("{}.{}", c.0, c.1), false);
+                        let provider = project.lineage(&format!("{}.{}", c.0, c.1));
                         (provider.derives_from(&line) || project.is_protocol(class))
                             .then_some(provider)
                     }
@@ -12331,7 +12330,7 @@ impl<'a> Extractor<'a> {
     fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
         let project = self.cx.project;
         let lacks = |m: &&UnionMember| {
-            let mro = &project.lineage(&m.class, true).mro;
+            let mro = &project.lineage(&m.class).mro;
             project.lacks_member(&m.class, name, self.cx.kb)
                 && !project.lookup_rebound(mro, name, self.cx.asker())
         };
@@ -12358,7 +12357,7 @@ impl<'a> Extractor<'a> {
                 // the function is a method of it.
                 let owner = (key.qualname.rsplit_once('.'))
                     .map(|(owner, _)| format!("{}.{owner}", key.module))
-                    .filter(|o| project.lineage(o, false).mro.contains(&member.class));
+                    .filter(|o| project.lineage(o).mro.contains(&member.class));
                 RunsOn::Override(owner.unwrap_or_else(|| member.class.clone()))
             }
             _ => RunsOn::Several,
@@ -12375,8 +12374,8 @@ impl<'a> Extractor<'a> {
     ) -> Option<SharedLine> {
         let project = self.cx.project;
         match self.runs_on(members, &bc.callee, call.method?) {
-            RunsOn::Member(member) => Some(project.lineage(&member.class, true)),
-            RunsOn::Override(class) => Some(project.lineage(&class, false)),
+            RunsOn::Member(member) => Some(project.lineage(&member.class)),
+            RunsOn::Override(class) => Some(project.lineage(&class)),
             RunsOn::Several => None,
         }
     }
