@@ -462,6 +462,37 @@ def keywords_in_another_order(path: Path, backup: Path, store: Local | Remote) -
         store.clean(source=path, backup=backup)
 
 
+def archive_with_options(path: Path, options: dict) -> None:
+    with tarfile.open(path, **options) as archive:
+        archive.getnames()
+        path.unlink()
+
+
+def _drop_log_file(path: Path = Path("app.log")) -> None:
+    os.remove(path)
+
+
+def default_path_of_a_helper(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        _drop_log_file()
+
+
+def _remove_off_windows(path: Path) -> None:
+    if os.name == "nt":
+        raise NotImplementedError("the file is open on Windows")
+    os.remove(path)
+
+
+def helper_raising_on_windows(path: Path) -> None:
+    with open(path, encoding="utf-8") as handle:
+        handle.read()
+        try:
+            _remove_off_windows(path)
+        except NotImplementedError:
+            pass
+
+
 class Holder:
     def __init__(self, path: Path) -> None:
         self.path = path

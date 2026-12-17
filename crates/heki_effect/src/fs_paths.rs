@@ -413,14 +413,8 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// Whether a call may pass something but `None` at `slot`.
     fn passed_something(&self, inst: &Inst, slot: &ArgSlot) -> bool {
         let none = |v: VarId| {
-            let literal = self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
-            matches!(
-                literal,
-                Some(InstKind::Const {
-                    literal: ConstLiteral::None,
-                    ..
-                })
-            )
+            let kind = self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
+            matches!(kind, Some(InstKind::Const { literal: ConstLiteral::None, .. }))
         };
         call_operands(&inst.kind).is_some_and(|(_, args, kwargs, star_from)| {
             match bound_arg(args, kwargs, star_from, (slot.arg, slot.param.as_deref())) {
@@ -459,7 +453,8 @@ impl<'f> PathCx<'_, '_, 'f> {
     /// The paths the call `inst` renames, replaces or deletes, by the catalog's
     /// `changes_paths`: each argument that names a path heki can compare.
     pub fn changed_paths(&self, inst: &Inst) -> Vec<ChangeAt> {
-        let symbol = self.catalog_symbol(&inst.kind);
+        // Only a call changes a path: no other instruction is resolved.
+        let symbol = call_operands(&inst.kind).and_then(|_| self.catalog_symbol(&inst.kind));
         let entry = symbol
             .as_deref()
             .and_then(|symbol| self.tcx.catalog(symbol));
@@ -478,17 +473,14 @@ impl<'f> PathCx<'_, '_, 'f> {
             .collect()
     }
 
-    /// The paths `changes` names at the call `inst`, with how it changes each. A plain call of
-    /// a method (`pathlib.Path.unlink(p)`) names none: the receiver shifts its arguments.
+    /// The paths `changes` names at the call `inst`, with how it changes each. A call of a
+    /// method on its class (`pathlib.Path.unlink(p)`) names the class as the receiver, which
+    /// is no path a handle holds.
     fn changed_terms(&self, inst: &Inst, changes: &ChangesPaths) -> Vec<(PathTerm, ChangeKind)> {
-        let receiver = |slot: &ArgSlot| slot.arg.is_none() && slot.param.is_none();
-        let shifted = matches!(inst.kind, InstKind::Call { .. })
-            && (changes.removes.iter().chain(&changes.replaces)).any(receiver);
         let removes = (changes.removes.iter()).map(|slot| (slot, ChangeKind::Removes));
         let replaces = (changes.replaces.iter()).map(|slot| (slot, ChangeKind::Replaces));
         removes
             .chain(replaces)
-            .filter(|_| !shifted)
             .filter_map(|(slot, kind)| Some((self.term(self.slot_value(inst, slot)?)?, kind)))
             .collect()
     }
