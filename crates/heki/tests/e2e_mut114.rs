@@ -5582,6 +5582,18 @@ def tested(source, key: str) -> None:
 def held(stores: dict[str, Store], key: str) -> None:
     stores[key].rows(key).append("v")
 
+
+
+def narrowed(store: Store, key: str) -> None:
+    if isinstance(store, Base):
+        store.rows(key).append("v")
+
+
+def joined(store: Store, key: str) -> None:
+    kept = Store()
+    if isinstance(store, Base):
+        kept = store
+    kept.rows(key).append("v")
 "#;
 
 const ANNOTATED_BOUNDARY: &str = r#"from abc import ABC
@@ -5634,7 +5646,8 @@ def via_self_attr_ok(box: Box):
 /// `isinstance` (a union of them, `type[C]`, `C | None` past a test of `None`), a value a true
 /// `isinstance` test of an ordinary class decides, and an instance the function constructs. A
 /// parameter annotated with an ABC, an item of a dict, and an attribute of an annotated parameter
-/// leave "Every implementation" open with `receiver-class-not-established`. An annotation holds
+/// leave "Every implementation" open with `receiver-class-not-established`, and so does an
+/// annotated parameter past a true test of an ABC, also joined with a new instance after it. An annotation holds
 /// whatever reaches the parameter (R2), so a value an ABC test let through, handed to a parameter
 /// annotated with an ordinary class, is exact there (`use`).
 #[test]
@@ -5655,6 +5668,8 @@ fn mut114_is_exact_only_where_the_code_establishes_the_receivers_class() {
         ("receivers.py", "abstract", 50, "heuristic"),
         ("receivers.py", "tested", 55, "exact"),
         ("receivers.py", "held", 59, "heuristic"),
+        ("receivers.py", "narrowed", 65, "heuristic"),
+        ("receivers.py", "joined", 72, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let mut reports: Vec<(&str, &str, u64, &str)> = diags
@@ -5681,7 +5696,16 @@ fn mut114_is_exact_only_where_the_code_establishes_the_receivers_class() {
             ("via_attr".to_owned(), "heuristic".to_owned(), open.clone()),
             ("ann_param".to_owned(), "heuristic".to_owned(), open.clone()),
             ("abstract".to_owned(), "heuristic".to_owned(), open.clone()),
-            ("held".to_owned(), "heuristic".to_owned(), open),
+            ("held".to_owned(), "heuristic".to_owned(), open.clone()),
+            ("narrowed".to_owned(), "heuristic".to_owned(), open.clone()),
+            (
+                "joined".to_owned(),
+                "heuristic".to_owned(),
+                vec![
+                    "Same object: not-the-result-on-every-path".to_owned(),
+                    open[0].clone(),
+                ],
+            ),
         ]
     );
 }
