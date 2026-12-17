@@ -6560,6 +6560,9 @@ mirrors = [{ function = "pkg.report.measure", arguments = { kind = "openapi", sc
 - A test of membership in a set handed in (`if key in kinds:`), which is no filter, and the
   members of a constant of the module that is not a display of literals: a test of membership in
   it is the same filter as any other.
+- A condition that tests a value's type, as a filter: the whole condition is none, also where
+  another test in it would be one (`if key.startswith("x-") or not isinstance(item, dict):`). Tests
+  are compared one by one, so `key != "get" and key != "post"` is not the set of both.
 - Which branch runs for a given document: conditions on anything but the constants of `arguments`
   are taken both ways.
 - What a walk does at a place (convert it, count it, copy it): only whether it reads it.
