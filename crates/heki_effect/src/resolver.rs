@@ -20305,15 +20305,6 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
-    /// [`Self::method_targets_complete`] on a receiver of one class. A call of a property's value
-    /// runs what calling the value runs, whatever class the getter is found in (the getter's run
-    /// is a read of its own): it is complete when calling a value of the type the getter
-    /// declares is ([`Self::call_targets_complete`]). A call of an attribute's value
-    /// ([`Self::attribute_value`]) never is: the instance holds its own value of the name, which
-    /// only the declaration ties to a class, and a class the receiver may be (R2) can define a
-    /// method of the name. A class or `super()` read by name runs what its last `class`
-    /// statement's class does only where every statement it may come from finds the method
-    /// alike ([`ProjectDecls::finds_on_every_path`]).
     /// What calling `name` on the instances of the class `class` that `reach` reads runs
     /// ([`ListedTargets`]): the targets of the call on such a receiver, complete as
     /// [`Self::targets_complete_on`] judges them. Where they are not for an instance of the class
@@ -20381,6 +20372,15 @@ impl<'a> TypeCtx<'a> {
         ListedTargets { keys, complete }
     }
 
+    /// [`Self::method_targets_complete`] on a receiver of one class. A call of a property's value
+    /// runs what calling the value runs, whatever class the getter is found in (the getter's run
+    /// is a read of its own): it is complete when calling a value of the type the getter
+    /// declares is ([`Self::call_targets_complete`]). A call of an attribute's value
+    /// ([`Self::attribute_value`]) never is: the instance holds its own value of the name, which
+    /// only the declaration ties to a class, and a class the receiver may be (R2) can define a
+    /// method of the name. A class or `super()` read by name runs what its last `class`
+    /// statement's class does only where every statement it may come from finds the method
+    /// alike ([`ProjectDecls::finds_on_every_path`]).
     fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
         if let Some(value) = self.property_value(recv, method) {
             return self.getter_alike_on_paths(recv, method)
