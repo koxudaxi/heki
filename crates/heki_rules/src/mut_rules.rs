@@ -3168,10 +3168,17 @@ impl FunctionMatcher {
 }
 
 impl MethodFamily {
-    /// [`Self::looked_up`] of the literal name `name`.
+    /// [`Self::looked_up`] of the literal name `name`: the methods running on an instance, whose
+    /// first parameter a call binds the object of the class to however it reaches them
+    /// (`tx.commit()`, `Transaction.commit(tx)`).
     fn looked_up(&self, decls: &ProjectDecls, name: &str) -> Vec<(String, FuncKey)> {
+        let on_instance = |k: &FuncKey| {
+            (decls.function_decl(k))
+                .is_some_and(|d| d.is_method && !d.is_staticmethod && !d.is_classmethod)
+        };
         let mut out: Vec<(String, FuncKey)> = (self.classes.iter())
             .filter_map(|c| Some((c.clone(), decls.mro_method(c, name)?)))
+            .filter(|(_, k)| on_instance(k))
             .filter(|(_, k)| !self.has_method(k, |owner| self.classes.contains(owner)))
             .collect();
         out.sort_unstable();

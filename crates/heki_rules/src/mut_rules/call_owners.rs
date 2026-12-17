@@ -141,7 +141,7 @@ impl CallTargets {
                 let matcher = &self.functions.matchers[i];
                 let calls = |bc: &BoundCallee| {
                     matcher.matches(&bc.callee)
-                        || receiver_classes(site, bc).any(|c| matcher.looks_up(c, &bc.callee))
+                        || receiver_classes(bc).any(|c| matcher.looks_up(c, &bc.callee))
                 };
                 (site.project_callees().iter())
                     .filter(|bc| calls(bc))
@@ -235,13 +235,12 @@ impl<'k> Families<'k> {
     }
 }
 
-/// The project classes the receiver `site` binds to the candidate `bc` is typed with
-/// ([`heki_effect::ArgOrigin::instance_classes`]): none for a call binding no receiver.
-fn receiver_classes<'s>(site: &CallSite, bc: &'s BoundCallee) -> impl Iterator<Item = &'s str> {
-    let receiver = bc.params.first().filter(|_| site.binds_recv);
-    receiver
-        .into_iter()
-        .flat_map(|r| r.instance_classes().map(String::as_str))
+/// The project classes the object a call binds to the first parameter of the candidate `bc` is
+/// typed with ([`heki_effect::ArgOrigin::instance_classes`]): for a method running on an
+/// instance ([`FunctionMatcher::looks_up`] names no other), the receiver of `tx.commit()` and
+/// the argument of `Transaction.commit(tx)` alike.
+fn receiver_classes(bc: &BoundCallee) -> impl Iterator<Item = &str> {
+    (bc.params.first().into_iter()).flat_map(|r| r.instance_classes().map(String::as_str))
 }
 
 /// The functions a call contract judges `site` by: the method the protocol typing the
@@ -457,12 +456,12 @@ impl FunctionMatchers {
         found
     }
 
-    /// The matchers the call `site` of the candidate `bc` satisfies, ascending: those naming
-    /// the function ([`Self::matching`]), and the `Class.method` matchers whose name the class
-    /// of the receiver finds on it ([`FunctionMatcher::looks_up`]).
-    fn calling(&self, site: &CallSite, bc: &BoundCallee) -> Vec<usize> {
+    /// The matchers a call of the candidate `bc` satisfies, ascending: those naming the
+    /// function ([`Self::matching`]), and the `Class.method` matchers whose name the class of
+    /// the object it runs on finds on it ([`FunctionMatcher::looks_up`]).
+    fn calling(&self, bc: &BoundCallee) -> Vec<usize> {
         let mut found = self.matching(&bc.callee);
-        for class in receiver_classes(site, bc) {
+        for class in receiver_classes(bc) {
             let family = self.methods.get(class).into_iter().flatten();
             found.extend(family.filter(|&&i| self.matchers[i].looks_up(class, &bc.callee)));
         }
@@ -477,7 +476,7 @@ impl FunctionMatchers {
     fn judging(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
         let Some(declared) = site.declared() else {
             let callees = site.project_callees().iter();
-            return callees.map(|bc| self.calling(site, bc)).collect();
+            return callees.map(|bc| self.calling(bc)).collect();
         };
         let mut found = self.matching(declared);
         found.extend(self.through_protocol(decls, site));

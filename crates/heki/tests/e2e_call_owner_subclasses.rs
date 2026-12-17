@@ -380,14 +380,19 @@ def finish_base(b: Base) -> None:
 
 def finish_nested(n: Nested) -> None:
     n.commit()
+
+
+def finish_unbound(tx: Transaction) -> None:
+    Transaction.commit(tx)
 "#;
 
 /// A `Class.method` target names what an instance of the class finds under the name, as a call
 /// resolves it: a method a base defines (`Base.commit` for `Transaction.commit`) and a function
 /// the class body binds under another name (`commit = flush`), so the entry matches a function
-/// and the calls outside the owners are reported, also through a subclass and under the other
-/// name of the same function. A call of the base's method on an instance of another subclass, or
-/// of the base, is no call of the target.
+/// and the calls outside the owners are reported, also through a subclass, through the class
+/// object (`Transaction.commit(tx)`), and under the other name of the same function. A call of
+/// the base's method on an instance of another subclass, or of the base, is no call of the
+/// target.
 #[test]
 fn a_class_method_target_names_what_the_class_finds_under_the_name() {
     let p = Project::new("call_owner_looked_up");
@@ -426,6 +431,7 @@ fn a_class_method_target_names_what_the_class_finds_under_the_name() {
             at(14, "finish_session", "pkg.tx.Session.commit"),
             at(18, "flush_session", "pkg.tx.Session.commit"),
             at(30, "finish_nested", "pkg.tx.Transaction.commit"),
+            at(34, "finish_unbound", "pkg.tx.Transaction.commit"),
         ]
     );
 }
