@@ -1045,7 +1045,11 @@ pub struct StoresElsewhere {
     /// passing an argument a case of the library constructor's row tests to pick the state
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
     /// may, or calls a catalog method setting the state on one
-    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
+    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`), or
+    /// stores into an instance or the class object of a library class a name the class's
+    /// catalogued methods look up (`session.request = f`), or any name into one of a class whose
+    /// instance a case of another class's rows keeps the state with (`adapter.send = f`: the
+    /// classes the case is for).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub state_set_on: BTreeSet<String>,
 }
@@ -13348,7 +13352,9 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, a decorator heki does not follow hands such a class to project code and a
+    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a decorator heki
+    /// follows binds its name to another value ([`Self::decorated_away`]), a decorator heki
+    /// does not follow hands such a class to project code and a
     /// store through a value that may be a class object binds one of the names
     /// ([`Self::decorated_unfollowed`]), code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
@@ -13387,7 +13393,16 @@ impl ProjectDecls {
         // A class a decorator hands to project code heki does not follow may get a name a store
         // through a value that may be a class object binds ([`Self::bound_on_classes`]).
         let unfollowed = |c: &String| self.class(c).is_some_and(|d| self.decorated_unfollowed(d));
+        // A store through an instance of the class (`session.request = f`), and a name a
+        // decorator binds to another value.
+        let on_instances = |c: &String| {
+            (self.class(c)).is_some_and(|d| {
+                self.decorated_away(d)
+                    || names.iter().any(|n| self.bound_on_instances(c, d, n, asker))
+            })
+        };
         own.clone().any(binds)
+            || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.clone().any(state_set)
             || self.state_set_on(library, asker)

@@ -2553,6 +2553,12 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
+    /// A class some case keeping a receiver's state, or picking a constructed instance's, tests
+    /// an argument for (`requests.adapters.HTTPAdapter` of `requests.Session.mount`,
+    /// `httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
+    /// keeps ([`Self::states_kept_by`]).
+    #[serde(default)]
+    pub kept_states: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2630,10 +2636,25 @@ impl EffectiveEcosystemKb {
                 method.into_iter().chain(params)
             })
             .collect();
+        let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in entries.values() {
+            let kept = (e.sets_receiver_state.iter().flatten())
+                .filter_map(|c| Some((e.symbol.rsplit_once('.')?.0, c)));
+            let picked = (e.cases.iter())
+                .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
+                .map(|c| (e.symbol.as_str(), c));
+            for (class, case) in kept.chain(picked) {
+                let tested = (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
+                for arg in tested {
+                    kept_states.entry(arg.clone()).or_default().insert(class.to_owned());
+                }
+            }
+        }
         Self {
             class_aliases,
             effect_method_names,
             state_names,
+            kept_states,
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -3020,6 +3041,26 @@ impl EffectiveEcosystemKb {
             .iter()
             .filter(move |(_, l)| *l == library)
             .map(|(class, _)| class.as_str())
+    }
+
+    /// The classes whose state an argument of the class `class` keeps, by a case of their rows
+    /// that tests it ([`Self::kept_states`]): code changing such an instance after the library
+    /// made it gives them a state the case does not describe.
+    pub fn states_kept_by<'k>(&'k self, class: &str) -> impl Iterator<Item = &'k str> + 'k {
+        (self.kept_states.get(class).into_iter().flatten()).map(String::as_str)
+    }
+
+    /// The symbols of the rows of the catalog class `class`: its own and its methods'
+    /// (`requests.Session`, `requests.Session.get`).
+    pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
+        let method = move |s: &str| {
+            (s.strip_prefix(class).and_then(|m| m.strip_prefix('.'))).is_some_and(|m| !m.contains('.'))
+        };
+        let from = (std::ops::Bound::Included(class), std::ops::Bound::Unbounded);
+        (self.entries.range::<str, _>(from))
+            .map(|(s, _)| s.as_str())
+            .take_while(move |s| s.starts_with(class))
+            .filter(move |s| *s == class || method(s))
     }
 
     /// Whether an argument's class can select a case, or a method of a catalog class.
