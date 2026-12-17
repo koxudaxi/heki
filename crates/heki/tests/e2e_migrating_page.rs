@@ -181,6 +181,7 @@ fn configuration(place: &str) -> Option<(Slot, String)> {
             "[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"heki\"]\nscopes = [@]\n"
                 .into(),
         ),
+        "lint.exceptions.entries" => (Entry, "[tool.heki.lint.exceptions]\nentries = [@]\n".into()),
         "lint.select" | "lint.extend-select" | "lint.ignore" => {
             let key = &place["lint.".len()..];
             (Entry, format!("[tool.heki.lint]\n{key} = [@]\n"))

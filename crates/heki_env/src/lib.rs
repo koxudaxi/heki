@@ -240,7 +240,7 @@ pub struct LintConfig {
 pub struct ExceptionsConfig {
     /// Functions that count as entry points besides the `[project.scripts]` and
     /// `[project.gui-scripts]` the project declares and its `if __name__ == "__main__":` blocks,
-    /// written as an entry point names its object: `"pkg.api:generate"`, `"pkg.cli:App.run"`.
+    /// by their dotted names, as contracts name them: `"pkg.api.generate"`, `"pkg.cli.App.run"`.
     /// An exception that ends one of them ends the program, or reaches its caller as the error
     /// of the call (a library's public function). Defaults to none.
     pub entries: Vec<String>,

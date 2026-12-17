@@ -340,6 +340,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `set-order-output-warnings` | `false` | `true`: [`EFF112`](rules/set-order-output.md) also counts the text of `warnings.warn` as an output, as it counts the message of a raised exception: a warning built from a set's order is reported where it is written. |
 | `baseline-exact` | `false` | `true`: a [baseline](adoption.md#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](adoption.md#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](adoption.md#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](adoption.md#reasons-for-entries). |
+| `exceptions` | none | A table with `entries`: the functions [`EFF121`](rules/input-error-escapes-entry.md) takes as entry points besides the `[project.scripts]` the project declares and its `__main__` blocks, by their dotted names, as contracts name them (`entries = ["pkg.api.generate", "pkg.cli.App.run"]`). A name with a colon is a configuration error that names its dotted spelling. |
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error. Its help offers the nearest

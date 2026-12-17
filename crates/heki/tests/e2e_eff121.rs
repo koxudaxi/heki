@@ -262,21 +262,21 @@ def stop(text: str) -> object:
     let p = project("eff121_entries", bare, &files);
     let without = reports(&p);
     let configured = format!(
-        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api:generate\", \"pkg.api:missing\", \"pkg.api:run\", \"pkg.api:stop\"]\n"
+        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api.generate\", \"pkg.api.missing\", \"pkg.api.run\", \"pkg.api.stop\"]\n"
     );
     let p = project("eff121_configured", &configured, &files);
     let with = reports(&p);
     // The `__main__` block reaches `read` through its first call; `safe` takes `Exception`.
-    // `pkg.api:missing` names no function: it is no entry and reaches nothing.
+    // `pkg.api.missing` names no function: it is no entry and reaches nothing.
     let main_block = [
         "pkg/tool.py:6: `pathlib.Path.expanduser` can raise `RuntimeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.tool` takes it: the program ends in a traceback",
         "pkg/tool.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.tool` takes it: the program ends in a traceback",
     ];
     assert_eq!(without, main_block);
     let mut expected: Vec<&str> = vec![
-        "pkg/api.py:12: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api:run` takes it: the program ends in a traceback; the entry `pkg.api:run` also exits with 1 for a result, so a traceback reads as that result",
-        "pkg/api.py:18: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api:stop` takes it: the program ends in a traceback; the entry `pkg.api:stop` also exits with 1 for a result, so a traceback reads as that result",
-        "pkg/api.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api:generate` takes it: the program ends in a traceback",
+        "pkg/api.py:12: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api.run` takes it: the program ends in a traceback; the entry `pkg.api.run` also exits with 1 for a result, so a traceback reads as that result",
+        "pkg/api.py:18: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api.stop` takes it: the program ends in a traceback; the entry `pkg.api.stop` also exits with 1 for a result, so a traceback reads as that result",
+        "pkg/api.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the entry `pkg.api.generate` takes it: the program ends in a traceback",
     ];
     expected.extend(main_block);
     assert_eq!(with, expected);
@@ -301,7 +301,7 @@ fn with_statements_between_the_call_and_the_clauses() {
     let pyproject = format!(
         "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[tool.heki.lint.exceptions]\nentries = [{}]\n",
         (entries.iter())
-            .map(|e| format!("\"pkg.cli:{e}\""))
+            .map(|e| format!("\"pkg.cli.{e}\""))
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -410,10 +410,10 @@ def run_bare(path: str) -> str:
     assert_eq!(
         reports(&p),
         [
-            "pkg/cli.py:15: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_nested` takes it: the program ends in a traceback",
-            "pkg/cli.py:27: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_suppressed` takes it: the program ends in a traceback",
-            "pkg/cli.py:31: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_by_module` takes it: the program ends in a traceback",
-            "pkg/cli.py:39: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli:run_bare` takes it: the program ends in a traceback",
+            "pkg/cli.py:15: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_nested` takes it: the program ends in a traceback",
+            "pkg/cli.py:27: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_suppressed` takes it: the program ends in a traceback",
+            "pkg/cli.py:31: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_by_module` takes it: the program ends in a traceback",
+            "pkg/cli.py:39: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the entry `pkg.cli.run_bare` takes it: the program ends in a traceback",
         ]
     );
 }

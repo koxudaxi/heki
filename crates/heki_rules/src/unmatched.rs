@@ -2566,9 +2566,13 @@ fn selector_table(modules: &str, names: &[&str]) -> String {
 /// The key of the scopes of the allow tables of `lint.inline-suppressions`.
 const INLINE_SCOPES: &str = "lint.inline-suppressions.allow.scopes";
 
-/// Every entry of the contracts of `config` and of its defaults tables, and every scope of its
-/// inline-suppression allow tables, written in an [`OldForm`], each written place once: a scope
-/// once for each table. The names inside a selector table count too ([`Key::written`]).
+/// The key of the functions `EFF121` takes as entry points besides the declared ones.
+const EXCEPTION_ENTRIES: &str = "lint.exceptions.entries";
+
+/// Every entry of the contracts of `config` and of its defaults tables, every scope of its
+/// inline-suppression allow tables, and every entry of `lint.exceptions.entries`, written in an
+/// [`OldForm`], each written place once: a scope once for each table. The names inside a
+/// selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
     let mut push = |key: &str, entry: &str, form: NewForm, place: Option<EntryPlace>| {
@@ -2610,12 +2614,18 @@ pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     for entry in (tables.iter().flat_map(|t| &t.allow)).flat_map(|a| a.scopes.iter().flatten()) {
         function_patterns(entry, &mut scopes);
     }
-    for scope in scopes {
-        // The scopes are read as a list of code, which takes function tables.
-        if let Some(form) = dotted_form(scope, Reading::Code) {
+    // The scopes are read as a list of code, which takes function tables, and the entries of
+    // `lint.exceptions` as functions. The configuration keeps no place of them: the error finds
+    // them in the configuration file by their value.
+    let settings = (scopes.into_iter().map(|s| (INLINE_SCOPES, s, Reading::Code))).chain(
+        (config.lint.exceptions.entries.iter())
+            .map(|e| (EXCEPTION_ENTRIES, e.as_str(), Reading::Functions)),
+    );
+    for (key, written, reading) in settings {
+        if let Some(form) = dotted_form(written, reading) {
             let entry = RemovedEntry {
-                key: INLINE_SCOPES.to_owned(),
-                entry: scope.to_owned(),
+                key: key.to_owned(),
+                entry: written.to_owned(),
                 instead: form.instead,
                 differs: form.differs,
                 place: None,

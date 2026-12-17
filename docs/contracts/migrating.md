@@ -14,10 +14,12 @@ these changes for each release, in the order to apply them.
 
 In heki 0.34.0 the import lists follow the rule of the other key names: a noun names the code
 that acts (`allowed-writers`, `forbidden-callers`), and a verb names what it may reach
-(`allow-calls`, `forbid-writes`, `forbid-imports`). For a configuration that heki 0.33 reads:
+(`allow-calls`, `forbid-writes`, `forbid-imports`). The functions of `lint.exceptions.entries`
+are dotted names, as in contracts. For a configuration that heki 0.33 reads:
 
 1. Write each entry of the [table below](#renamed-keys-and-forms) in its new spelling. A renamed
-   key is an error that names its new spelling, one at a time.
+   key is an error that names its new spelling, one at a time. The entries with a colon come out
+   together in one error, with the new spelling of each.
 2. Run `heki check`. Baseline entries do not move: an `IMP201` entry is keyed by the module
    imported, not by the key that forbids it.
 
@@ -27,6 +29,7 @@ that acts (`allowed-writers`, `forbidden-callers`), and a verb names what it may
 | -------------- | ----- | --------- |
 | `allowed-imports` | `import-boundaries` | `allow-imports`, with the same entries |
 | `forbidden-imports` | `import-boundaries` | `forbid-imports`, with the same entries |
+| `module:name` | `lint.exceptions.entries` | `module.name`, the dotted name contracts use |
 
 ## From heki 0.29
 
