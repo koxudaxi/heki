@@ -464,11 +464,11 @@ One pull request adds the walls, and every later pull request, from a person or 
 against them. Replace `app` with your package.
 
 1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
-   keeps and a baseline of today's findings:
+   keeps. The baseline waits for step 3, when every wall is in:
 
     ```console
     $ uvx heki check
-    $ uvx heki init --contracts high
+    $ uvx heki init --contracts high --no-baseline
     ```
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
@@ -495,12 +495,12 @@ against them. Replace `app` with your package.
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there
-   are among them, so that only new ones fail. A baseline refuses new findings once it exists:
-   when `heki init` wrote one, record the findings of the new contract into it by its name:
+   are among them, so that only new ones fail. A baseline refuses new findings once it exists: a
+   wall added later records its old violations with `--record-contract` and its name
+   ([Ratchet baselines](adoption.md#ratchet-baselines)).
 
     ```console
-    $ uvx heki check --update-baseline                                 # no baseline yet
-    $ uvx heki check --update-baseline --record-contract order-store   # into the one heki init wrote
+    $ uvx heki check --update-baseline
     ```
 
 4. Give the files that decide the checks an owner. Branch protection must require a review from

@@ -322,12 +322,16 @@ fn a_new_finding_without_a_move_still_refuses_the_update() {
     assert!(!stderr.contains("moved:"), "{stderr}");
     assert_eq!(p.read("base.toml"), before);
 
-    // A run over another directory decides no entry of `shop/views.py`, so its entry gives
-    // nothing.
-    p.write("shop/views.py", &VIEWS.replace("legacy_cancel", "cancel_old"))
-        .write("shop/web/__init__.py", "")
+    // A run over `shop` decides no entry of `legacy/views.py`, so that entry gives nothing.
+    std::fs::remove_file(p.dir.join("shop/views.py")).unwrap();
+    p.write("legacy/__init__.py", "")
+        .write("legacy/views.py", VIEWS)
+        .write("base.toml", &before.replace("shop/views.py", "legacy/views.py"));
+    assert_eq!(p.check(&[]).0, 0);
+    let before = p.read("base.toml");
+    p.write("shop/web/__init__.py", "")
         .write("shop/web/admin.py", &VIEWS.replace("legacy_cancel", "reopen"));
-    let (code, _, stderr) = p.check(&["shop/web", "--update-baseline", "--accept-moves"]);
+    let (code, _, stderr) = p.check(&["shop", "--update-baseline", "--accept-moves"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
         stderr.contains("note: baseline entry shop/web/admin.py::reopen MUT201"),

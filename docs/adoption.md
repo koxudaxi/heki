@@ -187,12 +187,11 @@ fail = true
   project root, without merging them: move every `[tool.heki]` setting into `heki.toml`.
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
-  that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.32.0 check --update-baseline`), so that only new ones fail. A baseline refuses
-  new findings once it exists: when `heki init` wrote one, record the findings of each new
-  contract into it with its name
-  (`uvx heki==0.32.0 check --update-baseline --record-contract order-store`, and the option again
-  for each other contract).
+  that wants that can still set. Record today's findings in the baseline once the walls are in
+  (`uvx heki==0.32.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  ones fail. A baseline refuses new findings once it exists: a wall added later records its old
+  violations with `--record-contract` and its name, as [Ratchet baselines](#ratchet-baselines)
+  shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a

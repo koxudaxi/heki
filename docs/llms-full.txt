@@ -857,12 +857,11 @@ fail = true
   project root, without merging them: move every `[tool.heki]` setting into `heki.toml`.
 - `fail = true` makes the reports of that contract fail the run and leaves every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
-  that wants that can still set. Record today's findings in the baseline first
-  (`uvx heki==0.32.0 check --update-baseline`), so that only new ones fail. A baseline refuses
-  new findings once it exists: when `heki init` wrote one, record the findings of each new
-  contract into it with its name
-  (`uvx heki==0.32.0 check --update-baseline --record-contract order-store`, and the option again
-  for each other contract).
+  that wants that can still set. Record today's findings in the baseline once the walls are in
+  (`uvx heki==0.32.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  ones fail. A baseline refuses new findings once it exists: a wall added later records its old
+  violations with `--record-contract` and its name, as [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)
+  shows.
 - The `message` is the help of every report of the contract: write it as an instruction.
 - A baseline does not stop a new `# heki: ignore[...]`, `# noqa`, or `# type: ignore` from hiding
   a report. The `lint.inline-suppressions` table makes a new suppression comment fail the run, a
@@ -1001,12 +1000,13 @@ The recorded set can only shrink:
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 A change that only moves recorded sites, such as a renamed function or a module moved to another
-package, fails like a new finding in the new place. A maintainer who has reviewed it records it
-with `heki check --update-baseline --accept-moves`: an entry that now matches fewer sites gives
-them to the new findings of its rule and target, one site for one, the entry's group and reason
-go with them, and a `moved:` line names each pair. A new finding that no entry can give a site to
-still refuses the update. A pair does not prove that a site is the same code: it keeps the count
-of each rule and target from growing, and the `moved:` lines are what to review.
+package, fails like a new finding in the new place. A maintainer who has reviewed the change
+records it with `heki check --update-baseline --accept-moves`. An entry that now matches fewer
+sites gives them to new findings of the same rule and target, one site for one. The entry's group
+and reason go with the sites, and a `moved:` line names each pair. A new finding that no entry
+can give a site to still refuses the update. A pair does not prove that a site is the same code:
+it keeps the count of each rule and target from growing, and the `moved:` lines are what to
+review.
 
 A new contract finds the old violations of the code it walls off. Record them with
 `heki check --update-baseline --record-contract <name>`, once for each new contract. The update
@@ -2514,11 +2514,11 @@ One pull request adds the walls, and every later pull request, from a person or 
 against them. Replace `app` with your package.
 
 1. Run the default rules, then let `heki init` write `heki.toml` with the walls the code already
-   keeps and a baseline of today's findings:
+   keeps. The baseline waits for step 3, when every wall is in:
 
     ```console
     $ uvx heki check
-    $ uvx heki init --contracts high
+    $ uvx heki init --contracts high --no-baseline
     ```
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
@@ -2545,12 +2545,12 @@ against them. Replace `app` with your package.
     ```
 
 3. Record today's findings, the old crossings of the walls and the suppression comments there
-   are among them, so that only new ones fail. A baseline refuses new findings once it exists:
-   when `heki init` wrote one, record the findings of the new contract into it by its name:
+   are among them, so that only new ones fail. A baseline refuses new findings once it exists: a
+   wall added later records its old violations with `--record-contract` and its name
+   ([Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)).
 
     ```console
-    $ uvx heki check --update-baseline                                 # no baseline yet
-    $ uvx heki check --update-baseline --record-contract order-store   # into the one heki init wrote
+    $ uvx heki check --update-baseline
     ```
 
 4. Give the files that decide the checks an owner. Branch protection must require a review from
@@ -10023,6 +10023,12 @@ Options:
 
       --update-baseline
           Generate or shrink-update the Ratchet baseline file, from directories: the entries of files the paths leave out stay as they are
+
+      --accept-moves
+          With `--update-baseline`: let an entry that now matches fewer sites give them to new reports of the same rule and target (a renamed function, a moved file), one site for one, and print a `moved:` line for each. A report no entry can give sites to still refuses the update
+
+      --record-contract <NAME>
+          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several). A report of any other contract or rule still refuses the update. A NAME no contract has is an error
 
       --no-baseline
           Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them
