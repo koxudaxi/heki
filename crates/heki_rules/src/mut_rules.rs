@@ -2847,7 +2847,10 @@ impl FunctionMatcher {
                     name: DottedPattern::new(last, context)?,
                     looked_up: Vec::new(),
                 };
-                if !has_glob_syntax(last) {
+                // A private name (`__run`) written in the class is held as the class spells it
+                // (`_Parser__run`), which only its own body binds: a subclass's `__run` is its
+                // own name.
+                if !has_glob_syntax(last) && !mangling::is_private(last) {
                     family.looked_up = family.looked_up(cx.decls, last);
                 }
                 out.method.push(family);
@@ -3095,9 +3098,13 @@ impl FunctionMatcher {
     }
 
     /// Whether a call of `key` on an instance of `class` (fqn) calls what `Class.method` names
-    /// through the lookup of its name on that class ([`MethodFamily::looked_up`]).
+    /// through the lookup of its name on that class ([`MethodFamily::looked_up`], sorted by
+    /// class, one function each).
     pub(crate) fn looks_up(&self, class: &str, key: &FuncKey) -> bool {
-        (self.method.iter()).any(|m| (m.looked_up.iter()).any(|(c, k)| c == class && k == key))
+        (self.method.iter()).any(|m| {
+            (m.looked_up.binary_search_by(|(c, _)| c.as_str().cmp(class)))
+                .is_ok_and(|i| m.looked_up[i].1 == *key)
+        })
     }
 
     /// Whether `Class.method` names a function through the lookup of its name on a class of the
