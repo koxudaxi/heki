@@ -7564,7 +7564,6 @@ impl<'a> Extractor<'a> {
                 Some((p.var, role))
             })
             .collect();
-        let source_of = |inst: &'a Inst| self.ownership_source(inst, &callees);
         let slice_copies = |v: VarId| {
             ownership::slice_copies(match self.types.get(&v) {
                 Some(Val::Inst(c, _)) => Some(c.as_str()),
@@ -7615,6 +7614,29 @@ impl<'a> Extractor<'a> {
                 _ => {}
             }
         }
+        // To the caller, an attribute of the object a parameter binds is part of its argument, as
+        // an element of it is (`return x.data`): an object the caller made has it. A method's
+        // receiver keeps its attributes held, as callers also pass it as `super()`, whose origins
+        // no walk knows; so does a parameter whose default is an object, which every call leaving
+        // it out shares, and one the function stores in an object it did not make
+        // (`SAVED.append(x)`), which holds it too.
+        let receiver = usize::from(
+            f.owner_class_qualname.is_some()
+                && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any),
+        );
+        let handed: FxHashSet<VarId> = (f.params.iter().skip(receiver))
+            .filter(|p| !p.is_vararg && !p.is_kwarg && (!p.has_default || p.default.is_some()))
+            .filter(|p| {
+                let into = kept.get(&p.var).into_iter().flatten();
+                into.map(|(place, ..)| place).all(|place| {
+                    matches!(place, ownership::Place::Object(c) if self.made_here(*c, &callees))
+                })
+            })
+            .map(|p| p.var)
+            .collect();
+        let parts =
+            |v: VarId| self.made_here(v, &callees) || handed.contains(&self.shape.copy_root(v));
+        let source_of = |inst: &'a Inst| self.ownership_source_given(inst, &callees, &parts);
         let mut nodes = ownership::OriginNodes::default();
         // Whether a run can go on from the block `from` to `to`, by the edges it can take (a
         // store reaches the returns after it). The blocks that reach a return are kept per
@@ -7749,12 +7771,6 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// [`ownership::source`] of `inst`, with the project callees of the function's calls by
-    /// their results (`callees`).
-    fn ownership_source(&self, inst: &'a Inst, callees: &FxHashMap<VarId, &Callee>) -> Source<'a> {
-        self.ownership_source_given(inst, callees, &|v| self.made_here(v, callees))
-    }
-
     /// What the function's loads of a constant key of a builtin container read
     /// ([`ownership::Slots`]).
     fn item_slots(&self) -> ownership::Slots {
@@ -7775,13 +7791,14 @@ impl<'a> Extractor<'a> {
         })
     }
 
-    /// [`Self::ownership_source`], where `made_here` tells the values that hold an object the
-    /// function makes itself.
+    /// [`ownership::source`] of `inst`, with the project callees of the function's calls by
+    /// their results (`callees`), where `parts` tells the values whose attributes are parts of
+    /// the object they hold.
     fn ownership_source_given(
         &self,
         inst: &'a Inst,
         callees: &FxHashMap<VarId, &Callee>,
-        made_here: &dyn Fn(VarId) -> bool,
+        parts: &dyn Fn(VarId) -> bool,
     ) -> Source<'a> {
         let callee = inst.kind.dst().and_then(|d| callees.get(&d).copied());
         match (&inst.kind, callee) {
@@ -7789,7 +7806,7 @@ impl<'a> Extractor<'a> {
             (InstKind::AttrLoad { .. }, Some(Callee::Project(..))) => Source::Project,
             (kind, callee) => {
                 let constructs = self.construction(kind).is_some();
-                ownership::source(self.f, kind, callee, constructs, self.cx.kb, made_here)
+                ownership::source(self.f, kind, callee, constructs, self.cx.kb, parts)
             }
         }
     }

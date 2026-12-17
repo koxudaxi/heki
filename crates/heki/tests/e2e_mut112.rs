@@ -521,8 +521,9 @@ fn mut112_more_sources_and_returns() {
         (100, "the global `LAST`"),
         (111, "the enclosing function's `acc`"),
         (121, "the enclosing function's `data`"),
-        // A callee returning an attribute or its default.
-        (152, "what `defaulted_tags` returns"),
+        // A callee returning an attribute of its parameter or a default: part of the caller's
+        // parameter.
+        (152, "an element of the parameter `obj`"),
         // A callee returning what its `*args` holds: the caller's global.
         (168, "what `head_default` returns"),
         // An `is` test of two other values leaves the borrowed path.
@@ -3586,6 +3587,245 @@ fn mut112_keeps_a_cached_object_held_by_what_runs_between_the_call_and_the_remov
             d(s, 124, "alternate", "items"),
             d(s, 142, "mark", "items"),
         ],
+        "{diags:#?}"
+    );
+}
+
+/// A callee returning an attribute of its parameter on one path and a new object on another: the
+/// attribute is part of the caller's argument, so a caller passing an object it made changes its
+/// own object on both paths. A parameter, an attribute, a global, or the caller's `self` or `cls`
+/// passed in still borrows, and an attribute of a method's own receiver, of a parameter whose
+/// default is an object (shared by every call leaving it out), or of a parameter the callee also
+/// stores in an object it did not make stays held.
+const PARAMETER_ATTRIBUTES: &str = r#"class Array:
+    def __init__(self, data):
+        self.data = data
+
+    def __setitem__(self, key, value):
+        self.data[key] = value
+
+
+class Wrapper:
+    def __init__(self, data):
+        self.data = data
+
+
+def unwrap(x, raw):
+    if raw:
+        return x.data
+    return Array(x)
+
+
+def unwrap_named(x, raw):
+    if raw:
+        return getattr(x, "data", None)
+    return Array(x)
+
+
+WRAPPER = Wrapper([1, 2, 3])
+
+
+def fresh(raw: bool):
+    array = unwrap(Wrapper([1, 2, 3]), raw)
+    array[0] = 5
+    return array
+
+
+def fresh_named(raw: bool):
+    array = unwrap_named(Wrapper([1, 2, 3]), raw)
+    array[0] = 5
+    return array
+
+
+def handed(wrapper, raw: bool):
+    array = unwrap(wrapper, raw)
+    array[0] = 5
+    return array
+
+
+def handed_named(wrapper, raw: bool):
+    array = unwrap_named(wrapper, raw)
+    array[0] = 5
+    return array
+
+
+def global_one(raw: bool):
+    array = unwrap(WRAPPER, raw)
+    array[0] = 5
+    return array
+
+
+class Holder:
+    def __init__(self):
+        self.wrapper = Wrapper([1, 2, 3])
+        self.data = [1, 2, 3]
+
+    def attribute(self, raw: bool):
+        array = unwrap(self.wrapper, raw)
+        array[0] = 5
+        return array
+
+    def itself(self, raw: bool):
+        array = unwrap(self, raw)
+        array[0] = 5
+        return array
+
+    def own_data(self, raw: bool):
+        if raw:
+            return self.data
+        return []
+
+
+def receiver_fresh(raw: bool):
+    items = Holder().own_data(raw)
+    items.append(1)
+    return items
+
+
+class Config:
+    def __init__(self):
+        self.settings = {}
+
+
+DEFAULT = Config()
+
+
+def settings_of(config=DEFAULT):
+    if config is None:
+        return {}
+    return config.settings
+
+
+def defaulted(flag):
+    settings = settings_of() if flag else {}
+    settings["x"] = 1
+    return settings
+
+
+def headers_of(obj):
+    if obj is None:
+        return {}
+    return obj.headers
+
+
+class Child(Holder):
+    headers = {}
+
+    @classmethod
+    def from_class(cls, flag):
+        headers = headers_of(cls) if flag else {}
+        headers["x"] = 1
+        return headers
+
+
+SAVED = []
+
+
+def unwrap_kept(x, raw):
+    SAVED.append(x)
+    if raw:
+        return x.data
+    return Array(x)
+
+
+def fresh_kept(raw: bool):
+    array = unwrap_kept(Wrapper([1, 2, 3]), raw)
+    array[0] = 5
+    return array
+
+
+def unwrap_graph(x, raw):
+    graph = {"source": x}
+    if raw:
+        return x.data
+    return Array(graph)
+
+
+def fresh_graph(raw: bool):
+    array = unwrap_graph(Wrapper([1, 2, 3]), raw)
+    array[0] = 5
+    return array
+"#;
+
+/// The same callee imported on two paths, from a module that resolves it to either.
+const TWO_PATH_INIT: &str = r#"import os
+
+from pkg.core import from_array
+
+if os.environ.get("PKG_EXPR"):
+    from pkg.expr import from_array
+"#;
+
+const TWO_PATH_CORE: &str = r#"class Array:
+    def __init__(self, data):
+        self.data = data
+
+    def __setitem__(self, key, value):
+        self.data[key] = value
+
+
+class Wrapper:
+    def __init__(self, data):
+        self.data = data
+
+
+def from_array(x):
+    if isinstance(x, Wrapper):
+        return x.data
+    return Array(x)
+"#;
+
+const TWO_PATH_EXPR: &str = r#"from pkg.core import Array
+
+
+def from_array(x):
+    return Array(x)
+"#;
+
+const TWO_PATH_USE: &str = r#"import pkg
+
+
+def fill():
+    values = [1, 2, 3]
+    array = pkg.from_array(values.copy())
+    array[0] = 5
+    return array
+
+
+def fill_given(values):
+    array = pkg.from_array(values)
+    array[0] = 5
+    return array
+"#;
+
+#[test]
+fn mut112_takes_an_attribute_of_a_parameter_as_part_of_the_argument() {
+    let p = Project::new("mut112_parameter_attributes");
+    p.write("pkg/__init__.py", TWO_PATH_INIT)
+        .write("pkg/core.py", TWO_PATH_CORE)
+        .write("pkg/expr.py", TWO_PATH_EXPR)
+        .write("pkg/attributes.py", PARAMETER_ATTRIBUTES)
+        .write("use.py", TWO_PATH_USE);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let s = "pkg/attributes.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(s, 43, "handed", "array"),
+            d(s, 49, "handed_named", "array"),
+            d(s, 55, "global_one", "array"),
+            d(s, 66, "Holder.attribute", "array"),
+            d(s, 71, "Holder.itself", "array"),
+            d(s, 82, "receiver_fresh", "items"),
+            d(s, 102, "defaulted", "settings"),
+            d(s, 118, "Child.from_class", "headers"),
+            d(s, 134, "fresh_kept", "array"),
+            d("use.py", 13, "fill_given", "array"),
+        ],
+        "{diags:#?}"
+    );
+    assert!(
+        message(at(&diags, s, 43)).ends_with("an element of the parameter `wrapper` on another"),
         "{diags:#?}"
     );
 }
