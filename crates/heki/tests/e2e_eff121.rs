@@ -551,6 +551,74 @@ def main() -> int:
     assert_eq!(reports(&p), expected);
 }
 
+/// A flag the call is given as the constant `True` rules its class out (`ignore_errors` all three,
+/// `missing_ok` the `FileNotFoundError`); the call without the flag, with a flag that is no
+/// constant or `False`, and with a `**kwargs` that may carry it keeps its report.
+#[test]
+fn constant_flags_rule_their_exceptions_out() {
+    let src = r#"import shutil
+import sys
+from pathlib import Path
+
+
+def quiet(path):
+    shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(path, True)
+
+
+def loud(path):
+    shutil.rmtree(path)
+
+
+def off(path):
+    shutil.rmtree(path, ignore_errors=False)
+
+
+def unknown(path, flag):
+    shutil.rmtree(path, ignore_errors=flag)
+
+
+def spread(path, options):
+    shutil.rmtree(path, **options)
+
+
+def unlink_missing(path):
+    Path(path).unlink(missing_ok=True)
+
+
+def unlink_plain(path):
+    Path(path).unlink()
+
+
+def main() -> int:
+    quiet(sys.argv[1])
+    loud(sys.argv[1])
+    off(sys.argv[1])
+    unknown(sys.argv[1], sys.argv[2])
+    spread(sys.argv[1], {})
+    unlink_missing(sys.argv[1])
+    unlink_plain(sys.argv[1])
+    return 0
+"#;
+    let tail = " on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback";
+    let all = "`FileNotFoundError`, `OSError`, `PermissionError`";
+    let line = |n: u32, what: &str| format!("pkg/cli.py:{n}: {what}{tail}");
+    let p = project("eff121_flags", PYPROJECT, &[("pkg/cli.py", src)]);
+    let mut expected = vec![
+        line(12, &format!("`shutil.rmtree` can raise {all}")),
+        line(16, &format!("`shutil.rmtree` can raise {all}")),
+        line(20, &format!("`shutil.rmtree` can raise {all}")),
+        line(24, &format!("`shutil.rmtree` can raise {all}")),
+        line(
+            28,
+            "`pathlib.Path.unlink` can raise `OSError`, `PermissionError`",
+        ),
+        line(32, &format!("`pathlib.Path.unlink` can raise {all}")),
+    ];
+    expected.sort();
+    assert_eq!(reports(&p), expected);
+}
+
 /// A function keeps at most four ways per exception class and kind of origin, so the project's own
 /// `raise` statements of a class never push out the library calls that raise it (the issue's toy
 /// with two raises, its control with one, and four raises beside one call under a handler that

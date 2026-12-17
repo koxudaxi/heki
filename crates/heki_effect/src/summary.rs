@@ -4883,7 +4883,22 @@ impl<'a> Extractor<'a> {
                     given.is_none_or(is_constant)
                 })
         };
+        let flagged = |row: &heki_kb::RaisesRow| {
+            !spread
+                && row.unless.iter().any(|a| {
+                    let by_name = passed
+                        .kwargs
+                        .iter()
+                        .find(|(n, _)| n.as_deref() == Some(&a.name));
+                    let at = usize::from(a.index) + usize::from(recv.is_none());
+                    let given = by_name.map(|(_, v)| v).or_else(|| passed.args.get(at));
+                    given.is_some_and(|v| {
+                        self.arg_fact(*v).literal == Some(heki_kb::LiteralValue::Bool(true))
+                    })
+                })
+        };
         let rows = (entry.raises.iter())
+            .filter(|r| !flagged(r))
             .filter(|r| {
                 r.on == heki_kb::RaisesOn::Environment
                     || if r.arguments.is_empty() {
