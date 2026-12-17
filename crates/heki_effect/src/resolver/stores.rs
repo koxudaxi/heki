@@ -1256,7 +1256,9 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 }
                 cur = *src;
             }
-            reads.borrow_mut().extend(chain.into_iter().map(|c| (c, read)));
+            reads
+                .borrow_mut()
+                .extend(chain.into_iter().map(|c| (c, read)));
             read
         };
         let named = |v: VarId| {
