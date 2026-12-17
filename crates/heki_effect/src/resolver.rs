@@ -10650,6 +10650,80 @@ impl ProjectDecls {
             || self.lookup_rebound(mro, "__new__", asker)
     }
 
+    /// What calling the class `class` gives by the `__new__` that its MRO `mro` (one of its MROs)
+    /// finds first ([`NewGives`]): where a project class along it defines one, what every
+    /// return of that `__new__` gives ([`ReturnFact::ty`] of an unannotated one: `Local()`,
+    /// `super().__new__(cls)`, an instance it keeps on `cls`; else its return annotation), an
+    /// instance of the class it is handed (`cls`, typed as the class defining it there) being
+    /// one of `class`. Unknown where code binds `__new__` past the class bodies, or a class binds
+    /// it to an object other than a `def`. For a call in the code `asker` names.
+    fn new_gives(&self, class: &str, mro: &[String], asker: Asker) -> NewGives {
+        // An enumeration's call gives one of its members, whatever its `__new__` makes them of.
+        if mro.iter().any(|c| ENUMS.contains(&c.as_str())) {
+            return NewGives::Instance;
+        }
+        if self.bound_after_body(mro, "__new__", asker)
+            || self.lookup_rebound(mro, "__new__", asker)
+        {
+            return NewGives::Unknown;
+        }
+        for c in mro {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            if let Some(key) = self.own_method(c, "__new__") {
+                let made = Ty::inst(class);
+                let Some(decl) = self.function_decl(&key) else {
+                    return NewGives::Unknown;
+                };
+                let returned = (decl.inferred_return(self, asker).cloned())
+                    .or_else(|| decl.return_type.as_ref().and_then(|t| self.declared_ty(t)))
+                    .and_then(|t| t.bind_self(Some(&made)))
+                    .filter(|t| !t.members().iter().any(|o| of_any_class(&o.class)));
+                let as_called = |o: &Obj| {
+                    let class = if o.class == *c { class } else { &o.class };
+                    Some(Obj {
+                        class: class.to_owned(),
+                        ..o.clone()
+                    })
+                };
+                return match returned.and_then(|t| t.map_members(as_called)) {
+                    Some(t) if t == made => NewGives::Instance,
+                    Some(t) if !t.members().is_empty() => NewGives::Other(t),
+                    _ => NewGives::Unknown,
+                };
+            }
+            if (self.class(c)).is_some_and(|decl| decl.members.contains("__new__")) {
+                return NewGives::Unknown;
+            }
+        }
+        NewGives::Instance
+    }
+
+    /// What calling the project class `class` gives ([`Self::new_gives`] on each MRO it may have
+    /// at run time): an instance of it, else the join of what each gives, open where one gives
+    /// what heki does not know (`None` where the joined classes are too many). For a call in the
+    /// code `asker` names.
+    pub(crate) fn constructed(&self, class: &str, asker: Asker) -> Option<Ty> {
+        let made = Ty::inst(class);
+        let mut joined: Option<Ty> = None;
+        let mut open = false;
+        for mro in self.mros_on_paths(class, Chase::Reexports).all().iter() {
+            let gives = match self.new_gives(class, mro, asker) {
+                NewGives::Instance => made.clone(),
+                NewGives::Other(t) => t,
+                NewGives::Unknown => {
+                    open = true;
+                    made.clone()
+                }
+            };
+            joined = Some(match joined {
+                Some(j) => j.join(&gives)?,
+                None => gives,
+            });
+        }
+        let joined = joined.unwrap_or(made);
+        Some(if open { joined.opened() } else { joined })
+    }
+
     /// The type of the value of a member of the project enumeration `class` (`value`,
     /// `_value_`): the data type the enumeration mixes in (`class Version(str, Enum)`, an
     /// `IntEnum`), which the members' values are instances of. Without one, the enumeration keeps
@@ -13079,10 +13153,10 @@ impl ProjectDecls {
     /// dataclass, `__new__` or a metaclass may stand behind it), and finds targets only, past a
     /// `def` on some paths a `def` of a later class. The class takes `__init__` alike on every MRO
     /// another `class` statement may give it ([`Self::method_alike_on_paths`]), its metaclass
-    /// calls it ([`Self::metaclass_runs_init`]), and the call makes a new instance of it on each
-    /// of those MROs ([`Self::reuses_instances_along`]): `type.__call__` runs `__init__` only on
-    /// an instance of the class that `__new__` returns, which a project `__new__` may make of
-    /// another class. For a call in the code `asker` names.
+    /// calls it ([`Self::metaclass_runs_init`]), and the call gives an instance of it on each of
+    /// those MROs ([`Self::new_gives`]), not a member of an enumeration: `type.__call__` runs
+    /// `__init__` only on an instance of the class that `__new__` returns, which a project
+    /// `__new__` may make of another class. For a call in the code `asker` names.
     pub(crate) fn init_targets_complete(&self, class: &str, callee: &Callee, asker: Asker) -> bool {
         let keys = match callee {
             Callee::Project(keys, _) => &keys[..],
@@ -13092,8 +13166,10 @@ impl ProjectDecls {
             let lookup = self.first_lookup(class, "__init__", false, Chase::Bases);
             self.method_alike_on_paths(class, ("__init__", LookupOn::Class), None, asker)
                 && self.metaclass_runs_init(class, asker)
-                && !(self.mros_on_paths(class, Chase::Reexports).all().iter())
-                    .any(|mro| self.reuses_instances_along(mro, asker))
+                && (self.mros_on_paths(class, Chase::Reexports).all().iter()).all(|mro| {
+                    !mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+                        && self.new_gives(class, mro, asker) == NewGives::Instance
+                })
                 && lookup.declared.is_none()
                 && lookup.candidates().all(|k| keys.contains(k))
                 && match lookup.own {
@@ -19158,6 +19234,19 @@ struct SuperLookup {
     rebound: bool,
 }
 
+/// What calling a class gives by the `__new__` one of its MROs finds first
+/// ([`ProjectDecls::new_gives`]).
+#[derive(Debug, Clone, PartialEq)]
+enum NewGives {
+    /// An instance of the class: no project class along the MRO defines `__new__`, or every
+    /// return of the one it finds gives an instance of the class it is handed.
+    Instance,
+    /// Instances of these classes, some other than the class called.
+    Other(Ty),
+    /// What heki does not know.
+    Unknown,
+}
+
 /// What the body of a project class binds a name to ([`ProjectDecls::own_binding`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Own {
@@ -19932,7 +20021,7 @@ impl<'a> TypeCtx<'a> {
         arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<Ty> {
         match symbol {
-            Symbol::Class(_) => return Some(Ty::inst(fqn)),
+            Symbol::Class(_) => return self.project.constructed(fqn, self.asker()),
             Symbol::Function(_, decl) => {
                 let mut arg = arg;
                 let first = u8::from(decl.is_classmethod);

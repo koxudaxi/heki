@@ -3305,7 +3305,10 @@ async def abstract_metaclass_calling_the_next_call():
 /// `type.__call__` runs `__init__` only on an instance of the class that `__new__` returns: a
 /// project `__new__`, also one a base defines on one of its `class` statements, may return an
 /// object of another class. A class taking `__new__` from `object` or a library base runs its
-/// `__init__`.
+/// `__init__`, and so does one whose `__new__` returns what `super().__new__(cls)` makes, of the
+/// class called (a subclass too), or the instance it keeps on `cls`. A method called on what
+/// such a `__new__` returns may be another class's, also through a function returning the
+/// construction, and one returning what heki does not know leaves the call heuristic.
 const NEW_METHODS: &str = r#"import sys
 import time
 
@@ -3377,6 +3380,106 @@ async def object_new():
 
 async def new_of_a_library_base():
     return Failure()  # EFF101
+
+
+class LocalWriter:
+    def save(self):
+        pass
+
+
+class Writer:
+    def __new__(cls, offline=False):
+        if offline:
+            return LocalWriter()
+        return super().__new__(cls)
+
+    def save(self):
+        time.sleep(1)
+
+
+class Connection:
+    def __new__(cls):
+        instance = super().__new__(cls)
+        instance.ready = False
+        return instance
+
+    def __init__(self):
+        time.sleep(1)
+
+    def save(self):
+        time.sleep(1)
+
+
+class Pool(Connection):
+    def __init__(self):
+        time.sleep(1)
+
+
+class Registry:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __init__(self):
+        time.sleep(1)
+
+    def save(self):
+        time.sleep(1)
+
+
+class Built:
+    def __new__(cls, factory):
+        return factory()
+
+    def save(self):
+        time.sleep(1)
+
+
+def make_writer():
+    return Writer(offline=True)
+
+
+def make_registry():
+    return Registry()
+
+
+async def method_of_another_class():
+    Writer(offline=True).save()  # EFF101 [heuristic]
+
+
+async def method_through_a_function():
+    make_writer().save()  # EFF101 [heuristic]
+
+
+async def new_of_the_class_called():
+    return Connection()  # EFF101
+
+
+async def method_of_the_class_called():
+    Connection().save()  # EFF101
+
+
+async def new_of_a_subclass():
+    return Pool()  # EFF101
+
+
+async def new_keeping_an_instance():
+    return Registry()  # EFF101
+
+
+async def method_of_a_kept_instance():
+    Registry().save()  # EFF101
+
+
+async def kept_instance_through_a_function():
+    make_registry().save()  # EFF101
+
+
+async def new_returning_what_heki_does_not_know():
+    Built(LocalWriter).save()  # EFF101 [heuristic]
 "#;
 
 /// `super()` in a class one of whose `class` statements derives from `Local` passes `Local`,
