@@ -37,14 +37,14 @@ use crate::readonly::{
 };
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
-    self, Alternative, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, ModuleDecls, Recv,
-    SubscriptRead, TypeCtx, UnionMember, Val, func_qualname, is_generator_function, is_overload,
-    self_aliases,
+    self, Alternative, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart, MemberReach,
+    ModuleDecls, Recv, SubscriptRead, TypeCtx, UnionMember, Val, func_qualname,
+    is_generator_function, is_overload, self_aliases,
 };
 use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::starts;
 use crate::task_scopes;
-use crate::types::{Args, Elem, Excluded, Getter, Held, HeldKeywords, Ty};
+use crate::types::{Args, Elem, Getter, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
@@ -12196,39 +12196,24 @@ impl<'a> Extractor<'a> {
     /// Local.flush` in another subclass). A function several members may run runs on any of
     /// them, as does every target of a call on a member an instance of which may run a target
     /// heki does not list (a method bound after the body or on the instance, a base heki knows
-    /// nothing of), or on a member with more project subclasses than
-    /// [`resolver::DISPATCH_CLASS_LIMIT`] where its targets do not list each one's. Where they
-    /// do not (a subclass taking the method from another base, or overriding one the member
-    /// takes from a library), what an instance of exactly each class runs decides. A member no instance of which has
-    /// an attribute of the name runs none.
+    /// nothing of, more subclasses than the dispatch limit where the member's targets leave out
+    /// what one runs), as [`TypeCtx::member_targets`] reads each member. A member no instance of
+    /// which has an attribute of the name runs none.
     fn runs_on<'m>(&self, members: &'m [UnionMember], key: &FuncKey, name: &str) -> RunsOn<'m> {
-        let project = self.cx.project;
-        // Whether the call on `recv` runs `key`: `None` where an instance it may be runs a
-        // target heki does not list.
-        let runs = |recv: Recv<'_>| {
-            let callee = self.cx.method_call_targets(Some(recv), name);
-            let holds = matches!(&callee, Callee::Project(keys, _) if keys.contains(key));
-            (holds || self.cx.targets_complete_on(recv, name, &callee)).then_some(holds)
-        };
-        // Whether an instance of `class` runs `key`, judged class by class once the classes are
-        // known to be within the limit.
-        let each_runs = |class: &str| {
-            let (asker, mut any) = (self.cx.asker(), false);
-            let within = project.every_instance_class(class, Excluded::NONE, asker, |_| true);
-            let known = within
-                && project.every_instance_class(class, Excluded::NONE, asker, |c| {
-                    runs(Recv::Exact(c)).inspect(|&r| any |= r).is_some()
-                });
-            known.then_some(any)
-        };
+        let (cx, project) = (self.cx, self.cx.project);
         let mut holding: Vec<(&UnionMember, bool)> = Vec::new();
         for m in members {
-            let Some(own) = runs(Recv::Exact(&m.class)) else {
+            let Some(own) = cx
+                .member_targets(&m.class, name, MemberReach::Exact)
+                .runs(key)
+            else {
                 return RunsOn::Several;
             };
             let any = match m.exact {
                 true => Some(own),
-                false => runs(Recv::Inst(&m.class, Excluded::NONE)).or_else(|| each_runs(&m.class)),
+                false => cx
+                    .member_targets(&m.class, name, MemberReach::Any)
+                    .runs(key),
             };
             let Some(any) = any else {
                 return RunsOn::Several;
@@ -12244,8 +12229,8 @@ impl<'a> Extractor<'a> {
                     .map(|(owner, _)| format!("{}.{owner}", key.module))
                     .filter(|o| project.lineage(o, false).mro.contains(&member.class))
                     .filter(|o| {
-                        let outside = Excluded::NONE.adding([o.clone()]);
-                        runs(Recv::Inst(&member.class, &outside)) == Some(false)
+                        let outside = MemberReach::Outside(o.clone());
+                        cx.member_targets(&member.class, name, outside).runs(key) == Some(false)
                     });
                 RunsOn::Override(owner.unwrap_or_else(|| member.class.clone()))
             }

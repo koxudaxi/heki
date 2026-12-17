@@ -5249,6 +5249,12 @@ pub struct ProjectDecls {
     /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
     /// asker; cleared with the indexes.
     first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
+    /// The answers of [`Self::never_awaitable`] so far, by class and asker; cleared with the
+    /// indexes.
+    never_awaitables: KeptAnswers<(String, Asker), bool>,
+    /// The answers of [`TypeCtx::member_targets`] so far, by what instances of the class count,
+    /// class, called name, and asker; cleared with the indexes.
+    member_targets: KeptAnswers<(MemberReach, String, String, Asker), ListedTargets>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
@@ -5784,6 +5790,8 @@ impl ProjectDecls {
             constructed_values: Default::default(),
             overriding: Default::default(),
             first_of_both: Default::default(),
+            never_awaitables: Default::default(),
+            member_targets: Default::default(),
             first_definitions: Default::default(),
             path_lookups: Default::default(),
             private_families: Default::default(),
@@ -6027,6 +6035,8 @@ impl ProjectDecls {
         self.constructed_values.clear();
         self.overriding.clear();
         self.first_of_both.clear();
+        self.never_awaitables.clear();
+        self.member_targets.clear();
         self.private_families.clear();
         self.super_runs.clear();
         self.super_lookups.clear();
@@ -11939,7 +11949,9 @@ impl ProjectDecls {
     /// defines `__await__`) or a project class that is no protocol (any class with its members
     /// implements one), where no project subclass has `__await__` ([`Self::lacks_member`]), nor
     /// the project class itself. Under R2 a value of a builtin type may be an instance of a
-    /// project subclass of it (`class Text(str)` defining `__await__`).
+    /// project subclass of it (`class Text(str)` defining `__await__`). A class with more
+    /// project subclasses than [`Self::every_instance_class`] reads may have one. The answer is
+    /// kept per class for the life of the indexes, as [`Self::copy_of`]'s.
     pub(crate) fn never_awaitable(
         &self,
         class: &str,
@@ -11947,16 +11959,18 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let class = self.canonical(class);
-        let project = self.is_project_class(&class);
-        let known = if project {
-            !self.is_protocol(&class)
-        } else {
-            class.starts_with("builtins.") && class != "builtins.object"
-        };
-        known
-            && (project.then(|| class.clone()).into_iter())
-                .chain(self.subclasses_of(&class, asker))
-                .all(|c| self.lacks_member(&c, "__await__", kb))
+        self.kept(&self.never_awaitables, (class.clone(), asker), || {
+            let project = self.is_project_class(&class);
+            let known = if project {
+                !self.is_protocol(&class)
+            } else {
+                class.starts_with("builtins.") && class != "builtins.object"
+            };
+            known
+                && self.every_instance_class(&class, Excluded::NONE, asker, |c| {
+                    (!project && c == class) || self.lacks_member(c, "__await__", kb)
+                })
+        })
     }
 
     /// Whether an instance of the project class `class` (or, under R2, of a project subclass)
@@ -12425,7 +12439,7 @@ impl ProjectDecls {
     /// Whether `each` holds for the project class `class` and every project subclass of it the
     /// code `asker` names, but those `excluded` rules out ([`Self::rules_out`]): the classes an
     /// instance of `class` may be under R2. Never past [`DISPATCH_CLASS_LIMIT`] classes.
-    pub(crate) fn every_instance_class(
+    fn every_instance_class(
         &self,
         class: &str,
         excluded: &Excluded,
@@ -18918,6 +18932,35 @@ pub(crate) struct UnionMember {
     pub(crate) exact: bool,
 }
 
+/// Which instances of a class [`TypeCtx::member_targets`] reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum MemberReach {
+    /// An instance of exactly the class.
+    Exact,
+    /// An instance of the class or of any project subclass of it.
+    Any,
+    /// An instance of the class or of a project subclass of it that is no instance of this
+    /// class.
+    Outside(String),
+}
+
+/// What calling a name on instances of a class runs ([`TypeCtx::member_targets`]): the project
+/// functions heki lists, and whether they are every one those instances run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ListedTargets {
+    keys: Arc<[FuncKey]>,
+    complete: bool,
+}
+
+impl ListedTargets {
+    /// Whether the call runs `key`: `None` where it is not listed and the targets are not
+    /// every one the call runs.
+    pub(crate) fn runs(&self, key: &FuncKey) -> Option<bool> {
+        let holds = self.keys.contains(key);
+        (holds || self.complete).then_some(holds)
+    }
+}
+
 /// The distinct `callees` of the objects a call runs one of, each with the member of a union it
 /// is the call on, when there are several and heki resolves one of them
 /// ([`TypeCtx::alternative_callees`]). Unless they are every implementation the call can run
@@ -20269,12 +20312,62 @@ impl<'a> TypeCtx<'a> {
     /// method of the name. A class or `super()` read by name runs what its last `class`
     /// statement's class does only where every statement it may come from finds the method
     /// alike ([`ProjectDecls::finds_on_every_path`]).
-    pub(crate) fn targets_complete_on(
+    /// What calling `name` on the instances of the class `class` that `reach` reads runs
+    /// ([`ListedTargets`]): the targets of the call on such a receiver, complete as
+    /// [`Self::targets_complete_on`] judges them. Where they are not for an instance of the class
+    /// or of any subclass (a subclass taking the method from another base, or overriding one the
+    /// class takes from a library), each class [`ProjectDecls::every_instance_class`] reads is
+    /// judged by what an instance of exactly it runs. Kept per class and name for the life of the
+    /// indexes: a call on a union reads it once per class of the union and called name.
+    pub(crate) fn member_targets(
         &self,
-        recv: Recv<'_>,
-        method: &str,
-        callee: &Callee,
-    ) -> bool {
+        class: &str,
+        name: &str,
+        reach: MemberReach,
+    ) -> ListedTargets {
+        let (project, asker) = (self.project, self.asker());
+        let class = project.canonical(class);
+        let key = (reach.clone(), class.clone(), name.to_owned(), asker);
+        project.kept(&project.member_targets, key, || {
+            let listed = |recv: Recv<'_>| {
+                let callee = self.method_call_targets(Some(recv), name);
+                let complete = self.targets_complete_on(recv, name, &callee);
+                let keys = match callee {
+                    Callee::Project(keys, _) => keys.into(),
+                    _ => Arc::default(),
+                };
+                ListedTargets { keys, complete }
+            };
+            let outside;
+            let excluded = match &reach {
+                MemberReach::Exact => return listed(Recv::Exact(&class)),
+                MemberReach::Any => Excluded::NONE,
+                MemberReach::Outside(owner) => {
+                    outside = Excluded::NONE.adding([owner.clone()]);
+                    &outside
+                }
+            };
+            let any = listed(Recv::Inst(&class, excluded));
+            if any.complete || !project.every_instance_class(&class, excluded, asker, |_| true) {
+                return any;
+            }
+            let (mut keys, mut complete) = (any.keys.to_vec(), true);
+            project.every_instance_class(&class, excluded, asker, |c| {
+                let one = self.member_targets(c, name, MemberReach::Exact);
+                keys.extend(one.keys.iter().cloned());
+                complete &= one.complete;
+                true
+            });
+            keys.sort();
+            keys.dedup();
+            ListedTargets {
+                keys: keys.into(),
+                complete,
+            }
+        })
+    }
+
+    fn targets_complete_on(&self, recv: Recv<'_>, method: &str, callee: &Callee) -> bool {
         if let Some(value) = self.property_value(recv, method) {
             return self.getter_alike_on_paths(recv, method)
                 && self.call_targets_complete(value.as_ref(), callee);
