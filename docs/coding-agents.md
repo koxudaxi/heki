@@ -423,8 +423,8 @@ A [Stop hook](https://code.claude.com/docs/en/hooks) runs when Claude Code is ab
 With it, the agent needs no heki call while it works. The script below runs `heki check` and, when
 it does not pass, sends the text to the agent and keeps it working: exit code 1 (findings that
 fail the run) and exit code 2 (a run that could not check, such as a baseline that cannot be read
-or a configuration error) alike. Exit code 2 of the hook means "block, and read stderr". Only a
-missing `heki` on the path lets the turn end without a check. The hook input has
+or a configuration error) alike. Exit code 2 of the hook means "block, and read stderr". On the
+first stop, only a missing `heki` on the path lets the turn end without a check. The hook input has
 `stop_hook_active`, which is `true` while Claude Code is already continuing because of a stop hook.
 The script stops blocking then, so it hands a failing or broken run back once per stop and never
 loops.
