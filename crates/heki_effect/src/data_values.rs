@@ -6,14 +6,16 @@
 //!   `yaml.safe_load`, a project function), reading an attribute such a row names on an
 //!   instance of its class, a value of a declared union admitting `bool` and `int` or `float`
 //!   (or a sequence or set of one), the function's parameters, and the results of its project
-//!   calls (resolved through the callees' facts during propagation).
+//!   calls (resolved through the callees' facts during propagation). An attribute row of a class
+//!   holds on its subclasses up to one declaring the attribute again.
 //! - **Flow**: a data value passes on through copies and phis, items, subscripts, `.get()`,
 //!   `.values()`, `.items()`, and iteration (each item of a data value is one), and a sequence
 //!   built from data values holds them (a list or tuple display, `list()`, `tuple()`, `zip()`,
 //!   `sorted()` and the other builtins of [`HOLDING_BUILTINS`]). A call of a function whose row
 //!   says it keeps the kinds apart (`EcosystemEntry::data_key`) ends the flow, and so does a list
 //!   or tuple display holding the value's class or its name beside it (`(type(v), v)`), and
-//!   calls heki cannot resolve.
+//!   calls heki cannot resolve. A child scope the function makes (a generator expression, a
+//!   comprehension before 3.12) is handed the iterable it runs on as its parameter 0 (`.0`).
 //! - **Sites**: a set, frozenset, or dict key holding the value (a display, `set()`,
 //!   `frozenset()`, `dict()`); `==`, `!=`, `in`, and `not in` against anything but a constant
 //!   that cannot merge with a boolean (`x == 200`, `x in ("a", "b")`) or a value whose type
@@ -771,6 +773,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     fn sources(&self) -> Vec<(DataSource, VarId, ValueKind)> {
         let f = self.input.f;
         let mut out = Vec::new();
+        // A child scope (a generator expression, a comprehension before 3.12) has no parameters:
+        // it receives the iterable its creator hands it as `.0`, parameter 0 of its flow
+        // ([`LocalFlow::inst_use`]).
+        if f.passed_from.is_some()
+            && let Some(i) = f.var_names.iter().position(|n| n.as_deref() == Some(".0"))
+        {
+            out.push((DataSource::Param(0), VarId(i as u32), ValueKind::SOURCE));
+        }
         for (i, p) in f.params.iter().enumerate().take(64) {
             out.push((DataSource::Param(i as u8), p.var, ValueKind::SOURCE));
             if let Some(holder) = self.mixed_union(p.var) {
@@ -805,11 +815,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         }
                     }
                     InstKind::AttrLoad { dst, obj, attr } => {
-                        let symbol = self.class_of(*obj).map(|c| format!("{c}.{attr}"));
-                        if let Some(symbol) = symbol
-                            && (self.input.cx.catalog(&symbol))
-                                .is_some_and(|e| e.data_value.is_some())
-                        {
+                        let symbol =
+                            (self.class_of(*obj)).and_then(|c| self.attribute_row(&c, attr));
+                        if let Some(symbol) = symbol {
                             let container = self.declared_container(*dst);
                             out.push((
                                 DataSource::Load {
@@ -837,6 +845,34 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
         }
         out
+    }
+
+    /// The row saying that reading `attr` on an instance of `class` gives a data value: the row
+    /// of the first class along the MRO that has one or declares the attribute (an annotation, a
+    /// binding in its body, a store through its instances), as that declaration types the read.
+    /// A subclass takes the row of the declared class; one declaring the attribute again does not.
+    fn attribute_row(&self, class: &str, attr: &str) -> Option<String> {
+        let row = |c: &str| {
+            let symbol = format!("{c}.{attr}");
+            (self.input.cx.catalog(&symbol))
+                .is_some_and(|e| e.data_value.is_some())
+                .then_some(symbol)
+        };
+        let project = self.input.cx.project;
+        // The class as the value's type names it first, then its MRO (canonical names).
+        for c in std::iter::once(class.to_owned()).chain(project.mro_of(class)) {
+            if let Some(symbol) = row(&c) {
+                return Some(symbol);
+            }
+            if project.class_decl(&c).is_some_and(|d| {
+                d.attr_types.contains_key(attr)
+                    || d.body_binds(attr)
+                    || d.attr_stores.iter().any(|(a, _)| &**a == attr)
+            }) {
+                return None;
+            }
+        }
+        None
     }
 
     /// Whether the declared type of `v` is a container: a truthiness test of it tests emptiness.
@@ -954,6 +990,23 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         let inst = &self.input.f.block(at.0).insts[at.1];
         let span = inst.span;
         match &inst.kind {
+            // A child scope the function makes (a generator expression, a comprehension before
+            // 3.12) runs the code written here on the iterable it is handed: its parameter 0.
+            make if let Some((child, iterable)) = heki_ir::passed_iterable(make)
+                && iterable == v =>
+            {
+                let child = self.input.cx.ir().function(child);
+                out.push(Step::End(DataEnd::Arg {
+                    site: self.calls.get(&at).map_or(span, |c| c.span),
+                    callee: FuncKey {
+                        module: self.input.cx.module_name().to_owned(),
+                        qualname: crate::resolver::func_qualname(child).to_owned(),
+                    },
+                    param: 0,
+                    holder: kind.holder,
+                    opened: kind.opened,
+                }));
+            }
             InstKind::Copy { dst, .. } => out.push(Step::To(*dst, kind)),
             InstKind::SubscriptLoad { dst, obj, .. } if *obj == v => {
                 out.push(Step::To(*dst, kind.value()));

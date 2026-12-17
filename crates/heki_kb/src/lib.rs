@@ -5656,6 +5656,16 @@ mod tests {
                     ..returning(SELF_RETURN_TYPE, entry(&[]))
                 },
             ),
+            (
+                s(&[
+                    "pydantic.BaseModel.model_validate_json",
+                    "pydantic.BaseModel.model_validate_strings",
+                    "pydantic.BaseModel.parse_obj",
+                    "pydantic.BaseModel.parse_raw",
+                    "pydantic.BaseModel.parse_file",
+                ]),
+                returning(SELF_RETURN_TYPE, entry(&[])),
+            ),
         ]
     }
 
