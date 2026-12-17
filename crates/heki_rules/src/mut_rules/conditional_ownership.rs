@@ -809,16 +809,29 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 )));
             }
         }
+        // A part of an argument the caller did not build is borrowed state: the object of
+        // `type(self)`, `super()` or a library result, a parameter left to its default or to
+        // `**kwargs` (no argument binds it).
+        let mut unbound: FxHashMap<&FuncKey, u64> =
+            at_call.iter().map(|(k, r)| (*k, r.elements)).collect();
         for (key, _, pos, var) in bound.into_iter().filter(|b| b.2 < 64) {
             let bit = 1u64 << pos;
             let returned = at_call[key];
+            if let Some(u) = unbound.get_mut(key) {
+                *u &= !bit;
+            }
             let Some(o) = self.own.get(&var) else {
                 // The method's own receiver is no borrowed state itself, but a part of it that a
                 // callee returns is, as `self.<attr>` is.
-                if returned.elements & bit != 0
-                    && let Some(r) = self.receiver.filter(|r| r.var == self.shape.copy_root(var))
-                {
-                    add(&Own::borrowing(Borrow::Param(r.name.clone()).element()));
+                if returned.elements & bit != 0 {
+                    add(&Own::borrowing(
+                        self.receiver
+                            .filter(|r| r.var == self.shape.copy_root(var))
+                            .map_or_else(
+                                || Borrow::Returned(key.qualname.clone()),
+                                |r| Borrow::Param(r.name.clone()).element(),
+                            ),
+                    ));
                 }
                 continue;
             };
@@ -829,6 +842,11 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 && let Some(e) = o.element()
             {
                 add(&e);
+            }
+        }
+        for (key, elements) in unbound {
+            if elements != 0 {
+                add(&Own::borrowing(Borrow::Returned(key.qualname.clone())));
             }
         }
         out
