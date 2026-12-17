@@ -17,7 +17,7 @@ use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
 use crate::types::{Args, Elem, Excluded};
 use crate::{ConstClass, FuncKey, ModuleInput};
-use heki_ir::walk::{Answer, Budget, FnShape};
+use heki_ir::walk::{Answer, Budget, Def, FnShape};
 use heki_ir::{
     BuiltinKind, FnIndex, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource,
     Terminator, VarId,
@@ -1028,16 +1028,17 @@ fn is_new(decls: &ModuleDecls, f: &IrFunction) -> bool {
 }
 
 /// [`Returned::Constructed`] for the `__new__` `f` when each value it returns, `values`, is what a
-/// call gives (`super().__new__(cls)`, `Local()`), or a read of an attribute of the class it is
-/// handed that `f` stores only such values in (`cls._instance`, the instance a singleton keeps),
-/// whose place in `values` the stored values take.
+/// call gives (`super().__new__(cls)`, `Local()`), a parameter (`if isinstance(value, cls):
+/// return value`), or a read of an attribute of the class it is handed that `f` stores only
+/// what calls give in (`cls._instance`, the instance a singleton keeps), whose place in
+/// `values` the stored values take.
 fn constructed_returns(f: &IrFunction, values: &mut Vec<VarId>) -> Option<Returned> {
     let shape = FnShape::new(f);
     let cls = f.params.first()?.var;
     let is_call = |v: VarId| gives_call_result(&shape, v);
     let mut out = Vec::with_capacity(values.len());
     for &v in values.iter() {
-        if is_call(v) {
+        if is_call(v) || matches!(shape.def(shape.copy_root(v)), Def::Param) {
             out.push(v);
             continue;
         }
@@ -1064,6 +1065,19 @@ fn constructed_returns(f: &IrFunction, values: &mut Vec<VarId>) -> Option<Return
     }
     *values = out;
     Some(Returned::Constructed)
+}
+
+/// The type of `v`, a value the `__new__` `f` returns or stores the instance it keeps in
+/// ([`constructed_returns`]), `inferred` typing `f`: as the checks guarding each `return` of it
+/// narrow it there (`if isinstance(value, cls): return value`), joined.
+fn constructed_ty(inferred: &Inferred, f: &IrFunction, v: VarId) -> Option<Ty> {
+    let mut at = (f.blocks.iter())
+        .filter(|b| matches!(b.terminator, Terminator::Return(Some(r)) if r == v))
+        .map(|b| inferred.ty_in(b.id, v).cloned());
+    match at.next() {
+        Some(first) => at.try_fold(first?, |joined, t| joined.join(&t?)),
+        None => inferred.ty(v).cloned(),
+    }
 }
 
 /// Whether `v` is what a call gives, or what awaiting one gives, through copies.
@@ -1346,18 +1360,20 @@ impl<'f> ReturnFacts<'_, 'f> {
             d.values
                 .iter()
                 .map(|v| {
-                    let t = inferred.ty(*v)?;
+                    let t = inferred.ty(*v);
                     match &d.returned {
-                        Returned::Narrower(_) => declared
-                            .as_ref()
-                            .is_some_and(|declared| project.narrower(t, declared, self.cx.kb))
-                            .then(|| t.clone()),
-                        Returned::Named => names_objects(t).then(|| t.clone()),
-                        Returned::Called => matches!(t, Ty::Inst(_)).then(|| t.clone()),
+                        Returned::Narrower(_) => t.filter(|t| {
+                            (declared.as_ref())
+                                .is_some_and(|declared| project.narrower(t, declared, self.cx.kb))
+                        }),
+                        Returned::Named => t.filter(|t| names_objects(t)),
+                        Returned::Called => t.filter(|t| matches!(t, Ty::Inst(_))),
                         Returned::Constructed => {
-                            matches!(t, Ty::Inst(_) | Ty::Union(_)).then(|| t.clone())
+                            return constructed_ty(&inferred, d.f, *v)
+                                .filter(|t| matches!(t, Ty::Inst(_) | Ty::Union(_)));
                         }
                     }
+                    .cloned()
                 })
                 .collect::<Vec<_>>()
         });

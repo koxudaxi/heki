@@ -10671,11 +10671,12 @@ impl ProjectDecls {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             if let Some(key) = self.own_method(c, "__new__") {
                 let made = Ty::inst(class);
-                let Some(decl) = self.function_decl(&key) else {
-                    return NewGives::Unknown;
-                };
-                let returned = (decl.inferred_return(self, asker).cloned())
-                    .or_else(|| decl.return_type.as_ref().and_then(|t| self.declared_ty(t)))
+                let returned = (self.function_decl(&key))
+                    .and_then(|decl| {
+                        (decl.inferred_return(self, asker).cloned()).or_else(|| {
+                            (decl.return_type.as_ref()).and_then(|t| self.declared_ty(t))
+                        })
+                    })
                     .and_then(|t| t.bind_self(Some(&made)))
                     .filter(|t| !t.members().iter().any(|o| of_any_class(&o.class)));
                 let as_called = |o: &Obj| {
