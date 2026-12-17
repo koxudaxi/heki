@@ -6512,11 +6512,10 @@ impl<'a> Mut202Fn<'a> {
             .map_or(&[][..], |site| site.project_callees());
         let complete = |certain: bool| {
             (self.tcx).inst_targets_complete(&inst.kind, (shape, &self.types), |v| {
-                let own = self.types.get(&v);
                 if certain {
-                    self.narrowed.certain_val_at(bb, v, own)
+                    self.narrowed.certain_val_at(bb, v, &self.types)
                 } else {
-                    self.narrowed.val_at(bb, v, own)
+                    self.narrowed.val_at(bb, v, self.types.get(&v))
                 }
             })
         };

@@ -832,29 +832,31 @@ impl NarrowedVals {
     }
 
     /// [`Self::val_at`] for a call that runs one implementation for certain only when the value
-    /// is of its class for certain (`MUT114`'s "Every implementation"). A true test of classes
-    /// no other class passes decides the class ([`Certainty::Decided`]), where what the value
-    /// held before the test is unknown or established: the narrowing joins the test with that
-    /// class, which may rest on inference. Any other value has a class only where the code
-    /// establishes it ([`Inferred::established`]), and none where a true `isinstance` test, or a
-    /// class pattern, of a class another class may pass narrows it on a path reaching block `bb`
-    /// ([`Narrowed`]), or where it is one such a value flows into ([`Inferred::open_values`]).
-    /// The value left is one candidate only, as it is before the test.
+    /// is of its class for certain (`MUT114`'s "Every implementation"), `types` giving what each
+    /// variable holds before the checks. A true test of classes no other class passes decides the
+    /// class ([`Certainty::Decided`]) where the tested value's class before the test is unknown
+    /// or established: the narrowing joins the test with that class, which may rest on inference.
+    /// Any other value has a class only where the code establishes it
+    /// ([`Inferred::established`]), and none where a true `isinstance` test, or a class pattern,
+    /// of a class another class may pass narrows it on a path reaching block `bb` ([`Narrowed`]),
+    /// or where it is one such a value flows into ([`Inferred::open_values`]). The value left is
+    /// one candidate only, as it is before the test.
     pub fn certain_val_at<'v>(
         &'v self,
         bb: BlockId,
         var: VarId,
-        own: Option<&'v Val>,
+        types: &'v FxHashMap<VarId, Val>,
     ) -> Option<&'v Val> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        let established = self.established.binary_search(&var).is_ok();
+        let established = |v: VarId| self.established.binary_search(&v).is_ok();
+        let own = types.get(&var);
         let decided = (self.decided.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some());
-        if decided && (own.is_none() || established) {
+        if decided && (!types.contains_key(&value) || established(value)) {
             return self.get(bb, var).unwrap_or(own);
         }
         let open = (self.opened.get(bb.0 as usize)).is_some_and(|m| m.get(value).is_some())
             || self.open_values.contains(&var);
-        (established && !open)
+        (established(var) && !open)
             .then(|| self.val_at(bb, var, own))
             .flatten()
     }

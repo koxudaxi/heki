@@ -5594,6 +5594,25 @@ def joined(store: Store, key: str) -> None:
     if isinstance(store, Base):
         kept = store
     kept.rows(key).append("v")
+
+
+def bound(source, key: str) -> None:
+    match source:
+        case (Local() | Remote()) as store:
+            store.rows(key).append("v")
+
+
+def copied(source, key: str) -> None:
+    if isinstance(source, Store):
+        store = source
+        store.rows(key).append("v")
+
+
+def listed(stores: list[Local], key: str) -> None:
+    store = stores[0]
+    match store:
+        case Local() | Remote():
+            store.rows(key).append("v")
 "#;
 
 const ANNOTATED_BOUNDARY: &str = r#"from abc import ABC
@@ -5644,7 +5663,10 @@ def via_self_attr_ok(box: Box):
 /// `MUT114` is exact where the code at the call establishes the class of the receiver: `self`,
 /// `super()`, a parameter annotated with classes that only they and their subclasses pass to
 /// `isinstance` (a union of them, `type[C]`, `C | None` past a test of `None`), a value a true
-/// `isinstance` test of an ordinary class decides, and an instance the function constructs. A
+/// `isinstance` test or a class pattern of ordinary classes decides where its class before the
+/// test is unknown (also through the name the pattern binds or a copy made under the test), and
+/// an instance the function constructs. A pattern on a value read from a list leaves it as heki
+/// inferred it, joined with the pattern's classes, so that report is heuristic. A
 /// parameter annotated with an ABC, an item of a dict, and an attribute of an annotated parameter
 /// leave "Every implementation" open with `receiver-class-not-established`, and so does an
 /// annotated parameter past a true test of an ABC, also joined with a new instance after it. An annotation holds
@@ -5670,6 +5692,9 @@ fn mut114_is_exact_only_where_the_code_establishes_the_receivers_class() {
         ("receivers.py", "held", 59, "heuristic"),
         ("receivers.py", "narrowed", 65, "heuristic"),
         ("receivers.py", "joined", 72, "heuristic"),
+        ("receivers.py", "bound", 78, "exact"),
+        ("receivers.py", "copied", 84, "exact"),
+        ("receivers.py", "listed", 91, "heuristic"),
     ];
     let diags = diagnostics(&p, &["--select", "MUT114"]);
     let mut reports: Vec<(&str, &str, u64, &str)> = diags
