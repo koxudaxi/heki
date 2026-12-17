@@ -323,7 +323,10 @@ fn accepted_moves_give_a_renamed_function_or_moved_file_its_entry_and_group() {
     assert_eq!(p.check(&[]).0, 0);
     let before = p.read("base.toml");
     std::fs::remove_file(p.dir.join("shop/helpers.py")).unwrap();
-    p.write("shop/legacy/views.py", &two.replace("cancel_old", "cancel_both"));
+    p.write(
+        "shop/legacy/views.py",
+        &two.replace("cancel_old", "cancel_both"),
+    );
     let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
@@ -389,7 +392,8 @@ fn a_family_entry_keeps_the_group_of_the_sites_moved_to_its_reports() {
     assert_eq!(p.check(&[]).0, 0);
     // `run` is typed now and does the work of `batch`: its `MUT205` entry in `legacy` holds one
     // of its two `MUT201` reports, and the entry of `batch` in another group cannot give the other.
-    let typed = "\n\ndef run(order: Order) -> None:\n    order.status = \"a\"\n    order.status = \"b\"\n";
+    let typed =
+        "\n\ndef run(order: Order) -> None:\n    order.status = \"a\"\n    order.status = \"b\"\n";
     p.write("shop/views.py", &format!("{VIEWS}{typed}"));
     let before = p.read("base.toml");
     let (code, _, stderr) = p.check(&["--update-baseline", "--accept-moves"]);

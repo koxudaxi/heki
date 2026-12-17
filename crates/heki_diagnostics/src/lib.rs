@@ -3029,7 +3029,12 @@ impl RatchetBaseline {
                 true => Some(&r.key),
                 false => supplier.get(&r.key),
             };
-            let first = || of_target.iter().filter_map(|(g, e)| Some((e.front()?.0, *g))).min();
+            let first = || {
+                of_target
+                    .iter()
+                    .filter_map(|(g, e)| Some((e.front()?.0, *g)))
+                    .min()
+            };
             let Some(entries) = (match supplied {
                 Some(key) => of_target.get_mut(&group(key)),
                 None => first().and_then(|(_, g)| of_target.get_mut(&g)),
