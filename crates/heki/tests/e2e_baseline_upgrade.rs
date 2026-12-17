@@ -1208,3 +1208,156 @@ fn entries_of_targets_written_with_a_colon_move_to_their_tables() {
     let (code, stderr) = check(&p);
     assert_eq!(code, 0, "{stderr}");
 }
+
+/// A project whose baseline is `base.toml`, with the `write-owners` contracts `contracts` over
+/// `pkg/store.py`, which holds `Local` and `Remote` with `_items` and `Store` with `_a` and `_b`,
+/// and `pkg/api.py` holding `api`.
+fn members_project(name: &str, contracts: &str, api: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\nselect = [\"MUT201\"]\n\n{contracts}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/store.py",
+        "class Local:\n    _items: list[str]\n\n\nclass Remote:\n    _items: list[str]\n\n\n\
+         class Store:\n    _a: list[str]\n    _b: list[str]\n",
+    )
+    .write("pkg/api.py", api);
+    p
+}
+
+/// A `write-owners` contract named `name` over `targets` that only `pkg.store` may write.
+fn owners(name: &str, targets: &str) -> String {
+    format!(
+        "[[tool.heki.write-owners]]\nname = \"{name}\"\ntargets = [{targets}]\n\
+         allowed-writers = [\"pkg.store.*\"]\n\n"
+    )
+}
+
+/// The heuristic `MUT201` entry of `qualname` in `pkg/api.py` for `target`, with `rest` before
+/// its closing brace.
+fn write_entry(qualname: &str, target: &str, rest: &str) -> String {
+    format!(
+        "  {{ rule_code = \"MUT201\", path = \"pkg/api.py\", qualname = \"{qualname}\", \
+         target = \"{target}\", heuristic = 1{rest} }},\n"
+    )
+}
+
+/// A version 8 baseline keys the site that may reach either of several members once, naming
+/// them joined by `|`, and a release can join the members of a site another way: an entry of
+/// joined members moves to the key of each member the reports of its function name, and the
+/// entries of the members one report key joins all move to it. Each keeps its group, nothing is
+/// recorded or removed, and only a report of another function stays recorded in the group of
+/// the release.
+#[test]
+fn entries_of_joined_members_move_to_the_keys_naming_them() {
+    let helper = "from pkg.store import Store\n\n\n\
+                  def _fill(s: Store) -> None:\n    s._a = []\n    s._b = []\n\n\n\
+                  def run(s: Store) -> None:\n    _fill(s)\n";
+    let fresh = format!("{helper}\n\ndef fresh(s: Store) -> None:\n    _fill(s)\n");
+    let union = "from pkg.store import Local, Remote\n\n\n\
+                 def clear(s: Local | Remote) -> None:\n    s._items = []\n";
+    let (a, b) = ("pkg.store.Store._a", "pkg.store.Store._b");
+    let (local, remote) = ("pkg.store.Local._items", "pkg.store.Remote._items");
+    let both = owners("private", &format!("\"{a}\", \"{b}\""));
+    let split =
+        owners("local", &format!("\"{local}\"")) + &owners("remote", &format!("\"{remote}\""));
+    let private = format!(", contracts = [\"private\"]{LEGACY}");
+    let joined = write_entry("run", &format!("{a}|{b}"), &private);
+    let split_entries = || {
+        format!(
+            "{}{}",
+            write_entry("run", a, &private),
+            write_entry("run", b, &private)
+        )
+    };
+    let group = format!(", contracts = [\"private\"], group = \"heki-{RUNNING}\"");
+    for (name, contracts, api, entries, moved, recorded, expected) in [
+        // One entry of two members, now a key for each.
+        (
+            "up_members_split",
+            &both,
+            helper,
+            vec![joined.clone()],
+            2,
+            None,
+            split_entries(),
+        ),
+        // Two entries of one member each, now one key joining both.
+        (
+            "up_members_joined",
+            &split,
+            union,
+            vec![
+                write_entry(
+                    "clear",
+                    local,
+                    &format!(", contracts = [\"local\"]{LEGACY}"),
+                ),
+                write_entry(
+                    "clear",
+                    remote,
+                    &format!(", contracts = [\"remote\"]{LEGACY}"),
+                ),
+            ],
+            2,
+            None,
+            write_entry(
+                "clear",
+                &format!("{local}|{remote}"),
+                &format!(", contracts = [\"local\", \"remote\"]{LEGACY}"),
+            ),
+        ),
+        // The same in another function is new.
+        (
+            "up_members_fresh",
+            &both,
+            &fresh,
+            vec![joined.clone()],
+            2,
+            Some("MUT201 2"),
+            format!(
+                "{}{}{}",
+                write_entry("fresh", a, &group),
+                write_entry("fresh", b, &group),
+                split_entries()
+            ),
+        ),
+    ] {
+        let p = members_project(name, contracts, api);
+        p.write(
+            "base.toml",
+            &baseline("version = 8\nwritten-by = \"0.31.0\"", &entries),
+        );
+        let (code, stdout, stderr) = upgrade(&p, &[]);
+        assert_eq!(code, 0, "{name}: {stdout}{stderr}");
+        assert!(
+            flat(&stderr).contains(&format!("re-keyed, target changed: MUT201 {moved}\n")),
+            "{name}:\n{stderr}"
+        );
+        assert!(!stderr.contains("removed"), "{name}:\n{stderr}");
+        match recorded {
+            Some(recorded) => assert!(
+                flat(&stderr).contains(&format!("recorded, new report: {recorded}\n")),
+                "{name}:\n{stderr}"
+            ),
+            None => assert!(!stderr.contains("recorded"), "{name}:\n{stderr}"),
+        }
+        let written = p.read("base.toml");
+        assert!(
+            written.ends_with(&format!("{expected}]\n")),
+            "{name}:\n{written}"
+        );
+        assert!(
+            written.contains("{ name = \"legacy\", reason = \"known calls\" }"),
+            "{name}:\n{written}"
+        );
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 0, "{name}: {stderr}");
+    }
+}

@@ -1326,6 +1326,15 @@ impl BaselineKey {
             .collect()
     }
 
+    /// The members this key's target names, each with the file, code, and function of the key:
+    /// a contract report of a site that may reach either of several members joins them by `|`
+    /// ([`Reached::name`]).
+    fn members_reached(&self) -> impl Iterator<Item = MemberOf<'_>> {
+        let (path, code, function) = (&self.path, &self.rule_code, &self.qualname);
+        (self.target.split('|'))
+            .map(move |member| (path.as_str(), code.as_str(), function.as_str(), member))
+    }
+
     /// Whether `other` is in this key's file, of its code, and differs from it in its function
     /// or its target, not both: an entry and a report an upgrade may pair
     /// ([`RatchetBaseline::upgraded`]).
@@ -1335,6 +1344,10 @@ impl BaselineKey {
             && ((self.qualname == other.qualname) != (self.target == other.target))
     }
 }
+
+/// A member a key names, with the file, code, and function of the key
+/// ([`BaselineKey::members_reached`]).
+type MemberOf<'k> = (&'k str, &'k str, &'k str, &'k str);
 
 /// Keys with an item each, by their file, code and function, and by their file, code and target:
 /// a key one part apart from another shares one of the two with it
@@ -2829,9 +2842,12 @@ impl RatchetBaseline {
     /// This baseline upgraded to the reports `diags` of unchanged code, which this heki keys and
     /// finds as its release does, and what changed. An entry that matched nothing and that the
     /// configuration names another way now takes the targets `renamed` gives it
-    /// ([`Self::renamed_pairs`]). Another takes the key of the one report key without an
+    /// ([`Self::renamed_pairs`]). An entry naming a member that report keys of its function and
+    /// code name passes to each of them, and a report key takes the entries of every member it
+    /// names, where a release joins the members of a site another way
+    /// ([`Self::member_pairs`]). Another entry takes the key of the one report key without an
     /// allowance that differs from it in exactly one part, its function or its target, in the
-    /// same file ([`Self::upgrade_pairs`]). Either keeps its group. The codes of a family
+    /// same file ([`Self::upgrade_pairs`]). Each keeps its group. The codes of a family
     /// already match as [`Self::compare`] matches them. Every other report past its allowance is
     /// recorded in the group `heki-<this release>`, and the entries that allow more than they
     /// match shrink or go, as `--update-baseline` does. Each entry names the contracts of its
@@ -2848,14 +2864,19 @@ impl RatchetBaseline {
         let own = self.counts_of(diags, key_path);
         let cmp = self.compare(&own);
         let renamed = self.renamed_pairs(&cmp, renamed);
-        let mut pairs = self.upgrade_pairs(&cmp, &renamed, step);
-        pairs.extend(renamed);
-        let mut supplier = self.suppliers(&own);
-        supplier.extend(
+        let mut moved: BTreeMap<BaselineKey, Vec<BaselineKey>> = (renamed.into_iter())
+            .map(|(report, entry)| (report, vec![entry]))
+            .collect();
+        moved.extend(self.member_pairs(&cmp, &moved, step));
+        let pairs = self.upgrade_pairs(&cmp, &moved, step);
+        moved.extend(
             pairs
-                .iter()
-                .map(|(report, entry)| (report.clone(), entry.clone())),
+                .into_iter()
+                .map(|(report, entry)| (report, vec![entry])),
         );
+        let mut supplier = self.suppliers(&own);
+        supplier
+            .extend((moved.iter()).map(|(report, entries)| (report.clone(), entries[0].clone())));
         let written = BaselineVersion::default();
         let entries = self.entries_supplied(diags, key_path, &supplier, written);
         let mut out = self.rewritten(
@@ -2867,15 +2888,21 @@ impl RatchetBaseline {
         out.version = written;
         out.written_by = Some(Release::RUNNING);
         let past: BTreeMap<&BaselineKey, UpgradeCause> = (cmp.regressions.iter())
-            .filter(|r| !pairs.contains_key(&r.key))
+            .filter(|r| !moved.contains_key(&r.key))
             .map(|r| (&r.key, UpgradeCause::recording(r.allowed, r.found)))
             .collect();
-        // The written keys of the reports past their allowance.
-        let added: BTreeMap<BaselineKey, UpgradeCause> = (diags.iter())
-            .filter(|d| !d.baseline_never)
-            .flat_map(|d| self.keys_written(d, key_path(&d.path), written))
-            .filter_map(|(own, key)| Some((key, *past.get(&own)?)))
-            .collect();
+        // The written keys of the reports past their allowance, and of those entries moved to.
+        let mut added: BTreeMap<BaselineKey, UpgradeCause> = BTreeMap::new();
+        let mut moved_to: Vec<(&BaselineKey, BaselineKey)> = Vec::new();
+        for d in diags.iter().filter(|d| !d.baseline_never) {
+            for (own, key) in self.keys_written(d, key_path(&d.path), written) {
+                let entries = moved.get(&own).into_iter().flatten();
+                moved_to.extend(entries.map(|entry| (entry, key.clone())));
+                if let Some(&cause) = past.get(&own) {
+                    added.insert(key, cause);
+                }
+            }
+        }
         let group = format!("heki-{}", Release::RUNNING);
         let reason = match self.written_by {
             Some(writer) => format!(
@@ -2890,7 +2917,7 @@ impl RatchetBaseline {
         out.groups.reasons.entry(group.clone()).or_insert(reason);
         let used: BTreeSet<String> = out.groups.of.values().cloned().collect();
         out.groups.reasons.retain(|name, _| used.contains(name));
-        let changes = self.upgrade_changes(&out, &entries, &added);
+        let changes = self.upgrade_changes(&out, (&entries, &moved_to), &added);
         let upgrade = BaselineUpgrade {
             from: self.written_by.map(|writer| writer.to_string()),
             to: Release::RUNNING.to_string(),
@@ -2904,21 +2931,22 @@ impl RatchetBaseline {
     /// it takes the key of: the two are one part apart ([`BaselineKey::one_part_apart`]),
     /// neither has another such counterpart, and the entry allows every site of the report key
     /// and its exact ones. Two candidates are never decided between: both sides keep their own
-    /// keys. The pairs of `renamed` are taken already. Each side is looked up by the parts it
-    /// shares with the other ([`OnePartApart`]), never found by a scan of every key.
+    /// keys. The report keys of `moved` and their entries are taken already. Each side is looked
+    /// up by the parts it shares with the other ([`OnePartApart`]), never found by a scan of
+    /// every key.
     fn upgrade_pairs(
         &self,
         cmp: &RatchetComparison,
-        renamed: &BTreeMap<BaselineKey, BaselineKey>,
+        moved: &BTreeMap<BaselineKey, Vec<BaselineKey>>,
         step: &dyn Fn(),
     ) -> BTreeMap<BaselineKey, BaselineKey> {
-        let taken: BTreeSet<&BaselineKey> = renamed.values().collect();
+        let taken: BTreeSet<&BaselineKey> = moved.values().flatten().collect();
         let entries: Vec<&StaleEntry> = (cmp.stale_entries.iter())
             .filter(|e| !e.key.is_group() && e.found.count == 0 && !taken.contains(&e.key))
             .collect();
         let reports: Vec<&Regression> = (cmp.regressions.iter())
             .filter(|r| !r.key.is_group() && r.allowed == Tally::default())
-            .filter(|r| !renamed.contains_key(&r.key))
+            .filter(|r| !moved.contains_key(&r.key))
             .collect();
         let entries_near = OnePartApart::of(entries.iter().map(|&e| (&e.key, e)));
         let reports_near = OnePartApart::of(reports.iter().map(|&r| (&r.key, r)));
@@ -2935,6 +2963,49 @@ impl RatchetBaseline {
                 (fits && rivals.count() == 1).then(|| (report.key.clone(), entry.key.clone()))
             })
             .collect()
+    }
+
+    /// The report keys of `cmp` without an allowance, each with the entries that matched nothing
+    /// in its function, of its code, and that name one of its members: the target of a site that
+    /// may reach either of several members joins them by `|` ([`Reached::name`]), and a release
+    /// that joins the members of a site another way writes one entry as several keys, or several
+    /// as one. A report key pairs when its entries together allow every site of it and its exact
+    /// ones, and the first supplies it. The report keys of `moved` and their entries are taken
+    /// already. Each entry is looked up by its members, never found by a scan of every key.
+    fn member_pairs(
+        &self,
+        cmp: &RatchetComparison,
+        moved: &BTreeMap<BaselineKey, Vec<BaselineKey>>,
+        step: &dyn Fn(),
+    ) -> BTreeMap<BaselineKey, Vec<BaselineKey>> {
+        let taken: BTreeSet<&BaselineKey> = moved.values().flatten().collect();
+        let mut of_member: BTreeMap<MemberOf<'_>, Vec<&StaleEntry>> = BTreeMap::new();
+        let entries = (cmp.stale_entries.iter())
+            .filter(|e| !e.key.is_group() && e.found.count == 0 && !taken.contains(&e.key));
+        for e in entries {
+            for member in e.key.members_reached() {
+                of_member.entry(member).or_default().push(e);
+            }
+        }
+        let reports = (cmp.regressions.iter())
+            .filter(|r| !r.key.is_group() && r.allowed == Tally::default())
+            .filter(|r| !moved.contains_key(&r.key));
+        let mut pairs = BTreeMap::new();
+        for report in reports {
+            let mut entries: BTreeMap<&BaselineKey, Tally> = BTreeMap::new();
+            for member in report.key.members_reached() {
+                for e in of_member.get(&member).into_iter().flatten() {
+                    step();
+                    entries.insert(&e.key, e.allowed);
+                }
+            }
+            let allowed = (entries.values()).fold(Tally::default(), |sum, &a| sum + a);
+            if !allowed.exceeded_by(report.found) {
+                let entries = entries.into_keys().cloned().collect();
+                pairs.insert(report.key.clone(), entries);
+            }
+        }
+        pairs
     }
 
     /// The report keys of `cmp` without an allowance whose target is one `renamed` gives an
@@ -2969,23 +3040,28 @@ impl RatchetBaseline {
     }
 
     /// What an upgrade to `out` changed of this baseline's entries, the written keys `entries`
-    /// supplies, and recorded the keys `added`.
+    /// supplies and those `moved_to` gives each entry the upgrade paired, and recorded the keys
+    /// `added`.
     fn upgrade_changes(
         &self,
         out: &Self,
-        entries: &BTreeMap<BaselineKey, BaselineKey>,
+        (entries, moved_to): (
+            &BTreeMap<BaselineKey, BaselineKey>,
+            &[(&BaselineKey, BaselineKey)],
+        ),
         added: &BTreeMap<BaselineKey, UpgradeCause>,
     ) -> Vec<UpgradeChange> {
         let renamed = (entries.iter()).map(|(written, entry)| (entry, written));
+        let moved = (moved_to.iter()).map(|(entry, key)| (*entry, key));
         // A group entry passes to the smaller groups of its modules it holds.
         let holders = Groups::of(self.counts.keys());
         let split = (out.counts.keys().filter(|key| key.is_group()))
             .flat_map(|group| (holders.holding(group)).map(move |entry| (entry, group)));
-        let mut keys_of: BTreeMap<&BaselineKey, Vec<&BaselineKey>> = BTreeMap::new();
-        for (entry, key) in renamed.chain(split) {
+        let mut keys_of: BTreeMap<&BaselineKey, BTreeSet<&BaselineKey>> = BTreeMap::new();
+        for (entry, key) in renamed.chain(moved).chain(split) {
             let moved = !self.counts.contains_key(key) && !added.contains_key(key);
             if moved && out.counts.contains_key(key) {
-                keys_of.entry(entry).or_default().push(key);
+                keys_of.entry(entry).or_default().insert(key);
             }
         }
         let mut changes = Vec::new();
@@ -3000,11 +3076,11 @@ impl RatchetBaseline {
             if kept.is_some_and(|kept| *kept != allowed) && !added.contains_key(entry) {
                 changes.push(change(UpgradeCause::Recounted, Some(entry)));
             }
-            let keys = keys_of.get(entry).map_or(&[][..], Vec::as_slice);
-            let rekeyed =
-                (keys.iter()).map(|key| change(UpgradeCause::rekeying(entry, key), Some(key)));
+            let keys = keys_of.get(entry);
+            let rekeyed = (keys.into_iter().flatten())
+                .map(|key| change(UpgradeCause::rekeying(entry, key), Some(key)));
             changes.extend(rekeyed);
-            if kept.is_none() && keys.is_empty() {
+            if kept.is_none() && keys.is_none() {
                 changes.push(change(UpgradeCause::Removed, None));
             }
         }
