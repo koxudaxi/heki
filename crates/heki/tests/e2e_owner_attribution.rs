@@ -1496,7 +1496,8 @@ fn a_report_made_by_callers_outside_the_owners_names_them() {
 #[test]
 fn a_generator_an_owner_hands_back_names_the_caller_iterating_it() {
     // The owner `save` returns the generator of `updates` without running it: its body runs where
-    // the generator is iterated, so the report names `export` and not the owner.
+    // the generator is iterated, so the report names `export` and not the owner. `feed` hands the
+    // generator on too, and is not named.
     let p = Project::new("attribution_named_generator");
     p.write(
         "pyproject.toml",
@@ -1519,7 +1520,7 @@ allowed-writers = ["pkg.store.save"]
     )
     .write(
         "pkg/views.py",
-        "from pkg.store import Order, save\n\n\ndef export(o: Order) -> list[Order]:\n    return list(save(o))\n",
+        "from collections.abc import Iterator\n\nfrom pkg.store import Order, save\n\n\ndef export(o: Order) -> list[Order]:\n    return list(save(o))\n\n\ndef feed(o: Order) -> Iterator[Order]:\n    return save(o)\n",
     );
     assert_eq!(
         reports(&p),
@@ -1528,7 +1529,7 @@ allowed-writers = ["pkg.store.save"]
             9,
             5,
             "MUT201",
-            "`updates` writes `pkg.store.Order.status` (by attribute) outside the write owners of `state`: called from `pkg.views.export` (line 5), which is not an owner"
+            "`updates` writes `pkg.store.Order.status` (by attribute) outside the write owners of `state`: called from `pkg.views.export` (line 7), which is not an owner"
         )]
     );
 }

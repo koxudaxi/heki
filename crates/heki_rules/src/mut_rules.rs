@@ -3831,8 +3831,8 @@ fn outside_allowed(
 /// as the calls from where it starts down to the function, and the place among them of the
 /// caller's call. The caller is the lowest function on the path that runs what it calls rather
 /// than handing it back ([`Facts::Result`]: a generator an owner returns runs where it is
-/// iterated). A message names the first two and counts the others. A function nothing calls
-/// from outside names none.
+/// iterated), and a path where none runs it names none. A message names the first two and
+/// counts the others. A function nothing calls from outside names none.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Entering {
     paths: Vec<(Vec<CallHop>, usize)>,
@@ -3958,9 +3958,13 @@ fn walk_callers(
         if callers.is_empty() {
             // A function without project callers, outside every allowed context.
             let found = outside.get_or_insert_default();
-            if names && i > 0 {
-                let (hops, runs) = calls_down(&states, i);
-                found.add(&mut entering, (hops, runs.unwrap_or(0)));
+            // A path whose functions only hand the object back runs it outside the project:
+            // no caller of it runs it.
+            if names
+                && i > 0
+                && let (hops, Some(runs)) = calls_down(&states, i)
+            {
+                found.add(&mut entering, (hops, runs));
             }
         }
         for c in callers {
