@@ -11063,20 +11063,23 @@ class = "_pytest.mark.structures.MarkGenerator"
 [[patches]]
 symbol = "pytest.MonkeyPatch.setattr"
 writes = "attribute"
-parameters = ["target", "name", "value"]
+parameters = ["target", "name", "value", "raising"]
 object = 0
 name = 1
 value = 2
 dotted = { target = 0, value = 1 }
+undo = "old-value"
 
 [[patches]]
 symbol = "pytest.MonkeyPatch.delattr"
 writes = "attribute"
-parameters = ["target", "name"]
+parameters = ["target", "name", "raising"]
 deletes = true
 object = 0
 name = 1
 dotted = { target = 0 }
+undo = "if-present"
+raising = 2
 
 [[patches]]
 symbol = "pytest.MonkeyPatch.setitem"
@@ -11085,14 +11088,17 @@ parameters = ["dic", "name", "value"]
 object = 0
 name = 1
 value = 2
+undo = "old-value"
 
 [[patches]]
 symbol = "pytest.MonkeyPatch.delitem"
 writes = "item"
-parameters = ["dic", "name"]
+parameters = ["dic", "name", "raising"]
 deletes = true
 object = 0
 name = 1
+undo = "if-present"
+raising = 2
 
 # `MonkeyPatch.setenv(name, value)` and `delenv(name)` store and delete the entry `name` of
 # `os.environ`, as `setitem(os.environ, name, value)` and `delitem(os.environ, name)` do.
@@ -11100,18 +11106,64 @@ name = 1
 [[patches]]
 symbol = "pytest.MonkeyPatch.setenv"
 writes = "item"
-parameters = ["name", "value"]
+parameters = ["name", "value", "prepend"]
 container = "os.environ"
 name = 0
 value = 1
+undo = "old-value"
 
 [[patches]]
 symbol = "pytest.MonkeyPatch.delenv"
 writes = "item"
-parameters = ["name"]
+parameters = ["name", "raising"]
 deletes = true
 container = "os.environ"
 name = 0
+undo = "if-present"
+raising = 1
+
+# What pytest undoes of the calls that write no attribute or item. `MonkeyPatch.undo()` puts back
+# the old value of each call it recorded: the old value or its absence for `setattr`, `setitem`,
+# `setenv` and `chdir`, but nothing for a `delattr`, `delitem` or `delenv` of an absent name
+# under `raising=False`, so what the code under test then adds under that name stays.
+# `syspath_prepend` records a copy of `sys.path` and restores the whole list (and clears
+# `importlib`'s caches), so every entry added under it goes, but no module the code imported
+# through it. `MonkeyPatch.context()` yields a `MonkeyPatch` that is undone when the block exits.
+# pytester's `SysModulesSnapshot` restores the whole `sys.modules`, and pytest's own
+# `catch_warnings_for_item` restores the warning filters around each test.
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.syspath_prepend"
+writes = "state"
+parameters = ["path"]
+state = "sys.path"
+undo = "whole"
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.chdir"
+writes = "state"
+parameters = ["path"]
+state = "cwd"
+undo = "old-value"
+
+[[patches]]
+symbol = "pytest.MonkeyPatch.context"
+writes = "state"
+undo = "scope"
+
+[[patches]]
+symbol = "_pytest.pytester.SysModulesSnapshot"
+writes = "state"
+parameters = ["preserve"]
+state = "sys.modules"
+undo = "whole"
+
+[[patches]]
+symbol = "_pytest.warnings.catch_warnings_for_item"
+writes = "state"
+parameters = ["config", "ihook", "when", "item"]
+state = "warnings.filters"
+undo = "whole"
 
 [[patches]]
 symbol = "pytest_mock.MockerFixture.patch"

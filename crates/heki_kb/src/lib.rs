@@ -2089,6 +2089,47 @@ pub struct Patch {
     /// `attributes` (`create`, `spec` of `patch.multiple`).
     #[serde(default)]
     pub options: Vec<String>,
+    /// What the library undoes of the call when the test or the `with` block ends. Only the
+    /// rows of `pytest.MonkeyPatch` and the restore scopes of pytest say it.
+    #[serde(default)]
+    pub undo: Option<PatchUndo>,
+    /// The process state a [`PatchWrites::State`] row changes (`sys.path`, `cwd`).
+    #[serde(default)]
+    pub state: Option<String>,
+    /// The position of the `raising` parameter. A delete with `raising=False` of a name that is
+    /// absent records nothing, so [`PatchUndo::IfPresent`] has nothing to restore.
+    #[serde(default)]
+    pub raising: Option<usize>,
+}
+
+/// What undoing a [`Patch`] call puts back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatchUndo {
+    /// The old value, or that the name was absent, is recorded whatever it was
+    /// (`MonkeyPatch.setattr`, `setitem`, `setenv`, `chdir`).
+    OldValue,
+    /// The old value is recorded only when the name is present: a delete with `raising=False`
+    /// of an absent name records nothing (`MonkeyPatch.delattr`, `delitem`, `delenv`).
+    IfPresent,
+    /// The whole container is restored, whatever the call or the code under test added
+    /// (`MonkeyPatch.syspath_prepend`, `SysModulesSnapshot`, pytest's `warnings` restore).
+    Whole,
+    /// Every call made on the object the scope yields is undone when it exits
+    /// (`MonkeyPatch.context`).
+    Scope,
+}
+
+impl PatchUndo {
+    /// The name `heki inspect` shows.
+    pub fn name(self) -> &'static str {
+        match self {
+            PatchUndo::OldValue => "old-value",
+            PatchUndo::IfPresent => "if-present",
+            PatchUndo::Whole => "whole",
+            PatchUndo::Scope => "scope",
+        }
+    }
 }
 
 /// What a [`Patch`] replaces.
@@ -2105,6 +2146,9 @@ pub enum PatchWrites {
     Item,
     /// Items of a container it updates in place (`patch.dict(d, values)`).
     Items,
+    /// No attribute or item of an object: it changes the process state its row's `state` names
+    /// (`MonkeyPatch.syspath_prepend`, `chdir`), or a scope of the library undoes the calls.
+    State,
 }
 
 /// The dotted-string spelling of a [`Patch`]: the string names the object by the longest prefix

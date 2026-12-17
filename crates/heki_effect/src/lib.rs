@@ -1383,6 +1383,23 @@ pub struct SentinelTest {
     pub span: Span,
 }
 
+/// A call of a library row that changes process state a test or a scope undoes later (`[[patches]]`
+/// rows with an `undo`): a local fact of the calling function ([`EffectSummary::patch_undos`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PatchUndoSite {
+    /// The row's symbol (`pytest.MonkeyPatch.delitem`).
+    pub symbol: String,
+    pub undo: heki_kb::PatchUndo,
+    /// What the call changes when heki can name it: the container (`sys.modules`, `os.environ`), the
+    /// object a string target names, or the row's process state (`sys.path`, `cwd`).
+    pub target: Option<String>,
+    /// The key or attribute name, when it is a string constant.
+    pub key: Option<String>,
+    /// The call passes `raising=False`.
+    pub raising_false: bool,
+    pub span: Span,
+}
+
 /// A call of `copy.deepcopy` with one argument and no `memo`, of an object heki knows the
 /// project classes of, or of a container whose items it knows them of: a local fact of the
 /// calling function ([`EffectSummary::deep_copies`]).
@@ -1875,6 +1892,10 @@ pub struct EffectSummary {
     /// never propagated). Boxed: few functions have any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep_copies: Option<Box<BTreeSet<DeepCopySite>>>,
+    /// The function's own calls of catalog rows that say what is undone of them
+    /// ([`PatchUndoSite`]; `heki inspect`; never propagated). Boxed: few functions have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_undos: Option<Box<BTreeSet<PatchUndoSite>>>,
     /// Names of the private methods the function calls on any receiver (`obj._name(...)`),
     /// resolved or not: `MUT107` leaves the methods a class family's initializers call this
     /// way to initialization. A local fact: never propagated.
@@ -2820,6 +2841,17 @@ impl EffectSummary {
                     .collect(),
             )
         });
+        out.patch_undos = out.patch_undos.map(|sites| {
+            Box::new(
+                sites
+                    .into_iter()
+                    .map(|mut d| {
+                        d.span = Span { start: 0, end: 0 };
+                        d
+                    })
+                    .collect(),
+            )
+        });
         out.deep_copies = out.deep_copies.map(|sites| {
             Box::new(
                 sites
@@ -2935,6 +2967,7 @@ impl EffectSummary {
             typed_field_read_sites: BTreeSet::new(),
             sentinel_tests: None,
             deep_copies: None,
+            patch_undos: None,
             param_change_sites: BTreeMap::new(),
             shared_state: s.shared_state.as_ref().and_then(|f| {
                 let propagated = SharedStateFacts {
@@ -2960,6 +2993,11 @@ impl EffectSummary {
     /// [`Self::sentinel_tests`], none when there are none.
     pub fn sentinel_test_sites(&self) -> impl Iterator<Item = &SentinelTest> {
         self.sentinel_tests.iter().flat_map(|t| t.iter())
+    }
+
+    /// [`Self::patch_undos`], none when there are none.
+    pub fn patch_undo_sites(&self) -> impl Iterator<Item = &PatchUndoSite> {
+        self.patch_undos.iter().flat_map(|p| p.iter())
     }
 
     /// [`Self::deep_copies`], none when there are none.

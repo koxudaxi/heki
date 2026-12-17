@@ -985,7 +985,13 @@ fn the_inspect_output_meets_its_schema() {
     let p = project(
         "schema_inspect",
         FACT_CONTRACTS,
-        &[("m.py", &format!("{FACTS}{MORE_FACTS}"))],
+        &[
+            ("m.py", &format!("{FACTS}{MORE_FACTS}")),
+            (
+                "test_patches.py",
+                "import sys\n\nimport pytest\n\n\ndef test_patches(monkeypatch: pytest.MonkeyPatch):\n    monkeypatch.delitem(sys.modules, \"pets\", raising=False)\n",
+            ),
+        ],
     );
     // A baseline that allows `early` and not `later`.
     assert_eq!(
@@ -1023,6 +1029,7 @@ fn the_inspect_output_meets_its_schema() {
             "m.early",
             "m.later",
             "m.only_fast",
+            "test_patches.test_patches",
         ],
         &["--baseline", "b.toml"],
     );

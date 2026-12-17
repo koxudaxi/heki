@@ -5751,3 +5751,161 @@ fn two_calls_on_one_line_stay_two_rows() {
         .collect();
     assert_eq!(loops, [true, false]);
 }
+
+const MONKEYPATCH_UNDO: &str = r#"import sys
+
+
+def test_delitem_absent(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "toy_pets", raising=False)
+    monkeypatch.setitem(sys.modules, "toy_other", None)
+    monkeypatch.delitem(sys.modules, "toy_other")
+
+
+def test_environment_and_attributes(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOY_HOME", "x")
+    monkeypatch.delenv("TOY_GONE", raising=False)
+    monkeypatch.setattr("os.getcwd", None)
+    monkeypatch.delattr("os.getcwd", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+
+def test_scope(monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr("os.getcwd", None)
+
+
+def plain(d):
+    d.setitem("a", 1)
+"#;
+
+/// A call of a `MonkeyPatch` row says what pytest undoes of it: the old value always, only when
+/// the name is present (a delete with `raising=False`), the whole container, or the scope's calls.
+#[test]
+fn a_monkeypatch_call_names_what_pytest_undoes_of_it() {
+    let p = Project::new("inspect_monkeypatch_undo");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"toy\"\nversion = \"0\"\ndependencies = [\"pytest\"]\n",
+    )
+    .write("test_leaks.py", MONKEYPATCH_UNDO);
+    let rows = |symbol: &str| -> Vec<(u64, String, Value, Value, String, bool)> {
+        let r = report(&p, symbol);
+        (r["patches"].as_array().cloned().unwrap_or_default().iter())
+            .map(|r| {
+                (
+                    r["at"]["line"].as_u64().unwrap(),
+                    r["call"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit('.')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                    r["target"].clone(),
+                    r["key"].clone(),
+                    r["undo"].as_str().unwrap().to_owned(),
+                    r["raising_false"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let row = |line, call: &str, target: Value, key: Value, undo: &str, raising| {
+        (line, call.to_owned(), target, key, undo.to_owned(), raising)
+    };
+    assert_eq!(
+        rows("test_delitem_absent"),
+        [
+            row(
+                5,
+                "syspath_prepend",
+                json!("sys.path"),
+                json!(null),
+                "whole",
+                false
+            ),
+            row(
+                6,
+                "delitem",
+                json!("sys.modules"),
+                json!("toy_pets"),
+                "if-present",
+                true
+            ),
+            row(
+                7,
+                "setitem",
+                json!("sys.modules"),
+                json!("toy_other"),
+                "old-value",
+                false
+            ),
+            row(
+                8,
+                "delitem",
+                json!("sys.modules"),
+                json!("toy_other"),
+                "if-present",
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        rows("test_environment_and_attributes"),
+        [
+            row(
+                12,
+                "setenv",
+                json!("os.environ"),
+                json!("TOY_HOME"),
+                "old-value",
+                false
+            ),
+            row(
+                13,
+                "delenv",
+                json!("os.environ"),
+                json!("TOY_GONE"),
+                "if-present",
+                true
+            ),
+            row(
+                14,
+                "setattr",
+                json!("os"),
+                json!("getcwd"),
+                "old-value",
+                false
+            ),
+            row(
+                15,
+                "delattr",
+                json!("os"),
+                json!("getcwd"),
+                "if-present",
+                true
+            ),
+            row(16, "chdir", json!("cwd"), json!(null), "old-value", false),
+        ]
+    );
+    let scope = rows("test_scope");
+    assert_eq!(scope.len(), 1);
+    assert_eq!(scope[0].1, "context");
+    assert_eq!(scope[0].4, "scope");
+    // A function that holds no `MonkeyPatch` has none.
+    assert_eq!(report(&p, "plain").get("patches"), None);
+    let (_, text, _) = p.heki(&["inspect", "test_delitem_absent"]);
+    assert!(
+        text.contains("delitem(sys.modules, \"toy_pets\", raising=False)  undo: only if present"),
+        "{text}"
+    );
+    assert!(
+        text.contains("syspath_prepend(sys.path)  undo: the whole container"),
+        "{text}"
+    );
+    let (_, text, _) = p.heki(&["inspect", "test_scope"]);
+    assert!(
+        text.contains("context()  undo: every call on its object"),
+        "{text}"
+    );
+}

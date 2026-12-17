@@ -79,6 +79,7 @@ use std::sync::Arc;
 mod entries;
 mod imports;
 mod keywords;
+mod patch_undos;
 mod reads;
 mod references;
 mod sentinels;
@@ -834,6 +835,7 @@ fn absorb_class_body(
         .extend(body.typed_field_read_sites);
     extend_boxed(&mut into.sentinel_tests, body.sentinel_tests);
     extend_boxed(&mut into.deep_copies, body.deep_copies);
+    extend_boxed(&mut into.patch_undos, body.patch_undos);
     into.private_calls.extend(body.private_calls);
     into.unknown_calls |= body.unknown_calls;
     add_state_changes(into, body.shared_state.as_deref());
@@ -1099,6 +1101,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         .extend(other.typed_field_read_sites);
     extend_boxed(&mut into.sentinel_tests, other.sentinel_tests);
     extend_boxed(&mut into.deep_copies, other.deep_copies);
+    extend_boxed(&mut into.patch_undos, other.patch_undos);
     into.private_calls.extend(other.private_calls);
     into.offloads_blocking_params |= other.offloads_blocking_params;
     into.unknown_calls |= other.unknown_calls;
@@ -15025,7 +15028,11 @@ impl<'a> Extractor<'a> {
                     None => matches!(self.val(v), Some(Val::Inst(c, _)) if c == "builtins.str")
                         .then_some(None),
                 };
+                let site = self.patch_undo_site(&symbol, patch, (args, &kwargs), string, span);
                 let writes = patches::patch_writes(patch, args, &kwargs, string);
+                if let Some(site) = site {
+                    (self.summary.patch_undos.get_or_insert_with(Box::default)).insert(site);
+                }
                 for write in writes {
                     self.patch_write(write, patch.deletes, span);
                 }

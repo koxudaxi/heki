@@ -424,6 +424,30 @@ pub struct InspectReport {
     /// types (`list[Any]`) does not hide the stores. Absent for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<SlotInfo>,
+    /// The function's own calls of library rows that change state a test or a scope undoes
+    /// later (`pytest.MonkeyPatch.setattr`, `delitem`, `syspath_prepend`, ...), each with what
+    /// the library puts back. Absent for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<PatchInfo>,
+}
+
+/// A call of a library row that changes state which is undone later, and what is undone.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PatchInfo {
+    /// The library function, as its call resolves (`pytest.MonkeyPatch.delitem`).
+    pub call: String,
+    /// Where the call is.
+    pub at: Location,
+    /// What the call changes when heki can name it: the container (`sys.modules`, `os.environ`), the object a string target names, or the process state (`sys.path`, `cwd`).
+    pub target: Option<String>,
+    /// The key or attribute name, when the call spells it as a string constant.
+    pub key: Option<String>,
+    /// What is undone: `old-value` (the old value, or its absence, is recorded whatever it was), `if-present` (recorded only when the name is present: a delete of an absent name with `raising=False` records nothing, and what the code then adds under it stays), `whole` (the whole container is restored), or `scope` (every call on the object it yields is undone when the block exits).
+    #[schemars(extend("enum" = ["old-value", "if-present", "whole", "scope"]))]
+    pub undo: &'static str,
+    /// Whether the call passes `raising=False`.
+    pub raising_false: bool,
 }
 
 /// The exceptions a function may raise: those of `raise` statements of the project and of calls
@@ -1287,6 +1311,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let registered = self.registered(key, &params);
         let raises = b.raises(summary, &params);
         let slots = self.slots(key, summary);
+        let patches = self.patches(path, local);
         InspectReport {
             version: INSPECT_VERSION,
             heki: env!("CARGO_PKG_VERSION"),
@@ -1309,7 +1334,25 @@ impl<'a, 'i> Inspector<'a, 'i> {
             registered,
             raises,
             slots,
+            patches,
         }
+    }
+
+    /// [`InspectReport::patches`] of a function's own summary, in the order of the calls.
+    fn patches(&self, path: &Path, local: &heki_effect::EffectSummary) -> Vec<PatchInfo> {
+        let b = &self.0;
+        let mut sites: Vec<_> = local.patch_undo_sites().collect();
+        sites.sort_by_key(|s| s.span.start);
+        (sites.into_iter())
+            .map(|s| PatchInfo {
+                call: s.symbol.clone(),
+                at: b.location(path, s.span),
+                target: s.target.clone(),
+                key: s.key.clone(),
+                undo: s.undo.name(),
+                raising_false: s.raising_false,
+            })
+            .collect()
     }
 
     /// [`InspectReport::slots`] of a method's class.
