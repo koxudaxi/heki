@@ -525,12 +525,37 @@ class Meta(type):
 
 class Metered(Resets, metaclass=Meta):
     pass
+
+
+class Swapped(Base):
+    pass
+
+
+class QuietSwapped(Swapped):
+    @classmethod
+    def drain(cls):
+        pass
+
+
+if sys.platform != "win32":
+    Swapped = QuietSwapped
 "#;
 
 /// Class bodies, in another module, binding names to attributes the classes they read inherit.
 const INHERITED_READERS: &str = r#"import time
 
-from pkg.waits import Branched, Cached, Direct, Leaf, Metered, Patched, PatchedLeaf, Registered, Waits
+from pkg.waits import (
+    Branched,
+    Cached,
+    Direct,
+    Leaf,
+    Metered,
+    Patched,
+    PatchedLeaf,
+    Registered,
+    Swapped,
+    Waits,
+)
 
 
 def wait():
@@ -579,6 +604,10 @@ class MeteredReader:
     reset = Metered.reset
 
 
+class SwappedReader:
+    drain = Swapped.drain
+
+
 async def a_class_method_an_imported_class_inherits():
     Reader().drain()  # EFF101
 
@@ -621,6 +650,10 @@ async def a_static_method_a_decorator_replaces():
 
 async def a_class_method_a_metaclass_property_hides():
     MeteredReader.reset()
+
+
+async def a_class_method_of_a_class_its_module_binds_again():
+    SwappedReader.drain()
 "#;
 
 /// A class body binding a name to a `classmethod` or a `staticmethod` of a class of another
@@ -629,7 +662,8 @@ async def a_class_method_a_metaclass_property_hides():
 /// to that class, or a plain function (which an instance reads as a method binding it). A
 /// library base before the defining class may define the name first, another `class` statement
 /// of the class may give it another MRO, another module or a decorator may store the name on a
-/// class along it, and a metaclass may hide it: no exact claim. A method found there binds an
+/// class along it, a metaclass may hide it, and its module may bind the class's name to another
+/// class: no exact claim. A method found there binds an
 /// instance of the class holding the copy, which its code does not take for its own.
 #[test]
 fn a_class_body_binding_an_inherited_attribute_holds_what_the_lookup_finds() {
